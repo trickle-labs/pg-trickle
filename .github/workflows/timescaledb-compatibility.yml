@@ -1,0 +1,201 @@
+name: TimescaleDB compatibility
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/timescaledb-compatibility.yml'
+      - '.github/workflows/release.yml'
+      - '.github/ci-suites.json'
+      - 'scripts/candidate_provenance.py'
+      - 'scripts/release_qualification_plan.py'
+      - 'scripts/release_install_attestation.py'
+      - 'scripts/run_release_timescaledb_suite.py'
+      - 'scripts/test_candidate_provenance.py'
+      - 'scripts/test_release_qualification_parallel.py'
+      - 'scripts/test_v0_109_0_release_gate.py'
+      - 'scripts/test_timescaledb_compatibility.py'
+      - 'scripts/timescaledb_compatibility.py'
+      - 'scripts/v0_109_0_release_gate.py'
+      - 'tests/Dockerfile.e2e'
+      - 'tests/Dockerfile.e2e-from-package'
+      - 'tests/Dockerfile.e2e-timescaledb'
+      - 'tests/Dockerfile.release-e2e'
+      - 'tests/build_e2e_image.sh'
+      - 'tests/build_e2e_timescaledb_image.sh'
+      - 'tests/e2e/**'
+      - 'tests/e2e_hypertable_tests.rs'
+      - 'tests/e2e_partition_tests.rs'
+      - 'tests/e2e_stmt_cdc_tests.rs'
+      - 'tests/e2e_timescaledb_tests.rs'
+      - 'tests/release/timescaledb-compatibility-matrix.json'
+      - 'tests/release/v0.109.0-qualification.json'
+      - 'src/api/**'
+      - 'src/catalog.rs'
+      - 'src/cdc/**'
+      - 'src/config/mod.rs'
+      - 'src/config/cdc.rs'
+      - 'src/config/dvm.rs'
+      - 'src/config/scheduler.rs'
+      - 'src/dvm/**'
+      - 'src/hooks.rs'
+      - 'src/ivm.rs'
+      - 'src/lib.rs'
+      - 'src/phase0_bgw.rs'
+      - 'src/refresh/**'
+      - 'src/scheduler/**'
+      - 'src/wal_decoder.rs'
+    types: [opened, synchronize, reopened, ready_for_review]
+  schedule:
+    - cron: '0 4 * * 0'
+  workflow_dispatch:
+    inputs:
+      tier:
+        description: Qualification tier
+        type: choice
+        options: [A, B]
+        default: B
+        required: true
+      configuration_id:
+        description: Optional stable matrix configuration ID
+        type: string
+        required: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: timescaledb-compatibility-${{ github.event.pull_request.number || github.ref }}-${{ inputs.tier || 'auto' }}-${{ inputs.configuration_id || 'matrix' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  select:
+    name: Select declarative TimescaleDB configurations
+    runs-on: ubuntu-latest
+    outputs:
+      configurations: ${{ steps.selection.outputs.configurations }}
+      tier: ${{ steps.selection.outputs.tier }}
+      candidate_commit: ${{ steps.selection.outputs.candidate_commit }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - id: selection
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_TIER: ${{ inputs.tier }}
+          INPUT_CONFIGURATION_ID: ${{ inputs.configuration_id }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          WORKFLOW_SHA: ${{ github.sha }}
+        run: |
+          if [[ "$EVENT_NAME" == "pull_request" ]]; then tier=A; else tier="${INPUT_TIER:-B}"; fi
+          args=(select --tier "$tier")
+          if [[ -n "$INPUT_CONFIGURATION_ID" ]]; then args+=(--config-id "$INPUT_CONFIGURATION_ID"); fi
+          configurations="$(python3 scripts/timescaledb_compatibility.py "${args[@]}")"
+          python3 -c 'import json,sys; value=json.loads(sys.argv[1]); assert value and len(value)==len(set(value)); print(value)' "$configurations" >/dev/null
+          candidate="${PR_HEAD_SHA:-$WORKFLOW_SHA}"
+          {
+            echo "tier=$tier"
+            echo "configurations=$configurations"
+            echo "candidate_commit=$candidate"
+          } >> "$GITHUB_OUTPUT"
+          echo "Selected Tier $tier: $configurations at $candidate"
+
+  package:
+    name: Build exact candidate package
+    needs: [select]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.select.outputs.candidate_commit }}
+      - uses: ./.github/actions/setup-pgrx
+      - name: Build and attest PostgreSQL 18 package
+        env:
+          CANDIDATE_COMMIT: ${{ needs.select.outputs.candidate_commit }}
+        run: |
+          rm -rf target/release/pg_trickle-pg18
+          cargo pgrx package --features pg18 --pg-config /usr/lib/postgresql/18/bin/pg_config
+          python3 scripts/candidate_provenance.py emit \
+            --package-dir target/release/pg_trickle-pg18 \
+            --candidate-commit "$CANDIDATE_COMMIT" \
+            --repo-root . --require-clean --features pg18 \
+            --run-id "$GITHUB_RUN_ID" --run-attempt "$GITHUB_RUN_ATTEMPT" \
+            --pg-config /usr/lib/postgresql/18/bin/pg_config \
+            --build-host "${RUNNER_OS}/${RUNNER_ARCH}"
+          tar -czf "$RUNNER_TEMP/pg_trickle_candidate.tar.gz" -C target/release pg_trickle-pg18
+      - name: Retain immutable package input
+        uses: actions/upload-artifact@v7
+        with:
+          name: timescaledb-candidate-${{ needs.select.outputs.candidate_commit }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/pg_trickle_candidate.tar.gz
+          retention-days: 30
+          if-no-files-found: error
+
+  compatibility:
+    name: ${{ matrix.configuration_id }}
+    needs: [select, package]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        configuration_id: ${{ fromJSON(needs.select.outputs.configurations) }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.select.outputs.candidate_commit }}
+      - uses: ./.github/actions/setup-pgrx
+      - name: Download exact candidate package
+        uses: actions/download-artifact@v8
+        with:
+          name: timescaledb-candidate-${{ needs.select.outputs.candidate_commit }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/candidate
+      - name: Verify package and build isolated PostgreSQL image
+        env:
+          CANDIDATE_COMMIT: ${{ needs.select.outputs.candidate_commit }}
+          DOCKER_PLATFORM: linux/amd64
+        run: |
+          mkdir -p "$RUNNER_TEMP/extracted"
+          tar -xzf "$RUNNER_TEMP/candidate/pg_trickle_candidate.tar.gz" -C "$RUNNER_TEMP/extracted"
+          package="$RUNNER_TEMP/extracted/pg_trickle-pg18"
+          python3 scripts/candidate_provenance.py verify \
+            --package-dir "$package" --expected-commit "$CANDIDATE_COMMIT" \
+            --expected-run-id "$GITHUB_RUN_ID" --expected-run-attempt "$GITHUB_RUN_ATTEMPT" \
+            --expected-platform "$DOCKER_PLATFORM" --expected-pg-major 18 \
+            --expected-profile release --expected-instrumentation none \
+            --require-feature pg18 --forbid-feature e2e-unsafe-test-hooks --forbid-feature pg_test
+          tests/build_e2e_image.sh --from-package "$package" \
+            --expected-commit "$CANDIDATE_COMMIT" \
+            --expected-run-id "$GITHUB_RUN_ID" --expected-run-attempt "$GITHUB_RUN_ATTEMPT"
+          kind="$(python3 scripts/timescaledb_compatibility.py show "${{ matrix.configuration_id }}" kind)"
+          if [[ "$kind" == "timescaledb" ]]; then
+            PGS_E2E_BASE_IMAGE=pg_trickle_e2e:latest DOCKER_PLATFORM="$DOCKER_PLATFORM" \
+              tests/build_e2e_timescaledb_image.sh "${{ matrix.configuration_id }}"
+          fi
+      - name: Execute exact required cases with zero retries
+        env:
+          CANDIDATE_COMMIT: ${{ needs.select.outputs.candidate_commit }}
+          DOCKER_PLATFORM: linux/amd64
+          PGT_RELEASE_MACHINE_FORMAT: "1"
+        run: |
+          mkdir -p "$RUNNER_TEMP/timescaledb-evidence"
+          PGT_EXTENSION_DIR="$RUNNER_TEMP/extracted/pg_trickle-pg18" \
+            PGT_RELEASE_CANDIDATE_COMMIT="$CANDIDATE_COMMIT" \
+            PGT_EXPECTED_RUN_ID="$GITHUB_RUN_ID" \
+            PGT_EXPECTED_RUN_ATTEMPT="$GITHUB_RUN_ATTEMPT" \
+            DOCKER_PLATFORM="$DOCKER_PLATFORM" \
+            python3 scripts/run_release_timescaledb_suite.py \
+              --configuration-id "${{ matrix.configuration_id }}" \
+              --report-dir "$RUNNER_TEMP/timescaledb-evidence"
+      - name: Retain reports and first-attempt logs
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: timescaledb-${{ matrix.configuration_id }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/timescaledb-evidence/
+          retention-days: 90
+          if-no-files-found: warn

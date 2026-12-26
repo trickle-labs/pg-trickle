@@ -1,0 +1,89 @@
+Full E2E run id: full-e2e-80441-1798246510
+warning: pgrx-pg-sys@0.18.0: In file included from /Users/grove/projects/pg-trickle1/target/debug/build/pgrx-pg-sys/709c2c67096657d0/out/pgrx-cshim.c:15:
+warning: pgrx-pg-sys@0.18.0: In file included from /Users/grove/projects/pg-trickle1/target/debug/build/pgrx-pg-sys/709c2c67096657d0/out/pgrx-cshim-static-pg18.c:1:
+warning: pgrx-pg-sys@0.18.0: In file included from /Users/grove/projects/pg-trickle1/vendor/pgrx-pg-sys/include/pg18.h:14:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/funcapi.h:21:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/executor/executor.h:17:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/executor/execdesc.h:18:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/nodes/execnodes.h:32:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/access/tupconvert.h:20:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/executor/tuptable.h:18:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/access/htup_details.h:21:
+warning: pgrx-pg-sys@0.18.0: /opt/homebrew/include/postgresql@18/server/storage/bufpage.h:329:44: warning: unused parameter 'page' [-Wunused-parameter]
+warning: pgrx-pg-sys@0.18.0:   329 | PageValidateSpecialPointer(const PageData *page)
+warning: pgrx-pg-sys@0.18.0:       |                                            ^
+warning: pgrx-pg-sys@0.18.0: In file included from /Users/grove/projects/pg-trickle1/target/debug/build/pgrx-pg-sys/709c2c67096657d0/out/pgrx-cshim.c:15:
+warning: pgrx-pg-sys@0.18.0: In file included from /Users/grove/projects/pg-trickle1/target/debug/build/pgrx-pg-sys/709c2c67096657d0/out/pgrx-cshim-static-pg18.c:1:
+warning: pgrx-pg-sys@0.18.0: In file included from /Users/grove/projects/pg-trickle1/vendor/pgrx-pg-sys/include/pg18.h:14:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/funcapi.h:21:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/executor/executor.h:17:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/executor/execdesc.h:18:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/nodes/execnodes.h:35:
+warning: pgrx-pg-sys@0.18.0: /opt/homebrew/include/postgresql@18/server/lib/ilist.h:537:29: warning: unused parameter 'head' [-Wunused-parameter]
+warning: pgrx-pg-sys@0.18.0:   537 | dlist_next_node(dlist_head *head, dlist_node *node)
+warning: pgrx-pg-sys@0.18.0:       |                             ^
+warning: pgrx-pg-sys@0.18.0: /opt/homebrew/include/postgresql@18/server/lib/ilist.h:547:29: warning: unused parameter 'head' [-Wunused-parameter]
+warning: pgrx-pg-sys@0.18.0:   547 | dlist_prev_node(dlist_head *head, dlist_node *node)
+warning: pgrx-pg-sys@0.18.0:       |                             ^
+warning: pgrx-pg-sys@0.18.0: /opt/homebrew/include/postgresql@18/server/lib/ilist.h:1054:29: warning: unused parameter 'head' [-Wunused-parameter]
+warning: pgrx-pg-sys@0.18.0:  1054 | slist_next_node(slist_head *head, slist_node *node)
+warning: pgrx-pg-sys@0.18.0:       |                             ^
+warning: pgrx-pg-sys@0.18.0: In file included from /Users/grove/projects/pg-trickle1/target/debug/build/pgrx-pg-sys/709c2c67096657d0/out/pgrx-cshim.c:15:
+warning: pgrx-pg-sys@0.18.0: In file included from /Users/grove/projects/pg-trickle1/target/debug/build/pgrx-pg-sys/709c2c67096657d0/out/pgrx-cshim-static-pg18.c:1:
+warning: pgrx-pg-sys@0.18.0: In file included from /Users/grove/projects/pg-trickle1/vendor/pgrx-pg-sys/include/pg18.h:25:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/access/heapam.h:23:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/access/tableam.h:24:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/storage/read_stream.h:17:
+warning: pgrx-pg-sys@0.18.0: /opt/homebrew/include/postgresql@18/server/storage/bufmgr.h:406:26: warning: unused parameter 'buffer' [-Wunused-parameter]
+warning: pgrx-pg-sys@0.18.0:   406 | BufferGetPageSize(Buffer buffer)
+warning: pgrx-pg-sys@0.18.0:       |                          ^
+warning: pgrx-pg-sys@0.18.0: 5 warnings generated.
+   Compiling pg_trickle v0.111.0 (/Users/grove/projects/pg-trickle1)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 2.51s
+────────────
+ Nextest run ID 5b8df2f1-c51c-4d7e-8dcd-4e75d1924246 with nextest profile: default
+    Starting 10 tests across 2 binaries (15 tests skipped)
+{"type":"suite","event":"started","test_count":2,"nextest":{"crate":"pg_trickle","test_binary":"e2e_hypertable_tests","kind":"test"}}
+{"type":"test","event":"started","name":"pg_trickle::e2e_hypertable_tests$test_timescaledb_hypertable_wal_admission_blocked_and_conversion_recovers"}
+{"type":"suite","event":"ok","passed":0,"failed":0,"ignored":2,"measured":0,"filtered_out":12,"exec_time":0,"nextest":{"crate":"pg_trickle","test_binary":"e2e_hypertable_tests","kind":"test"}}
+{"type":"suite","event":"started","test_count":2,"nextest":{"crate":"pg_trickle","test_binary":"e2e_hypertable_tests","kind":"test"}}
+{"type":"test","event":"started","name":"pg_trickle::e2e_hypertable_tests$test_timescaledb_hypertable_immediate_rejected_and_conversion_contained"}
+{"type":"suite","event":"ok","passed":0,"failed":0,"ignored":2,"measured":0,"filtered_out":12,"exec_time":0,"nextest":{"crate":"pg_trickle","test_binary":"e2e_hypertable_tests","kind":"test"}}
+        PASS [   3.857s] ( 1/10) pg_trickle::e2e_hypertable_tests test_timescaledb_hypertable_wal_admission_blocked_and_conversion_recovers
+{"type":"suite","event":"started","test_count":2,"nextest":{"crate":"pg_trickle","test_binary":"e2e_hypertable_tests","kind":"test"}}
+{"type":"test","event":"ok","name":"pg_trickle::e2e_hypertable_tests$test_timescaledb_hypertable_wal_admission_blocked_and_conversion_recovers","exec_time":3.856861125}
+{"type":"suite","event":"started","test_count":8,"nextest":{"crate":"pg_trickle","test_binary":"e2e_timescaledb_tests","kind":"test"}}
+{"type":"test","event":"started","name":"pg_trickle::e2e_timescaledb_tests$test_timescaledb_chunk_rollover_differential_vs_uncertain_recovery"}
+{"type":"suite","event":"ok","passed":0,"failed":0,"ignored":8,"measured":0,"filtered_out":3,"exec_time":0,"nextest":{"crate":"pg_trickle","test_binary":"e2e_timescaledb_tests","kind":"test"}}
+        PASS [   4.322s] ( 2/10) pg_trickle::e2e_hypertable_tests test_timescaledb_hypertable_immediate_rejected_and_conversion_contained
+{"type":"test","event":"ok","name":"pg_trickle::e2e_hypertable_tests$test_timescaledb_hypertable_immediate_rejected_and_conversion_contained","exec_time":4.322086125}
+{"type":"suite","event":"started","test_count":8,"nextest":{"crate":"pg_trickle","test_binary":"e2e_timescaledb_tests","kind":"test"}}
+{"type":"test","event":"started","name":"pg_trickle::e2e_timescaledb_tests$test_timescaledb_chunk_rollover_ingest_refresh_smoke"}
+{"type":"suite","event":"ok","passed":0,"failed":0,"ignored":8,"measured":0,"filtered_out":3,"exec_time":0,"nextest":{"crate":"pg_trickle","test_binary":"e2e_timescaledb_tests","kind":"test"}}
+        PASS [   2.748s] ( 3/10) pg_trickle::e2e_timescaledb_tests test_timescaledb_chunk_rollover_differential_vs_uncertain_recovery
+{"type":"suite","event":"started","test_count":8,"nextest":{"crate":"pg_trickle","test_binary":"e2e_timescaledb_tests","kind":"test"}}
+{"type":"test","event":"ok","name":"pg_trickle::e2e_timescaledb_tests$test_timescaledb_chunk_rollover_differential_vs_uncertain_recovery","exec_time":2.747776542}
+{"type":"test","event":"started","name":"pg_trickle::e2e_timescaledb_tests$test_timescaledb_columnstore_mixed_joins_keyless_bulk_and_cascades"}
+        PASS [   3.557s] ( 4/10) pg_trickle::e2e_timescaledb_tests test_timescaledb_chunk_rollover_ingest_refresh_smoke
+{"type":"test","event":"ok","name":"pg_trickle::e2e_timescaledb_tests$test_timescaledb_chunk_rollover_ingest_refresh_smoke","exec_time":3.556813}
+{"type":"test","event":"started","name":"pg_trickle::e2e_timescaledb_tests$test_timescaledb_repro_1656_auto_row_cdc_rebuild_columnstore_and_heap_control"}
+        PASS [   3.117s] ( 5/10) pg_trickle::e2e_timescaledb_tests test_timescaledb_columnstore_mixed_joins_keyless_bulk_and_cascades
+{"type":"test","event":"ok","name":"pg_trickle::e2e_timescaledb_tests$test_timescaledb_columnstore_mixed_joins_keyless_bulk_and_cascades","exec_time":3.116917458}
+{"type":"test","event":"started","name":"pg_trickle::e2e_timescaledb_tests$test_timescaledb_repro_1657_drop_detach_zero_dml_and_detached_write_isolation"}
+        PASS [   3.013s] ( 6/10) pg_trickle::e2e_timescaledb_tests test_timescaledb_repro_1656_auto_row_cdc_rebuild_columnstore_and_heap_control
+{"type":"test","event":"ok","name":"pg_trickle::e2e_timescaledb_tests$test_timescaledb_repro_1656_auto_row_cdc_rebuild_columnstore_and_heap_control","exec_time":3.013256708}
+{"type":"test","event":"started","name":"pg_trickle::e2e_timescaledb_tests$test_timescaledb_rollback_concurrency_restart_and_extension_order"}
+        PASS [   2.858s] ( 7/10) pg_trickle::e2e_timescaledb_tests test_timescaledb_repro_1657_drop_detach_zero_dml_and_detached_write_isolation
+{"type":"test","event":"ok","name":"pg_trickle::e2e_timescaledb_tests$test_timescaledb_repro_1657_drop_detach_zero_dml_and_detached_write_isolation","exec_time":2.858402916}
+{"type":"test","event":"started","name":"pg_trickle::e2e_timescaledb_tests$test_timescaledb_scheduled_zero_dml_drop_detach_and_concurrency"}
+        PASS [   7.162s] ( 8/10) pg_trickle::e2e_timescaledb_tests test_timescaledb_scheduled_zero_dml_drop_detach_and_concurrency
+{"type":"test","event":"ok","name":"pg_trickle::e2e_timescaledb_tests$test_timescaledb_scheduled_zero_dml_drop_detach_and_concurrency","exec_time":7.162176583}
+{"type":"test","event":"started","name":"pg_trickle::e2e_timescaledb_tests$test_timescaledb_trusted_classification_roles_and_negative_controls"}
+        PASS [   9.522s] ( 9/10) pg_trickle::e2e_timescaledb_tests test_timescaledb_rollback_concurrency_restart_and_extension_order
+{"type":"test","event":"ok","name":"pg_trickle::e2e_timescaledb_tests$test_timescaledb_rollback_concurrency_restart_and_extension_order","exec_time":9.521670209}
+        PASS [   8.364s] (10/10) pg_trickle::e2e_timescaledb_tests test_timescaledb_trusted_classification_roles_and_negative_controls
+{"type":"test","event":"ok","name":"pg_trickle::e2e_timescaledb_tests$test_timescaledb_trusted_classification_roles_and_negative_controls","exec_time":8.363708625}
+────────────
+     Summary [  28.107s] 10 tests run: 10 passed, 15 skipped
+{"type":"suite","event":"ok","passed":2,"failed":0,"ignored":2,"measured":0,"filtered_out":10,"exec_time":8.17894725,"nextest":{"crate":"pg_trickle","test_binary":"e2e_hypertable_tests","kind":"test"}}
+{"type":"suite","event":"ok","passed":8,"failed":0,"ignored":8,"measured":0,"filtered_out":18446744073709551611,"exec_time":40.340722041,"nextest":{"crate":"pg_trickle","test_binary":"e2e_timescaledb_tests","kind":"test"}}

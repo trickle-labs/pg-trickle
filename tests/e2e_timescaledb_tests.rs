@@ -14,70 +14,7 @@ mod e2e;
 use e2e::E2eDb;
 
 async fn setup_timescaledb(db: &E2eDb) -> String {
-    db.execute("CREATE EXTENSION IF NOT EXISTS timescaledb CASCADE")
-        .await;
-    let version: String = db
-        .query_scalar("SELECT extversion FROM pg_extension WHERE extname = 'timescaledb'")
-        .await;
-    if let Ok(expected) = std::env::var("TIMESCALEDB_EXPECTED_VERSION") {
-        assert_eq!(
-            version, expected,
-            "unexpected installed timescaledb version"
-        );
-    }
-    version
-}
-
-async fn assert_source_trigger_granularity(db: &E2eDb, table_fqn: &str, expect_row: bool) {
-    let oid = db.table_oid(table_fqn).await;
-    let stable: String = db
-        .query_scalar(&format!(
-            "SELECT source_stable_name FROM pgtrickle.pgt_change_tracking WHERE source_relid = {oid}::oid"
-        ))
-        .await;
-
-    let row_count: i64 = db
-        .query_scalar(&format!(
-            "SELECT COUNT(*) FROM pg_trigger
-             WHERE tgrelid = {oid}::oid
-               AND tgname = 'pg_trickle_cdc_{stable}'
-               AND (tgtype & 1) = 1
-               AND NOT tgisinternal"
-        ))
-        .await;
-    let stmt_count: i64 = db
-        .query_scalar(&format!(
-            "SELECT COUNT(*) FROM pg_trigger
-             WHERE tgrelid = {oid}::oid
-               AND tgname IN (
-                   'pg_trickle_cdc_ins_{stable}',
-                   'pg_trickle_cdc_upd_{stable}',
-                   'pg_trickle_cdc_del_{stable}'
-               )
-               AND (tgtype & 1) = 0
-               AND NOT tgisinternal"
-        ))
-        .await;
-
-    if expect_row {
-        assert_eq!(
-            row_count, 1,
-            "{table_fqn} must use a ROW-level CDC trigger (pg_trickle_cdc_{stable})"
-        );
-        assert_eq!(
-            stmt_count, 0,
-            "{table_fqn} must not install statement-level DML triggers"
-        );
-    } else {
-        assert_eq!(
-            row_count, 0,
-            "{table_fqn} must not install a ROW-level CDC trigger"
-        );
-        assert_eq!(
-            stmt_count, 3,
-            "{table_fqn} must retain statement-level INSERT/UPDATE/DELETE CDC triggers"
-        );
-    }
+    e2e::timescaledb::setup(db).await
 }
 
 async fn latest_refresh_action_and_status(db: &E2eDb, st_name: &str) -> (String, String, i64) {
@@ -175,9 +112,10 @@ async fn test_timescaledb_repro_1656_auto_row_cdc_rebuild_columnstore_and_heap_c
     db.create_st("tm.part_st", q_part, "1h", "DIFFERENTIAL")
         .await;
 
-    assert_source_trigger_granularity(&db, "tm.h", true).await;
-    assert_source_trigger_granularity(&db, "tm.heap_ctrl", false).await;
-    assert_source_trigger_granularity(&db, "tm.part_ctrl", true).await;
+    e2e::timescaledb::assert_cdc_mode(&db, "tm.h", e2e::timescaledb::CdcMode::Row).await;
+    e2e::timescaledb::assert_cdc_mode(&db, "tm.heap_ctrl", e2e::timescaledb::CdcMode::Statement)
+        .await;
+    e2e::timescaledb::assert_cdc_mode(&db, "tm.part_ctrl", e2e::timescaledb::CdcMode::Row).await;
 
     // Verify both consumers share one CDC tracking/buffer entry on tm.h.
     let tracking_rows: i64 = db
@@ -222,9 +160,10 @@ async fn test_timescaledb_repro_1656_auto_row_cdc_rebuild_columnstore_and_heap_c
     ])
     .await;
 
-    assert_source_trigger_granularity(&db, "tm.h", true).await;
-    assert_source_trigger_granularity(&db, "tm.heap_ctrl", false).await;
-    assert_source_trigger_granularity(&db, "tm.part_ctrl", true).await;
+    e2e::timescaledb::assert_cdc_mode(&db, "tm.h", e2e::timescaledb::CdcMode::Row).await;
+    e2e::timescaledb::assert_cdc_mode(&db, "tm.heap_ctrl", e2e::timescaledb::CdcMode::Statement)
+        .await;
+    e2e::timescaledb::assert_cdc_mode(&db, "tm.part_ctrl", e2e::timescaledb::CdcMode::Row).await;
 
     // Post-rebuild DML across compressed & uncompressed chunks + decompress/recompress.
     db.execute_seq(&[
@@ -649,10 +588,11 @@ async fn test_timescaledb_columnstore_mixed_joins_keyless_bulk_and_cascades() {
     db.create_st("mx.rowstore_st", q_rowstore, "1h", "DIFFERENTIAL")
         .await;
 
-    assert_source_trigger_granularity(&db, "mx.events", true).await;
-    assert_source_trigger_granularity(&db, "mx.accounts", false).await;
-    assert_source_trigger_granularity(&db, "mx.keyless_ht", true).await;
-    assert_source_trigger_granularity(&db, "mx.rowstore_ht", true).await;
+    e2e::timescaledb::assert_cdc_mode(&db, "mx.events", e2e::timescaledb::CdcMode::Row).await;
+    e2e::timescaledb::assert_cdc_mode(&db, "mx.accounts", e2e::timescaledb::CdcMode::Statement)
+        .await;
+    e2e::timescaledb::assert_cdc_mode(&db, "mx.keyless_ht", e2e::timescaledb::CdcMode::Row).await;
+    e2e::timescaledb::assert_cdc_mode(&db, "mx.rowstore_ht", e2e::timescaledb::CdcMode::Row).await;
 
     // Storage-only compression/decompression without logical DML must produce NO_DATA.
     db.execute("SELECT count(compress_chunk(c, if_not_compressed => true)) FROM show_chunks('mx.events') c")
@@ -732,6 +672,30 @@ async fn test_timescaledb_columnstore_mixed_joins_keyless_bulk_and_cascades() {
         .await;
     db.assert_st_matches_query("mx.cascade_imm", q_cascade_imm)
         .await;
+
+    db.execute_seq(&[
+        "CREATE TABLE mx.oracle_wrong (v INT)",
+        "INSERT INTO mx.oracle_wrong VALUES (1), (1), (NULL), (3)",
+    ])
+    .await;
+    let diff = e2e::oracle::compare_st_to_query(
+        &db,
+        "mx.oracle_wrong",
+        "SELECT v FROM (VALUES (1), (NULL::int), (NULL::int), (2)) AS expected(v)",
+    )
+    .await
+    .expect_err("EXCEPT ALL oracle must detect missing, excess, duplicate and NULL multiplicities");
+    assert_eq!((diff.extra_count, diff.missing_count), (2, 2), "{diff}");
+    assert!(
+        diff.extra_rows.iter().any(|row| row.contains("3")),
+        "{diff}"
+    );
+    assert!(
+        diff.missing_rows
+            .iter()
+            .any(|row| row.to_ascii_lowercase().contains("null")),
+        "{diff}"
+    );
 }
 
 #[ignore = "requires pg_trickle_e2e_timescaledb image with timescaledb installed"]
@@ -792,7 +756,7 @@ async fn test_timescaledb_trusted_classification_roles_and_negative_controls() {
 
     let q_rs = "SELECT id, d, v FROM rs.h";
     db.assert_st_matches_query("rs.st", q_rs).await;
-    assert_source_trigger_granularity(&db, "rs.h", true).await;
+    e2e::timescaledb::assert_cdc_mode(&db, "rs.h", e2e::timescaledb::CdcMode::Row).await;
 
     // 2. TimescaleDB retention policy job (run_job) removes old chunk -> detected on next refresh.
     db.execute("SELECT add_retention_policy('rs.h', drop_after => interval '6 months')")
@@ -1070,8 +1034,9 @@ async fn test_timescaledb_chunk_rollover_ingest_refresh_smoke() {
     let db = E2eDb::new().await.with_extension().await;
     let ts_ver = setup_timescaledb(&db).await;
 
-    db.execute_seq(&[
-        "CREATE SCHEMA sm",
+    db.execute("CREATE SCHEMA sm").await;
+    e2e::timescaledb::create_hypertable(
+        &db,
         "CREATE TABLE sm.metrics (
             id INT NOT NULL,
             bucket_day DATE NOT NULL,
@@ -1079,7 +1044,13 @@ async fn test_timescaledb_chunk_rollover_ingest_refresh_smoke() {
             val INT NOT NULL,
             PRIMARY KEY (id, bucket_day)
          )",
-        "SELECT create_hypertable('sm.metrics', by_range('bucket_day', interval '7 days'))",
+        "sm.metrics",
+        "bucket_day",
+        "7 days",
+    )
+    .await;
+    db.execute_seq(&[
+        "ALTER TABLE sm.metrics SET (timescaledb.enable_columnstore, timescaledb.orderby = 'bucket_day, id')",
         "INSERT INTO sm.metrics
          SELECT g, date '2026-01-01', 't' || (g % 5), g
          FROM generate_series(1, 500) g",
@@ -1087,14 +1058,37 @@ async fn test_timescaledb_chunk_rollover_ingest_refresh_smoke() {
     .await;
 
     let q = "SELECT tenant, COUNT(*)::bigint AS rows_cnt, SUM(val)::bigint AS total_val FROM sm.metrics GROUP BY tenant";
-    db.create_st("sm.tenant_agg", q, "1h", "DIFFERENTIAL").await;
-    let initial_reinits = refresh_history_action_count(&db, "sm.tenant_agg", "REINITIALIZE").await;
-
-    let mut batch_ms = Vec::with_capacity(10);
+    db.create_st("sm.tenant_agg_fast", q, "1h", "DIFFERENTIAL")
+        .await;
+    db.create_st("sm.tenant_agg_slow", q, "1h", "DIFFERENTIAL")
+        .await;
+    let initial_full_count = refresh_history_action_count(&db, "sm.tenant_agg_fast", "FULL").await
+        + refresh_history_action_count(&db, "sm.tenant_agg_slow", "FULL").await;
+    assert_eq!(
+        initial_full_count, 2,
+        "each newly created stream table should have exactly one initial FULL refresh"
+    );
+    let initial_buffer_rows = e2e::timescaledb::pending_buffer_rows(&db, "sm.metrics").await;
+    let mut metadata_query_ms = 0.0;
+    let frontier_started = std::time::Instant::now();
+    let initial_source_frontier = e2e::timescaledb::source_frontier(&db, "sm.metrics").await;
+    let initial_consumer_frontier = e2e::timescaledb::refresh_evidence(&db, "sm.tenant_agg_fast")
+        .await
+        .consumer_frontier;
+    metadata_query_ms += frontier_started.elapsed().as_secs_f64() * 1000.0;
+    let initial_reinitialize_counts = [
+        refresh_history_action_count(&db, "sm.tenant_agg_fast", "REINITIALIZE").await,
+        refresh_history_action_count(&db, "sm.tenant_agg_slow", "REINITIALIZE").await,
+    ];
+    let mut fast_batch_ms = Vec::with_capacity(11);
+    let mut slow_batch_ms = Vec::with_capacity(5);
+    let mut ingest_ms = 0.0;
+    let mut max_buffer_rows = initial_buffer_rows;
     for batch in 1..=10_i32 {
         let start_id = batch * 500 + 1;
         let end_id = (batch + 1) * 500;
         let day_offset = batch * 7;
+        let ingest_started = std::time::Instant::now();
         db.execute(&format!(
             "INSERT INTO sm.metrics
              SELECT g, (date '2026-01-01' + ({day_offset} || ' days')::interval)::date, 't' || (g % 5), g
@@ -1106,24 +1100,72 @@ async fn test_timescaledb_chunk_rollover_ingest_refresh_smoke() {
             "UPDATE sm.metrics SET val = val + 1 WHERE id = {batch} AND bucket_day = date '2026-01-01'"
         ))
         .await;
+        ingest_ms += ingest_started.elapsed().as_secs_f64() * 1000.0;
+
+        let metadata_started = std::time::Instant::now();
+        max_buffer_rows =
+            max_buffer_rows.max(e2e::timescaledb::pending_buffer_rows(&db, "sm.metrics").await);
+        metadata_query_ms += metadata_started.elapsed().as_secs_f64() * 1000.0;
 
         let t0 = std::time::Instant::now();
-        db.refresh_st("sm.tenant_agg").await;
-        batch_ms.push(t0.elapsed().as_secs_f64() * 1000.0);
-
-        let (action, status, _) = latest_refresh_action_and_status(&db, "sm.tenant_agg").await;
-        assert_eq!(
-            (action.as_str(), status.as_str()),
-            ("DIFFERENTIAL", "COMPLETED"),
-            "chunk rollover batch {batch} must stay DIFFERENTIAL"
+        db.refresh_st("sm.tenant_agg_fast").await;
+        fast_batch_ms.push(t0.elapsed().as_secs_f64() * 1000.0);
+        let metadata_started = std::time::Instant::now();
+        let fast = e2e::timescaledb::assert_differential_refresh(
+            &db,
+            "sm.tenant_agg_fast",
+            "DIFFERENTIAL",
+        )
+        .await;
+        if batch == 1 {
+            e2e::timescaledb::assert_frontiers_advanced(
+                &db,
+                "sm.metrics",
+                "sm.tenant_agg_fast",
+                initial_source_frontier.as_deref(),
+                initial_consumer_frontier.as_deref(),
+            )
+            .await;
+        }
+        let slow_before = e2e::timescaledb::refresh_evidence(&db, "sm.tenant_agg_slow").await;
+        metadata_query_ms += metadata_started.elapsed().as_secs_f64() * 1000.0;
+        assert_ne!(
+            fast.consumer_frontier, slow_before.consumer_frontier,
+            "consumer frontiers must advance independently after fast batch {batch}"
         );
+
+        if batch % 3 == 0 || batch == 10 {
+            let started = std::time::Instant::now();
+            db.refresh_st("sm.tenant_agg_slow").await;
+            slow_batch_ms.push(started.elapsed().as_secs_f64() * 1000.0);
+            let metadata_started = std::time::Instant::now();
+            e2e::timescaledb::assert_differential_refresh(
+                &db,
+                "sm.tenant_agg_slow",
+                "DIFFERENTIAL",
+            )
+            .await;
+            metadata_query_ms += metadata_started.elapsed().as_secs_f64() * 1000.0;
+        }
     }
 
-    let final_reinits = refresh_history_action_count(&db, "sm.tenant_agg", "REINITIALIZE").await;
-    assert_eq!(
-        final_reinits, initial_reinits,
-        "chunk rollover must trigger zero spurious REINITIALIZE refreshes"
-    );
+    // Exercise a compressed chunk after rollover and include that refresh in the same smoke.
+    db.execute("SELECT count(compress_chunk(c, if_not_compressed => true)) FROM show_chunks('sm.metrics', older_than => date '2026-02-01') c").await;
+    db.execute(
+        "UPDATE sm.metrics SET val = val + 1 WHERE id = 1 AND bucket_day = date '2026-01-01'",
+    )
+    .await;
+    for (st, timings) in [
+        ("sm.tenant_agg_fast", &mut fast_batch_ms),
+        ("sm.tenant_agg_slow", &mut slow_batch_ms),
+    ] {
+        let started = std::time::Instant::now();
+        db.refresh_st(st).await;
+        timings.push(started.elapsed().as_secs_f64() * 1000.0);
+        let metadata_started = std::time::Instant::now();
+        e2e::timescaledb::assert_differential_refresh(&db, st, "DIFFERENTIAL").await;
+        metadata_query_ms += metadata_started.elapsed().as_secs_f64() * 1000.0;
+    }
     let chunk_count: i64 = db
         .query_scalar("SELECT COUNT(*) FROM show_chunks('sm.metrics')")
         .await;
@@ -1131,11 +1173,100 @@ async fn test_timescaledb_chunk_rollover_ingest_refresh_smoke() {
         chunk_count >= 10,
         "expected >= 10 chunks across rollover, found {chunk_count}"
     );
-    db.assert_st_matches_query("sm.tenant_agg", q).await;
-
-    let total_ms: f64 = batch_ms.iter().sum();
-    let max_ms = batch_ms.iter().copied().fold(0.0_f64, f64::max);
-    eprintln!(
-        "TimescaleDB {ts_ver} chunk-rollover smoke: chunks={chunk_count}, batches=10, total_refresh_ms={total_ms:.1}, max_batch_ms={max_ms:.1}"
+    e2e::timescaledb::assert_matches_query(&db, "sm.tenant_agg_fast", q).await;
+    e2e::timescaledb::assert_matches_query(&db, "sm.tenant_agg_slow", q).await;
+    let final_buffer_rows = e2e::timescaledb::pending_buffer_rows(&db, "sm.metrics").await;
+    let source_rows: i64 = db.query_scalar("SELECT count(*) FROM sm.metrics").await;
+    let source_frontier = e2e::timescaledb::source_frontier(&db, "sm.metrics").await;
+    let fast_frontier = e2e::timescaledb::refresh_evidence(&db, "sm.tenant_agg_fast")
+        .await
+        .consumer_frontier;
+    let slow_frontier = e2e::timescaledb::refresh_evidence(&db, "sm.tenant_agg_slow")
+        .await
+        .consumer_frontier;
+    let total_refresh_ms: f64 = fast_batch_ms.iter().chain(&slow_batch_ms).sum();
+    let mut all_latency_ms: Vec<_> = fast_batch_ms
+        .iter()
+        .chain(&slow_batch_ms)
+        .copied()
+        .collect();
+    all_latency_ms.sort_by(f64::total_cmp);
+    let percentile = |p: f64| {
+        all_latency_ms[((p * all_latency_ms.len() as f64).ceil() as usize).saturating_sub(1)]
+    };
+    let mut strategy_counts = std::collections::BTreeMap::<String, i64>::new();
+    let mut full_count = 0_i64;
+    let mut reinitialize_count = 0_i64;
+    for st in ["sm.tenant_agg_fast", "sm.tenant_agg_slow"] {
+        let counts: Vec<(String, i64)> = sqlx::query_as(
+            "SELECT coalesce(h.merge_strategy_used, '<null>'), count(*)
+             FROM pgtrickle.pgt_refresh_history h JOIN pgtrickle.pgt_stream_tables st USING (pgt_id)
+             WHERE st.pgt_schema || '.' || st.pgt_name = $1 AND h.status = 'COMPLETED'
+             GROUP BY h.merge_strategy_used",
+        )
+        .bind(st)
+        .fetch_all(&db.pool)
+        .await
+        .unwrap();
+        for (strategy, count) in counts {
+            *strategy_counts.entry(strategy).or_default() += count;
+        }
+        full_count += refresh_history_action_count(&db, st, "FULL").await;
+        reinitialize_count += refresh_history_action_count(&db, st, "REINITIALIZE").await;
+    }
+    let maintenance_full_count = full_count - initial_full_count;
+    assert_eq!(
+        maintenance_full_count, 0,
+        "smoke maintenance must not fall back to FULL refresh"
     );
+    assert_eq!(
+        reinitialize_count, 0,
+        "ordinary rollover must not reinitialize"
+    );
+    for (st, prior_count) in [
+        ("sm.tenant_agg_fast", initial_reinitialize_counts[0]),
+        ("sm.tenant_agg_slow", initial_reinitialize_counts[1]),
+    ] {
+        e2e::timescaledb::assert_no_unnecessary_reinitialization(&db, st, prior_count).await;
+    }
+    let total_ingest_rows = source_rows - 500;
+    let smoke = serde_json::json!({
+        "timescaledb_version": ts_ver,
+        "postgres_version": db.query_scalar::<String>("SELECT current_setting('server_version')").await,
+        "source_rows": source_rows,
+        "inserted_rows": total_ingest_rows,
+        "logical_chunks": chunk_count,
+        "ingest_throughput_rows_per_second": total_ingest_rows as f64 / (ingest_ms / 1000.0),
+        "total_refresh_duration_ms": total_refresh_ms,
+        "per_batch_refresh_duration_ms": {"fast_consumer": fast_batch_ms, "slow_consumer": slow_batch_ms},
+        "refresh_latency_median_ms": percentile(0.50),
+        "refresh_latency_p95_ms": percentile(0.95),
+        "refresh_strategy_counts": strategy_counts,
+        "initial_full_refresh_count": initial_full_count,
+        "full_refresh_count": full_count,
+        "maintenance_full_refresh_count": maintenance_full_count,
+        "reinitialize_count": reinitialize_count,
+        "change_buffer_rows_initial": initial_buffer_rows,
+        "change_buffer_rows_peak": max_buffer_rows,
+        "change_buffer_rows_final": final_buffer_rows,
+        "metadata_observation_duration_ms": metadata_query_ms,
+        "consumer_frontiers": {"fast": fast_frontier, "slow": slow_frontier},
+        "source_frontier": source_frontier,
+        "consumer_refresh_cadence_batches": {"fast": "each", "slow": [3, 6, 9, 10]},
+        "columnstore_compressed_chunk_dml": true
+    });
+    eprintln!("TIMESCALEDB_SMOKE_JSON {smoke}");
+    if let Ok(path) = std::env::var("PGT_TIMESCALEDB_SMOKE_PATH") {
+        use std::io::Write;
+        let mut output = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+            .unwrap_or_else(|error| panic!("create performance smoke report {path}: {error}"));
+        serde_json::to_writer_pretty(&mut output, &smoke)
+            .expect("serialize TimescaleDB performance smoke report");
+        output
+            .write_all(b"\n")
+            .expect("finish TimescaleDB performance smoke report");
+    }
 }

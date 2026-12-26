@@ -32,6 +32,7 @@ import stage_release_assets as stager
 import v0_109_0_release_gate as gate
 import v0_110_0_release_gate as gate_110
 import v0_111_0_release_gate as gate_111
+import timescaledb_compatibility as timescaledb_compatibility
 
 
 CANDIDATE_COMMIT = "a" * 40
@@ -683,6 +684,39 @@ class ParallelQualificationPlanTests(unittest.TestCase):
         job = next(j for j in plan["jobs"] if any(u["suite_id"] == suite["id"] for u in j["units"]))
         self.assertEqual(job["image_mode"], "candidate")
 
+    def test_plan_assigns_each_declared_timescaledb_and_native_control_suite(self) -> None:
+        extended = copy.deepcopy(self.contract)
+        compatibility_matrix = timescaledb_compatibility.load_matrix()
+        configs = compatibility_matrix["configurations"]
+        for config in configs:
+            suite_id = config["release_suite_id"]
+            if any(suite["id"] == suite_id for suite in extended["required_suites"]):
+                continue
+            extended["required_suites"].append({
+                "id": suite_id,
+                "artifact_id": "linux-amd64",
+                "required": True,
+                "kind": "test",
+                "runtime": True,
+                "upgrade": False,
+                "requires_postgresql": True,
+                "suite_version": "0.112.0",
+                "command": "python3 scripts/run_release_timescaledb_suite.py --configuration-id " + config["id"],
+                "command_argv": ["python3", "scripts/run_release_timescaledb_suite.py", "--configuration-id", config["id"]],
+                "e2e_image": config["e2e_image"],
+                "required_cases": timescaledb_compatibility.required_cases(compatibility_matrix, config),
+                "workload": "declared TimescaleDB compatibility configuration",
+            })
+        planned = plan_mod.build_plan(extended)
+        ids = {job["id"] for job in planned["jobs"]}
+        self.assertTrue({"timescaledb-2.31.2", "timescaledb-2.32.1", "timescaledb-2.32.3", "native-postgresql-controls"} <= ids)
+        configs_by_suite = {config["release_suite_id"]: config for config in configs}
+        for suite_id in ids & configs_by_suite.keys():
+            planned_job = next(job for job in planned["jobs"] if job["id"] == suite_id)
+            self.assertEqual(
+                planned_job["compatibility_configuration_id"], configs_by_suite[suite_id]["id"]
+            )
+
     def test_unallocated_measurement_or_pgvector_suite_fails_closed(self) -> None:
         for extra_id, extra_fields, expected_msg in (
             ("new-perf-bench", {"kind": "measurement"}, "dedicated runner"),
@@ -757,8 +791,9 @@ class ParallelQualificationPlanTests(unittest.TestCase):
         gate.check_parallel_qualification_dag(self.contract, self.workflow)
 
         unconditional_versioned_jobs = self.workflow.replace(
-            "matrix.release_version != '0.110.0' || github.ref_name == 'v0.110.0' || github.ref_name == 'v0.111.0' || inputs.qualification_only == true",
-            "true",
+            'elif [[ "$REF_NAME" == v* ]] && version_le "$MATRIX_RELEASE_VERSION" "${REF_NAME#v}"; then',
+            'elif [[ "$REF_NAME" == v* ]]; then',
+            1,
         )
         with self.assertRaisesRegex(ValueError, "does not gate version-specific matrix entries"):
             plan_mod.validate_workflow_dag(self.contract, unconditional_versioned_jobs)

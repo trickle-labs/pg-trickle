@@ -10,6 +10,11 @@ import sys
 from pathlib import Path
 from typing import Any
 
+try:
+    from scripts.timescaledb_compatibility import load_matrix as load_timescaledb_matrix
+except ModuleNotFoundError:
+    from timescaledb_compatibility import load_matrix as load_timescaledb_matrix
+
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -188,8 +193,6 @@ PGVECTOR_087_SUITES: tuple[str, ...] = (
 
 PGVECTOR_100_SUITES: tuple[str, ...] = ("pgvector-1.0.0",)
 
-
-TIMESCALEDB_232_SUITES: tuple[str, ...] = ("timescaledb-2.32.3",)
 
 
 def get_suite_shards(suite_id: str) -> list[dict[str, Any]]:
@@ -392,19 +395,48 @@ def build_plan(contract: dict[str, Any]) -> dict[str, Any]:
             }
         )
 
-    timescaledb_232_present = [sid for sid in TIMESCALEDB_232_SUITES if sid in suites_by_id]
-    if timescaledb_232_present:
-        assigned_suites.update(timescaledb_232_present)
+    compatibility_configs = load_timescaledb_matrix()["configurations"]
+    compatibility_by_suite = {config["release_suite_id"]: config for config in compatibility_configs}
+    timescaledb_suites = sorted(
+        sid for sid in suites_by_id
+        if sid in compatibility_by_suite and compatibility_by_suite[sid]["kind"] == "timescaledb"
+    )
+    for suite_id in timescaledb_suites:
+        config = compatibility_by_suite[suite_id]
+        assigned_suites.add(suite_id)
         jobs.append(
             {
                 "lane": "regular",
-                "id": "timescaledb-2.32.3",
-                "artifact_name": "qualification-evidence-regular-timescaledb-2.32.3",
+                "id": suite_id,
+                "artifact_name": f"qualification-evidence-regular-{suite_id}",
                 "image_mode": "timescaledb",
                 "pgvector_version": "",
-                "timescaledb_version": "2.32.3",
+                "compatibility_configuration_id": config["id"],
                 "dedicated_perf": False,
-                "units": [{"suite_id": sid, "shard_id": None} for sid in timescaledb_232_present],
+                "units": [{"suite_id": suite_id, "shard_id": None}],
+            }
+        )
+
+    native_suite = next(
+        (
+            suite_id for suite_id, config in compatibility_by_suite.items()
+            if config["kind"] == "postgres" and suite_id in suites_by_id
+        ),
+        None,
+    )
+    if native_suite:
+        config = compatibility_by_suite[native_suite]
+        assigned_suites.add(native_suite)
+        jobs.append(
+            {
+                "lane": "regular",
+                "id": native_suite,
+                "artifact_name": f"qualification-evidence-regular-{native_suite}",
+                "image_mode": "native-postgres",
+                "compatibility_configuration_id": config["id"],
+                "pgvector_version": "",
+                "dedicated_perf": False,
+                "units": [{"suite_id": native_suite, "shard_id": None}],
             }
         )
 
@@ -522,17 +554,39 @@ def build_plan(contract: dict[str, Any]) -> dict[str, Any]:
                         f"builds {job['image_mode']}:{job['pgvector_version']}"
                     )
             elif required_image.startswith("pg_trickle_e2e_timescaledb:"):
-                version = required_image.split(":", 1)[1]
-                if job["image_mode"] != "timescaledb" or job.get("timescaledb_version") != version:
+                config = compatibility_by_suite.get(unit["suite_id"])
+                if (
+                    config is None
+                    or config["kind"] != "timescaledb"
+                    or job["image_mode"] != "timescaledb"
+                    or job.get("compatibility_configuration_id") != config["id"]
+                    or required_image not in {
+                        config["e2e_image"],
+                        f"pg_trickle_e2e_timescaledb:{config['timescaledb_version']}",
+                    }
+                ):
                     raise ValueError(
-                        f"suite {unit['suite_id']!r} requires timescaledb {version} but job {job['id']!r} "
-                        f"builds {job['image_mode']}:{job.get('timescaledb_version', '')}"
+                        f"suite {unit['suite_id']!r} does not match its declared TimescaleDB compatibility "
+                        f"configuration in job {job['id']!r}"
                     )
             elif required_image == "pg_trickle_release_candidate:local":
                 if job["image_mode"] not in {"candidate", "pgvector"}:
                     raise ValueError(
                         f"suite {unit['suite_id']!r} requires candidate image but job {job['id']!r} "
                         f"builds {job['image_mode']!r}"
+                    )
+            elif required_image == "pg_trickle_e2e:latest":
+                config = compatibility_by_suite.get(unit["suite_id"])
+                if (
+                    config is None
+                    or config["kind"] != "postgres"
+                    or job["image_mode"] != "native-postgres"
+                    or job.get("compatibility_configuration_id") != config["id"]
+                    or config["e2e_image"] != required_image
+                ):
+                    raise ValueError(
+                        f"suite {unit['suite_id']!r} does not match its declared native PostgreSQL "
+                        f"compatibility configuration in job {job['id']!r}"
                     )
 
     # Verify every sharded suite has all shards present and no unsharded copy.
@@ -673,15 +727,30 @@ def validate_workflow_dag(contract: dict[str, Any], workflow: str) -> None:
             raise ValueError(f"{job_name} must set strategy.fail-fast: false")
         entries = _parse_matrix_include(block, job_name)
         versioned_entries = [entry for entry in entries if entry.get("release_version")]
-        if any(entry["release_version"] != "0.110.0" for entry in versioned_entries):
-            raise ValueError(f"{job_name} has an unsupported release-version matrix entry")
-        if versioned_entries and (
-            "matrix.release_version != '0.110.0'" not in block
-            or "inputs.qualification_only == true" not in block
-            or "github.ref_name == 'v0.110.0'" not in block
-            or "github.ref_name == 'v0.111.0'" not in block
-        ):
-            raise ValueError(f"{job_name} does not gate version-specific matrix entries")
+        if any(not re.fullmatch(r"\d+\.\d+\.\d+", entry["release_version"]) for entry in versioned_entries):
+            raise ValueError(f"{job_name} has an invalid release-version matrix entry")
+        if versioned_entries:
+            selector = re.search(
+                r"(?ms)^      - name: Select this release-specific qualification row\n"
+                r"(?P<step>.*?)(?=^      - name: |\Z)",
+                block,
+            )
+            required_selector = (
+                "id: matrix-row",
+                "MATRIX_RELEASE_VERSION: ${{ matrix.release_version }}",
+                "REF_NAME: ${{ github.ref_name }}",
+                "QUALIFICATION_ONLY: ${{ inputs.qualification_only }}",
+                "CURRENT_PACKAGE_VERSION: ${{ steps.release-version.outputs.version }}",
+                "sort -V -C",
+                "${REF_NAME#v}",
+                'elif [[ "$REF_NAME" == v* ]] && version_le "$MATRIX_RELEASE_VERSION" "${REF_NAME#v}"; then',
+                'elif [[ "$QUALIFICATION_ONLY" == "true" &&',
+                "version_le \"$MATRIX_RELEASE_VERSION\" \"$CURRENT_PACKAGE_VERSION\"",
+            )
+            if selector is None or any(item not in selector.group("step") for item in required_selector):
+                raise ValueError(f"{job_name} does not gate version-specific matrix entries")
+            if block.count("steps.matrix-row.outputs.enabled == 'true'") < 4:
+                raise ValueError(f"{job_name} does not apply the version gate to execution and evidence steps")
         contract_ver = tuple(map(int, str(contract["release_version"]).split(".")))
         entries = [
             entry for entry in entries
@@ -694,11 +763,14 @@ def validate_workflow_dag(contract: dict[str, Any], workflow: str) -> None:
                 f"{job_name} matrix size ({len(entries)}) does not match plan ({len(expected_jobs)})"
             )
         for entry, expected in zip(entries, expected_jobs):
-            for field in ("id", "artifact_name", "image_mode", "pgvector_version"):
-                if entry.get(field, "") != expected[field]:
+            for field in (
+                "id", "artifact_name", "image_mode", "pgvector_version",
+                "compatibility_configuration_id",
+            ):
+                if entry.get(field, "") != expected.get(field, ""):
                     raise ValueError(
                         f"{job_name} matrix entry {entry.get('id')!r} field {field!r}="
-                        f"{entry.get(field)!r} does not match plan {expected[field]!r}"
+                        f"{entry.get(field)!r} does not match plan {expected.get(field, '')!r}"
                     )
         if "scripts/run_release_qualification_job.py" not in block:
             raise ValueError(f"{job_name} must invoke scripts/run_release_qualification_job.py")

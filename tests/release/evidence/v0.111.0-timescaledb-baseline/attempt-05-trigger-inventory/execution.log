@@ -1,0 +1,144 @@
+Full E2E run id: full-e2e-88234-1798248240
+warning: pgrx-pg-sys@0.18.0: In file included from /Users/grove/projects/pg-trickle1/target/debug/build/pgrx-pg-sys/709c2c67096657d0/out/pgrx-cshim.c:15:
+warning: pgrx-pg-sys@0.18.0: In file included from /Users/grove/projects/pg-trickle1/target/debug/build/pgrx-pg-sys/709c2c67096657d0/out/pgrx-cshim-static-pg18.c:1:
+warning: pgrx-pg-sys@0.18.0: In file included from /Users/grove/projects/pg-trickle1/vendor/pgrx-pg-sys/include/pg18.h:14:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/funcapi.h:21:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/executor/executor.h:17:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/executor/execdesc.h:18:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/nodes/execnodes.h:32:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/access/tupconvert.h:20:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/executor/tuptable.h:18:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/access/htup_details.h:21:
+warning: pgrx-pg-sys@0.18.0: /opt/homebrew/include/postgresql@18/server/storage/bufpage.h:329:44: warning: unused parameter 'page' [-Wunused-parameter]
+warning: pgrx-pg-sys@0.18.0:   329 | PageValidateSpecialPointer(const PageData *page)
+warning: pgrx-pg-sys@0.18.0:       |                                            ^
+warning: pgrx-pg-sys@0.18.0: In file included from /Users/grove/projects/pg-trickle1/target/debug/build/pgrx-pg-sys/709c2c67096657d0/out/pgrx-cshim.c:15:
+warning: pgrx-pg-sys@0.18.0: In file included from /Users/grove/projects/pg-trickle1/target/debug/build/pgrx-pg-sys/709c2c67096657d0/out/pgrx-cshim-static-pg18.c:1:
+warning: pgrx-pg-sys@0.18.0: In file included from /Users/grove/projects/pg-trickle1/vendor/pgrx-pg-sys/include/pg18.h:14:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/funcapi.h:21:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/executor/executor.h:17:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/executor/execdesc.h:18:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/nodes/execnodes.h:35:
+warning: pgrx-pg-sys@0.18.0: /opt/homebrew/include/postgresql@18/server/lib/ilist.h:537:29: warning: unused parameter 'head' [-Wunused-parameter]
+warning: pgrx-pg-sys@0.18.0:   537 | dlist_next_node(dlist_head *head, dlist_node *node)
+warning: pgrx-pg-sys@0.18.0:       |                             ^
+warning: pgrx-pg-sys@0.18.0: /opt/homebrew/include/postgresql@18/server/lib/ilist.h:547:29: warning: unused parameter 'head' [-Wunused-parameter]
+warning: pgrx-pg-sys@0.18.0:   547 | dlist_prev_node(dlist_head *head, dlist_node *node)
+warning: pgrx-pg-sys@0.18.0:       |                             ^
+warning: pgrx-pg-sys@0.18.0: /opt/homebrew/include/postgresql@18/server/lib/ilist.h:1054:29: warning: unused parameter 'head' [-Wunused-parameter]
+warning: pgrx-pg-sys@0.18.0:  1054 | slist_next_node(slist_head *head, slist_node *node)
+warning: pgrx-pg-sys@0.18.0:       |                             ^
+warning: pgrx-pg-sys@0.18.0: In file included from /Users/grove/projects/pg-trickle1/target/debug/build/pgrx-pg-sys/709c2c67096657d0/out/pgrx-cshim.c:15:
+warning: pgrx-pg-sys@0.18.0: In file included from /Users/grove/projects/pg-trickle1/target/debug/build/pgrx-pg-sys/709c2c67096657d0/out/pgrx-cshim-static-pg18.c:1:
+warning: pgrx-pg-sys@0.18.0: In file included from /Users/grove/projects/pg-trickle1/vendor/pgrx-pg-sys/include/pg18.h:25:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/access/heapam.h:23:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/access/tableam.h:24:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/storage/read_stream.h:17:
+warning: pgrx-pg-sys@0.18.0: /opt/homebrew/include/postgresql@18/server/storage/bufmgr.h:406:26: warning: unused parameter 'buffer' [-Wunused-parameter]
+warning: pgrx-pg-sys@0.18.0:   406 | BufferGetPageSize(Buffer buffer)
+warning: pgrx-pg-sys@0.18.0:       |                          ^
+warning: pgrx-pg-sys@0.18.0: 5 warnings generated.
+   Compiling pg_trickle v0.111.0 (/Users/grove/projects/pg-trickle1)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 2.81s
+────────────
+ Nextest run ID 6de38b56-c0f0-4aba-af40-35a7ea2faa30 with nextest profile: default
+    Starting 10 tests across 2 binaries (15 tests skipped)
+{"type":"suite","event":"started","test_count":2,"nextest":{"crate":"pg_trickle","test_binary":"e2e_hypertable_tests","kind":"test"}}
+{"type":"test","event":"started","name":"pg_trickle::e2e_hypertable_tests$test_timescaledb_hypertable_wal_admission_blocked_and_conversion_recovers"}
+{"type":"suite","event":"ok","passed":0,"failed":0,"ignored":2,"measured":0,"filtered_out":12,"exec_time":0,"nextest":{"crate":"pg_trickle","test_binary":"e2e_hypertable_tests","kind":"test"}}
+{"type":"suite","event":"started","test_count":2,"nextest":{"crate":"pg_trickle","test_binary":"e2e_hypertable_tests","kind":"test"}}
+{"type":"test","event":"started","name":"pg_trickle::e2e_hypertable_tests$test_timescaledb_hypertable_immediate_rejected_and_conversion_contained"}
+{"type":"suite","event":"ok","passed":0,"failed":0,"ignored":2,"measured":0,"filtered_out":12,"exec_time":0,"nextest":{"crate":"pg_trickle","test_binary":"e2e_hypertable_tests","kind":"test"}}
+        PASS [   4.016s] ( 1/10) pg_trickle::e2e_hypertable_tests test_timescaledb_hypertable_wal_admission_blocked_and_conversion_recovers
+{"type":"suite","event":"started","test_count":2,"nextest":{"crate":"pg_trickle","test_binary":"e2e_hypertable_tests","kind":"test"}}
+{"type":"test","event":"ok","name":"pg_trickle::e2e_hypertable_tests$test_timescaledb_hypertable_wal_admission_blocked_and_conversion_recovers","exec_time":4.016447209}
+{"type":"suite","event":"started","test_count":8,"nextest":{"crate":"pg_trickle","test_binary":"e2e_timescaledb_tests","kind":"test"}}
+{"type":"test","event":"started","name":"pg_trickle::e2e_timescaledb_tests$test_timescaledb_chunk_rollover_differential_vs_uncertain_recovery"}
+{"type":"suite","event":"ok","passed":0,"failed":0,"ignored":8,"measured":0,"filtered_out":3,"exec_time":0,"nextest":{"crate":"pg_trickle","test_binary":"e2e_timescaledb_tests","kind":"test"}}
+        PASS [   4.474s] ( 2/10) pg_trickle::e2e_hypertable_tests test_timescaledb_hypertable_immediate_rejected_and_conversion_contained
+{"type":"test","event":"ok","name":"pg_trickle::e2e_hypertable_tests$test_timescaledb_hypertable_immediate_rejected_and_conversion_contained","exec_time":4.473898542}
+{"type":"suite","event":"started","test_count":8,"nextest":{"crate":"pg_trickle","test_binary":"e2e_timescaledb_tests","kind":"test"}}
+{"type":"test","event":"started","name":"pg_trickle::e2e_timescaledb_tests$test_timescaledb_chunk_rollover_ingest_refresh_smoke"}
+{"type":"suite","event":"ok","passed":0,"failed":0,"ignored":8,"measured":0,"filtered_out":3,"exec_time":0,"nextest":{"crate":"pg_trickle","test_binary":"e2e_timescaledb_tests","kind":"test"}}
+        PASS [   2.748s] ( 3/10) pg_trickle::e2e_timescaledb_tests test_timescaledb_chunk_rollover_differential_vs_uncertain_recovery
+{"type":"suite","event":"started","test_count":8,"nextest":{"crate":"pg_trickle","test_binary":"e2e_timescaledb_tests","kind":"test"}}
+{"type":"test","event":"ok","name":"pg_trickle::e2e_timescaledb_tests$test_timescaledb_chunk_rollover_differential_vs_uncertain_recovery","exec_time":2.747607417}
+{"type":"test","event":"started","name":"pg_trickle::e2e_timescaledb_tests$test_timescaledb_columnstore_mixed_joins_keyless_bulk_and_cascades"}
+        PASS [   3.545s] ( 4/10) pg_trickle::e2e_timescaledb_tests test_timescaledb_chunk_rollover_ingest_refresh_smoke
+{"type":"test","event":"ok","name":"pg_trickle::e2e_timescaledb_tests$test_timescaledb_chunk_rollover_ingest_refresh_smoke","exec_time":3.545342458}
+{"type":"test","event":"started","name":"pg_trickle::e2e_timescaledb_tests$test_timescaledb_repro_1656_auto_row_cdc_rebuild_columnstore_and_heap_control"}
+        FAIL [   2.661s] ( 5/10) pg_trickle::e2e_timescaledb_tests test_timescaledb_columnstore_mixed_joins_keyless_bulk_and_cascades
+  output ───
+
+    running 1 test
+
+    thread 'test_timescaledb_columnstore_mixed_joins_keyless_bulk_and_cascades' (12130242) panicked at tests/e2e/timescaledb.rs:125:5:
+    CDC trigger inventory mismatch for mx.events: ["events: expected pg_trickle CDC trigger inventory {\"pg_trickle_cdc_93b49c3cc68c7728\"}, observed {\"pg_trickle_cdc_93b49c3cc68c7728\", \"pg_trickle_cdc_truncate_93b49c3cc68c7728\"}"]
+    note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+    test test_timescaledb_columnstore_mixed_joins_keyless_bulk_and_cascades ... FAILED
+
+    failures:
+
+    failures:
+        test_timescaledb_columnstore_mixed_joins_keyless_bulk_and_cascades
+
+    test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 10 filtered out; finished in 2.40s
+
+
+{"type":"test","event":"failed","name":"pg_trickle::e2e_timescaledb_tests$test_timescaledb_columnstore_mixed_joins_keyless_bulk_and_cascades","exec_time":2.660904334,"stdout":"\nthread 'test_timescaledb_columnstore_mixed_joins_keyless_bulk_and_cascades' (12130242) panicked at tests/e2e/timescaledb.rs:125:5:\nCDC trigger inventory mismatch for mx.events: [\"events: expected pg_trickle CDC trigger inventory {\\\"pg_trickle_cdc_93b49c3cc68c7728\\\"}, observed {\\\"pg_trickle_cdc_93b49c3cc68c7728\\\", \\\"pg_trickle_cdc_truncate_93b49c3cc68c7728\\\"}\"]\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n"}
+{"type":"test","event":"started","name":"pg_trickle::e2e_timescaledb_tests$test_timescaledb_repro_1657_drop_detach_zero_dml_and_detached_write_isolation"}
+        FAIL [   2.663s] ( 6/10) pg_trickle::e2e_timescaledb_tests test_timescaledb_repro_1656_auto_row_cdc_rebuild_columnstore_and_heap_control
+  output ───
+
+    running 1 test
+
+    thread 'test_timescaledb_repro_1656_auto_row_cdc_rebuild_columnstore_and_heap_control' (12130279) panicked at tests/e2e/timescaledb.rs:125:5:
+    CDC trigger inventory mismatch for tm.h: ["h: expected pg_trickle CDC trigger inventory {\"pg_trickle_cdc_f18b17bf439e67ed\"}, observed {\"pg_trickle_cdc_f18b17bf439e67ed\", \"pg_trickle_cdc_truncate_f18b17bf439e67ed\"}"]
+    note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+    test test_timescaledb_repro_1656_auto_row_cdc_rebuild_columnstore_and_heap_control ... FAILED
+
+    failures:
+
+    failures:
+        test_timescaledb_repro_1656_auto_row_cdc_rebuild_columnstore_and_heap_control
+
+    test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 10 filtered out; finished in 2.42s
+
+
+{"type":"test","event":"failed","name":"pg_trickle::e2e_timescaledb_tests$test_timescaledb_repro_1656_auto_row_cdc_rebuild_columnstore_and_heap_control","exec_time":2.662718708,"stdout":"\nthread 'test_timescaledb_repro_1656_auto_row_cdc_rebuild_columnstore_and_heap_control' (12130279) panicked at tests/e2e/timescaledb.rs:125:5:\nCDC trigger inventory mismatch for tm.h: [\"h: expected pg_trickle CDC trigger inventory {\\\"pg_trickle_cdc_f18b17bf439e67ed\\\"}, observed {\\\"pg_trickle_cdc_f18b17bf439e67ed\\\", \\\"pg_trickle_cdc_truncate_f18b17bf439e67ed\\\"}\"]\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n"}
+{"type":"test","event":"started","name":"pg_trickle::e2e_timescaledb_tests$test_timescaledb_rollback_concurrency_restart_and_extension_order"}
+        PASS [   2.770s] ( 7/10) pg_trickle::e2e_timescaledb_tests test_timescaledb_repro_1657_drop_detach_zero_dml_and_detached_write_isolation
+{"type":"test","event":"ok","name":"pg_trickle::e2e_timescaledb_tests$test_timescaledb_repro_1657_drop_detach_zero_dml_and_detached_write_isolation","exec_time":2.77043025}
+{"type":"test","event":"started","name":"pg_trickle::e2e_timescaledb_tests$test_timescaledb_scheduled_zero_dml_drop_detach_and_concurrency"}
+        PASS [   7.142s] ( 8/10) pg_trickle::e2e_timescaledb_tests test_timescaledb_scheduled_zero_dml_drop_detach_and_concurrency
+{"type":"test","event":"ok","name":"pg_trickle::e2e_timescaledb_tests$test_timescaledb_scheduled_zero_dml_drop_detach_and_concurrency","exec_time":7.141659625}
+{"type":"test","event":"started","name":"pg_trickle::e2e_timescaledb_tests$test_timescaledb_trusted_classification_roles_and_negative_controls"}
+        PASS [   9.596s] ( 9/10) pg_trickle::e2e_timescaledb_tests test_timescaledb_rollback_concurrency_restart_and_extension_order
+{"type":"test","event":"ok","name":"pg_trickle::e2e_timescaledb_tests$test_timescaledb_rollback_concurrency_restart_and_extension_order","exec_time":9.596414167}
+        FAIL [   2.380s] (10/10) pg_trickle::e2e_timescaledb_tests test_timescaledb_trusted_classification_roles_and_negative_controls
+  output ───
+
+    running 1 test
+
+    thread 'test_timescaledb_trusted_classification_roles_and_negative_controls' (12130767) panicked at tests/e2e/timescaledb.rs:125:5:
+    CDC trigger inventory mismatch for rs.h: ["h: expected pg_trickle CDC trigger inventory {\"pg_trickle_cdc_aa1c992aa52124ad\"}, observed {\"pg_trickle_cdc_aa1c992aa52124ad\", \"pg_trickle_cdc_truncate_aa1c992aa52124ad\"}"]
+    note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+    test test_timescaledb_trusted_classification_roles_and_negative_controls ... FAILED
+
+    failures:
+
+    failures:
+        test_timescaledb_trusted_classification_roles_and_negative_controls
+
+    test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 10 filtered out; finished in 2.12s
+
+
+{"type":"test","event":"failed","name":"pg_trickle::e2e_timescaledb_tests$test_timescaledb_trusted_classification_roles_and_negative_controls","exec_time":2.380363833,"stdout":"\nthread 'test_timescaledb_trusted_classification_roles_and_negative_controls' (12130767) panicked at tests/e2e/timescaledb.rs:125:5:\nCDC trigger inventory mismatch for rs.h: [\"h: expected pg_trickle CDC trigger inventory {\\\"pg_trickle_cdc_aa1c992aa52124ad\\\"}, observed {\\\"pg_trickle_cdc_aa1c992aa52124ad\\\", \\\"pg_trickle_cdc_truncate_aa1c992aa52124ad\\\"}\"]\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n"}
+────────────
+     Summary [  21.721s] 10 tests run: 7 passed, 3 failed, 15 skipped
+        FAIL [   2.661s] ( 5/10) pg_trickle::e2e_timescaledb_tests test_timescaledb_columnstore_mixed_joins_keyless_bulk_and_cascades
+        FAIL [   2.663s] ( 6/10) pg_trickle::e2e_timescaledb_tests test_timescaledb_repro_1656_auto_row_cdc_rebuild_columnstore_and_heap_control
+        FAIL [   2.380s] (10/10) pg_trickle::e2e_timescaledb_tests test_timescaledb_trusted_classification_roles_and_negative_controls
+{"type":"suite","event":"ok","passed":2,"failed":0,"ignored":2,"measured":0,"filtered_out":10,"exec_time":8.490345751,"nextest":{"crate":"pg_trickle","test_binary":"e2e_hypertable_tests","kind":"test"}}
+{"type":"suite","event":"failed","passed":5,"failed":3,"ignored":8,"measured":0,"filtered_out":18446744073709551611,"exec_time":33.505440792,"nextest":{"crate":"pg_trickle","test_binary":"e2e_timescaledb_tests","kind":"test"}}
+error: test run failed

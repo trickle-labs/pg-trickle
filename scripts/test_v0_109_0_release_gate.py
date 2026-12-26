@@ -381,7 +381,7 @@ class RetirementContractTests(unittest.TestCase):
         workflow = (gate.prior.ROOT / ".github/workflows/release.yml").read_text()
         dockerfile = (gate.prior.ROOT / "tests/Dockerfile.release-e2e").read_text()
         gate.check_timescaledb_runtime_base(workflow, dockerfile)
-        bad_workflow = workflow.replace("POSTGRES_BASE_IMAGE=postgres:18.7", "POSTGRES_BASE_IMAGE=postgres:18.6", 1)
+        bad_workflow = workflow.replace("base_image)\"", "timescaledb_version)\"", 1)
         bad_build = workflow.replace('--build-arg "POSTGRES_BASE_IMAGE=${POSTGRES_BASE_IMAGE}"', "", 1)
         bad_dockerfile = dockerfile.replace("FROM ${POSTGRES_BASE_IMAGE}", "FROM postgres:18.6", 1)
         for candidate_workflow, candidate_dockerfile in (

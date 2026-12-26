@@ -4,9 +4,11 @@
 from __future__ import annotations
 
 import json
+import hashlib
 import os
 import struct
 import subprocess
+import tarfile
 import tempfile
 import unittest
 from pathlib import Path
@@ -122,6 +124,45 @@ def write_sample_package(
 class CandidateProvenanceTests(unittest.TestCase):
     COMMIT = "a" * 40
     OTHER_COMMIT = "b" * 40
+
+    def test_published_release_payload_is_bound_to_archive_and_candidate_identity(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            package = write_sample_package(root / "package", version="0.111.0")
+            (package / "release-candidate.json").write_text(json.dumps({
+                "candidate_commit": self.COMMIT,
+                "build_kind": "exact-release",
+                "feature_scope": "default-release",
+                "build_provenance": {"cargo_profile": "release", "instrumentation": "none"},
+            }), encoding="utf-8")
+            archive_path = root / "published.tar.gz"
+            with tarfile.open(archive_path, "w:gz") as archive:
+                archive.add(package / "release-candidate.json", "release/release-candidate.json")
+                archive.add(package / "usr/lib/postgresql/18/lib/pg_trickle.so", "release/lib/pg_trickle.so")
+                archive.add(
+                    package / "usr/share/postgresql/18/extension/pg_trickle.control",
+                    "release/extension/pg_trickle.control",
+                )
+                archive.add(
+                    package / "usr/share/postgresql/18/extension/pg_trickle--0.111.0.sql",
+                    "release/extension/pg_trickle--0.111.0.sql",
+                )
+            digest = hashlib.sha256(archive_path.read_bytes()).hexdigest()
+            verified = candidate_provenance.verify_published_release_payload(
+                package_dir=package,
+                archive_path=archive_path,
+                expected_commit=self.COMMIT,
+                expected_archive_sha256=digest,
+            )
+            self.assertEqual(verified["provenance_kind"], "published-release-archive")
+            self.assertEqual(verified["candidate_commit"], self.COMMIT)
+            with self.assertRaisesRegex(ValueError, "archive SHA-256 mismatch"):
+                candidate_provenance.verify_published_release_payload(
+                    package_dir=package,
+                    archive_path=archive_path,
+                    expected_commit=self.COMMIT,
+                    expected_archive_sha256="0" * 64,
+                )
 
     def test_clean_source_check_rejects_changed_and_untracked_vendor_files(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:

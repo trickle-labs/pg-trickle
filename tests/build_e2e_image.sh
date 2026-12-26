@@ -33,6 +33,7 @@ BUILDER_IMAGE="${BUILDER_IMAGE:-pg_trickle_builder:pg18}"
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 PROJECT_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 DOCKER_PLATFORM="${DOCKER_PLATFORM:-${DOCKER_DEFAULT_PLATFORM:-linux/$(uname -m | sed 's/x86_64/amd64/;s/aarch64/arm64/')}}"
+POSTGRES_BASE_IMAGE="${PGS_E2E_POSTGRES_BASE_IMAGE:-postgres:18.7-bookworm@sha256:ece55f7868da684e400f82f1030a050718adbdd65c23aa500c486f6e2950dc0f}"
 
 FROM_PACKAGE_DIR=""
 EXPECTED_COMMIT="${PGT_RELEASE_CANDIDATE_COMMIT:-}"
@@ -133,6 +134,7 @@ if [[ -n "${FROM_PACKAGE_DIR}" ]]; then
             --load \
             --cache-from "type=gha,scope=${BUILDX_CACHE_SCOPE}-base" \
             --cache-to "type=gha,scope=${BUILDX_CACHE_SCOPE}-base,mode=max,ignore-error=true" \
+            --build-arg "POSTGRES_BASE_IMAGE=${POSTGRES_BASE_IMAGE}" \
             -t "${BASE_RUNTIME_IMAGE}" \
             -f "${SCRIPT_DIR}/Dockerfile.e2e" \
             "${EXTRA_ARGS[@]+"${EXTRA_ARGS[@]}"}" \
@@ -141,6 +143,7 @@ if [[ -n "${FROM_PACKAGE_DIR}" ]]; then
         docker build \
             --platform "${DOCKER_PLATFORM}" \
             --target runtime-base \
+            --build-arg "POSTGRES_BASE_IMAGE=${POSTGRES_BASE_IMAGE}" \
             -t "${BASE_RUNTIME_IMAGE}" \
             -f "${SCRIPT_DIR}/Dockerfile.e2e" \
             "${EXTRA_ARGS[@]+"${EXTRA_ARGS[@]}"}" \
@@ -202,6 +205,7 @@ if [[ -n "${BUILDX_CACHE_SCOPE:-}" && "${BUILDER_IMAGE}" == */* ]]; then
         -t "${IMAGE_NAME}:${IMAGE_TAG}" \
         -f "${SCRIPT_DIR}/Dockerfile.e2e" \
         --build-arg "BUILDER_IMAGE=${BUILDER_IMAGE}" \
+        --build-arg "POSTGRES_BASE_IMAGE=${POSTGRES_BASE_IMAGE}" \
         --build-arg "E2E_FEATURES=${PGS_E2E_FEATURES:-}" \
         "${EXTRA_ARGS[@]+"${EXTRA_ARGS[@]}"}" \
         "${PROJECT_ROOT}"
@@ -211,6 +215,7 @@ else
         -t "${IMAGE_NAME}:${IMAGE_TAG}" \
         -f "${SCRIPT_DIR}/Dockerfile.e2e" \
         --build-arg "BUILDER_IMAGE=${BUILDER_IMAGE}" \
+        --build-arg "POSTGRES_BASE_IMAGE=${POSTGRES_BASE_IMAGE}" \
         --build-arg "E2E_FEATURES=${PGS_E2E_FEATURES:-}" \
         "${EXTRA_ARGS[@]+"${EXTRA_ARGS[@]}"}" \
         "${PROJECT_ROOT}"
