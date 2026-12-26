@@ -22,6 +22,7 @@ src/dvm/parser/rewrites.rs 63
 src/dvm/parser/sublinks/mod.rs 240
 src/dvm/parser/validation.rs 2
 src/dvm/retention.rs 8
+src/dvm/retention/hypertable/backend.rs 1
 src/dvm/row_id_v2.rs 13
 src/explain_hook.rs 10
 src/hooks.rs 10

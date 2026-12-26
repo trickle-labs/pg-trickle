@@ -1833,7 +1833,7 @@ fn analyzed_query_volatility(
     Ok('i')
 }
 
-fn analyze_query_tree(query: &str) -> Result<*mut pg_sys::Query, PgTrickleError> {
+pub(crate) fn analyze_query_tree(query: &str) -> Result<*mut pg_sys::Query, PgTrickleError> {
     use pgrx::PgList;
     use std::ffi::CString;
 

@@ -27215,6 +27215,42 @@
       "observed_light_s": 0.867,
       "observed_full_s": null
     },
+    "e2e_timescaledb_sql_tests::test_timescaledb_retention_alignment": {
+      "allocation": "scheduled_only",
+      "features": "pg18",
+      "harness": "PG 18.7 with the pinned TimescaleDB matrix",
+      "risk_surface": "Hypertable retention alignment",
+      "assertion": "Compare complete chunk unions with native group boundaries including compressed chunks",
+      "isolation": "per_test_db",
+      "dual_reason": null,
+      "cfg_note": "#[ignore]",
+      "observed_light_s": null,
+      "observed_full_s": null
+    },
+    "e2e_timescaledb_sql_tests::test_timescaledb_retention_dimensions": {
+      "allocation": "scheduled_only",
+      "features": "pg18",
+      "harness": "PG 18.7 with the pinned TimescaleDB matrix",
+      "risk_surface": "Hypertable retention dimensions",
+      "assertion": "Compare typed ranges with routed rows and reject invalid dimensions and public retention",
+      "isolation": "per_test_db",
+      "dual_reason": null,
+      "cfg_note": "#[ignore]",
+      "observed_light_s": null,
+      "observed_full_s": null
+    },
+    "e2e_timescaledb_sql_tests::test_timescaledb_retention_backend": {
+      "allocation": "asan_only",
+      "features": "pg18,e2e-unsafe-test-hooks",
+      "harness": "PG 18.7 with pinned TimescaleDB and test hooks",
+      "risk_surface": "Hypertable retention backend",
+      "assertion": "Analyze direct projected keys and reject spoofed calls, transformed inputs and unsupported overloads",
+      "isolation": "per_test_db",
+      "dual_reason": null,
+      "cfg_note": "#[cfg(feature = \"e2e-unsafe-test-hooks\")] #[ignore]",
+      "observed_light_s": null,
+      "observed_full_s": null
+    },
     "e2e_timescaledb_sql_tests::test_timescaledb_sql_rollups": {
       "allocation": "scheduled_only",
       "features": "pg18",

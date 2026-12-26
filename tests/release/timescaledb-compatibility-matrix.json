@@ -29,7 +29,9 @@
       "e2e_timescaledb_sql_tests::test_timescaledb_sql_aggregate_contract",
       "e2e_timescaledb_sql_tests::test_timescaledb_sql_gapfill",
       "e2e_timescaledb_sql_tests::test_timescaledb_sql_identity",
-      "e2e_timescaledb_sql_tests::test_timescaledb_sql_smoke"
+      "e2e_timescaledb_sql_tests::test_timescaledb_sql_smoke",
+      "e2e_timescaledb_sql_tests::test_timescaledb_retention_dimensions",
+      "e2e_timescaledb_sql_tests::test_timescaledb_retention_alignment"
     ],
     "native-postgresql-controls": [
       "e2e_hypertable_tests::test_hypertable_spoofed_metadata_ignored_and_ordinary_row_cdc_has_zero_guard",

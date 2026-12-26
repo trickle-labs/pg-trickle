@@ -758,3 +758,405 @@ async fn test_timescaledb_sql_smoke() {
         &json!({"samples":samples,"summary":summary,"actions":counts,"initial_full":6}),
     );
 }
+
+// Exact-package qualification excludes test hooks. Run the same metadata
+// statements and Rust decisions from the client against each pinned image.
+use pg_trickle::dvm::retention::{RetentionBound as Bound, hypertable as proof};
+use sqlx::postgres::types::Oid;
+
+const DAY_US: i64 = 86_400_000_000;
+
+async fn observe(conn: &mut sqlx::PgConnection, source: u32) -> proof::Observation {
+    assert!(
+        sqlx::query_scalar::<_, bool>(proof::TRUST_SQL)
+            .fetch_one(&mut *conn)
+            .await
+            .unwrap()
+    );
+    sqlx::query_scalar::<_, sqlx::types::Json<proof::Observation>>(proof::OBSERVE_SQL)
+        .bind(Oid(source))
+        .fetch_one(conn)
+        .await
+        .unwrap()
+        .0
+}
+
+async fn members(db: &E2eDb, table: &str) -> Vec<u32> {
+    sqlx::query_scalar::<_, Oid>("SELECT show_chunks($1::text::regclass)::oid")
+        .bind(table)
+        .fetch_all(&db.pool)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|oid| oid.0)
+        .collect()
+}
+
+async fn trusted(db: &E2eDb, signature: &str, typ: u32) -> bool {
+    let oid: Oid = sqlx::query_scalar("SELECT $1::text::regprocedure::oid")
+        .bind(signature)
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
+    sqlx::query_scalar(proof::FUNCTION_SQL)
+        .bind(oid)
+        .bind(Oid(typ))
+        .fetch_one(&db.pool)
+        .await
+        .unwrap()
+}
+
+#[ignore = "requires the TimescaleDB qualification image"]
+#[tokio::test]
+async fn test_timescaledb_retention_dimensions() {
+    let db = E2eDb::new().await.with_extension().await;
+    e2e::disable_scheduler(&db).await;
+    assert!(!db.query_scalar::<bool>(proof::TRUST_SQL).await);
+    ts::setup(&db).await;
+    db.execute_seq(&[
+        "CREATE SCHEMA moved", "CREATE ROLE axis_reader", "GRANT USAGE ON SCHEMA moved TO axis_reader",
+        "CREATE TABLE ordinary(ts date NOT NULL)",
+        "CREATE TABLE native_parent(ts date NOT NULL) PARTITION BY RANGE(ts)",
+        "CREATE TABLE ticks(ts bigint NOT NULL)",
+        "SELECT create_hypertable('ticks',by_range('ts',10::bigint))",
+        "CREATE TABLE spatial(ts date NOT NULL,id int NOT NULL)",
+        "SELECT create_hypertable('spatial',by_range('ts',interval '1 day'))",
+        "SELECT add_dimension('spatial',by_hash('id',2))",
+        "CREATE FUNCTION shifted(date) RETURNS date IMMUTABLE STRICT LANGUAGE SQL AS 'SELECT $1 + 1'",
+        "CREATE TABLE derived(ts date NOT NULL)",
+        "SELECT create_hypertable('derived',by_range('ts',interval '1 day',partition_func=>'shifted'::regproc))",
+    ]).await;
+    for table in ["ordinary", "native_parent", "ticks", "spatial", "derived"] {
+        let oid = db.table_oid(table).await as u32;
+        let obs = observe(&mut db.pool.acquire().await.unwrap(), oid).await;
+        assert_eq!(
+            obs.normalize(oid, &[]).unwrap_err(),
+            proof::Rejection::UnsupportedDimension,
+            "{table}"
+        );
+    }
+    for (table, typ, oid) in [
+        ("days", "date", 1082),
+        ("local_time", "timestamp", 1114),
+        ("instants", "timestamptz", 1184),
+    ] {
+        ts::create_hypertable(
+            &db,
+            &format!("CREATE TABLE {table}(id int, ts {typ} NOT NULL)"),
+            table,
+            "ts",
+            "1 day",
+        )
+        .await;
+        let root = db.table_oid(table).await as u32;
+        let last = if typ == "date" {
+            "1999-12-31"
+        } else {
+            "1999-12-31 23:59:59.999999+00"
+        };
+        let next = if typ == "date" {
+            "2000-01-02"
+        } else {
+            "2000-01-01 00:00:00.000001+00"
+        };
+        db.execute_seq(&["SET TIME ZONE 'UTC'",
+            &format!("INSERT INTO {table} VALUES(1,'{last}'),(2,'2000-01-01'),(3,'{next}'),(4,'1968-02-29'),(5,'2024-02-29')"),
+            &format!("ALTER TABLE {table} SET SCHEMA moved"),
+            &format!("ALTER TABLE moved.{table} RENAME TO renamed_{table}"),
+            &format!("GRANT SELECT ON moved.renamed_{table} TO axis_reader")]).await;
+        let name = format!("moved.renamed_{table}");
+        let ids = members(&db, &name).await;
+        assert_eq!(ids.len(), if typ == "date" { 5 } else { 4 });
+        let routed: Vec<Oid> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            "SELECT tableoid FROM {name} ORDER BY id"
+        )))
+        .fetch_all(&db.pool)
+        .await
+        .unwrap();
+        assert_eq!(routed.len(), 5);
+        let genuine = trusted(&db, &format!("public.time_bucket(interval,{typ})"), oid).await;
+        assert!(genuine);
+        for zone in ["UTC", "America/New_York", "Pacific/Auckland"] {
+            let mut tx = db.pool.begin().await.unwrap();
+            sqlx::raw_sql(sqlx::AssertSqlSafe(format!("SET LOCAL ROLE axis_reader; SET LOCAL search_path=pg_catalog,pg_temp; SET LOCAL DateStyle='SQL, DMY'; SET LOCAL TimeZone='{zone}'")))
+                .execute(&mut *tx).await.unwrap();
+            let layout = observe(&mut tx, root).await.normalize(root, &ids).unwrap();
+            let bound = |days: i64| match typ {
+                "date" => Bound::Date(days as i32),
+                "timestamp" => Bound::Timestamp(days * DAY_US),
+                _ => Bound::Timestamptz(days * DAY_US),
+            };
+            let prefix = layout
+                .analyze(layout.bucket(genuine, 0, 1, 0).unwrap(), bound(0))
+                .unwrap();
+            let parts = prefix.layout();
+            for width in if typ == "date" {
+                &["1 day"][..]
+            } else {
+                &["1 day", "1 hour"][..]
+            } {
+                if *width == "1 hour" {
+                    assert_eq!(
+                        layout
+                            .analyze(layout.bucket(genuine, 0, 0, DAY_US / 24).unwrap(), bound(0))
+                            .unwrap(),
+                        prefix
+                    );
+                }
+                let native = format!("SELECT array_agg(id ORDER BY id)
+                    FROM {name} WHERE public.time_bucket(interval '{width}',ts) < {typ} '2000-01-01 00:00+00'");
+                let removed: Vec<i32> = sqlx::query_scalar(sqlx::AssertSqlSafe(native))
+                    .fetch_one(&mut *tx)
+                    .await
+                    .unwrap();
+                assert_eq!(removed, [1, 4], "{name} {zone} {width}");
+            }
+            for (id, days) in routed
+                .iter()
+                .zip([-1, 0, i64::from(typ == "date"), -11629, 8825])
+            {
+                let part = parts.iter().find(|p| p.oid == id.0).unwrap();
+                assert_eq!(
+                    (part.lower, part.upper, part.expired),
+                    (bound(days), bound(days + 1), days < 0),
+                    "{name} {zone}"
+                );
+            }
+            assert_eq!(parts.len(), ids.len());
+            tx.rollback().await.unwrap();
+        }
+    }
+    let query = "SELECT ts,count(*) AS n FROM moved.renamed_days GROUP BY ts";
+    db.create_st("daily_counts", query, "1h", "DIFFERENTIAL")
+        .await;
+    for policy in ["TRIM", "RETAIN"] {
+        for cutoff in ["NULL", "'2000-01-01'"] {
+            for call in [
+                format!(
+                    "set_stream_table_partition_retention('daily_counts','{policy}','ts',{cutoff})"
+                ),
+                format!(
+                    "create_stream_table_with_retention('blocked',$${query}$$,'{policy}','ts',{cutoff},'1h')"
+                ),
+            ] {
+                let err = db
+                    .try_execute(&format!("SELECT pgtrickle.{call}"))
+                    .await
+                    .unwrap_err();
+                assert!(
+                    err.to_string().contains("partitioned table"),
+                    "{call}: {err}"
+                );
+            }
+        }
+    }
+    assert!(
+        db.query_scalar::<bool>(
+            "SELECT to_regclass('public.blocked') IS NULL AND NOT EXISTS (
+        SELECT FROM pgtrickle.pgt_dependencies WHERE source_relid='moved.renamed_days'::regclass
+        AND column_snapshot ? 'partition_retention')"
+        )
+        .await
+    );
+    db.execute("REVOKE SELECT ON timescaledb_information.chunks FROM PUBLIC")
+        .await;
+    let mut tx = db.pool.begin().await.unwrap();
+    sqlx::query("SET LOCAL ROLE axis_reader")
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    assert!(
+        !sqlx::query_scalar::<_, bool>(proof::TRUST_SQL)
+            .fetch_one(&mut *tx)
+            .await
+            .unwrap()
+    );
+    tx.rollback().await.unwrap();
+    db.execute_seq(&["ALTER VIEW timescaledb_information.chunks RENAME TO hidden_chunks",
+        "CREATE VIEW timescaledb_information.chunks AS SELECT * FROM timescaledb_information.hidden_chunks"]).await;
+    assert!(!db.query_scalar::<bool>(proof::TRUST_SQL).await);
+}
+
+#[ignore = "requires the TimescaleDB qualification image"]
+#[tokio::test]
+async fn test_timescaledb_retention_alignment() {
+    let db = measurements().await;
+    let root = db.table_oid("readings").await as u32;
+    let ids = members(&db, "readings").await;
+    assert_eq!(ids.len(), 2);
+    let mut conn = db.pool.acquire().await.unwrap();
+    let layout = observe(&mut conn, root)
+        .await
+        .normalize(root, &ids)
+        .unwrap();
+    assert_eq!(
+        observe(&mut conn, root)
+            .await
+            .normalize(root, &ids[..1])
+            .unwrap_err(),
+        proof::Rejection::AmbiguousMetadata
+    );
+    let genuine = trusted(&db, "public.time_bucket(interval,timestamptz)", 1184).await;
+    let hourly = layout.bucket(genuine, 0, 0, DAY_US / 24).unwrap();
+    let cut = 8826 * DAY_US;
+    let prefix = layout.analyze(hourly, Bound::Timestamptz(cut)).unwrap();
+    let parts = prefix.layout();
+    assert_eq!(parts.len(), 2);
+    assert_eq!(
+        (parts[0].lower, parts[0].upper, parts[0].expired),
+        (
+            Bound::Timestamptz(cut - DAY_US),
+            Bound::Timestamptz(cut),
+            true
+        )
+    );
+    assert!(!parts[1].expired);
+    for delta in [-1, 1, DAY_US / 24] {
+        assert_eq!(
+            layout.analyze(hourly, Bound::Timestamptz(cut + delta)),
+            Err(proof::Rejection::PartialChunk)
+        );
+    }
+    db.execute_seq(&["CREATE SCHEMA competitor",
+        "CREATE FUNCTION competitor.time_bucket(interval,timestamptz) RETURNS timestamptz LANGUAGE SQL IMMUTABLE STRICT AS 'SELECT $2'"]).await;
+    for sig in [
+        "competitor.time_bucket(interval,timestamptz)",
+        "public.time_bucket(interval,timestamptz,interval)",
+        "public.time_bucket(interval,timestamptz,timestamptz)",
+        "public.time_bucket(interval,timestamptz,text,timestamptz,interval)",
+        "public.time_bucket(interval,timestamp)",
+    ] {
+        assert!(!trusted(&db, sig, 1184).await, "{sig}");
+    }
+    assert_eq!(
+        layout.bucket(true, 1, 0, 0),
+        Err(proof::Rejection::UnsupportedBucket)
+    );
+    // A bucket shared across the cut is a counterexample, even with a
+    // chunk boundary there. Compare native grouping of the three witnesses.
+    for (expr, split) in [
+        ("interval '1 hour',t", false),
+        ("interval '1 day',t", false),
+        ("interval '1 hour',t,interval '-10 minutes'", true),
+        (
+            "interval '1 hour',t,timestamptz '2000-01-01 00:20+00'",
+            true,
+        ),
+        ("interval '1 day',t,'Europe/Oslo'::text", true),
+        ("interval '1 month',t", false),
+    ] {
+        let sql=format!("WITH samples AS (SELECT timestamptz '2024-03-01 00:00+00' + i*interval '1 microsecond' t,i
+            FROM generate_series(-1,1) i)
+            SELECT EXISTS(SELECT FROM samples GROUP BY public.time_bucket({expr}) HAVING min(i)<0 AND max(i)>=0)");
+        assert_eq!(db.query_scalar::<bool>(&sql).await, split, "{expr}");
+    }
+    assert!(db.query_scalar::<bool>("WITH instants AS (
+        SELECT t, time_bucket(interval '1 day',t,'Europe/Oslo'::text) AS local_day
+        FROM unnest(ARRAY['2024-03-31 12:00+00','2024-04-01 12:00+00','2024-10-27 12:00+00','2024-10-28 12:00+00']::timestamptz[]) t)
+        SELECT array_agg(diff ORDER BY t) FILTER (WHERE diff < interval '2 days') = ARRAY[interval '23 hours',interval '25 hours']
+        FROM (SELECT t, lead(local_day) OVER(ORDER BY t)-local_day AS diff FROM instants) d").await);
+    ts::create_hypertable(
+        &db,
+        "CREATE TABLE half_hours(ts timestamptz NOT NULL)",
+        "half_hours",
+        "ts",
+        "30 minutes",
+    )
+    .await;
+    let source = db.table_oid("half_hours").await as u32;
+    let mut samples = vec![];
+    for (from, to) in [(0, 2), (2, 16), (16, 64)] {
+        db.execute(&format!("INSERT INTO half_hours SELECT timestamptz '2000-01-01 00:00+00' + n*interval '30 minutes' FROM generate_series({from},{to}-1) n")).await;
+        let ids = members(&db, "half_hours").await;
+        assert_eq!(ids.len(), to);
+        let start = Instant::now();
+        let obs = observe(&mut conn, source).await;
+        let read_us = start.elapsed().as_micros();
+        let start = Instant::now();
+        let l = obs.normalize(source, &ids).unwrap();
+        let group = l.bucket(genuine, 0, 0, DAY_US / 24).unwrap();
+        let result = l.analyze(group, Bound::Timestamptz(DAY_US / 24)).unwrap();
+        let prove_us = start.elapsed().as_micros();
+        assert_eq!(result.layout().iter().filter(|p| p.expired).count(), 2);
+        assert_eq!(
+            l.analyze(group, Bound::Timestamptz(DAY_US / 48)),
+            Err(proof::Rejection::PartialGroup)
+        );
+        samples.push(json!({"chunks":to,"metadata_us":read_us,"proof_us":prove_us}));
+    }
+    assert!(
+        db.query_scalar::<bool>(
+            "SELECT EXISTS(SELECT FROM half_hours GROUP BY public.time_bucket(interval '1 hour',ts)
+        HAVING min(ts) < '2000-01-01 00:30+00' AND max(ts) >= '2000-01-01 00:30+00')"
+        )
+        .await
+    );
+    record("retention-cost.json", &json!(samples));
+}
+
+#[cfg(feature = "e2e-unsafe-test-hooks")]
+#[ignore = "requires a separate TimescaleDB test-hook build"]
+#[tokio::test]
+async fn test_timescaledb_retention_backend() {
+    let db = measurements().await;
+    db.execute_seq(&[
+        "CREATE SCHEMA competitor",
+        "CREATE FUNCTION competitor.time_bucket(interval,timestamptz) RETURNS timestamptz LANGUAGE SQL IMMUTABLE STRICT AS 'SELECT $2'",
+        "CREATE ROLE proof_reader","GRANT SELECT ON readings TO proof_reader",
+        "GRANT USAGE ON SCHEMA competitor,pgtrickle TO proof_reader",
+        "GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA pgtrickle TO proof_reader",
+    ]).await;
+    let query = "SELECT public.time_bucket(interval '1 hour',ts) AS bucket,count(*) AS n FROM public.readings GROUP BY 1";
+    db.create_st("proof_st", query, "1h", "DIFFERENTIAL").await;
+    let saved: String = db
+        .query_scalar(
+            "SELECT defining_query FROM pgtrickle.pgt_stream_tables WHERE pgt_name='proof_st'",
+        )
+        .await;
+    let mut tx = db.pool.begin().await.unwrap();
+    sqlx::raw_sql("SET LOCAL ROLE proof_reader; SET LOCAL search_path=competitor,public; SET LOCAL TimeZone='Pacific/Auckland'; SET LOCAL DateStyle='SQL, DMY'").execute(&mut *tx).await.unwrap();
+    for (key, reason) in [
+        ("ts", "aligned 1"),
+        ("public.time_bucket(interval '1 day',ts)", "aligned 1"),
+        ("public.time_bucket(interval '1 hour',ts)", "aligned 1"),
+        ("time_bucket(interval '1 hour',ts)", "UnsupportedBucket"),
+        (
+            "public.time_bucket(interval '1 month',ts)",
+            "UnsupportedBucket",
+        ),
+        ("public.time_bucket(NULL::interval,ts)", "non-null interval"),
+        ("public.time_bucket(interval '1 hour' * 2,ts)", "constant"),
+        (
+            "public.time_bucket(interval '1 hour',ts+interval '1 minute')",
+            "signature",
+        ),
+        (
+            "public.time_bucket(interval '1 hour',ts,interval '-10 minutes')",
+            "signature",
+        ),
+        (
+            "public.time_bucket(interval '1 hour',ts,timestamptz '2000-01-01 00:20+00')",
+            "signature",
+        ),
+        (
+            "public.time_bucket(interval '1 day',ts,'Europe/Oslo'::text)",
+            "signature",
+        ),
+    ] {
+        let query = if key == "public.time_bucket(interval '1 hour',ts)" {
+            saved.clone()
+        } else {
+            format!("SELECT {key} AS bucket,count(*) AS n FROM public.readings GROUP BY 1")
+        };
+        let result: String = sqlx::query_scalar(
+            "SELECT pgtrickle.hypertable_proof_test('public.readings'::regclass,
+            ARRAY(SELECT public.show_chunks('public.readings')::oid),$1,$2)",
+        )
+        .bind(&query)
+        .bind(json!(Bound::Timestamptz(8826 * DAY_US)))
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+        assert!(result.contains(reason), "{query}: {result}");
+    }
+}
