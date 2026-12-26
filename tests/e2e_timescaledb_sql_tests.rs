@@ -17,6 +17,8 @@ const HIST: &str = "SELECT time_bucket(interval '1 hour', ts) AS bucket, device,
 
 async fn measurements() -> E2eDb {
     let db = E2eDb::new().await.with_extension().await;
+    // The manual call must own the pending window, including on slow CI runners.
+    e2e::disable_scheduler(&db).await;
     ts::setup(&db).await;
     ts::create_hypertable(
         &db,
@@ -97,16 +99,24 @@ async fn refresh(db: &E2eDb, st: &str, query: &str, mode: &str, full: bool) -> f
     );
     let advanced: bool = sqlx::query_scalar(
         "SELECT bool_and(new_lsn IS NOT NULL AND new_lsn >= old_lsn) AND bool_or(new_lsn > old_lsn)
+            AND (SELECT h.initiated_by = 'MANUAL' FROM pgtrickle.pgt_refresh_history h
+                 JOIN pgtrickle.pgt_stream_tables s USING (pgt_id)
+                 WHERE s.pgt_name=$3 OR s.pgt_schema || '.' || s.pgt_name=$3
+                 ORDER BY h.refresh_id DESC LIMIT 1)
          FROM (SELECT (src.value->>'lsn')::pg_lsn AS old_lsn,
             ($2::jsonb->'sources'->src.key->>'lsn')::pg_lsn AS new_lsn
             FROM jsonb_each($1::jsonb->'sources') src) progress",
     )
     .bind(before.consumer_frontier.as_deref())
     .bind(after.consumer_frontier.as_deref())
+    .bind(st)
     .fetch_one(&db.pool)
     .await
     .unwrap();
-    assert!(advanced, "{st}: stale frontier {before:?} -> {after:?}");
+    assert!(
+        advanced,
+        "{st}: expected manual progress {before:?} -> {after:?}"
+    );
     ts::assert_no_unnecessary_reinitialization(db, st, 0).await;
     ts::assert_matches_query(db, st, query).await;
     if let Ok(path) = std::env::var("PGT_TIMESCALEDB_SMOKE_PATH") {
@@ -183,6 +193,31 @@ async fn test_timescaledb_sql_rollups() {
                 "missing capture at {day} {step}"
             );
             source = next;
+            if day == "2024-02-29" && step == 10 {
+                // Negative control at the compressed-day bucket + device move.
+                // A concurrent buffer writer fences even a committed change.
+                let buffer = db
+                    .change_buffer_table(db.table_oid("readings").await as i64)
+                    .await;
+                let mut writer = db.pool.begin().await.unwrap();
+                sqlx::query(sqlx::AssertSqlSafe(format!(
+                    "LOCK TABLE {buffer} IN ROW EXCLUSIVE MODE"
+                )))
+                .execute(&mut *writer)
+                .await
+                .unwrap();
+                let st = "roll_differential";
+                let lsn = "SELECT frontier->'sources'->('readings'::regclass::oid::text)->>'lsn'
+                           FROM pgtrickle.pgt_stream_tables WHERE pgt_name='roll_differential'";
+                let before: String = db.query_scalar(lsn).await;
+                db.refresh_st(st).await;
+                ts::assert_refresh(&db, st, "DIFFERENTIAL", "NO_DATA", "NO_DATA", None).await;
+                assert_eq!(db.query_scalar::<String>(lsn).await, before);
+                assert_eq!(ts::source_frontier(&db, "readings").await, source);
+                negative(&db, st, ROLLUP).await;
+                writer.rollback().await.unwrap();
+                // The normal assertions below require one differential call to catch up.
+            }
             let slow = ts::refresh_evidence(&db, "book_auto")
                 .await
                 .consumer_frontier;
