@@ -710,10 +710,11 @@ async fn start_timescaledb_container(
             .with_copy_to("/usr/lib/postgresql/18/lib", library_dir);
     }
 
-    let container = image
-        .start()
-        .await
-        .expect("start TimescaleDB E2E container");
+    let container = match std::env::var("PGS_E2E_PLATFORM") {
+        Ok(platform) if !platform.is_empty() => image.with_platform(platform).start().await,
+        _ => image.start().await,
+    }
+    .expect("start TimescaleDB E2E container");
     let port = container.get_host_port_ipv4(5432).await.unwrap();
     let cs = format!("postgres://postgres:postgres@127.0.0.1:{port}/postgres");
     let mut pool = None;

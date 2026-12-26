@@ -786,11 +786,29 @@ jobs:
             artifact_name: qualification-evidence-regular-pgvector-1.0.0
             image_mode: pgvector
             pgvector_version: "1.0.0"
+          - id: timescaledb-2.31.2
+            artifact_name: qualification-evidence-regular-timescaledb-2.31.2
+            image_mode: timescaledb
+            pgvector_version: ""
+            compatibility_configuration_id: timescaledb-pg18.7-2.31.2
+            release_version: "0.112.0"
+          - id: timescaledb-2.32.1
+            artifact_name: qualification-evidence-regular-timescaledb-2.32.1
+            image_mode: timescaledb
+            pgvector_version: ""
+            compatibility_configuration_id: timescaledb-pg18.7-2.32.1
+            release_version: "0.112.0"
           - id: timescaledb-2.32.3
             artifact_name: qualification-evidence-regular-timescaledb-2.32.3
             image_mode: timescaledb
             pgvector_version: ""
-            timescaledb_version: "2.32.3"
+            compatibility_configuration_id: timescaledb-pg18.7-2.32.3
+          - id: native-postgresql-controls
+            artifact_name: qualification-evidence-regular-native-postgresql-controls
+            image_mode: native-postgres
+            pgvector_version: ""
+            compatibility_configuration_id: postgres-pg18.7-no-timescaledb
+            release_version: "0.112.0"
           - id: contract-candidate-e2e
             artifact_name: qualification-evidence-regular-contract-candidate-e2e
             image_mode: candidate
@@ -808,6 +826,31 @@ jobs:
         with:
           fetch-depth: 0
 
+      - name: Resolve package qualification version
+        id: release-version
+        run: echo "version=$(sed -n 's/^version = \"\([^\"]*\)\"/\1/p' Cargo.toml | head -n1)" >> "$GITHUB_OUTPUT"
+
+      - name: Select this release-specific qualification row
+        id: matrix-row
+        env:
+          MATRIX_RELEASE_VERSION: ${{ matrix.release_version }}
+          REF_NAME: ${{ github.ref_name }}
+          QUALIFICATION_ONLY: ${{ inputs.qualification_only }}
+          CURRENT_PACKAGE_VERSION: ${{ steps.release-version.outputs.version }}
+        run: |
+          enabled=false
+          version_le() { printf '%s\n%s' "$1" "$2" | sort -V -C; }
+          if [[ -z "$MATRIX_RELEASE_VERSION" ]]; then
+            enabled=true
+          elif [[ "$REF_NAME" == v* ]] && version_le "$MATRIX_RELEASE_VERSION" "${REF_NAME#v}"; then
+            enabled=true
+          elif [[ "$QUALIFICATION_ONLY" == "true" && \
+                  -n "$CURRENT_PACKAGE_VERSION" ]] && version_le "$MATRIX_RELEASE_VERSION" "$CURRENT_PACKAGE_VERSION"; then
+            enabled=true
+          fi
+          echo "enabled=$enabled" >> "$GITHUB_OUTPUT"
+          echo "matrix release=${MATRIX_RELEASE_VERSION:-all-releases}; enabled=$enabled"
+
       - name: Prepare runner disk space
         run: bash scripts/ci_prepare_disk.sh
 
@@ -821,7 +864,7 @@ jobs:
           path: dist/release-linux-amd64
 
       - name: Build candidate PostgreSQL image for live workloads
-        if: matrix.image_mode != 'none' && (matrix.release_version != '0.110.0' || github.ref_name == 'v0.110.0' || github.ref_name == 'v0.111.0' || inputs.qualification_only == true)
+        if: matrix.image_mode != 'none' && steps.matrix-row.outputs.enabled == 'true'
         run: |
           ARCHIVE="$(python3 scripts/select_release_packages.py dist --platform linux-amd64)"
           mkdir -p candidate
@@ -829,24 +872,27 @@ jobs:
           test -f candidate/extension/pg_trickle.control
           test -f candidate/lib/pg_trickle.so
           POSTGRES_BASE_IMAGE=postgres:18.6
-          if [[ "${{ matrix.image_mode }}" == "timescaledb" ]]; then
-            POSTGRES_BASE_IMAGE=postgres:18.7
+          if [[ "${{ matrix.image_mode }}" == "timescaledb" || "${{ matrix.image_mode }}" == "native-postgres" ]]; then
+            POSTGRES_BASE_IMAGE="$(python3 scripts/timescaledb_compatibility.py show \
+              "${{ matrix.compatibility_configuration_id }}" base_image)"
           fi
           docker build --build-arg "POSTGRES_BASE_IMAGE=${POSTGRES_BASE_IMAGE}" \
             -t pg_trickle_release_candidate:local \
             -f tests/Dockerfile.release-e2e .
+          docker tag pg_trickle_release_candidate:local pg_trickle_e2e:latest
           if [[ "${{ matrix.image_mode }}" == "pgvector" ]]; then
             if [[ "${{ matrix.pgvector_version }}" == "1.0.0" ]]; then
               PGS_E2E_BASE_IMAGE=pg_trickle_release_candidate:local tests/build_e2e_pgvector_image.sh 0.8.7
             fi
             PGS_E2E_BASE_IMAGE=pg_trickle_release_candidate:local tests/build_e2e_pgvector_image.sh "${{ matrix.pgvector_version }}"
           elif [[ "${{ matrix.image_mode }}" == "timescaledb" ]]; then
-            PGS_E2E_BASE_IMAGE=pg_trickle_release_candidate:local tests/build_e2e_timescaledb_image.sh "${{ matrix.timescaledb_version }}"
+            PGS_E2E_BASE_IMAGE=pg_trickle_release_candidate:local tests/build_e2e_timescaledb_image.sh \
+              "${{ matrix.compatibility_configuration_id }}"
           fi
 
       - name: Run regular qualification group against the exact Linux package
         id: qualify-regular
-        if: matrix.release_version != '0.110.0' || github.ref_name == 'v0.110.0' || github.ref_name == 'v0.111.0' || inputs.qualification_only == true
+        if: steps.matrix-row.outputs.enabled == 'true'
         env:
           QUALIFICATION_ONLY: ${{ inputs.qualification_only }}
           PGT_RUNNER_CLASS: ${{ matrix.runner || 'ubuntu-latest' }}-linux-amd64
@@ -870,7 +916,7 @@ jobs:
           exit 0
 
       - name: Retain regular qualification group logs
-        if: always() && (matrix.release_version != '0.110.0' || github.ref_name == 'v0.110.0' || github.ref_name == 'v0.111.0' || inputs.qualification_only == true)
+        if: always() && steps.matrix-row.outputs.enabled == 'true'
         uses: actions/upload-artifact@v7
         with:
           name: ${{ matrix.artifact_name }}
@@ -880,7 +926,7 @@ jobs:
           overwrite: true
 
       - name: Require regular qualification group to pass
-        if: always() && (matrix.release_version != '0.110.0' || github.ref_name == 'v0.110.0' || github.ref_name == 'v0.111.0' || inputs.qualification_only == true)
+        if: always() && steps.matrix-row.outputs.enabled == 'true'
         run: |
           if [[ "${{ steps.qualify-regular.outputs.failed }}" != "0" ]]; then
             echo "Regular package qualification group ${{ matrix.id }} failed."

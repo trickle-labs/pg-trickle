@@ -33,6 +33,7 @@ pub use light::E2eDb;
 
 pub mod oracle;
 pub mod property_support;
+pub mod timescaledb;
 
 // ── Full E2E harness (default) ─────────────────────────────────────────
 use sqlx::PgPool;
