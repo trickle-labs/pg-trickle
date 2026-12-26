@@ -49,17 +49,19 @@ class TimescaleCompatibilityMatrixTests(unittest.TestCase):
 
     def test_missing_duplicate_or_empty_required_cases_fail_closed(self) -> None:
         changed = copy.deepcopy(self.matrix)
-        changed["case_sets"]["timescaledb-safety-v0.109"] = []
+        changed["case_sets"]["timescaledb-safety-and-sql"] = []
         with self.assertRaisesRegex(ValueError, "non-empty list"):
             compatibility.validate_matrix(changed)
         changed = copy.deepcopy(self.matrix)
-        changed["case_sets"]["timescaledb-safety-v0.109"].append(
-            changed["case_sets"]["timescaledb-safety-v0.109"][0]
+        changed["case_sets"]["timescaledb-safety-and-sql"].append(
+            changed["case_sets"]["timescaledb-safety-and-sql"][0]
         )
         with self.assertRaisesRegex(ValueError, "malformed or duplicate"):
             compatibility.validate_matrix(changed)
         config = compatibility.configuration(self.matrix, "timescaledb-pg18.7-2.32.3")
-        self.assertEqual(len(compatibility.required_cases(self.matrix, config)), 10)
+        cases = compatibility.required_cases(self.matrix, config)
+        self.assertEqual(len(cases), 17)
+        self.assertEqual(sum(case.startswith("e2e_timescaledb_sql_tests::") for case in cases), 7)
 
     def test_tier_a_is_bounded_and_tier_b_contains_complete_matrix(self) -> None:
         self.assertEqual(

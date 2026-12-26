@@ -682,7 +682,7 @@ async fn test_agg_expression_group_by_without_distinct_stays_differential() {
         .await;
 
         let predicate = if filtered { "WHERE id > 1" } else { "" };
-        let queries: Vec<_> = [
+        let mut queries: Vec<_> = [
             ("agg_daily", "(ts AT TIME ZONE 'UTC')::date"),
             ("agg_paths", "coalesce(props ->> 'path', '')"),
         ]
@@ -696,6 +696,12 @@ async fn test_agg_expression_group_by_without_distinct_stays_differential() {
             )
         })
         .collect();
+        queries.push(("agg_alias", format!(
+            "SELECT date_trunc('hour', ts AT TIME ZONE 'UTC') AS bucket, count(*) AS n FROM agg_events {predicate} GROUP BY bucket HAVING date_trunc('hour', ts AT TIME ZONE 'UTC') >= timestamp '2026-01-01 00:00'"
+        )));
+        queries.push(("agg_threshold", format!(
+            "SELECT date_trunc('day', ts AT TIME ZONE 'UTC') AS bucket, count(*) AS n FROM agg_events {predicate} GROUP BY bucket HAVING count(*) > 1"
+        )));
         for (name, query) in &queries {
             db.create_st(name, query, "1m", "DIFFERENTIAL").await;
             db.assert_st_matches_query(name, query).await;
@@ -714,6 +720,48 @@ async fn test_agg_expression_group_by_without_distinct_stays_differential() {
                 refresh_differential(&db, name).await;
                 db.assert_st_matches_query(name, query).await;
             }
+        }
+    }
+}
+
+#[tokio::test]
+async fn test_agg_resolved_overloads_differential() {
+    let db = E2eDb::new().await.with_extension().await;
+    db.execute_seq(&[
+        "CREATE TABLE observations(id int PRIMARY KEY, v int)",
+        "INSERT INTO observations VALUES (1,3),(2,NULL),(3,5)",
+        "CREATE AGGREGATE histogram(int) (sfunc=int4larger, stype=int)",
+        "CREATE AGGREGATE concat_labels(text) (sfunc=textcat, stype=text, initcond='')",
+        "CREATE FUNCTION histogram(text) RETURNS text IMMUTABLE LANGUAGE SQL AS 'SELECT upper($1)'",
+    ])
+    .await;
+    let queries = [
+        (
+            "custom_max",
+            "SELECT histogram(v) AS peak, array_agg(v ORDER BY id) AS vals FROM observations",
+        ),
+        (
+            "custom_order",
+            "SELECT concat_labels(id::text ORDER BY v NULLS FIRST,id) AS labels FROM observations",
+        ),
+        (
+            "scalar_text",
+            "SELECT id, histogram(v::text) AS label FROM observations",
+        ),
+    ];
+    for (name, query) in queries {
+        db.create_st(name, query, "1h", "DIFFERENTIAL").await;
+    }
+    for sql in [
+        "UPDATE observations SET id=4 WHERE id=2",
+        "DELETE FROM observations WHERE id=3",
+        "UPDATE observations SET v=8 WHERE id=4",
+        "DELETE FROM observations",
+    ] {
+        db.execute(sql).await;
+        for (name, query) in queries {
+            refresh_differential(&db, name).await;
+            db.assert_st_matches_query(name, query).await;
         }
     }
 }

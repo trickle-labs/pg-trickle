@@ -3407,6 +3407,36 @@ unsafe fn parse_select_stmt_inner(
             .collect();
 
         resolve_ordinal_group_by(&mut group_by, &target_exprs);
+        // GROUP BY resolves an unqualified input name before a SELECT alias.
+        for key in &mut group_by {
+            if let Expr::ColumnRef {
+                table_alias: None,
+                column_name,
+            } = key
+                && let Some(index) = target_aliases.iter().position(|alias| alias == column_name)
+                && !matches!(&target_exprs[index], Expr::ColumnRef { column_name: name, .. } if name == column_name)
+                && !tree.output_columns().contains(column_name)
+            {
+                *key = target_exprs[index].clone();
+            }
+        }
+        // HAVING runs above the projection, where grouping expressions have output names.
+        let having = if select.havingClause.is_null() {
+            None
+        } else {
+            let groups: HashMap<_, _> = target_exprs
+                .iter()
+                .zip(&target_aliases)
+                .filter(|(expr, _)| group_by.iter().any(|key| key.to_sql() == expr.to_sql()))
+                .map(|(expr, alias)| (expr.to_sql(), alias.clone()))
+                .collect();
+            let predicate = safe_node_to_expr(select.havingClause)?;
+            Some(having::rewrite_having_with_groups(
+                &predicate,
+                &aggregates,
+                &groups,
+            ))
+        };
 
         let target_projection = aggregate_target_projection(
             &target_exprs,
@@ -3434,12 +3464,9 @@ unsafe fn parse_select_stmt_inner(
         }
 
         // ── Step 3b: Parse HAVING clause as Filter on top of Aggregate ──
-        if !select.havingClause.is_null() {
-            // SAFETY: Node pointer from a valid parse-tree list; allocated by raw_parser.
-            let having_pred = safe_node_to_expr(select.havingClause)?;
-            let rewritten = rewrite_having_expr(&having_pred, &aggregates);
+        if let Some(predicate) = having {
             tree = OpTree::Filter {
-                predicate: rewritten,
+                predicate,
                 child: Box::new(tree),
             };
         }
@@ -5181,6 +5208,15 @@ pub(crate) unsafe fn node_to_expr(node: *mut pg_sys::Node) -> Result<Expr, PgTri
         // SAFETY: Parse-tree node pointer from raw_parser; valid within current memory context.
         let func_name = unsafe { extract_func_name(fcall.funcname)? };
 
+        // A nested user aggregate is rescanned from expression SQL. FuncCall alone
+        // cannot represent its FILTER, DISTINCT or input ordering.
+        if fcall.over.is_null()
+            && (fcall.agg_distinct || !fcall.agg_order.is_null() || !fcall.agg_filter.is_null())
+            && !is_known_aggregate(&func_name.to_lowercase())
+        {
+            return Ok(Expr::Raw(deparse_call_sql(fcall, &func_name)?));
+        }
+
         // Handle COUNT(*) and other agg_star calls.
         // PostgreSQL represents COUNT(*) as FuncCall { agg_star: true, args: [] }.
         // We must emit the "*" explicitly so to_sql() produces COUNT(*) not COUNT().
@@ -6074,9 +6110,14 @@ pub(crate) unsafe fn deparse_func_call(
 ) -> Result<String, PgTrickleError> {
     // SAFETY: Pointer verified non-null; parse-tree node allocated by raw_parser in a valid memory context.
     let fcall_ref = pg_deref!(fcall);
-    // SAFETY: Parse-tree node pointer from raw_parser; valid within current memory context.
-    let func_name = unsafe { extract_func_name(fcall_ref.funcname)? };
+    let func_name = safe_extract_func_name(fcall_ref.funcname)?;
+    deparse_call_sql(fcall_ref, &func_name)
+}
 
+fn deparse_call_sql(
+    fcall_ref: &pg_sys::FuncCall,
+    func_name: &str,
+) -> Result<String, PgTrickleError> {
     let args_list = pg_list::<pg_sys::Node>(fcall_ref.args);
     let mut arg_sqls = Vec::new();
     for n in args_list.iter_ptr() {
@@ -6085,7 +6126,34 @@ pub(crate) unsafe fn deparse_func_call(
         arg_sqls.push(expr.to_sql());
     }
 
-    Ok(format!("{}({})", func_name, arg_sqls.join(", ")))
+    if fcall_ref.agg_star {
+        arg_sqls.push("*".into());
+    }
+    if fcall_ref.func_variadic
+        && let Some(last) = arg_sqls.last_mut()
+    {
+        last.insert_str(0, "VARIADIC ");
+    }
+    let mut args = arg_sqls.join(", ");
+    if fcall_ref.agg_distinct {
+        args.insert_str(0, "DISTINCT ");
+    }
+    if !fcall_ref.agg_order.is_null() {
+        let order = pg_list::<pg_sys::Node>(fcall_ref.agg_order);
+        let sort = safe_deparse_sort_clause(&order)?;
+        args.push_str(if fcall_ref.agg_within_group {
+            ") WITHIN GROUP (ORDER BY "
+        } else {
+            " ORDER BY "
+        });
+        args.push_str(&sort);
+    }
+    let mut sql = format!("{func_name}({args})");
+    if !fcall_ref.agg_filter.is_null() {
+        let predicate = safe_node_to_expr(fcall_ref.agg_filter)?;
+        sql.push_str(&format!(" FILTER (WHERE {})", predicate.to_sql()));
+    }
+    Ok(sql)
 }
 
 // ═══════════════════════════════════════════════════════════════════════
@@ -8249,7 +8317,7 @@ unsafe fn is_agg_node(node: *mut pg_sys::Node) -> bool {
         // SAFETY: Parse-tree node pointer from raw_parser; valid within current memory context.
         if let Ok(name) = unsafe { extract_func_name(fcall.funcname) } {
             let name_lower = name.to_lowercase();
-            if is_known_aggregate(&name_lower) {
+            if is_known_aggregate(&name_lower) || is_analyzed_aggregate(fcall.location) {
                 return true;
             }
         }
@@ -8319,32 +8387,34 @@ unsafe fn expr_contains_agg(node: *mut pg_sys::Node) -> bool {
     unsafe { is_agg_node(node) }
 }
 
-/// Check if a function name is a user-defined aggregate via `pg_proc.prokind`.
-///
-/// Returns `true` if the function exists in `pg_proc` with `prokind = 'a'`
-/// (aggregate function) but is NOT in our hardcoded `is_known_aggregate` list.
-/// This detects custom aggregates created with `CREATE AGGREGATE`.
+/// Match the resolved Aggref, since a scalar overload can share the same name.
 #[cfg(not(test))]
-fn is_user_defined_aggregate(name: &str) -> bool {
-    // Strip schema qualification if present (e.g., "myschema.my_agg" → "my_agg").
-    let bare_name = name.rsplit('.').next().unwrap_or(name);
-
-    Spi::connect(|client| {
-        let result = client
-            .select(
-                "SELECT 1 FROM pg_catalog.pg_proc WHERE proname = $1 AND prokind = 'a'",
-                None,
-                &[bare_name.into()],
-            )
-            .ok()?;
-        if !result.is_empty() { Some(true) } else { None }
-    })
-    .unwrap_or(false)
+fn is_analyzed_aggregate(location: i32) -> bool {
+    if location < 0 {
+        return false;
+    }
+    if let Some(found) = ANALYZED_AGGREGATE_LOCATIONS.with(|cache| {
+        cache
+            .borrow()
+            .as_ref()
+            .map(|calls| calls.contains_key(&location))
+    }) {
+        return found;
+    }
+    let query = CURRENT_DEFINING_QUERY.with(|current| current.borrow().clone());
+    if query.is_empty() {
+        return false;
+    }
+    let Ok(calls) = collect_analyzed_aggregate_locations(&query) else {
+        return false;
+    };
+    let found = calls.contains_key(&location);
+    ANALYZED_AGGREGATE_LOCATIONS.with(|cache| *cache.borrow_mut() = Some(calls));
+    found
 }
 
-/// Test-only stub: SPI is unavailable in unit tests.
 #[cfg(test)]
-fn is_user_defined_aggregate(_name: &str) -> bool {
+fn is_analyzed_aggregate(_location: i32) -> bool {
     false
 }
 
@@ -8620,7 +8690,7 @@ unsafe fn extract_aggregates(
                      REGR_SYY, XMLAGG, RANK/DENSE_RANK/PERCENT_RANK/CUME_DIST WITHIN GROUP. \
                      Use FULL refresh mode instead.",
                 )));
-            } else if is_user_defined_aggregate(&name_lower) {
+            } else if is_analyzed_aggregate(fcall.location) {
                 // User-defined aggregate (CREATE AGGREGATE) — treat as group-rescan.
                 // Build the complete call SQL (including ORDER BY and FILTER) so that
                 // agg_to_rescan_sql can emit it verbatim and produce correct results.
@@ -8633,66 +8703,11 @@ unsafe fn extract_aggregates(
                     // SAFETY: Node pointer from a valid parse-tree list; allocated by raw_parser.
                     .and_then(|n| safe_node_to_expr(n).ok());
 
-                // Build the argument SQL, respecting DISTINCT.
-                let distinct_str = if fcall.agg_distinct { "DISTINCT " } else { "" };
-                let base_args: Vec<String> = {
-                    let mut v = Vec::new();
-                    for n in args_list.iter_ptr() {
-                        // SAFETY: Node pointer from a valid parse-tree list; allocated by raw_parser.
-                        if let Ok(e) = safe_node_to_expr(n) {
-                            v.push(e.to_sql());
-                        }
-                    }
-                    v
-                };
-                let args_sql = if base_args.is_empty() {
-                    String::new()
-                } else {
-                    format!("{distinct_str}{}", base_args.join(", "))
-                };
-
-                // Parse ORDER BY inside the aggregate call (e.g., my_agg(val ORDER BY x)).
-                let order_sql = if !fcall.agg_order.is_null() {
-                    let ord_list = pg_list::<pg_sys::Node>(fcall.agg_order);
-                    let mut sorts = Vec::new();
-                    for n in ord_list.iter_ptr() {
-                        if let Some(sb) = cast_node!(n, T_SortBy, pg_sys::SortBy) {
-                            // SAFETY: Node pointer from a valid parse-tree list; allocated by raw_parser.
-                            let expr = safe_node_to_expr(sb.node)?;
-                            let dir = if sb.sortby_dir == pg_sys::SortByDir::SORTBY_DESC {
-                                " DESC"
-                            } else {
-                                ""
-                            };
-                            sorts.push(format!("{}{dir}", expr.to_sql()));
-                        }
-                    }
-                    if sorts.is_empty() {
-                        None
-                    } else {
-                        Some(sorts.join(", "))
-                    }
-                } else {
+                let raw_sql = deparse_call_sql(fcall, &func_name)?;
+                let filter = if fcall.agg_filter.is_null() {
                     None
-                };
-
-                let call_sql = match &order_sql {
-                    Some(ord) => format!("{func_name}({args_sql} ORDER BY {ord})"),
-                    None => format!("{func_name}({args_sql})"),
-                };
-
-                // Parse FILTER (WHERE ...) clause — stored both in `filter` (for delta
-                // tracking) and appended to `raw_sql` (for rescan correctness).
-                let filter = if !fcall.agg_filter.is_null() {
-                    // SAFETY: Node pointer from a valid parse-tree list; allocated by raw_parser.
+                } else {
                     Some(safe_node_to_expr(fcall.agg_filter)?)
-                } else {
-                    None
-                };
-
-                let raw_sql = match &filter {
-                    Some(f) => format!("{call_sql} FILTER (WHERE {})", f.to_sql()),
-                    None => call_sql,
                 };
 
                 aggs.push(AggExpr {
