@@ -205,19 +205,7 @@ pub(crate) fn execute_full_refresh_target(
         let name = &st.pgt_name;
         let query = &st.defining_query;
 
-        // FULL and protected recovery can load pre-upgrade definitions that
-        // bypass incremental admission. Recheck before changing stored rows.
-        if Spi::get_one::<bool>(
-            "SELECT EXISTS (SELECT FROM pg_catalog.pg_extension WHERE extname = 'timescaledb')",
-        )
-        .map_err(|e| {
-            PgTrickleError::SpiError(format!(
-                "checking extension membership for {schema}.{name}: {e}"
-            ))
-        })? == Some(true)
-        {
-            crate::api::helpers::defining_query_volatility(query)?;
-        }
+        crate::api::helpers::validate_stored_full_query(st)?;
 
         // The scheduler and graph paths must repair the same legacy storage
         // contract as manual reinitialization before any FULL materialization.

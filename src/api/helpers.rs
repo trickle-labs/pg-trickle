@@ -1907,6 +1907,24 @@ pub(crate) fn defining_query_volatility(query: &str) -> Result<char, PgTrickleEr
     analyzed_query_volatility(analyze_query_tree(query)?, false)
 }
 
+/// Call under the stored owner on both manual and scheduled FULL paths.
+/// Pre-upgrade definitions can bypass creation and incremental admission.
+pub(crate) fn validate_stored_full_query(st: &StreamTableMeta) -> Result<(), PgTrickleError> {
+    if Spi::get_one::<bool>(
+        "SELECT EXISTS (SELECT FROM pg_catalog.pg_extension WHERE extname = 'timescaledb')",
+    )
+    .map_err(|e| {
+        PgTrickleError::SpiError(format!(
+            "checking installed extensions for {}.{}: {e}",
+            st.pgt_schema, st.pgt_name
+        ))
+    })? == Some(true)
+    {
+        defining_query_volatility(st.materialization_query())?;
+    }
+    Ok(())
+}
+
 pub(crate) fn defining_query_is_immutable_without_sublinks(
     query: &str,
 ) -> Result<bool, PgTrickleError> {
