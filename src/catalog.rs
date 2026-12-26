@@ -3287,9 +3287,9 @@ pub(crate) fn reconcile_source_descendants(
     let st = StreamTableMeta::get_by_id(pgt_id)?
         .ok_or_else(|| PgTrickleError::NotFound(format!("stream table {pgt_id}")))?;
 
-    // ACCESS SHARE is the same lock ordinary refresh queries take. It pins
-    // relation identity while the trusted source kind is checked. Topology
-    // sources are then fenced with the established OID-ordered SHARE protocol.
+    // Pin only the source root before classification. LOCK TABLE without ONLY
+    // also locks inherited children, which can deadlock against TimescaleDB's
+    // root-first detach when the later topology fence waits on the root.
     let mut table_sources: Vec<pg_sys::Oid> = deps
         .iter()
         .filter(|dep| dep.source_type == "TABLE")
@@ -3306,7 +3306,7 @@ pub(crate) fn reconcile_source_descendants(
             )));
         }
         // nosemgrep: rust.spi.run.dynamic-format — table is the quoted name resolved from this source relation OID.
-        Spi::run(&format!("LOCK TABLE {table} IN ACCESS SHARE MODE")).map_err(|e| {
+        Spi::run(&format!("LOCK TABLE ONLY {table} IN ACCESS SHARE MODE")).map_err(|e| {
             PgTrickleError::LockTimeout(format!("could not pin source relation {table}: {e}"))
         })?;
     }

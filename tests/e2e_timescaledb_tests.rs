@@ -929,12 +929,12 @@ async fn test_timescaledb_populated_attach_without_source_dml_reinitializes() {
         .query_scalar(&format!(
             "SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_locks \
              WHERE pid = {refresh_pid} AND relation = {chunk_oid}::oid \
-               AND mode = 'ShareUpdateExclusiveLock' AND granted)"
+               AND granted)"
         ))
         .await;
     assert!(
         !chunk_locked,
-        "refresh must not hold a child lock while waiting for its hypertable root"
+        "refresh must not hold any child lock while waiting for its hypertable root"
     );
     sqlx::query("CALL detach_chunk('pa.attached'::regclass)")
         .execute(&mut *detach_tx)
