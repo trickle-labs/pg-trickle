@@ -3332,7 +3332,8 @@ pub(crate) fn reconcile_source_descendants(
         let observation = inspect_source_dependency_topology(dep.source_relid, snap_val)?;
         let wal_on_hypertable = matches!(dep.cdc_mode, CdcMode::Wal | CdcMode::Transitioning)
             && observation.current_kind == SourceKind::TimescaleHypertable;
-        let mut continuity_proven = true;
+        let mut continuity_proven = !(observation.current_kind == SourceKind::TimescaleHypertable
+            && st.refresh_mode.is_immediate());
         let mut rebuild_capture = false;
         if observation.current_kind == SourceKind::TimescaleHypertable
             && !st.refresh_mode.is_immediate()
@@ -3405,7 +3406,7 @@ pub(crate) fn reconcile_source_descendants(
                 .collect();
             crate::cdc::cleanup_detached_child_triggers(*source_relid, &oids)?;
         }
-        if *needs_cdc_rebuild || *wal_on_hypertable {
+        if !st.refresh_mode.is_immediate() && (*needs_cdc_rebuild || *wal_on_hypertable) {
             let change_schema = crate::config::pg_trickle_change_buffer_schema();
             let effective_mode = StDependency::effective_cdc_mode_for_source(*source_relid)?;
             let non_trigger_cdc = *wal_on_hypertable

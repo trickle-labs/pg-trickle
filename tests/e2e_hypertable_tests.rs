@@ -1607,26 +1607,28 @@ async fn test_timescaledb_hypertable_immediate_rejected_and_conversion_contained
         if suspended_count == 3 && remaining_ivm_trigs == 0 {
             break;
         }
+        let stream_states: String = sqlx::query_scalar(
+            "SELECT COALESCE(string_agg(\
+                 pgt_name::text || ':' || status::text || ':' || needs_reinit::text, ',' \
+                 ORDER BY pgt_name::text), '') \
+             FROM pgtrickle.pgt_stream_tables \
+             WHERE pgt_schema = 'tm' AND pgt_name IN ('conv_imm_st','conv_imm_ds','conv_dml_st')",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let source_state: String = sqlx::query_scalar(
+            "SELECT c.relkind::text || ':' || (EXISTS (\
+                 SELECT 1 FROM timescaledb_information.hypertables \
+                 WHERE hypertable_schema = 'tm' AND hypertable_name = 'conv_imm_src'\
+             ))::text FROM pg_class c WHERE c.oid = 'tm.conv_imm_src'::regclass",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
         assert!(
             std::time::Instant::now() < suspend_deadline,
-            "scheduler did not contain converted IMMEDIATE streams in time (suspended={suspended_count}, trigs={remaining_ivm_trigs}, topology={})",
-            sqlx::query_scalar::<_, String>(
-                "SELECT jsonb_build_object(\
-                     'streams', (SELECT jsonb_agg(jsonb_build_object(\
-                         'name', st.pgt_name, 'status', st.status, 'needs_reinit', st.needs_reinit,\
-                         'snapshot', d.column_snapshot\
-                     )) FROM pgtrickle.pgt_stream_tables st\
-                     JOIN pgtrickle.pgt_dependencies d USING (pgt_id)\
-                     WHERE st.pgt_schema = 'tm' AND st.pgt_name IN ('conv_imm_st','conv_imm_ds','conv_dml_st')\
-                       AND d.source_type = 'TABLE')),\
-                     'source_relkind', (SELECT relkind::text FROM pg_class WHERE oid = 'tm.conv_imm_src'::regclass),\
-                     'is_hypertable', EXISTS (SELECT 1 FROM timescaledb_information.hypertables\
-                         WHERE hypertable_schema = 'tm' AND hypertable_name = 'conv_imm_src')\
-                 )::text"
-            )
-            .fetch_one(&pool)
-            .await
-            .unwrap()
+            "scheduler did not contain converted IMMEDIATE streams in time (suspended={suspended_count}, trigs={remaining_ivm_trigs}, streams={stream_states}, source={source_state})"
         );
         tokio::time::sleep(std::time::Duration::from_millis(150)).await;
     }
