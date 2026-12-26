@@ -3192,6 +3192,7 @@ pub(crate) fn mark_hypertable_capture_discontinuity(
 ) -> Result<(), PgTrickleError> {
     let change_schema = crate::config::pg_trickle_change_buffer_schema();
     let buffer = buffer_qualified_name_for_oid(&change_schema, source_oid);
+    // nosemgrep: rust.spi.run_with_args.dynamic-format — buffer is a quoted internal relation name derived from the source OID; source_oid remains bound.
     Spi::run_with_args(
         &format!(
             "INSERT INTO {buffer} (lsn, action, __pgt_row_id, capture_relid) \
@@ -4032,6 +4033,7 @@ fn protected_full_baseline_position(
 ) -> Result<String, PgTrickleError> {
     let change_schema = crate::config::pg_trickle_change_buffer_schema();
     let buffer = buffer_qualified_name_for_oid(&change_schema, source_oid);
+    // nosemgrep: rust.spi.get_one_with_args.dynamic-format — buffer is a quoted internal relation name derived from the source OID; safe_bound remains bound.
     Spi::get_one_with_args::<String>(
         &format!(
             "SELECT GREATEST($1::pg_catalog.pg_lsn, \

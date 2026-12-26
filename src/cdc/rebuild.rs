@@ -543,6 +543,7 @@ pub(crate) fn sync_change_buffer_columns(
     }
 
     if !existing_cols.contains_key("capture_relid") {
+        // nosemgrep: rust.spi.run.dynamic-format — buffer_table is the quoted internal change-buffer name derived from the source OID.
         Spi::run(&format!(
             "ALTER TABLE {buffer_table} ADD COLUMN IF NOT EXISTS capture_relid OID"
         ))

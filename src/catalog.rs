@@ -3178,6 +3178,7 @@ fn has_pending_hypertable_discontinuity(
 ) -> Result<bool, PgTrickleError> {
     let change_schema = crate::config::pg_trickle_change_buffer_schema();
     let buffer = crate::cdc::buffer_qualified_name_for_oid(&change_schema, source_relid);
+    // nosemgrep: rust.spi.get_one_with_args.dynamic-format — the qualified buffer name is built from the configured schema and source OID; values stay bound.
     Spi::get_one_with_args::<bool>(
         &format!(
             "SELECT EXISTS (SELECT 1 FROM {buffer} \
@@ -3203,6 +3204,7 @@ fn added_hypertable_chunks_match_capture(
     let row_id = crate::cdc::source_row_id_expr(source_relid, "s")?;
     for child_oid in added_oids {
         let child = crate::cdc::format_relation_name(pg_sys::Oid::from(*child_oid));
+        // nosemgrep: rust.spi.get_one_with_args.dynamic-format — buffer/child names are quoted from catalog relation identities and row_id uses quoted catalog columns; values stay bound.
         let matches = Spi::get_one_with_args::<bool>(
             &format!(
                 "WITH expected AS ( \
@@ -3303,6 +3305,7 @@ pub(crate) fn reconcile_source_descendants(
                 source_relid.to_u32()
             )));
         }
+        // nosemgrep: rust.spi.run.dynamic-format — table is the quoted name resolved from this source relation OID.
         Spi::run(&format!("LOCK TABLE {table} IN ACCESS SHARE MODE")).map_err(|e| {
             PgTrickleError::LockTimeout(format!("could not pin source relation {table}: {e}"))
         })?;
