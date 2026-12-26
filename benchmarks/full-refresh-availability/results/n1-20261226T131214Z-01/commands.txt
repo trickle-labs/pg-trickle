@@ -1,0 +1,46 @@
+Closed N1 preflight. Evidence only. No rerun authorized.
+UTC 2026-12-26 13:12:14 first inventory. Preflight deadline epoch 1798291334.
+Darwin arm64 27.2.0, Docker Desktop cgroup v2, 10 CPUs, MemTotal 16787615744.
+Python 3.14.11 docker 7.2.0 psycopg 3.3.11 testcontainers 4.16.0.
+Base ccb6c03481d2e8392516bae130c9d70de7e6af9d
+Preflight sources 406e7c20b2b69b08ba4dac1392b815b6ede69d58
+Research tree 34d5d57104eb6f4d5868e0b65b8c65b03dfd2579
+git show 34d5d57:benchmarks/full-refresh-availability/results/1852-file-merge-20261226/raw.tar.gz | tar xOf - window.c > /private/tmp/pgt-n1-20261226-131214/window.c
+git show 34d5d57:benchmarks/full-refresh-availability/results/1852-probe-20261226/analysis.json > /private/tmp/pgt-n1-20261226-131214/stage-a.json
+git show 34d5d57:benchmarks/full-refresh-availability/results/1852-index-order-control-20261226/raw.tar.gz | tar xOf - arm-04/watch > /private/tmp/pgt-n1-20261226-131214/failed.watch
+cp benchmarks/full-refresh-availability/n1/watch.c /private/tmp/pgt-n1-20261226-131214/
+The historical builder 751cae9d was absent. The available pinned arm64 builder reproduced the original normal verifier. Initial development build watcher SHA256 4202bc3b1b3e6483f1ec2413204e8aed2751c961e0b5b8a61fec1a4034d5513a was replaced before invocation to handle empty device lists at boot. Final build:
+rtk docker run --rm --network none --read-only --platform linux/arm64 --pull=never --memory=512m --memory-swap=512m --tmpfs /tmp:rw,size=128m --volume /private/tmp/pgt-n1-20261226-131214:/work --workdir /work --entrypoint /bin/sh sha256:06161fd81858ae0c81f15a370d210ae3d8497745b6055b3ced6635dbcc5bc828 -c 'set -e; gcc --version; gcc -Wall -Werror -O2 -static -o watch watch.c; gcc -Wall -Werror -O2 -static -o verifier window.c; sha256sum watch verifier watch.c window.c'
+gcc (Debian 14.2.0-19) 14.2.0
+Copyright (C) 2024 Free Software Foundation, Inc.
+This is free software; see the source for copying conditions.  There is NO
+warranty; not even for MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
+
+a49cd5d12827f287354ce04b2300945b12c34a34a464d387728781949f90797d  watch
+48634c9635fe0b9ec83ef4f1827b51af7f3362c180129c58d18de11ad0edd7de  verifier
+3e220868db53c2101c0cb3b04c4369338ef57d0f6f744f44ccafa4ea6ab2745a  watch.c
+245af7ef56c03b13b915672d3ab633af4d5eeeec2d84c4f2a6efdfde771f5b6e  window.c
+
+mkdir /private/tmp/pgt-n1-20261226-131214/volume
+hdiutil create -size 18g -fs APFS -type SPARSE -volname N1-131214 /private/tmp/pgt-n1-20261226-131214/n1 && hdiutil attach -nobrowse -mountpoint /private/tmp/pgt-n1-20261226-131214/volume /private/tmp/pgt-n1-20261226-131214/n1.sparseimage && df -k /private/tmp/pgt-n1-20261226-131214/volume
+Mounted /dev/disk5s1 under the task directory. Host df reported 18669528 KiB capacity, 18622100 KiB available. hdiutil issued deprecation notices.
+The sole non-DB invocation (exit 1, preflight.log):
+DOCKER_HOST=unix:///Users/grove/.docker/run/docker.sock /private/tmp/phase4.PDcUsI/screen/env/bin/python -B -u benchmarks/full-refresh-availability/n1/preflight.py /private/tmp/pgt-n1-20261226-131214 1798291334
+No guest process launched. No previously active unrelated container was modified.
+Post-stop offline analysis only (exit 2, forecast.json):
+python3 -B benchmarks/full-refresh-availability/n1/audit.py forecast /private/tmp/pgt-n1-20261226-131214/stage-a.json
+Verified cleanup (exit 0, cleanup.log):
+set -e
+date -u
+rtk docker ps -a --no-trunc --filter id=6437c0ce8730abe6165c612800549657eb7e9a3189a4ca5134f9b309c804ffbb
+rtk docker ps -a --no-trunc --filter label=n1.run=pgt-n1-20261226-131214
+hdiutil info | grep 'pgt-n1-20261226-131214'
+test "$(cat /private/tmp/pgt-n1-20261226-131214/volume/token)" = pgt-n1-20261226-131214
+ls -la /private/tmp/pgt-n1-20261226-131214/volume
+hdiutil detach /private/tmp/pgt-n1-20261226-131214/volume
+test ! -e /private/tmp/pgt-n1-20261226-131214/volume/token
+test -f /private/tmp/pgt-n1-20261226-131214/n1.sparseimage
+rm /private/tmp/pgt-n1-20261226-131214/n1.sparseimage
+test ! -e /private/tmp/pgt-n1-20261226-131214/n1.sparseimage
+rmdir /private/tmp/pgt-n1-20261226-131214/volume
+date -u
