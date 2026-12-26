@@ -31,10 +31,17 @@ on:
       - 'tests/release/timescaledb-compatibility-matrix.json'
       - 'tests/release/v0.109.0-qualification.json'
       - 'src/api/**'
+      - 'src/catalog.rs'
       - 'src/cdc/**'
+      - 'src/config/cdc.rs'
+      - 'src/config/dvm.rs'
+      - 'src/config/scheduler.rs'
       - 'src/dvm/**'
       - 'src/hooks.rs'
+      - 'src/ivm.rs'
       - 'src/refresh/**'
+      - 'src/scheduler/**'
+      - 'src/wal_decoder.rs'
     types: [opened, synchronize, reopened, ready_for_review]
   schedule:
     - cron: '0 4 * * 0'

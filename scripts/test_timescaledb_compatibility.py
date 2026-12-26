@@ -27,6 +27,14 @@ class TimescaleCompatibilityMatrixTests(unittest.TestCase):
             "postgres",
         )
 
+    def test_matrix_without_native_postgresql_control_fails_closed(self) -> None:
+        changed = copy.deepcopy(self.matrix)
+        changed["configurations"] = [
+            config for config in changed["configurations"] if config["kind"] != "postgres"
+        ]
+        with self.assertRaisesRegex(ValueError, "at least one native PostgreSQL control"):
+            compatibility.validate_matrix(changed)
+
     def test_unknown_configuration_and_unsupported_version_pair_fail_closed(self) -> None:
         with self.assertRaisesRegex(ValueError, "unknown TimescaleDB"):
             compatibility.configuration(self.matrix, "timescaledb-pg18.7-2.99.0")

@@ -38,6 +38,7 @@ def validate_matrix(matrix: dict[str, Any]) -> dict[str, Any]:
     versions: set[str] = set()
     images: set[str] = set()
     timescaledb_count = 0
+    postgres_count = 0
     for config in configurations:
         if not isinstance(config, dict):
             raise ValueError("matrix configuration entries must be objects")
@@ -82,8 +83,10 @@ def validate_matrix(matrix: dict[str, Any]) -> dict[str, Any]:
                 raise ValueError(f"{config_id}: pinned image tag does not identify its declared versions")
             if not config.get("expected_upstream_rejections"):
                 raise ValueError(f"{config_id}: expected upstream rejections must be explicit")
-        elif config.get("timescaledb_version") is not None:
-            raise ValueError(f"{config_id}: native PostgreSQL configuration must not declare a TimescaleDB version")
+        else:
+            postgres_count += 1
+            if config.get("timescaledb_version") is not None:
+                raise ValueError(f"{config_id}: native PostgreSQL configuration must not declare a TimescaleDB version")
         if set(arch_digests) != set(architectures) or any(
             not isinstance(digest, str) or not SHA256_RE.fullmatch(digest)
             for digest in arch_digests.values()
@@ -106,6 +109,8 @@ def validate_matrix(matrix: dict[str, Any]) -> dict[str, Any]:
 
     if timescaledb_count < 3 or len(versions) < 3:
         raise ValueError("matrix must contain at least three distinct verified TimescaleDB releases")
+    if postgres_count < 1:
+        raise ValueError("matrix must contain at least one native PostgreSQL control")
     forward = matrix.get("forward_compatibility", {})
     if forward.get("status") not in {"available", "blocked-by-upstream-availability"}:
         raise ValueError("matrix must declare forward compatibility availability")
