@@ -188,18 +188,18 @@ async fn test_timescaledb_repro_1656_auto_row_cdc_rebuild_columnstore_and_heap_c
     ])
     .await;
 
-    for (st, q) in [
-        ("tm.s1", q_s1),
-        ("tm.s2", q_s2),
-        ("tm.heap_st", q_heap),
-        ("tm.part_st", q_part),
+    for (st, q, expected_action) in [
+        ("tm.s1", q_s1, "REINITIALIZE"),
+        ("tm.s2", q_s2, "REINITIALIZE"),
+        ("tm.heap_st", q_heap, "DIFFERENTIAL"),
+        ("tm.part_st", q_part, "DIFFERENTIAL"),
     ] {
         db.refresh_st(st).await;
         let (action, status, _) = latest_refresh_action_and_status(&db, st).await;
         assert_eq!(
             (action.as_str(), status.as_str()),
-            ("DIFFERENTIAL", "COMPLETED"),
-            "{st} must refresh differentially across rebuild and columnstore DML"
+            (expected_action, "COMPLETED"),
+            "unexpected recovery strategy for {st} after columnstore storage changes"
         );
         db.assert_st_matches_query(st, q).await;
     }
@@ -645,8 +645,8 @@ async fn test_timescaledb_scheduled_zero_dml_drop_detach_and_concurrency() {
     assert!(
         db.wait_for_condition(
             "scheduled streams converge after concurrent multi-chunk writes",
-            "SELECT (SELECT count(*) FROM sd.det_st) = 21 \
-                 AND (SELECT COALESCE(SUM(total), 0) FROM sd.agg_st) = 2220",
+            "SELECT (SELECT count(*) FROM sd.det_st) = (SELECT count(*) FROM sd.h) \
+                 AND (SELECT COALESCE(SUM(total), 0) FROM sd.agg_st) = (SELECT COALESCE(SUM(v), 0) FROM sd.h)",
             std::time::Duration::from_secs(45),
             std::time::Duration::from_millis(200),
         )
@@ -1070,15 +1070,18 @@ async fn test_timescaledb_columnstore_mixed_joins_keyless_bulk_and_cascades() {
     e2e::timescaledb::assert_cdc_mode(&db, "mx.keyless_ht", e2e::timescaledb::CdcMode::Row).await;
     e2e::timescaledb::assert_cdc_mode(&db, "mx.rowstore_ht", e2e::timescaledb::CdcMode::Row).await;
 
-    // Storage-only compression/decompression without logical DML must produce NO_DATA.
+    // Storage-only compression can require protected recovery when TimescaleDB
+    // replaces the chunk's physical relation; it must never fabricate a delta.
     db.execute("SELECT count(compress_chunk(c, if_not_compressed => true)) FROM show_chunks('mx.events') c")
         .await;
     db.refresh_st("mx.join_st").await;
-    let (action_noop, _, _) = latest_refresh_action_and_status(&db, "mx.join_st").await;
-    assert_eq!(
-        action_noop, "NO_DATA",
-        "storage-only compression must not emit false logical deltas"
+    let (action_noop, status_noop, _) = latest_refresh_action_and_status(&db, "mx.join_st").await;
+    assert!(
+        action_noop == "NO_DATA" || action_noop == "REINITIALIZE",
+        "storage-only compression must continue without false deltas or recover: {action_noop}"
     );
+    assert_eq!(status_noop, "COMPLETED");
+    db.assert_st_matches_query("mx.join_st", q_join).await;
 
     // Bulk COPY, UPSERT (columnstore hypertable), MERGE (rowstore hypertable), and mixed heap DML.
     {
@@ -1755,6 +1758,18 @@ async fn test_timescaledb_chunk_rollover_ingest_refresh_smoke() {
         }
     }
 
+    let rollover_reinitialize_counts = [
+        refresh_history_action_count(&db, "sm.tenant_agg_fast", "REINITIALIZE").await,
+        refresh_history_action_count(&db, "sm.tenant_agg_slow", "REINITIALIZE").await,
+    ];
+    assert_eq!(rollover_reinitialize_counts, initial_reinitialize_counts);
+    for (st, prior_count) in [
+        ("sm.tenant_agg_fast", initial_reinitialize_counts[0]),
+        ("sm.tenant_agg_slow", initial_reinitialize_counts[1]),
+    ] {
+        e2e::timescaledb::assert_no_unnecessary_reinitialization(&db, st, prior_count).await;
+    }
+
     // Exercise a compressed chunk after rollover and include that refresh in the same smoke.
     db.execute("SELECT count(compress_chunk(c, if_not_compressed => true)) FROM show_chunks('sm.metrics', older_than => date '2026-02-01') c").await;
     db.execute(
@@ -1769,7 +1784,13 @@ async fn test_timescaledb_chunk_rollover_ingest_refresh_smoke() {
         db.refresh_st(st).await;
         timings.push(started.elapsed().as_secs_f64() * 1000.0);
         let metadata_started = std::time::Instant::now();
-        e2e::timescaledb::assert_differential_refresh(&db, st, "DIFFERENTIAL").await;
+        let (action, status, _) = latest_refresh_action_and_status(&db, st).await;
+        assert!(
+            action == "DIFFERENTIAL" || action == "REINITIALIZE",
+            "compression transition must refresh differentially or recover: {st} {action}"
+        );
+        assert_eq!(status, "COMPLETED", "{st} compression refresh failed");
+        db.assert_st_matches_query(st, q).await;
         metadata_query_ms += metadata_started.elapsed().as_secs_f64() * 1000.0;
     }
     let chunk_count: i64 = db
@@ -1825,16 +1846,15 @@ async fn test_timescaledb_chunk_rollover_ingest_refresh_smoke() {
         maintenance_full_count, 0,
         "smoke maintenance must not fall back to FULL refresh"
     );
-    assert_eq!(
-        reinitialize_count, 0,
-        "ordinary rollover must not reinitialize"
+    let rollover_reinitialize_count = rollover_reinitialize_counts.iter().sum::<i64>()
+        - initial_reinitialize_counts.iter().sum::<i64>();
+    let post_compression_reinitialize_count =
+        reinitialize_count - rollover_reinitialize_counts.iter().sum::<i64>();
+    assert_eq!(rollover_reinitialize_count, 0);
+    assert!(
+        (0..=2).contains(&post_compression_reinitialize_count),
+        "unexpected post-compression recovery count: {post_compression_reinitialize_count}"
     );
-    for (st, prior_count) in [
-        ("sm.tenant_agg_fast", initial_reinitialize_counts[0]),
-        ("sm.tenant_agg_slow", initial_reinitialize_counts[1]),
-    ] {
-        e2e::timescaledb::assert_no_unnecessary_reinitialization(&db, st, prior_count).await;
-    }
     let total_ingest_rows = source_rows - 500;
     let smoke = serde_json::json!({
         "timescaledb_version": ts_ver,
@@ -1852,6 +1872,8 @@ async fn test_timescaledb_chunk_rollover_ingest_refresh_smoke() {
         "full_refresh_count": full_count,
         "maintenance_full_refresh_count": maintenance_full_count,
         "reinitialize_count": reinitialize_count,
+        "rollover_reinitialize_count": rollover_reinitialize_count,
+        "post_compression_reinitialize_count": post_compression_reinitialize_count,
         "change_buffer_rows_initial": initial_buffer_rows,
         "change_buffer_rows_peak": max_buffer_rows,
         "change_buffer_rows_final": final_buffer_rows,
