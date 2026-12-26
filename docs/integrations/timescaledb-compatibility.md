@@ -135,7 +135,7 @@ workloads must be compared before proposing release thresholds.
 
 ## Time-series SQL qualification (#1665)
 
-The candidate matrix runs seven cases in
+The candidate matrix runs seven SQL cases and two retention proof cases in
 [`e2e_timescaledb_sql_tests`](../../tests/e2e_timescaledb_sql_tests.rs) in
 addition to the ten safety cases on each TimescaleDB image. The stock control
 does not install TimescaleDB. These are acceptance conditions for the current
@@ -206,24 +206,80 @@ The median and nearest-rank p95 cover ten client-observed refresh calls each.
 Native planning and execution times come from `EXPLAIN ANALYZE` without
 materialization or CDC costs. These samples establish no timing budget.
 
-### Retention handoff (#1663)
+### Retention proofs and PR 5b handoff (#1663)
 
-The interval overloads tested on date, timestamp and timestamptz return the
-same temporal type as the input. Integer buckets are scalar expressions only.
-For a future retention proof bind the resolved overload, raw dimension,
-interval, origin, offset and zone. Check both half-open endpoints of every
-removed logical range against native boundaries and prove that surviving
-ranges cannot contribute to any removed group. A shifted hour can straddle
-a chunk boundary. Calendar months vary in length and a local day can span
-23 or 25 hours. Check gaps and repeats in local time against absolute
-instants. Reject ambiguous, partial or overlapping coverage. No
-`date_trunc` alignment proof carries over. TRIM and RETAIN stay disabled.
+Hypertable TRIM, RETAIN and automatic delete-with-source remain disabled.
+The [proof module](../../src/dvm/retention/hypertable.rs) has no caller in
+policy admission or execution. It describes a proposed cut in one observation.
 
-Rerun after #1662 changes membership or capture. Required combinations include
-first writes, rollover, cross-chunk moves, attachment, removal without DML,
-protected recovery and independent consumers. Then repeat across conversion,
-compression policies, recompression, replacement, restore and upgrades before
-exact v0.112.0 package qualification.
+On the three pinned versions, `timescaledb_information.chunks` supplies
+half-open logical bounds as timestamptz even for date and timestamp. The
+dimensions view omits partitioning functions. The reader therefore checks
+`_timescaledb_catalog.hypertable` and `_timescaledb_catalog.dimension` for
+one direct open dimension. It requires extension membership, schema and
+relation ownership, expected relation kinds and read privileges before
+using these objects. Other versions require requalification. The source
+must pass `cdc::is_timescaledb_hypertable`. Match its positive attribute
+number, type and non-null constraint and check durable local relations,
+direct inheritance and a one-to-one match to the supplied logical OIDs.
+Storage identifiers and compressed backing relations supply no bounds.
+
+| Dimension | Exact key | Two-argument `time_bucket(interval, key)` |
+|---|---|---|
+| DATE | PostgreSQL days, UTC midnight required in the view | 1 day |
+| TIMESTAMP | PostgreSQL microseconds, naive fields encoded as UTC | 1 hour or 1 day |
+| TIMESTAMPTZ | PostgreSQL microseconds, absolute instant | 1 hour or 1 UTC day |
+
+Numeric epoch extraction keeps microsecond precision. Non-finite, missing,
+inverted, overlapping, duplicate or inconsistent ranges fail closed.
+Integer, extra space, transformed and generated dimensions are ineligible.
+The key must be a single projected GROUP BY expression on the dimension.
+Check the analyzed function OID, extension owner and dependency, strictness,
+immutability, exact argument and return types and a non-null interval
+constant. Only the literal interval field combinations above qualify.
+The default Monday origin is congruent to the PostgreSQL epoch at those
+widths. Reject shifts, explicit zones, calendar months, weeks, alternate
+overloads, computed arguments and user lookalikes. A local day can span
+23 or 25 hours. Analytical SQL support remains independent.
+
+`Observation::normalize` sorts once. `Layout::analyze` requires the cut at
+the upper endpoint of a nonempty prefix with no split chunk. Each contiguous
+removed run must start and finish on a group boundary. Two half-hour chunks
+can cover one hour together. Removing just the first fails. A gap cannot
+supply the missing half. Since surviving intervals start at or after the
+aligned cut, they cannot feed an expired group in this observation.
+`AlignedPrefix` gives no permission to act on individual members or the set.
+
+The release matrix runs `test_timescaledb_retention_dimensions` and
+`test_timescaledb_retention_alignment`. They execute the same catalog SQL
+and pure Rust from the client, compare routing and native groups, and check
+public rejection. `retention-cost.json` records one metadata round trip
+including trust checks and one normalization and proof at 2, 16 and 64
+chunks. These are samples without a budget. Separately run
+`test_timescaledb_retention_backend` with `e2e-unsafe-test-hooks` on both
+test binary and image for the SPI and analyzed-tree adapter. Never use that
+feature for exact-package evidence.
+
+Before PR 5b can change `set_policy`, automatic admission or
+`prepare_retention_cut`:
+
+1. Obtain fresh source and complete logical member identities from #1662.
+   Disregard formatted snapshot timestamps. Invoke `backend::inspect`
+   under `with_stream_owner` with the stored definition and path. Recheck
+   query identity, aggregate eligibility, storage and collations separately.
+2. Fence topology, writers and every consumer, then revalidate the entire
+   prefix immediately before acting. Preserve CDC continuity and independent
+   frontiers. Recover under protection or suspend on uncertainty. Never
+   substitute a single member into the native detach protocol.
+3. Extend the routing and grouping fixtures to compare actual TRIM with
+   the live-source multiset through rollover, moves, attach, zero-DML
+   removal, concurrent writes, rollback and recovery. Require PR 3 evidence
+   for split, merge, replacement, compression policies, recompression,
+   conversion, restore and upgrades.
+4. PR 6 needs atomic pre-removal catch-up and durable sealing, live/sealed
+   overlap and late-write enforcement (including gaps), protection against
+   bypass by policy jobs or direct DDL, crash and restore tests and an
+   independent historical oracle. A live rebuild cannot recreate lost rows.
 
 ## Scope boundary
 

@@ -8,6 +8,9 @@ use super::parser::{AggFunc, Expr, OpTree};
 use pgrx::pg_sys;
 use serde::{Deserialize, Serialize};
 
+#[doc(hidden)]
+pub mod hypertable;
+
 const DATE_OID: u32 = 1082;
 const TIMESTAMP_OID: u32 = 1114;
 const TIMESTAMPTZ_OID: u32 = 1184;
@@ -2412,13 +2415,28 @@ pub fn range_is_expired(
     upper: RetentionBound,
     cutoff: RetentionBound,
 ) -> Result<bool, RetentionRangeError> {
-    let bucket = candidate.bucket;
+    typed_range_is_expired(
+        candidate.source_type_oid,
+        candidate.bucket,
+        lower,
+        upper,
+        cutoff,
+    )
+}
+
+fn typed_range_is_expired(
+    type_oid: u32,
+    bucket: RetentionBucket,
+    lower: RetentionBound,
+    upper: RetentionBound,
+    cutoff: RetentionBound,
+) -> Result<bool, RetentionRangeError> {
     let bound_type = match lower {
         RetentionBound::Date(_) => DATE_OID,
         RetentionBound::Timestamp(_) => TIMESTAMP_OID,
         RetentionBound::Timestamptz(_) => TIMESTAMPTZ_OID,
     };
-    if candidate.source_type_oid != bound_type {
+    if type_oid != bound_type {
         return Err(RetentionRangeError::TypeMismatch);
     }
     let (lower, upper, cutoff, hourly) = match (bucket, lower, upper, cutoff) {
