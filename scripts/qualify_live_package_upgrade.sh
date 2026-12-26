@@ -7,9 +7,13 @@ FROM_VERSION="${1:?previous release version required}"
 TO_VERSION="${2:?candidate release version required}"
 IDENTITY_MIGRATION=false
 VECTOR_UPGRADE=false
+LEGACY_SNAPSHOT_UPGRADE=false
 RETENTION_UPGRADE=false
 SYNTHETIC_BASELINE=false
 POSTGRES_IMAGE=postgres:18.6
+if [[ "$FROM_VERSION" == "0.108.3" ]]; then
+    LEGACY_SNAPSHOT_UPGRADE=true
+fi
 if [[ "$FROM_VERSION" == "0.108.3" && ( "$TO_VERSION" == "0.109.0" || "$TO_VERSION" == "0.110.0" || "$TO_VERSION" == "0.111.0" ) ]]; then
     VECTOR_UPGRADE=true
     POSTGRES_IMAGE='pgvector/pgvector:0.8.7-pg18@sha256:c29f30688a9ad961691bdf0ec1650717cc132a5814619d80f80463d6e4c42e47'
@@ -169,6 +173,15 @@ if [[ "$RETENTION_UPGRADE" == true ]]; then
             schedule=>'1h', refresh_mode=>'DIFFERENTIAL')" >/dev/null
     psql "SELECT pgtrickle.refresh_stream_table('retention_upgrade_st')" >/dev/null
     psql "SELECT count(*)=2 FROM public.retention_upgrade_st" | grep -qx t
+fi
+
+if [[ "$LEGACY_SNAPSHOT_UPGRADE" == true ]]; then
+    psql "CREATE TABLE public.upgrade_legacy_source(id int PRIMARY KEY, payload text NOT NULL);
+        INSERT INTO public.upgrade_legacy_source VALUES (1, 'before upgrade'), (2, 'kept');
+        SELECT pgtrickle.create_stream_table(
+            name=>'upgrade_legacy_st',
+            query=>'SELECT id, payload FROM public.upgrade_legacy_source',
+            schedule=>'1h', refresh_mode=>'DIFFERENTIAL')" >/dev/null
 fi
 
 # Exercise upgrade of actual stream-table storage created by the published
@@ -525,6 +538,34 @@ if [[ "$AGGREGATE_UPGRADE" == true ]]; then
                     'public.upgrade_agg_control_st'])" >/dev/null
 fi
 psql 'SELECT pgtrickle.resume_all()' >/dev/null
+if [[ "$LEGACY_SNAPSHOT_UPGRADE" == true ]]; then
+    # v0.108.3 snapshots predate source-kind metadata. Promote only after the
+    # upgraded extension completes protected recovery, then prove CDC resumes.
+    psql "SELECT pgtrickle.refresh_stream_table('public.upgrade_legacy_st')" >/dev/null
+    psql "SELECT h.action='REINITIALIZE' AND h.status='COMPLETED'
+        AND NOT s.needs_reinit
+        AND d.column_snapshot->>'source_kind'='heap'
+        AND d.column_snapshot ? 'partition_descendant_oids'
+        FROM pgtrickle.pgt_refresh_history h
+        JOIN pgtrickle.pgt_stream_tables s USING (pgt_id)
+        JOIN pgtrickle.pgt_dependencies d ON d.pgt_id=s.pgt_id
+        WHERE s.pgt_name='upgrade_legacy_st'
+          AND d.source_relid='public.upgrade_legacy_source'::regclass
+        ORDER BY h.refresh_id DESC LIMIT 1" | grep -qx t
+    psql "SELECT NOT EXISTS ((SELECT id,payload FROM public.upgrade_legacy_st EXCEPT ALL SELECT id,payload FROM public.upgrade_legacy_source)
+        UNION ALL (SELECT id,payload FROM public.upgrade_legacy_source EXCEPT ALL SELECT id,payload FROM public.upgrade_legacy_st))" | grep -qx t
+    psql "UPDATE public.upgrade_legacy_source SET payload='updated' WHERE id=1;
+        INSERT INTO public.upgrade_legacy_source VALUES (3, 'new');
+        DELETE FROM public.upgrade_legacy_source WHERE id=2" >/dev/null
+    psql "SET pg_trickle.refresh_strategy='differential';
+        SET pg_trickle.differential_max_change_ratio=0;
+        SELECT pgtrickle.refresh_stream_table('public.upgrade_legacy_st')" >/dev/null
+    psql "SELECT NOT EXISTS ((SELECT id,payload FROM public.upgrade_legacy_st EXCEPT ALL SELECT id,payload FROM public.upgrade_legacy_source)
+        UNION ALL (SELECT id,payload FROM public.upgrade_legacy_source EXCEPT ALL SELECT id,payload FROM public.upgrade_legacy_st))" | grep -qx t
+    psql "SELECT h.action='DIFFERENTIAL' AND h.status='COMPLETED' AND NOT h.was_full_fallback
+        FROM pgtrickle.pgt_refresh_history h JOIN pgtrickle.pgt_stream_tables s USING (pgt_id)
+        WHERE s.pgt_name='upgrade_legacy_st' ORDER BY h.refresh_id DESC LIMIT 1" | grep -qx t
+fi
 if [[ "$VECTOR_UPGRADE" == true ]]; then
     # v0.108.3 snapshots predate source-kind metadata. Establish a protected
     # current-source baseline before testing that later heap changes stay differential.
