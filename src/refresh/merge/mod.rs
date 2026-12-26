@@ -207,8 +207,14 @@ pub(crate) fn execute_full_refresh_target(
 
         // FULL and protected recovery can load pre-upgrade definitions that
         // bypass incremental admission. Recheck before changing stored rows.
-        // SAFETY: the constant is NUL-terminated and missing extensions are allowed.
-        if unsafe { pg_sys::get_extension_oid(c"timescaledb".as_ptr(), true) } != pg_sys::InvalidOid
+        if Spi::get_one::<bool>(
+            "SELECT EXISTS (SELECT FROM pg_catalog.pg_extension WHERE extname = 'timescaledb')",
+        )
+        .map_err(|e| {
+            PgTrickleError::SpiError(format!(
+                "checking extension membership for {schema}.{name}: {e}"
+            ))
+        })? == Some(true)
         {
             crate::api::helpers::defining_query_volatility(query)?;
         }

@@ -5214,8 +5214,7 @@ pub(crate) unsafe fn node_to_expr(node: *mut pg_sys::Node) -> Result<Expr, PgTri
             && (fcall.agg_distinct || !fcall.agg_order.is_null() || !fcall.agg_filter.is_null())
             && !is_known_aggregate(&func_name.to_lowercase())
         {
-            // SAFETY: the node was checked as a live raw FuncCall above.
-            return Ok(Expr::Raw(unsafe { deparse_func_call(node.cast())? }));
+            return Ok(Expr::Raw(deparse_call_sql(fcall, &func_name)?));
         }
 
         // Handle COUNT(*) and other agg_star calls.
@@ -6111,9 +6110,14 @@ pub(crate) unsafe fn deparse_func_call(
 ) -> Result<String, PgTrickleError> {
     // SAFETY: Pointer verified non-null; parse-tree node allocated by raw_parser in a valid memory context.
     let fcall_ref = pg_deref!(fcall);
-    // SAFETY: Parse-tree node pointer from raw_parser; valid within current memory context.
-    let func_name = unsafe { extract_func_name(fcall_ref.funcname)? };
+    let func_name = safe_extract_func_name(fcall_ref.funcname)?;
+    deparse_call_sql(fcall_ref, &func_name)
+}
 
+fn deparse_call_sql(
+    fcall_ref: &pg_sys::FuncCall,
+    func_name: &str,
+) -> Result<String, PgTrickleError> {
     let args_list = pg_list::<pg_sys::Node>(fcall_ref.args);
     let mut arg_sqls = Vec::new();
     for n in args_list.iter_ptr() {
@@ -6136,8 +6140,7 @@ pub(crate) unsafe fn deparse_func_call(
     }
     if !fcall_ref.agg_order.is_null() {
         let order = pg_list::<pg_sys::Node>(fcall_ref.agg_order);
-        // SAFETY: raw FuncCall.agg_order contains SortBy nodes.
-        let sort = unsafe { deparse_sort_clause(&order)? };
+        let sort = safe_deparse_sort_clause(&order)?;
         args.push_str(if fcall_ref.agg_within_group {
             ") WITHIN GROUP (ORDER BY "
         } else {
@@ -8700,8 +8703,7 @@ unsafe fn extract_aggregates(
                     // SAFETY: Node pointer from a valid parse-tree list; allocated by raw_parser.
                     .and_then(|n| safe_node_to_expr(n).ok());
 
-                // SAFETY: rt.val is the raw FuncCall validated above.
-                let raw_sql = unsafe { deparse_func_call(rt.val.cast())? };
+                let raw_sql = deparse_call_sql(fcall, &func_name)?;
                 let filter = if fcall.agg_filter.is_null() {
                     None
                 } else {

@@ -1446,23 +1446,6 @@ fn max_analyzed_volatility(a: char, b: char) -> char {
 }
 
 #[cfg(not(test))]
-fn is_timescale_histogram(oid: pg_sys::Oid) -> bool {
-    if oid.to_u32() < pg_sys::FirstNormalObjectId {
-        return false;
-    }
-    // SAFETY: the analyzed aggregate OID belongs to the current backend's catalogs.
-    unsafe {
-        let name = pg_sys::get_func_name(oid);
-        if name.is_null() || std::ffi::CStr::from_ptr(name) != c"histogram" {
-            return false;
-        }
-        let extension = pg_sys::getExtensionOfObject(pg_sys::ProcedureRelationId, oid);
-        extension != pg_sys::InvalidOid
-            && extension == pg_sys::get_extension_oid(c"timescaledb".as_ptr(), true)
-    }
-}
-
-#[cfg(not(test))]
 fn is_safe_row_identity_encoder(oid: pg_sys::Oid) -> Result<bool, PgTrickleError> {
     Spi::get_one_with_args::<bool>(
         "SELECT p.oid IN (pg_catalog.to_regprocedure(\
@@ -1703,6 +1686,19 @@ unsafe extern "C-unwind" fn collect_volatility_nodes(
             return false;
         }
 
+        // Only analyze real catalog OIDs from Aggref and WindowFunc nodes.
+        let is_timescale_histogram = |oid: pg_sys::Oid| {
+            if oid.to_u32() < pg_sys::FirstNormalObjectId {
+                return false;
+            }
+            let name = pg_sys::get_func_name(oid);
+            if name.is_null() || std::ffi::CStr::from_ptr(name) != c"histogram" {
+                return false;
+            }
+            let extension = pg_sys::getExtensionOfObject(pg_sys::ProcedureRelationId, oid);
+            extension != pg_sys::InvalidOid
+                && extension == pg_sys::get_extension_oid(c"timescaledb".as_ptr(), true)
+        };
         let collector = &mut *(context as *mut VolatilityCollector);
         if pgrx::is_a(node, pg_sys::NodeTag::T_Aggref) {
             let agg = &*node.cast::<pg_sys::Aggref>();
