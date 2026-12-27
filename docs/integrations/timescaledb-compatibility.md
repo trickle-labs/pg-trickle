@@ -61,8 +61,9 @@ candidate package, stages the published v0.110.0 package with its pinned
 archive digest, then executes TimescaleDB-first and pg_trickle-first update
 orders against one reused PostgreSQL data directory per order. The retained
 `upgrade-orders/` artifact includes the complete command log, package and image
-identities, before/after source and consumer identities, pending CDC counts,
-refresh history, and exact-result assertions. This selected edge uses a
+identities, before/after source and consumer identities, persisted query
+fingerprints, pending CDC counts, refresh history, and exact-result assertions.
+This selected edge uses a
 columnstore chunk and distinct consumer frontiers. It does not qualify other
 upgrade edges or the final v0.112.0 release package.
 

@@ -196,7 +196,7 @@ class QualificationRun:
     def state(self) -> dict[str, Any]:
         consumers = self.sql(
             "SELECT string_agg(pgt_name::text || '|' || pgt_id::text || '|' || pgt_relid::text || '|' || "
-            "status || '|' || needs_reinit || '|' || "
+            "md5(defining_query) || '|' || status || '|' || needs_reinit || '|' || "
             "coalesce(frontier::text, 'NULL'), ';' ORDER BY pgt_name) "
             "FROM pgtrickle.pgt_stream_tables WHERE pgt_schema = 'upgrade_qual'"
         )
