@@ -72,11 +72,20 @@ bash benchmarks/consumer-boundaries/run.sh pg_trickle_e2e:latest
 
 Use separate tagged images built from the revisions under comparison.
 Run serially on the same host. The script starts a fresh isolated container
-with two CPUs and 2 GiB RAM for each sample set. It times 30 committed
-100-row inserts and 30 committed grouped refreshes with PostgreSQL's wall
-clock. The second consumer catches up every fifth batch. Buffer image counts
-and total relation bytes are taken just before that catch-up. Percentiles
-use discrete ranks and include the first batch.
+with two CPUs and 2 GiB RAM for each sample set. By default it times 30
+committed 100-row inserts and 30 committed grouped refreshes with
+PostgreSQL's wall clock. The second consumer catches up every fifth batch.
+Samples taken after each grouped refresh and before any catch-up include
+retained images, total buffer bytes, the dead tuple estimate and cumulative
+autovacuum and autoanalyze counts. Percentiles use discrete ranks and
+include the first batch.
+
+The script requires the pending images to cycle from 100 to 500. It
+checks the number of manual refreshes for each stream and requires
+nonempty differential work without full fallback. It compares the public
+columns of both streams to native SQL with `EXCEPT ALL` in both directions.
+The original population check accepted `sum(v+1)` in place of `sum(v)`.
+Discard timings if the script exits unsuccessfully.
 
 The last lines give clock ticks per second followed by wall time in ns,
 process start ticks, user ticks and system ticks for the database scheduler.
@@ -84,7 +93,27 @@ Subtract the first CPU tick sum from the last and divide by ticks per second.
 Check that the start ticks match. This measures idle scheduling with two
 24-hour streams over ten seconds. It excludes launcher and worker CPU.
 
-## Local comparison
+### Longer runs and client calls
+
+The optional arguments after the image are total batches (5 to 12,000 in
+multiples of five) and batches per client call (a positive divisor of the
+total, defaulting to the total). Keep the same client connection and
+transaction boundaries in both runs. Capture stderr separately for the
+per-refresh profiles.
+
+```sh
+bash benchmarks/consumer-boundaries/run.sh pg_trickle_e2e:latest 12000 12000 > single.txt 2> single.log
+bash benchmarks/consumer-boundaries/run.sh pg_trickle_e2e:latest 12000 100 > chunked.txt 2> chunked.log
+```
+
+The first command returns to the client after all 12,000 batches. The
+second returns every 100 batches. PostgreSQL statistics can lag during a
+long call. Check the maintenance counters and physical size together.
+Zero reported dead tuples alone cannot establish that a buffer is empty.
+A change in client call size can change the maintenance work observed
+during a run. Hold it fixed when comparing revisions.
+
+## Original 30-batch comparison
 
 The 24-hour investigation started 2026-12-26 20:40:59 UTC with a deadline
 of 2026-12-27 20:40:59 UTC. Measurements on December 26 used an arm64 Mac
