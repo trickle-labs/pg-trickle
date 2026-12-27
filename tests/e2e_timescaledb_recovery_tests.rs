@@ -156,15 +156,72 @@ async fn test_timescaledb_independent_frontiers_survive_recovery_and_restart() {
     let slow_frontier_before = stream_state(&db, "tsr.slow").await.2;
     assert_ne!(fast_frontier_before, slow_frontier_before);
 
-    let restarted = tokio::process::Command::new("docker")
-        .args(["restart", db.container_id()])
+    let source_rows_before_rollback: i64 = db.query_scalar("SELECT count(*) FROM tsr.h").await;
+    let pending_before_rollback = e2e::timescaledb::pending_buffer_rows(&db, "tsr.h").await;
+    let mut rolled_back = db
+        .pool
+        .begin()
+        .await
+        .expect("begin source rollback witness");
+    sqlx::query("INSERT INTO tsr.h VALUES (5, '2026-02-12', 50)")
+        .execute(&mut *rolled_back)
+        .await
+        .expect("capture uncommitted source transaction");
+    rolled_back
+        .rollback()
+        .await
+        .expect("roll back source transaction and captured CDC");
+
+    let mut savepoint_tx = db
+        .pool
+        .begin()
+        .await
+        .expect("begin source savepoint witness");
+    sqlx::query("SAVEPOINT rollback_capture")
+        .execute(&mut *savepoint_tx)
+        .await
+        .expect("create source savepoint");
+    sqlx::query("INSERT INTO tsr.h VALUES (6, '2026-02-13', 60)")
+        .execute(&mut *savepoint_tx)
+        .await
+        .expect("capture source write inside savepoint");
+    sqlx::query("ROLLBACK TO SAVEPOINT rollback_capture")
+        .execute(&mut *savepoint_tx)
+        .await
+        .expect("roll back savepoint and captured CDC");
+    savepoint_tx
+        .commit()
+        .await
+        .expect("commit outer transaction after savepoint rollback");
+    let source_rows_after_rollback: i64 = db.query_scalar("SELECT count(*) FROM tsr.h").await;
+    assert_eq!(source_rows_after_rollback, source_rows_before_rollback);
+    assert_eq!(
+        e2e::timescaledb::pending_buffer_rows(&db, "tsr.h").await,
+        pending_before_rollback,
+        "rolled-back source work must not publish CDC"
+    );
+
+    // Kill PostgreSQL without a graceful shutdown; the committed CDC and
+    // consumer frontiers must survive crash recovery from durable storage.
+    let killed = tokio::process::Command::new("docker")
+        .args(["kill", "--signal", "KILL", db.container_id()])
         .output()
         .await
-        .expect("restart TimescaleDB container with pending CDC");
+        .expect("abruptly stop PostgreSQL with committed CDC pending");
     assert!(
-        restarted.status.success(),
-        "docker restart failed: {}",
-        String::from_utf8_lossy(&restarted.stderr)
+        killed.status.success(),
+        "docker kill failed: {}",
+        String::from_utf8_lossy(&killed.stderr)
+    );
+    let started = tokio::process::Command::new("docker")
+        .args(["start", db.container_id()])
+        .output()
+        .await
+        .expect("restart PostgreSQL after abrupt termination");
+    assert!(
+        started.status.success(),
+        "docker start failed: {}",
+        String::from_utf8_lossy(&started.stderr)
     );
     db.pool = db.reconnect_after_restart().await;
 
@@ -340,6 +397,11 @@ async fn test_timescaledb_pg_trickle_upgrade_from_v01100_preserves_pending_cdc()
         .expect("release suite must stage the verified v0.110.0 package");
     // The E2E image bootstraps pg_trickle in POSTGRES_DB; replace that empty
     // bootstrap install with the package whose upgrade is under qualification.
+    let quiesced: bool = db.query_scalar("SELECT pgtrickle.quiesce(60)").await;
+    assert!(
+        quiesced,
+        "quiesce the bootstrap scheduler before package replacement"
+    );
     db.execute("DROP EXTENSION pg_trickle CASCADE").await;
     switch_pg_trickle_package(
         &mut db,

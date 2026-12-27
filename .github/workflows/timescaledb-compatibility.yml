@@ -218,7 +218,7 @@ jobs:
             PGT_EXPECTED_RUN_ID="$GITHUB_RUN_ID" \
             PGT_EXPECTED_RUN_ATTEMPT="$GITHUB_RUN_ATTEMPT" \
             DOCKER_PLATFORM="$DOCKER_PLATFORM" \
-            python3 scripts/run_timescaledb_upgrade_orders.py \
+            python3 -m scripts.run_timescaledb_upgrade_orders \
               --candidate-package-dir "$RUNNER_TEMP/extracted/pg_trickle-pg18" \
               --output-dir "$RUNNER_TEMP/timescaledb-evidence/upgrade-orders"
       - name: Retain reports and first-attempt logs
