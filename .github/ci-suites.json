@@ -27473,7 +27473,7 @@
       "features": "pg18",
       "harness": "real TimescaleDB 2.31.2, 2.32.1, and 2.32.3 (PG 18.7) E2E images / release qualification",
       "risk_surface": "Columnstore policy jobs and repeated rowstore/columnstore transitions with independently lagging consumers",
-      "assertion": "Owner and job completion, observed logical/storage identity, protected recovery disposition, pending CDC preservation, and exact native-query multiset equivalence",
+      "assertion": "Owner and job completion, changed combined chunk-identity snapshot, protected recovery disposition, pending CDC preservation, and exact native-query multiset equivalence",
       "isolation": "per_test_db",
       "dual_reason": null,
       "cfg_note": "#[ignore]",
