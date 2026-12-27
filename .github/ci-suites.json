@@ -4281,8 +4281,8 @@
       "isolation": "parallel",
       "dual_reason": "Verifies function search_path integrity and protected recovery on both unpreloaded packaged PostgreSQL and the preloaded full E2E runtime.",
       "cfg_note": null,
-      "observed_light_s": 1.0,
-      "observed_full_s": 3.0
+      "observed_light_s": 0.451,
+      "observed_full_s": 4.732
     },
     "e2e_cdc_tests::test_f15_select_star_falls_back_to_full_capture": {
       "allocation": "dual",
