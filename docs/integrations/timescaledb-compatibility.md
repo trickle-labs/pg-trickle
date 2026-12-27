@@ -148,11 +148,13 @@ the current 0.111.0 pg_trickle package. It does not qualify a direct 2.31.2 →
 downgrade edge is claimed.
 
 The columnstore test records logical chunk OIDs, creation times and relation
-filenodes around each conversion. Compression status alone is physical
-metadata and does not establish CDC continuity. When the complete observed
-identity changes, both consumers use protected recovery. Ordinary DML after
-the recovered baseline resumes differential refresh. The columnstore witness
-checks the policy job owner's match to the hypertable owner, successful
+filenodes in one combined snapshot around each conversion. It verifies that
+this combined snapshot changes, but does not isolate which component changed;
+the cause of the protected recovery is therefore unresolved. Compression
+status alone is physical metadata and does not establish CDC continuity. Both
+consumers use protected recovery, and ordinary DML after the recovered
+baseline resumes differential refresh. The columnstore witness checks the
+policy job owner's match to the hypertable owner, successful
 `job_stats` result, converted chunks, exact multiset results and independent
 pending CDC. The retention-policy continuation witness uses the same owner
 check and calls `CALL run_job(job_id)`; both fixtures use the default
@@ -260,8 +262,8 @@ records no-data, ordinary rollover and post-compression samples separately.
 It still cannot attribute cost to an individual authoritative check; observer
 time is test-side, lock wait was not measured, and scaling has one sample per
 chunk/consumer configuration. Both post-compression recoveries remain
-conservative because the observed logical identity changes do not prove
-capture continuity.
+conservative because the combined snapshot does not distinguish logical
+membership changes from physical filenode changes or prove capture continuity.
 
 The exact PR 3 candidate package was also measured once on Linux arm64 and
 Linux amd64 with the same 5,500-row, 11-chunk, two-consumer workload. Each
@@ -306,8 +308,10 @@ median remains 65% above the paired baseline and total median 63% above. The
 candidate versus PR2 runtime difference includes intervening merged changes
 and is not attributed to a specific check. All nine exact-filter runs had
 zero ordinary rollover reinitializations. Both PR2 runtime and current
-candidate reinitialized two consumers after compression; observed logical
-identity changes continue to justify conservative recovery. Exact ranges,
+candidate reinitialized two consumers after compression. The witness observes
+a changed combined snapshot but does not distinguish logical membership from
+physical filenode changes, so the recovery cause remains unresolved and
+conservative recovery is retained. Exact ranges,
 no-data and post-compression samples, raw JSON, image IDs and payload hashes
 are in the [paired evidence report](../../tests/release/evidence/v0.112.0-pr1871-paired-arm64/README.md).
 The three-version chunk/consumer workload staircase has one sample per

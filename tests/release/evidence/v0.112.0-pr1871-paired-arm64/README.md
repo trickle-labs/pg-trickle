@@ -87,9 +87,11 @@ Every run had two initial FULL materializations, zero maintenance FULLs, zero
 ordinary rollover reinitializations, a peak buffer of 2,009 rows, and a final
 buffer of one or three rows. The PR2 runtime and current candidate each
 reinitialized both consumers after the compression transition in every run.
-The compression lifecycle witness observed logical identity changes during
-columnstore conversion, so the transition remains protected recovery; these
-samples do not justify removing it.
+The compression lifecycle witness observed a changed combined snapshot of
+logical chunk OIDs, creation times and relation filenodes during columnstore
+conversion. It does not separate logical membership from physical filenode
+changes, so the recovery cause remains unresolved and protected recovery is
+retained; these samples do not justify removing it.
 
 Raw exact-filter samples are `baseline-isolated-r1.json` through
 `baseline-isolated-r3.json`, `pr2-runtime-isolated-r1.json` through
