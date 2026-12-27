@@ -13,7 +13,8 @@ pub const FORMAT_VERSION: u16 = 1;
 // after an executor/codegen change even when the public contract is unchanged.
 // Version 2 used capture order for repeated keyed changes (#1642).
 // Version 3 could cancel distinct endpoint images using SQL equality.
-pub const TEMPLATE_FORMAT_VERSION: u16 = 4;
+// Version 4 miscounted outer join padding when both sides changed.
+pub const TEMPLATE_FORMAT_VERSION: u16 = 5;
 pub const WINDOW_COST_MODEL_VERSION: u16 = 1;
 const PLANNING_BUDGET: Duration = Duration::from_millis(10);
 const MINIMUM_IMPROVEMENT: f64 = 0.05;

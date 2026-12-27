@@ -9372,6 +9372,18 @@
       "observed_light_s": null,
       "observed_full_s": null
     },
+    "e2e_differential_bound_tests::test_full_join_fanout_preserves_staggered_cuts": {
+      "allocation": "full_only",
+      "features": "pg18",
+      "harness": "custom E2E container (shared_preload_libraries + logical WAL + bgworker)",
+      "risk_surface": "FULL JOIN multiplicity across concurrent shared-source refreshes",
+      "assertion": "Check both join windows and downstream totals against frozen native results and pending CDC",
+      "isolation": "parallel",
+      "dual_reason": null,
+      "cfg_note": null,
+      "observed_light_s": null,
+      "observed_full_s": null
+    },
     "e2e_differential_bound_tests::exists_grouped_count_excludes_future_partner_until_next_window": {
       "allocation": "full_only",
       "features": "pg18",
@@ -12035,6 +12047,18 @@
       "cfg_note": null,
       "observed_light_s": 10.749,
       "observed_full_s": 12.364
+    },
+    "e2e_full_join_aggregate_tests::test_full_join_same_key_siblings_gain_and_lose_matches": {
+      "allocation": "full_only",
+      "features": "pg18",
+      "harness": "custom E2E container (shared_preload_libraries + logical WAL + bgworker)",
+      "risk_surface": "FULL JOIN group multiplicity and key projection",
+      "assertion": "Compare both join orientations with native counts after simultaneous first and last matches",
+      "isolation": "parallel",
+      "dual_reason": null,
+      "cfg_note": null,
+      "observed_light_s": null,
+      "observed_full_s": null
     },
     "e2e_full_join_aggregate_tests::test_full_join_aggregate_count_multi_cycle": {
       "allocation": "full_only",

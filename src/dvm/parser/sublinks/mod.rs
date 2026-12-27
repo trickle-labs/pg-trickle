@@ -3608,6 +3608,19 @@ fn aggregate_target_projection(
                 .iter()
                 .find(|group_expr| group_expr.to_sql() == expr.to_sql())
             {
+                // SELECT order can differ from GROUP BY order for l.k and r.k.
+                if let Expr::ColumnRef {
+                    table_alias: Some(_),
+                    column_name,
+                } = group_expr
+                    && aggregate_output
+                        .iter()
+                        .filter(|name| *name == column_name)
+                        .nth(1)
+                        .is_some()
+                {
+                    return group_expr.clone();
+                }
                 return Expr::ColumnRef {
                     table_alias: None,
                     column_name: group_expr.output_name(),

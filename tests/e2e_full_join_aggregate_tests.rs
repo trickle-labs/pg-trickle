@@ -11,6 +11,53 @@ mod e2e;
 
 use e2e::E2eDb;
 
+#[tokio::test]
+async fn test_full_join_same_key_siblings_gain_and_lose_matches() {
+    let mut db = E2eDb::new().await.with_extension().await;
+    e2e::disable_scheduler(&db).await;
+    db.alter_db_set_and_reconnect("pg_trickle.refresh_strategy", "'differential'")
+        .await;
+    db.execute_seq(&[
+        "CREATE TABLE a(id int PRIMARY KEY, k int)",
+        "CREATE TABLE b(id int PRIMARY KEY, k int)",
+        "INSERT INTO a VALUES (1,1),(2,2)",
+        "INSERT INTO b VALUES (1,2)",
+    ])
+    .await;
+    let queries = [
+        (
+            "ab",
+            "SELECT coalesce(a.k,b.k) AS k, count(*) AS copies
+                FROM a FULL JOIN b ON a.k=b.k GROUP BY coalesce(a.k,b.k)",
+        ),
+        (
+            "ba",
+            "SELECT a.k AS ak, b.k AS bk, count(*) AS copies
+                FROM b FULL JOIN a ON a.k=b.k GROUP BY b.k,a.k",
+        ),
+        (
+            "left_counts",
+            "SELECT a.k, count(*) AS copies FROM a LEFT JOIN b ON a.k=b.k GROUP BY a.k",
+        ),
+    ];
+    for (name, query) in queries {
+        db.create_st(name, query, "24h", "DIFFERENTIAL").await;
+        e2e::oracle::assert_st_query_exact(&db, name, query, "initial").await;
+    }
+    // Each key gets a new sibling while the old one gains or loses its only match.
+    db.execute_seq(&[
+        "INSERT INTO a VALUES (3,1),(4,2)",
+        "DELETE FROM b",
+        "INSERT INTO b VALUES (2,1)",
+    ])
+    .await;
+    for (name, query) in queries {
+        db.refresh_st(name).await;
+        e2e::timescaledb::assert_differential_refresh(&db, name, "DIFFERENTIAL").await;
+        e2e::oracle::assert_st_query_exact(&db, name, query, "first and last match").await;
+    }
+}
+
 // ── Helper ───────────────────────────────────────────────────────────────────
 
 /// Assert the most recent effective_refresh_mode is DIFFERENTIAL (or a valid
