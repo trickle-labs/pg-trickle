@@ -1,0 +1,424 @@
++ set -euo pipefail
++ platform=linux/arm64
++ container=pgtrickle-pr1871-upgrade-f839255f-r1
++ volume=pgtrickle-pr1871-upgrade-f839255f-r1
++ docker container inspect pgtrickle-pr1871-upgrade-f839255f-r1
++ docker volume inspect pgtrickle-pr1871-upgrade-f839255f-r1
++ docker volume create pgtrickle-pr1871-upgrade-f839255f-r1
+pgtrickle-pr1871-upgrade-f839255f-r1
++ start_database pg_trickle_e2e_timescaledb:2.31.2
++ local image=pg_trickle_e2e_timescaledb:2.31.2
++ docker run -d --platform linux/arm64 --name pgtrickle-pr1871-upgrade-f839255f-r1 --mount type=volume,src=pgtrickle-pr1871-upgrade-f839255f-r1,dst=/var/lib/postgresql -e POSTGRES_PASSWORD=postgres pg_trickle_e2e_timescaledb:2.31.2
+9a31f2e9fd3c77e2dbc2c792cf93b8c60f1388e74c9f44d2a6cf7c1c4103df2d
++ local attempt=0
++ docker exec pgtrickle-pr1871-upgrade-f839255f-r1 pg_isready -U postgres -d postgres
++ attempt=1
++ [[ 1 -ge 120 ]]
++ sleep 1
++ docker exec pgtrickle-pr1871-upgrade-f839255f-r1 pg_isready -U postgres -d postgres
+++ docker exec pgtrickle-pr1871-upgrade-f839255f-r1 postgres --version
++ printf 'Ready: image=%s platform=%s version=%s\n' pg_trickle_e2e_timescaledb:2.31.2 linux/arm64 'postgres (PostgreSQL) 18.7 (Debian 18.7-1.pgdg12+2)'
+Ready: image=pg_trickle_e2e_timescaledb:2.31.2 platform=linux/arm64 version=postgres (PostgreSQL) 18.7 (Debian 18.7-1.pgdg12+2)
++ psql 'CREATE EXTENSION IF NOT EXISTS timescaledb;
+      CREATE EXTENSION IF NOT EXISTS pg_trickle;
+      CREATE SCHEMA upgrade_qual;
+      CREATE TABLE upgrade_qual.h (
+          id bigint NOT NULL, ts timestamptz NOT NULL, v integer NOT NULL,
+          PRIMARY KEY (id, ts));
+      SELECT create_hypertable('\''upgrade_qual.h'\'', by_range('\''ts'\'', interval '\''30 days'\''));
+      INSERT INTO upgrade_qual.h VALUES
+          (1, '\''2026-01-05'\'', 10), (2, '\''2026-02-10'\'', 20);
+      SELECT pgtrickle.create_stream_table(
+          '\''upgrade_qual.st'\'', $pgt$SELECT id, ts, v FROM upgrade_qual.h$pgt$,
+          '\''1h'\'', '\''DIFFERENTIAL'\'');'
++ docker exec pgtrickle-pr1871-upgrade-f839255f-r1 psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres -Atqc 'CREATE EXTENSION IF NOT EXISTS timescaledb;
+      CREATE EXTENSION IF NOT EXISTS pg_trickle;
+      CREATE SCHEMA upgrade_qual;
+      CREATE TABLE upgrade_qual.h (
+          id bigint NOT NULL, ts timestamptz NOT NULL, v integer NOT NULL,
+          PRIMARY KEY (id, ts));
+      SELECT create_hypertable('\''upgrade_qual.h'\'', by_range('\''ts'\'', interval '\''30 days'\''));
+      INSERT INTO upgrade_qual.h VALUES
+          (1, '\''2026-01-05'\'', 10), (2, '\''2026-02-10'\'', 20);
+      SELECT pgtrickle.create_stream_table(
+          '\''upgrade_qual.st'\'', $pgt$SELECT id, ts, v FROM upgrade_qual.h$pgt$,
+          '\''1h'\'', '\''DIFFERENTIAL'\'');'
+NOTICE:  extension "pg_trickle" already exists, skipping
+(1,t)
+NOTICE:  publication "pgtrickle_cdc_5a788875945a9346" does not exist, skipping
+INFO:  Stream table upgrade_qual.st created (pgt_id=1, mode=DIFFERENTIAL, initialized=true)
+
+++ psql 'SHOW server_version'
+++ docker exec pgtrickle-pr1871-upgrade-f839255f-r1 psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres -Atqc 'SHOW server_version'
+++ psql 'SELECT extversion FROM pg_extension WHERE extname = '\''timescaledb'\'''
+++ docker exec pgtrickle-pr1871-upgrade-f839255f-r1 psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres -Atqc 'SELECT extversion FROM pg_extension WHERE extname = '\''timescaledb'\'''
++ printf 'Initial identity: postgres=%s timescaledb=%s\n' '18.7 (Debian 18.7-1.pgdg12+2)' 2.31.2
+Initial identity: postgres=18.7 (Debian 18.7-1.pgdg12+2) timescaledb=2.31.2
+++ psql 'SELECT count(*) FROM upgrade_qual.h'
+++ docker exec pgtrickle-pr1871-upgrade-f839255f-r1 psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres -Atqc 'SELECT count(*) FROM upgrade_qual.h'
+++ psql 'SELECT count(*) FROM upgrade_qual.st'
+++ docker exec pgtrickle-pr1871-upgrade-f839255f-r1 psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres -Atqc 'SELECT count(*) FROM upgrade_qual.st'
+++ buffer_rows
++++ buffer_relation
++++ psql 'SELECT format('\''pgtrickle_changes.%I'\'', '\''changes_'\'' || source_stable_name)
+          FROM pgtrickle.pgt_change_tracking
+          WHERE source_relid = '\''upgrade_qual.h'\''::regclass'
++++ docker exec pgtrickle-pr1871-upgrade-f839255f-r1 psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres -Atqc 'SELECT format('\''pgtrickle_changes.%I'\'', '\''changes_'\'' || source_stable_name)
+          FROM pgtrickle.pgt_change_tracking
+          WHERE source_relid = '\''upgrade_qual.h'\''::regclass'
+++ psql 'SELECT count(*) FROM pgtrickle_changes.changes_5a788875945a9346'
+++ docker exec pgtrickle-pr1871-upgrade-f839255f-r1 psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres -Atqc 'SELECT count(*) FROM pgtrickle_changes.changes_5a788875945a9346'
+++ source_frontier
+++ psql 'SELECT format('\''%s|%s|%s|%s'\'', source_stable_name,
+                 coalesce(last_consumed_lsn::text, '\''NULL'\''),
+                 coalesce(receipt_high_water_lsn::text, '\''NULL'\''),
+                 coalesce(acknowledged_high_water_lsn::text, '\''NULL'\''))
+          FROM pgtrickle.pgt_change_tracking
+          WHERE source_relid = '\''upgrade_qual.h'\''::regclass'
+++ docker exec pgtrickle-pr1871-upgrade-f839255f-r1 psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres -Atqc 'SELECT format('\''%s|%s|%s|%s'\'', source_stable_name,
+                 coalesce(last_consumed_lsn::text, '\''NULL'\''),
+                 coalesce(receipt_high_water_lsn::text, '\''NULL'\''),
+                 coalesce(acknowledged_high_water_lsn::text, '\''NULL'\''))
+          FROM pgtrickle.pgt_change_tracking
+          WHERE source_relid = '\''upgrade_qual.h'\''::regclass'
+++ consumer_frontier
+++ psql 'SELECT format('\''%s|%s|%s'\'', status, needs_reinit, frontier::text)
+          FROM pgtrickle.pgt_stream_tables
+          WHERE pgt_schema = '\''upgrade_qual'\'' AND pgt_name = '\''st'\'''
+++ docker exec pgtrickle-pr1871-upgrade-f839255f-r1 psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres -Atqc 'SELECT format('\''%s|%s|%s'\'', status, needs_reinit, frontier::text)
+          FROM pgtrickle.pgt_stream_tables
+          WHERE pgt_schema = '\''upgrade_qual'\'' AND pgt_name = '\''st'\'''
++ printf 'Initial snapshot: source_rows=%s stream_rows=%s buffer_rows=%s source_frontier=%s consumer_frontier=%s\n' 2 2 1 '5a788875945a9346|NULL|NULL|NULL' 'ACTIVE|f|{"sources": {"18485": {"lsn": "0/1FBDD80", "snapshot_ts": "1798396429Z"}}, "data_timestamp": "1798396429Z"}'
+Initial snapshot: source_rows=2 stream_rows=2 buffer_rows=1 source_frontier=5a788875945a9346|NULL|NULL|NULL consumer_frontier=ACTIVE|f|{"sources": {"18485": {"lsn": "0/1FBDD80", "snapshot_ts": "1798396429Z"}}, "data_timestamp": "1798396429Z"}
++ psql 'INSERT INTO upgrade_qual.h VALUES (3, '\''2026-01-12'\'', 30)'
++ docker exec pgtrickle-pr1871-upgrade-f839255f-r1 psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres -Atqc 'INSERT INTO upgrade_qual.h VALUES (3, '\''2026-01-12'\'', 30)'
+++ buffer_rows
++++ buffer_relation
++++ psql 'SELECT format('\''pgtrickle_changes.%I'\'', '\''changes_'\'' || source_stable_name)
+          FROM pgtrickle.pgt_change_tracking
+          WHERE source_relid = '\''upgrade_qual.h'\''::regclass'
++++ docker exec pgtrickle-pr1871-upgrade-f839255f-r1 psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres -Atqc 'SELECT format('\''pgtrickle_changes.%I'\'', '\''changes_'\'' || source_stable_name)
+          FROM pgtrickle.pgt_change_tracking
+          WHERE source_relid = '\''upgrade_qual.h'\''::regclass'
+++ psql 'SELECT count(*) FROM pgtrickle_changes.changes_5a788875945a9346'
+++ docker exec pgtrickle-pr1871-upgrade-f839255f-r1 psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres -Atqc 'SELECT count(*) FROM pgtrickle_changes.changes_5a788875945a9346'
+++ source_frontier
+++ psql 'SELECT format('\''%s|%s|%s|%s'\'', source_stable_name,
+                 coalesce(last_consumed_lsn::text, '\''NULL'\''),
+                 coalesce(receipt_high_water_lsn::text, '\''NULL'\''),
+                 coalesce(acknowledged_high_water_lsn::text, '\''NULL'\''))
+          FROM pgtrickle.pgt_change_tracking
+          WHERE source_relid = '\''upgrade_qual.h'\''::regclass'
+++ docker exec pgtrickle-pr1871-upgrade-f839255f-r1 psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres -Atqc 'SELECT format('\''%s|%s|%s|%s'\'', source_stable_name,
+                 coalesce(last_consumed_lsn::text, '\''NULL'\''),
+                 coalesce(receipt_high_water_lsn::text, '\''NULL'\''),
+                 coalesce(acknowledged_high_water_lsn::text, '\''NULL'\''))
+          FROM pgtrickle.pgt_change_tracking
+          WHERE source_relid = '\''upgrade_qual.h'\''::regclass'
+++ consumer_frontier
+++ psql 'SELECT format('\''%s|%s|%s'\'', status, needs_reinit, frontier::text)
+          FROM pgtrickle.pgt_stream_tables
+          WHERE pgt_schema = '\''upgrade_qual'\'' AND pgt_name = '\''st'\'''
+++ docker exec pgtrickle-pr1871-upgrade-f839255f-r1 psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres -Atqc 'SELECT format('\''%s|%s|%s'\'', status, needs_reinit, frontier::text)
+          FROM pgtrickle.pgt_stream_tables
+          WHERE pgt_schema = '\''upgrade_qual'\'' AND pgt_name = '\''st'\'''
++ printf 'Pending before first image switch: buffer_rows=%s source_frontier=%s consumer_frontier=%s\n' 2 '5a788875945a9346|NULL|NULL|NULL' 'ACTIVE|f|{"sources": {"18485": {"lsn": "0/1FBDD80", "snapshot_ts": "1798396429Z"}}, "data_timestamp": "1798396429Z"}'
+Pending before first image switch: buffer_rows=2 source_frontier=5a788875945a9346|NULL|NULL|NULL consumer_frontier=ACTIVE|f|{"sources": {"18485": {"lsn": "0/1FBDD80", "snapshot_ts": "1798396429Z"}}, "data_timestamp": "1798396429Z"}
++ stop_database
++ docker stop pgtrickle-pr1871-upgrade-f839255f-r1
+pgtrickle-pr1871-upgrade-f839255f-r1
++ docker rm pgtrickle-pr1871-upgrade-f839255f-r1
+pgtrickle-pr1871-upgrade-f839255f-r1
++ start_database pg_trickle_e2e_timescaledb:2.32.1
++ local image=pg_trickle_e2e_timescaledb:2.32.1
++ docker run -d --platform linux/arm64 --name pgtrickle-pr1871-upgrade-f839255f-r1 --mount type=volume,src=pgtrickle-pr1871-upgrade-f839255f-r1,dst=/var/lib/postgresql -e POSTGRES_PASSWORD=postgres pg_trickle_e2e_timescaledb:2.32.1
+e7868fc50099ef4d166c65c400fa1bfe023da78cb238ac66654603d826349614
++ local attempt=0
++ docker exec pgtrickle-pr1871-upgrade-f839255f-r1 pg_isready -U postgres -d postgres
+++ docker exec pgtrickle-pr1871-upgrade-f839255f-r1 postgres --version
++ printf 'Ready: image=%s platform=%s version=%s\n' pg_trickle_e2e_timescaledb:2.32.1 linux/arm64 'postgres (PostgreSQL) 18.7 (Debian 18.7-1.pgdg12+2)'
+Ready: image=pg_trickle_e2e_timescaledb:2.32.1 platform=linux/arm64 version=postgres (PostgreSQL) 18.7 (Debian 18.7-1.pgdg12+2)
++ psql 'ALTER EXTENSION timescaledb UPDATE TO '\''2.32.1'\'''
++ docker exec pgtrickle-pr1871-upgrade-f839255f-r1 psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres -Atqc 'ALTER EXTENSION timescaledb UPDATE TO '\''2.32.1'\'''
+++ psql 'SELECT extversion FROM pg_extension WHERE extname = '\''timescaledb'\'''
+++ docker exec pgtrickle-pr1871-upgrade-f839255f-r1 psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres -Atqc 'SELECT extversion FROM pg_extension WHERE extname = '\''timescaledb'\'''
+++ psql 'SELECT count(*) FROM upgrade_qual.h'
+++ docker exec pgtrickle-pr1871-upgrade-f839255f-r1 psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres -Atqc 'SELECT count(*) FROM upgrade_qual.h'
+++ psql 'SELECT count(*) FROM upgrade_qual.st'
+++ docker exec pgtrickle-pr1871-upgrade-f839255f-r1 psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres -Atqc 'SELECT count(*) FROM upgrade_qual.st'
+++ buffer_rows
++++ buffer_relation
++++ psql 'SELECT format('\''pgtrickle_changes.%I'\'', '\''changes_'\'' || source_stable_name)
+          FROM pgtrickle.pgt_change_tracking
+          WHERE source_relid = '\''upgrade_qual.h'\''::regclass'
++++ docker exec pgtrickle-pr1871-upgrade-f839255f-r1 psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres -Atqc 'SELECT format('\''pgtrickle_changes.%I'\'', '\''changes_'\'' || source_stable_name)
+          FROM pgtrickle.pgt_change_tracking
+          WHERE source_relid = '\''upgrade_qual.h'\''::regclass'
+++ psql 'SELECT count(*) FROM pgtrickle_changes.changes_5a788875945a9346'
+++ docker exec pgtrickle-pr1871-upgrade-f839255f-r1 psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres -Atqc 'SELECT count(*) FROM pgtrickle_changes.changes_5a788875945a9346'
+++ source_frontier
+++ psql 'SELECT format('\''%s|%s|%s|%s'\'', source_stable_name,
+                 coalesce(last_consumed_lsn::text, '\''NULL'\''),
+                 coalesce(receipt_high_water_lsn::text, '\''NULL'\''),
+                 coalesce(acknowledged_high_water_lsn::text, '\''NULL'\''))
+          FROM pgtrickle.pgt_change_tracking
+          WHERE source_relid = '\''upgrade_qual.h'\''::regclass'
+++ docker exec pgtrickle-pr1871-upgrade-f839255f-r1 psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres -Atqc 'SELECT format('\''%s|%s|%s|%s'\'', source_stable_name,
+                 coalesce(last_consumed_lsn::text, '\''NULL'\''),
+                 coalesce(receipt_high_water_lsn::text, '\''NULL'\''),
+                 coalesce(acknowledged_high_water_lsn::text, '\''NULL'\''))
+          FROM pgtrickle.pgt_change_tracking
+          WHERE source_relid = '\''upgrade_qual.h'\''::regclass'
+++ consumer_frontier
+++ psql 'SELECT format('\''%s|%s|%s'\'', status, needs_reinit, frontier::text)
+          FROM pgtrickle.pgt_stream_tables
+          WHERE pgt_schema = '\''upgrade_qual'\'' AND pgt_name = '\''st'\'''
+++ docker exec pgtrickle-pr1871-upgrade-f839255f-r1 psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres -Atqc 'SELECT format('\''%s|%s|%s'\'', status, needs_reinit, frontier::text)
+          FROM pgtrickle.pgt_stream_tables
+          WHERE pgt_schema = '\''upgrade_qual'\'' AND pgt_name = '\''st'\'''
++ printf 'After first image switch: timescaledb=%s source_rows=%s stream_rows=%s buffer_rows=%s source_frontier=%s consumer_frontier=%s\n' 2.32.1 3 2 2 '5a788875945a9346|NULL|NULL|NULL' 'ACTIVE|f|{"sources": {"18485": {"lsn": "0/1FBDD80", "snapshot_ts": "1798396429Z"}}, "data_timestamp": "1798396429Z"}'
+After first image switch: timescaledb=2.32.1 source_rows=3 stream_rows=2 buffer_rows=2 source_frontier=5a788875945a9346|NULL|NULL|NULL consumer_frontier=ACTIVE|f|{"sources": {"18485": {"lsn": "0/1FBDD80", "snapshot_ts": "1798396429Z"}}, "data_timestamp": "1798396429Z"}
++ refresh_and_verify
++ psql 'SELECT pgtrickle.refresh_stream_table('\''upgrade_qual.st'\'')'
++ docker exec pgtrickle-pr1871-upgrade-f839255f-r1 psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres -Atqc 'SELECT pgtrickle.refresh_stream_table('\''upgrade_qual.st'\'')'
+NOTICE:  schema "pg_temp" does not exist, skipping
+INFO:  [PGS_PROFILE] decision=1.42ms generate+build=1.22ms merge_exec=2.00ms cleanup_enqueue=0.00ms total=4.64ms affected=1 phantom_cleanup=0 delta_est=1 mode=INCR path=cache_miss hints=none strategy=merge
+INFO:  Stream table upgrade_qual.st refreshed (DIFFERENTIAL: +1 -0)
++ local history needs_reinit
+++ psql 'SELECT h.action || '\''|'\'' || h.status || '\''|'\'' ||
+                    coalesce(h.merge_strategy_used, '\''NULL'\'')
+             FROM pgtrickle.pgt_refresh_history h
+             JOIN pgtrickle.pgt_stream_tables st USING (pgt_id)
+             WHERE st.pgt_schema = '\''upgrade_qual'\'' AND st.pgt_name = '\''st'\''
+             ORDER BY h.refresh_id DESC LIMIT 1'
+++ docker exec pgtrickle-pr1871-upgrade-f839255f-r1 psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres -Atqc 'SELECT h.action || '\''|'\'' || h.status || '\''|'\'' ||
+                    coalesce(h.merge_strategy_used, '\''NULL'\'')
+             FROM pgtrickle.pgt_refresh_history h
+             JOIN pgtrickle.pgt_stream_tables st USING (pgt_id)
+             WHERE st.pgt_schema = '\''upgrade_qual'\'' AND st.pgt_name = '\''st'\''
+             ORDER BY h.refresh_id DESC LIMIT 1'
++ history='DIFFERENTIAL|COMPLETED|merge'
+++ psql 'SELECT needs_reinit FROM pgtrickle.pgt_stream_tables
+                          WHERE pgt_schema = '\''upgrade_qual'\'' AND pgt_name = '\''st'\'''
+++ docker exec pgtrickle-pr1871-upgrade-f839255f-r1 psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres -Atqc 'SELECT needs_reinit FROM pgtrickle.pgt_stream_tables
+                          WHERE pgt_schema = '\''upgrade_qual'\'' AND pgt_name = '\''st'\'''
++ needs_reinit=f
++ printf 'Refresh evidence: %s needs_reinit=%s\n' 'DIFFERENTIAL|COMPLETED|merge' f
+Refresh evidence: DIFFERENTIAL|COMPLETED|merge needs_reinit=f
++ case "$history" in
++ [[ f != f ]]
++ assert_exact
++ local exact
+++ psql 'SELECT NOT EXISTS (
+        (SELECT id, ts, v FROM upgrade_qual.h EXCEPT ALL
+         SELECT id, ts, v FROM upgrade_qual.st)
+        UNION ALL
+        (SELECT id, ts, v FROM upgrade_qual.st EXCEPT ALL
+         SELECT id, ts, v FROM upgrade_qual.h)
+    )'
+++ docker exec pgtrickle-pr1871-upgrade-f839255f-r1 psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres -Atqc 'SELECT NOT EXISTS (
+        (SELECT id, ts, v FROM upgrade_qual.h EXCEPT ALL
+         SELECT id, ts, v FROM upgrade_qual.st)
+        UNION ALL
+        (SELECT id, ts, v FROM upgrade_qual.st EXCEPT ALL
+         SELECT id, ts, v FROM upgrade_qual.h)
+    )'
++ exact=t
++ [[ t != t ]]
++ printf 'Exact native-query multiset: true\n'
+Exact native-query multiset: true
++ psql 'INSERT INTO upgrade_qual.h VALUES (4, '\''2026-03-06'\'', 40)'
++ docker exec pgtrickle-pr1871-upgrade-f839255f-r1 psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres -Atqc 'INSERT INTO upgrade_qual.h VALUES (4, '\''2026-03-06'\'', 40)'
+++ buffer_rows
++++ buffer_relation
++++ psql 'SELECT format('\''pgtrickle_changes.%I'\'', '\''changes_'\'' || source_stable_name)
+          FROM pgtrickle.pgt_change_tracking
+          WHERE source_relid = '\''upgrade_qual.h'\''::regclass'
++++ docker exec pgtrickle-pr1871-upgrade-f839255f-r1 psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres -Atqc 'SELECT format('\''pgtrickle_changes.%I'\'', '\''changes_'\'' || source_stable_name)
+          FROM pgtrickle.pgt_change_tracking
+          WHERE source_relid = '\''upgrade_qual.h'\''::regclass'
+++ psql 'SELECT count(*) FROM pgtrickle_changes.changes_5a788875945a9346'
+++ docker exec pgtrickle-pr1871-upgrade-f839255f-r1 psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres -Atqc 'SELECT count(*) FROM pgtrickle_changes.changes_5a788875945a9346'
+++ source_frontier
+++ psql 'SELECT format('\''%s|%s|%s|%s'\'', source_stable_name,
+                 coalesce(last_consumed_lsn::text, '\''NULL'\''),
+                 coalesce(receipt_high_water_lsn::text, '\''NULL'\''),
+                 coalesce(acknowledged_high_water_lsn::text, '\''NULL'\''))
+          FROM pgtrickle.pgt_change_tracking
+          WHERE source_relid = '\''upgrade_qual.h'\''::regclass'
+++ docker exec pgtrickle-pr1871-upgrade-f839255f-r1 psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres -Atqc 'SELECT format('\''%s|%s|%s|%s'\'', source_stable_name,
+                 coalesce(last_consumed_lsn::text, '\''NULL'\''),
+                 coalesce(receipt_high_water_lsn::text, '\''NULL'\''),
+                 coalesce(acknowledged_high_water_lsn::text, '\''NULL'\''))
+          FROM pgtrickle.pgt_change_tracking
+          WHERE source_relid = '\''upgrade_qual.h'\''::regclass'
+++ consumer_frontier
+++ psql 'SELECT format('\''%s|%s|%s'\'', status, needs_reinit, frontier::text)
+          FROM pgtrickle.pgt_stream_tables
+          WHERE pgt_schema = '\''upgrade_qual'\'' AND pgt_name = '\''st'\'''
+++ docker exec pgtrickle-pr1871-upgrade-f839255f-r1 psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres -Atqc 'SELECT format('\''%s|%s|%s'\'', status, needs_reinit, frontier::text)
+          FROM pgtrickle.pgt_stream_tables
+          WHERE pgt_schema = '\''upgrade_qual'\'' AND pgt_name = '\''st'\'''
++ printf 'Pending before second image switch: buffer_rows=%s source_frontier=%s consumer_frontier=%s\n' 3 '5a788875945a9346|NULL|NULL|NULL' 'ACTIVE|f|{"sources": {"18485": {"lsn": "0/1FEE1F0", "snapshot_ts": "1798396431Z"}}, "data_timestamp": "1798396431Z"}'
+Pending before second image switch: buffer_rows=3 source_frontier=5a788875945a9346|NULL|NULL|NULL consumer_frontier=ACTIVE|f|{"sources": {"18485": {"lsn": "0/1FEE1F0", "snapshot_ts": "1798396431Z"}}, "data_timestamp": "1798396431Z"}
++ stop_database
++ docker stop pgtrickle-pr1871-upgrade-f839255f-r1
+pgtrickle-pr1871-upgrade-f839255f-r1
++ docker rm pgtrickle-pr1871-upgrade-f839255f-r1
+pgtrickle-pr1871-upgrade-f839255f-r1
++ start_database pg_trickle_e2e_timescaledb:timescaledb-pg18.7-2.32.3
++ local image=pg_trickle_e2e_timescaledb:timescaledb-pg18.7-2.32.3
++ docker run -d --platform linux/arm64 --name pgtrickle-pr1871-upgrade-f839255f-r1 --mount type=volume,src=pgtrickle-pr1871-upgrade-f839255f-r1,dst=/var/lib/postgresql -e POSTGRES_PASSWORD=postgres pg_trickle_e2e_timescaledb:timescaledb-pg18.7-2.32.3
+556c4ec2b2b52ba24efdd1770426598d2743853b41b0ae8fd2559d33edae905c
++ local attempt=0
++ docker exec pgtrickle-pr1871-upgrade-f839255f-r1 pg_isready -U postgres -d postgres
+++ docker exec pgtrickle-pr1871-upgrade-f839255f-r1 postgres --version
++ printf 'Ready: image=%s platform=%s version=%s\n' pg_trickle_e2e_timescaledb:timescaledb-pg18.7-2.32.3 linux/arm64 'postgres (PostgreSQL) 18.7 (Debian 18.7-1.pgdg12+2)'
+Ready: image=pg_trickle_e2e_timescaledb:timescaledb-pg18.7-2.32.3 platform=linux/arm64 version=postgres (PostgreSQL) 18.7 (Debian 18.7-1.pgdg12+2)
++ psql 'ALTER EXTENSION timescaledb UPDATE TO '\''2.32.3'\'''
++ docker exec pgtrickle-pr1871-upgrade-f839255f-r1 psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres -Atqc 'ALTER EXTENSION timescaledb UPDATE TO '\''2.32.3'\'''
+++ psql 'SELECT extversion FROM pg_extension WHERE extname = '\''timescaledb'\'''
+++ docker exec pgtrickle-pr1871-upgrade-f839255f-r1 psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres -Atqc 'SELECT extversion FROM pg_extension WHERE extname = '\''timescaledb'\'''
+++ psql 'SELECT count(*) FROM upgrade_qual.h'
+++ docker exec pgtrickle-pr1871-upgrade-f839255f-r1 psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres -Atqc 'SELECT count(*) FROM upgrade_qual.h'
+++ psql 'SELECT count(*) FROM upgrade_qual.st'
+++ docker exec pgtrickle-pr1871-upgrade-f839255f-r1 psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres -Atqc 'SELECT count(*) FROM upgrade_qual.st'
+++ buffer_rows
++++ buffer_relation
++++ psql 'SELECT format('\''pgtrickle_changes.%I'\'', '\''changes_'\'' || source_stable_name)
+          FROM pgtrickle.pgt_change_tracking
+          WHERE source_relid = '\''upgrade_qual.h'\''::regclass'
++++ docker exec pgtrickle-pr1871-upgrade-f839255f-r1 psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres -Atqc 'SELECT format('\''pgtrickle_changes.%I'\'', '\''changes_'\'' || source_stable_name)
+          FROM pgtrickle.pgt_change_tracking
+          WHERE source_relid = '\''upgrade_qual.h'\''::regclass'
+++ psql 'SELECT count(*) FROM pgtrickle_changes.changes_5a788875945a9346'
+++ docker exec pgtrickle-pr1871-upgrade-f839255f-r1 psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres -Atqc 'SELECT count(*) FROM pgtrickle_changes.changes_5a788875945a9346'
+++ source_frontier
+++ psql 'SELECT format('\''%s|%s|%s|%s'\'', source_stable_name,
+                 coalesce(last_consumed_lsn::text, '\''NULL'\''),
+                 coalesce(receipt_high_water_lsn::text, '\''NULL'\''),
+                 coalesce(acknowledged_high_water_lsn::text, '\''NULL'\''))
+          FROM pgtrickle.pgt_change_tracking
+          WHERE source_relid = '\''upgrade_qual.h'\''::regclass'
+++ docker exec pgtrickle-pr1871-upgrade-f839255f-r1 psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres -Atqc 'SELECT format('\''%s|%s|%s|%s'\'', source_stable_name,
+                 coalesce(last_consumed_lsn::text, '\''NULL'\''),
+                 coalesce(receipt_high_water_lsn::text, '\''NULL'\''),
+                 coalesce(acknowledged_high_water_lsn::text, '\''NULL'\''))
+          FROM pgtrickle.pgt_change_tracking
+          WHERE source_relid = '\''upgrade_qual.h'\''::regclass'
+++ consumer_frontier
+++ psql 'SELECT format('\''%s|%s|%s'\'', status, needs_reinit, frontier::text)
+          FROM pgtrickle.pgt_stream_tables
+          WHERE pgt_schema = '\''upgrade_qual'\'' AND pgt_name = '\''st'\'''
+++ docker exec pgtrickle-pr1871-upgrade-f839255f-r1 psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres -Atqc 'SELECT format('\''%s|%s|%s'\'', status, needs_reinit, frontier::text)
+          FROM pgtrickle.pgt_stream_tables
+          WHERE pgt_schema = '\''upgrade_qual'\'' AND pgt_name = '\''st'\'''
++ printf 'After second image switch: timescaledb=%s source_rows=%s stream_rows=%s buffer_rows=%s source_frontier=%s consumer_frontier=%s\n' 2.32.3 4 3 3 '5a788875945a9346|NULL|NULL|NULL' 'ACTIVE|f|{"sources": {"18485": {"lsn": "0/1FEE1F0", "snapshot_ts": "1798396431Z"}}, "data_timestamp": "1798396431Z"}'
+After second image switch: timescaledb=2.32.3 source_rows=4 stream_rows=3 buffer_rows=3 source_frontier=5a788875945a9346|NULL|NULL|NULL consumer_frontier=ACTIVE|f|{"sources": {"18485": {"lsn": "0/1FEE1F0", "snapshot_ts": "1798396431Z"}}, "data_timestamp": "1798396431Z"}
++ refresh_and_verify
++ psql 'SELECT pgtrickle.refresh_stream_table('\''upgrade_qual.st'\'')'
++ docker exec pgtrickle-pr1871-upgrade-f839255f-r1 psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres -Atqc 'SELECT pgtrickle.refresh_stream_table('\''upgrade_qual.st'\'')'
+NOTICE:  schema "pg_temp" does not exist, skipping
+INFO:  [PGS_PROFILE] decision=1.48ms generate+build=1.48ms merge_exec=2.38ms cleanup_enqueue=0.00ms total=5.34ms affected=1 phantom_cleanup=0 delta_est=1 mode=INCR path=cache_miss hints=none strategy=merge
+INFO:  Stream table upgrade_qual.st refreshed (DIFFERENTIAL: +1 -0)
++ local history needs_reinit
+++ psql 'SELECT h.action || '\''|'\'' || h.status || '\''|'\'' ||
+                    coalesce(h.merge_strategy_used, '\''NULL'\'')
+             FROM pgtrickle.pgt_refresh_history h
+             JOIN pgtrickle.pgt_stream_tables st USING (pgt_id)
+             WHERE st.pgt_schema = '\''upgrade_qual'\'' AND st.pgt_name = '\''st'\''
+             ORDER BY h.refresh_id DESC LIMIT 1'
+++ docker exec pgtrickle-pr1871-upgrade-f839255f-r1 psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres -Atqc 'SELECT h.action || '\''|'\'' || h.status || '\''|'\'' ||
+                    coalesce(h.merge_strategy_used, '\''NULL'\'')
+             FROM pgtrickle.pgt_refresh_history h
+             JOIN pgtrickle.pgt_stream_tables st USING (pgt_id)
+             WHERE st.pgt_schema = '\''upgrade_qual'\'' AND st.pgt_name = '\''st'\''
+             ORDER BY h.refresh_id DESC LIMIT 1'
++ history='DIFFERENTIAL|COMPLETED|merge'
+++ psql 'SELECT needs_reinit FROM pgtrickle.pgt_stream_tables
+                          WHERE pgt_schema = '\''upgrade_qual'\'' AND pgt_name = '\''st'\'''
+++ docker exec pgtrickle-pr1871-upgrade-f839255f-r1 psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres -Atqc 'SELECT needs_reinit FROM pgtrickle.pgt_stream_tables
+                          WHERE pgt_schema = '\''upgrade_qual'\'' AND pgt_name = '\''st'\'''
++ needs_reinit=f
++ printf 'Refresh evidence: %s needs_reinit=%s\n' 'DIFFERENTIAL|COMPLETED|merge' f
+Refresh evidence: DIFFERENTIAL|COMPLETED|merge needs_reinit=f
++ case "$history" in
++ [[ f != f ]]
++ assert_exact
++ local exact
+++ psql 'SELECT NOT EXISTS (
+        (SELECT id, ts, v FROM upgrade_qual.h EXCEPT ALL
+         SELECT id, ts, v FROM upgrade_qual.st)
+        UNION ALL
+        (SELECT id, ts, v FROM upgrade_qual.st EXCEPT ALL
+         SELECT id, ts, v FROM upgrade_qual.h)
+    )'
+++ docker exec pgtrickle-pr1871-upgrade-f839255f-r1 psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres -Atqc 'SELECT NOT EXISTS (
+        (SELECT id, ts, v FROM upgrade_qual.h EXCEPT ALL
+         SELECT id, ts, v FROM upgrade_qual.st)
+        UNION ALL
+        (SELECT id, ts, v FROM upgrade_qual.st EXCEPT ALL
+         SELECT id, ts, v FROM upgrade_qual.h)
+    )'
++ exact=t
++ [[ t != t ]]
++ printf 'Exact native-query multiset: true\n'
+Exact native-query multiset: true
++ psql 'UPDATE upgrade_qual.h SET v = 41 WHERE id = 4'
++ docker exec pgtrickle-pr1871-upgrade-f839255f-r1 psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres -Atqc 'UPDATE upgrade_qual.h SET v = 41 WHERE id = 4'
++ refresh_and_verify
++ psql 'SELECT pgtrickle.refresh_stream_table('\''upgrade_qual.st'\'')'
++ docker exec pgtrickle-pr1871-upgrade-f839255f-r1 psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres -Atqc 'SELECT pgtrickle.refresh_stream_table('\''upgrade_qual.st'\'')'
+NOTICE:  schema "pg_temp" does not exist, skipping
+INFO:  [PGS_PROFILE] decision=1.38ms generate+build=1.22ms merge_exec=2.25ms cleanup_enqueue=0.00ms total=4.86ms affected=1 phantom_cleanup=0 delta_est=2 mode=INCR path=cache_miss hints=none strategy=merge
+INFO:  Stream table upgrade_qual.st refreshed (DIFFERENTIAL: +1 -0)
++ local history needs_reinit
+++ psql 'SELECT h.action || '\''|'\'' || h.status || '\''|'\'' ||
+                    coalesce(h.merge_strategy_used, '\''NULL'\'')
+             FROM pgtrickle.pgt_refresh_history h
+             JOIN pgtrickle.pgt_stream_tables st USING (pgt_id)
+             WHERE st.pgt_schema = '\''upgrade_qual'\'' AND st.pgt_name = '\''st'\''
+             ORDER BY h.refresh_id DESC LIMIT 1'
+++ docker exec pgtrickle-pr1871-upgrade-f839255f-r1 psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres -Atqc 'SELECT h.action || '\''|'\'' || h.status || '\''|'\'' ||
+                    coalesce(h.merge_strategy_used, '\''NULL'\'')
+             FROM pgtrickle.pgt_refresh_history h
+             JOIN pgtrickle.pgt_stream_tables st USING (pgt_id)
+             WHERE st.pgt_schema = '\''upgrade_qual'\'' AND st.pgt_name = '\''st'\''
+             ORDER BY h.refresh_id DESC LIMIT 1'
++ history='DIFFERENTIAL|COMPLETED|merge'
+++ psql 'SELECT needs_reinit FROM pgtrickle.pgt_stream_tables
+                          WHERE pgt_schema = '\''upgrade_qual'\'' AND pgt_name = '\''st'\'''
+++ docker exec pgtrickle-pr1871-upgrade-f839255f-r1 psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres -Atqc 'SELECT needs_reinit FROM pgtrickle.pgt_stream_tables
+                          WHERE pgt_schema = '\''upgrade_qual'\'' AND pgt_name = '\''st'\'''
++ needs_reinit=f
++ printf 'Refresh evidence: %s needs_reinit=%s\n' 'DIFFERENTIAL|COMPLETED|merge' f
+Refresh evidence: DIFFERENTIAL|COMPLETED|merge needs_reinit=f
++ case "$history" in
++ [[ f != f ]]
++ assert_exact
++ local exact
+++ psql 'SELECT NOT EXISTS (
+        (SELECT id, ts, v FROM upgrade_qual.h EXCEPT ALL
+         SELECT id, ts, v FROM upgrade_qual.st)
+        UNION ALL
+        (SELECT id, ts, v FROM upgrade_qual.st EXCEPT ALL
+         SELECT id, ts, v FROM upgrade_qual.h)
+    )'
+++ docker exec pgtrickle-pr1871-upgrade-f839255f-r1 psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres -Atqc 'SELECT NOT EXISTS (
+        (SELECT id, ts, v FROM upgrade_qual.h EXCEPT ALL
+         SELECT id, ts, v FROM upgrade_qual.st)
+        UNION ALL
+        (SELECT id, ts, v FROM upgrade_qual.st EXCEPT ALL
+         SELECT id, ts, v FROM upgrade_qual.h)
+    )'
++ exact=t
++ [[ t != t ]]
++ printf 'Exact native-query multiset: true\n'
+Exact native-query multiset: true
++ stop_database
++ docker stop pgtrickle-pr1871-upgrade-f839255f-r1
+pgtrickle-pr1871-upgrade-f839255f-r1
++ docker rm pgtrickle-pr1871-upgrade-f839255f-r1
+pgtrickle-pr1871-upgrade-f839255f-r1
++ docker volume rm pgtrickle-pr1871-upgrade-f839255f-r1
+pgtrickle-pr1871-upgrade-f839255f-r1

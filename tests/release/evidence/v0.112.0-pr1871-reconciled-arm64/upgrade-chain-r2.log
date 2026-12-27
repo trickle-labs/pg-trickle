@@ -1,0 +1,44 @@
++ set -euo pipefail
++ platform=linux/arm64
++ container=pgtrickle-pr1871-upgrade-866a4b15-r2
++ volume=pgtrickle-pr1871-upgrade-866a4b15-r2
++ docker container inspect pgtrickle-pr1871-upgrade-866a4b15-r2
++ docker volume inspect pgtrickle-pr1871-upgrade-866a4b15-r2
++ docker volume create pgtrickle-pr1871-upgrade-866a4b15-r2
+pgtrickle-pr1871-upgrade-866a4b15-r2
++ start_database pg_trickle_e2e_timescaledb:2.31.2
++ local image=pg_trickle_e2e_timescaledb:2.31.2
++ docker run -d --platform linux/arm64 --name pgtrickle-pr1871-upgrade-866a4b15-r2 --mount type=volume,src=pgtrickle-pr1871-upgrade-866a4b15-r2,dst=/var/lib/postgresql -e POSTGRES_PASSWORD=postgres pg_trickle_e2e_timescaledb:2.31.2
+584ee12c7340fc8d898b668603a4bf3da4c6b8c01f2577bf7564db8ca4f44f4d
++ local attempt=0
++ docker exec pgtrickle-pr1871-upgrade-866a4b15-r2 pg_isready -U postgres -d postgres
++ attempt=1
++ [[ 1 -ge 120 ]]
++ sleep 1
++ docker exec pgtrickle-pr1871-upgrade-866a4b15-r2 pg_isready -U postgres -d postgres
+++ docker exec pgtrickle-pr1871-upgrade-866a4b15-r2 postgres --version
++ printf 'Ready: image=%s platform=%s version=%s\n' pg_trickle_e2e_timescaledb:2.31.2 linux/arm64 'postgres (PostgreSQL) 18.7 (Debian 18.7-1.pgdg12+2)'
+Ready: image=pg_trickle_e2e_timescaledb:2.31.2 platform=linux/arm64 version=postgres (PostgreSQL) 18.7 (Debian 18.7-1.pgdg12+2)
++ psql 'CREATE EXTENSION timescaledb; CREATE EXTENSION pg_trickle;
+      CREATE SCHEMA upgrade_qual;
+      CREATE TABLE upgrade_qual.h (
+          id bigint NOT NULL, ts timestamptz NOT NULL, v integer NOT NULL,
+          PRIMARY KEY (id, ts));
+      SELECT create_hypertable('\''upgrade_qual.h'\'', by_range('\''ts'\'', interval '\''30 days'\''));
+      INSERT INTO upgrade_qual.h VALUES
+          (1, '\''2026-01-05'\'', 10), (2, '\''2026-02-10'\'', 20);
+      SELECT pgtrickle.create_stream_table(
+          '\''upgrade_qual.st'\'', $pgt$SELECT id, ts, v FROM upgrade_qual.h$pgt$,
+          '\''1h'\'', '\''DIFFERENTIAL'\'');'
++ docker exec pgtrickle-pr1871-upgrade-866a4b15-r2 psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres -Atqc 'CREATE EXTENSION timescaledb; CREATE EXTENSION pg_trickle;
+      CREATE SCHEMA upgrade_qual;
+      CREATE TABLE upgrade_qual.h (
+          id bigint NOT NULL, ts timestamptz NOT NULL, v integer NOT NULL,
+          PRIMARY KEY (id, ts));
+      SELECT create_hypertable('\''upgrade_qual.h'\'', by_range('\''ts'\'', interval '\''30 days'\''));
+      INSERT INTO upgrade_qual.h VALUES
+          (1, '\''2026-01-05'\'', 10), (2, '\''2026-02-10'\'', 20);
+      SELECT pgtrickle.create_stream_table(
+          '\''upgrade_qual.st'\'', $pgt$SELECT id, ts, v FROM upgrade_qual.h$pgt$,
+          '\''1h'\'', '\''DIFFERENTIAL'\'');'
+ERROR:  extension "pg_trickle" already exists

@@ -60,7 +60,7 @@ class TimescaleCompatibilityMatrixTests(unittest.TestCase):
             compatibility.validate_matrix(changed)
         config = compatibility.configuration(self.matrix, "timescaledb-pg18.7-2.32.3")
         cases = compatibility.required_cases(self.matrix, config)
-        self.assertEqual(len(cases), 21)
+        self.assertEqual(len(cases), 26)
         self.assertEqual(sum(case.startswith("e2e_timescaledb_sql_tests::") for case in cases), 9)
 
     def test_tier_a_is_bounded_and_tier_b_contains_complete_matrix(self) -> None:
@@ -113,6 +113,18 @@ class TimescaleCompatibilityMatrixTests(unittest.TestCase):
             ),
             {"passed": 10, "failed": 0, "skipped": 0},
         )
+
+    def test_runner_requires_ordinary_only_performance_percentiles(self) -> None:
+        report = {field: None for field in runner.TIMESCALEDB_PERFORMANCE_SMOKE_FIELDS}
+        runner.validate_timescaledb_performance_smoke(report)
+
+        report.pop("ordinary_rollover_refresh_latency_median_ms")
+        report["refresh_latency_median_ms"] = 12.0
+        with self.assertRaisesRegex(
+            ValueError,
+            "missing: ordinary_rollover_refresh_latency_median_ms",
+        ):
+            runner.validate_timescaledb_performance_smoke(report)
 
     def test_runner_rejects_image_with_wrong_pinned_base_provenance(self) -> None:
         config = compatibility.configuration(self.matrix, "timescaledb-pg18.7-2.32.3")

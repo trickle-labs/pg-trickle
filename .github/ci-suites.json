@@ -237,6 +237,7 @@
     "e2e_soak_tests",
     "e2e_timescaledb_sql_tests",
     "e2e_timescaledb_tests",
+    "e2e_timescaledb_recovery_tests",
     "e2e_tpch_dag_tests",
     "e2e_tpch_tests"
   ],
@@ -27539,6 +27540,42 @@
       "observed_light_s": null,
       "observed_full_s": null
     },
+    "e2e_timescaledb_tests::test_timescaledb_split_merge_replacement_reinitializes_each_consumer": {
+      "allocation": "scheduled_only",
+      "features": "pg18",
+      "harness": "real TimescaleDB 2.31.2, 2.32.1, and 2.32.3 (PG 18.7) E2E images / release qualification",
+      "risk_surface": "Logical chunk split and merge replacement with independently lagging consumers",
+      "assertion": "Protected per-consumer recovery, slow-consumer CDC preservation, and exact native-query multiset equivalence",
+      "isolation": "per_test_db",
+      "dual_reason": null,
+      "cfg_note": "#[ignore]",
+      "observed_light_s": null,
+      "observed_full_s": null
+    },
+    "e2e_timescaledb_tests::test_timescaledb_columnstore_policy_and_conversion_distinguishes_continuity": {
+      "allocation": "scheduled_only",
+      "features": "pg18",
+      "harness": "real TimescaleDB 2.31.2, 2.32.1, and 2.32.3 (PG 18.7) E2E images / release qualification",
+      "risk_surface": "Columnstore policy jobs and repeated rowstore/columnstore transitions with independently lagging consumers",
+      "assertion": "Owner and job completion, changed combined chunk-identity snapshot, protected recovery disposition, pending CDC preservation, and exact native-query multiset equivalence",
+      "isolation": "per_test_db",
+      "dual_reason": null,
+      "cfg_note": "#[ignore]",
+      "observed_light_s": null,
+      "observed_full_s": null
+    },
+    "e2e_timescaledb_tests::test_timescaledb_logical_restore_adopts_and_reinitializes_time_bucket_consumers": {
+      "allocation": "scheduled_only",
+      "features": "pg18",
+      "harness": "real TimescaleDB 2.31.2, 2.32.1, and 2.32.3 (PG 18.7) E2E images / release qualification",
+      "risk_surface": "Logical database restore of compressed hypertables, persisted time-series SQL, stale relation identities, and pending CDC",
+      "assertion": "Supported TimescaleDB restore hooks, explicit capture adoption, exact native-query bags, and post-restore differential maintenance",
+      "isolation": "dedicated_instance",
+      "dual_reason": null,
+      "cfg_note": "#[ignore]",
+      "observed_light_s": null,
+      "observed_full_s": null
+    },
     "e2e_timescaledb_tests::test_timescaledb_chunk_rollover_ingest_refresh_smoke": {
       "allocation": "scheduled_only",
       "features": "pg18",
@@ -27617,6 +27654,30 @@
       "harness": "real TimescaleDB 2.32.3 (PG 18.7) E2E image / release qualification",
       "risk_surface": "Background scheduler zero-DML drop_chunks & detach_chunk convergence plus concurrent multi-chunk writes",
       "assertion": "Autonomous scheduler convergence and native-query multiset equivalence under concurrent load",
+      "isolation": "dedicated_instance",
+      "dual_reason": null,
+      "cfg_note": "#[ignore]",
+      "observed_light_s": null,
+      "observed_full_s": null
+    },
+    "e2e_timescaledb_recovery_tests::test_timescaledb_independent_frontiers_survive_recovery_and_restart": {
+      "allocation": "scheduled_only",
+      "features": "pg18",
+      "harness": "real TimescaleDB 2.31.2, 2.32.1, and 2.32.3 (PG 18.7) E2E images / release qualification",
+      "risk_surface": "Independent consumer frontiers across topology recovery, PostgreSQL restart, pending committed CDC, and resumed differential execution",
+      "assertion": "Per-consumer REINITIALIZE and DIFFERENTIAL actions, frontier persistence, slow-consumer buffer retention, and exact native-query multiset equality",
+      "isolation": "dedicated_restartable",
+      "dual_reason": null,
+      "cfg_note": "#[ignore]",
+      "observed_light_s": null,
+      "observed_full_s": null
+    },
+    "e2e_timescaledb_recovery_tests::test_timescaledb_topology_metadata_scales_with_chunks_and_consumers": {
+      "allocation": "scheduled_only",
+      "features": "pg18",
+      "harness": "real TimescaleDB 2.31.2, 2.32.1, and 2.32.3 (PG 18.7) E2E images / release qualification",
+      "risk_surface": "Combined logical chunk and consumer workload staircase with filtered nested metadata observations",
+      "assertion": "Measured no-data and differential refresh latency, matching filtered nested-query calls/time, actual differential strategy, retained buffer bounds, and exact native-query multiset equality",
       "isolation": "dedicated_instance",
       "dual_reason": null,
       "cfg_note": "#[ignore]",

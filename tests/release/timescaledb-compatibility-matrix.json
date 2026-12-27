@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "postgres_major": 18,
-  "qualified_at": "2026-12-26",
+  "qualified_at": "2026-12-27",
   "source_baseline": {
     "release_tag": "v0.111.0",
     "runtime_candidate_commit": "23719abd376c4877346dacbae39587e046813286",
@@ -18,10 +18,15 @@
       "e2e_timescaledb_tests::test_timescaledb_scheduled_zero_dml_drop_detach_and_concurrency",
       "e2e_timescaledb_tests::test_timescaledb_chunk_rollover_differential_vs_uncertain_recovery",
       "e2e_timescaledb_tests::test_timescaledb_populated_attach_without_source_dml_reinitializes",
+      "e2e_timescaledb_tests::test_timescaledb_split_merge_replacement_reinitializes_each_consumer",
+      "e2e_timescaledb_tests::test_timescaledb_columnstore_policy_and_conversion_distinguishes_continuity",
+      "e2e_timescaledb_tests::test_timescaledb_logical_restore_adopts_and_reinitializes_time_bucket_consumers",
       "e2e_timescaledb_tests::test_timescaledb_columnstore_mixed_joins_keyless_bulk_and_cascades",
       "e2e_timescaledb_tests::test_timescaledb_trusted_classification_roles_and_negative_controls",
       "e2e_timescaledb_tests::test_timescaledb_rollback_concurrency_restart_and_extension_order",
       "e2e_timescaledb_tests::test_timescaledb_cdc_rebuild_fences_dml_before_function_replacement",
+      "e2e_timescaledb_recovery_tests::test_timescaledb_independent_frontiers_survive_recovery_and_restart",
+      "e2e_timescaledb_recovery_tests::test_timescaledb_topology_metadata_scales_with_chunks_and_consumers",
       "e2e_timescaledb_tests::test_timescaledb_chunk_rollover_ingest_refresh_smoke",
       "e2e_timescaledb_sql_tests::test_timescaledb_sql_rollups",
       "e2e_timescaledb_sql_tests::test_timescaledb_sql_boundaries",
@@ -68,7 +73,8 @@
         "The safety suite uses the same hypertable, chunk, and columnstore operations as the 2.32.x configurations."
       ],
       "expected_upstream_rejections": [
-        "MERGE with UPDATE or DELETE actions against columnstore hypertables is rejected by TimescaleDB; MERGE coverage uses rowstore."
+        "MERGE with UPDATE or DELETE actions against columnstore hypertables is rejected by TimescaleDB; MERGE coverage uses rowstore.",
+        "UPDATEs that move rows between hypertable time chunks are rejected upstream; the source row remains unchanged."
       ],
       "package_provenance": "Verify candidate-provenance.json for built candidates or the exact published release archive SHA-256 and release-candidate.json identity; verify every installed pg_trickle payload byte."
     },
@@ -92,7 +98,8 @@
         "This is the first 2.32.x patch in the matrix; 2.32.2 and 2.32.3 include subsequent upstream bug fixes."
       ],
       "expected_upstream_rejections": [
-        "MERGE with UPDATE or DELETE actions against columnstore hypertables is rejected by TimescaleDB; MERGE coverage uses rowstore."
+        "MERGE with UPDATE or DELETE actions against columnstore hypertables is rejected by TimescaleDB; MERGE coverage uses rowstore.",
+        "UPDATEs that move rows between hypertable time chunks are rejected upstream; the source row remains unchanged."
       ],
       "package_provenance": "Verify candidate-provenance.json for built candidates or the exact published release archive SHA-256 and release-candidate.json identity; verify every installed pg_trickle payload byte."
     },
@@ -117,7 +124,8 @@
         "2.32.3 includes upstream fixes added after 2.32.1 and is the comparison baseline for this matrix."
       ],
       "expected_upstream_rejections": [
-        "MERGE with UPDATE or DELETE actions against columnstore hypertables is rejected by TimescaleDB; MERGE coverage uses rowstore."
+        "MERGE with UPDATE or DELETE actions against columnstore hypertables is rejected by TimescaleDB; MERGE coverage uses rowstore.",
+        "UPDATEs that move rows between hypertable time chunks are rejected upstream; the source row remains unchanged."
       ],
       "package_provenance": "Verify candidate-provenance.json for built candidates or the exact published release archive SHA-256 and release-candidate.json identity; verify every installed pg_trickle payload byte."
     },

@@ -56,6 +56,38 @@ except ImportError:  # pragma: no cover - direct script invocation
 
 
 ROOT = Path(__file__).resolve().parents[1]
+TIMESCALEDB_PERFORMANCE_SMOKE_FIELDS = frozenset(
+    {
+        "postgres_version",
+        "source_rows",
+        "logical_chunks",
+        "ingest_throughput_rows_per_second",
+        "total_refresh_duration_ms",
+        "per_batch_refresh_duration_ms",
+        "ordinary_rollover_refresh_latency_median_ms",
+        "ordinary_rollover_refresh_latency_p95_ms",
+        "refresh_strategy_counts",
+        "full_refresh_count",
+        "maintenance_full_refresh_count",
+        "reinitialize_count",
+        "change_buffer_rows_initial",
+        "change_buffer_rows_peak",
+        "change_buffer_rows_final",
+        "metadata_observation_duration_ms",
+        "consumer_frontiers",
+        "source_frontier",
+        "consumer_refresh_cadence_batches",
+    }
+)
+
+
+def validate_timescaledb_performance_smoke(report: Any) -> None:
+    if not isinstance(report, dict):
+        raise ValueError("TimescaleDB performance smoke report is incomplete")
+    missing = TIMESCALEDB_PERFORMANCE_SMOKE_FIELDS - set(report)
+    if missing:
+        fields = ", ".join(sorted(missing))
+        raise ValueError(f"TimescaleDB performance smoke report is incomplete; missing: {fields}")
 
 
 def current_platform() -> str:
@@ -492,16 +524,7 @@ def run_configuration(
             if not performance_path.is_file():
                 raise ValueError("missing TimescaleDB performance smoke report")
             performance_smoke = json.loads(performance_path.read_text(encoding="utf-8"))
-            required_metrics = {
-                "postgres_version", "source_rows", "logical_chunks", "ingest_throughput_rows_per_second",
-                "total_refresh_duration_ms", "per_batch_refresh_duration_ms", "refresh_latency_median_ms",
-                "refresh_latency_p95_ms", "refresh_strategy_counts", "full_refresh_count",
-                "maintenance_full_refresh_count", "reinitialize_count", "change_buffer_rows_initial",
-                "change_buffer_rows_peak", "change_buffer_rows_final", "metadata_observation_duration_ms",
-                "consumer_frontiers", "source_frontier", "consumer_refresh_cadence_batches",
-            }
-            if not isinstance(performance_smoke, dict) or not required_metrics <= set(performance_smoke):
-                raise ValueError("TimescaleDB performance smoke report is incomplete")
+            validate_timescaledb_performance_smoke(performance_smoke)
     except (ValueError, OSError, KeyError, json.JSONDecodeError) as error:
         report_error = str(error)
 
