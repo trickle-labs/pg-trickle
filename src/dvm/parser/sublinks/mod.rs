@@ -3603,7 +3603,19 @@ fn aggregate_target_projection(
             }
             if let Some(index) = group_by
                 .iter()
-                .position(|group_expr| group_expr.to_sql() == expr.to_sql())
+                .position(|group_expr| match (expr, group_expr) {
+                    (
+                        Expr::ColumnRef {
+                            table_alias: a,
+                            column_name: x,
+                        },
+                        Expr::ColumnRef {
+                            table_alias: b,
+                            column_name: y,
+                        },
+                    ) => x == y && (a == b || a.is_none() || b.is_none()),
+                    _ => group_expr.to_sql() == expr.to_sql(),
+                })
             {
                 // SELECT order can differ from GROUP BY order for l.k and r.k.
                 if let Expr::ColumnRef {
@@ -9069,6 +9081,43 @@ mod unit_tests {
             order_within_group: None,
             statistical_support: None,
         }
+    }
+
+    #[test]
+    fn test_aggregate_alias_does_not_replace_group_identity() {
+        let key = Expr::ColumnRef {
+            table_alias: None,
+            column_name: "k".into(),
+        };
+        let group_by = vec![Expr::ColumnRef {
+            table_alias: Some("a".into()),
+            column_name: "k".into(),
+        }];
+        let aggregates = vec![make_count_star_agg("k")];
+        let (expressions, aliases) = aggregate_target_projection(
+            &[Expr::Raw("count(*)".into()), key],
+            &["k".into(), "ak".into()],
+            &group_by,
+            &aggregates,
+            &Default::default(),
+        )
+        .unwrap();
+        let tree = OpTree::Project {
+            expressions,
+            aliases,
+            child: Box::new(OpTree::Aggregate {
+                group_by,
+                aggregates,
+                child: Box::new(make_scan("a")),
+            }),
+        };
+        let expected = Some(vec!["ak".to_string()]);
+        assert_eq!(tree.group_by_columns(), expected);
+        assert_eq!(
+            crate::dvm::parser::exact_window_identity_columns(&tree),
+            expected
+        );
+        assert_eq!(tree.row_id_key_positions(), Some(vec![1]));
     }
 
     // Helper: build a minimal Scan node for OpTree tests.

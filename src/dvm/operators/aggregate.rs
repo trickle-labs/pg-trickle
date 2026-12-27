@@ -965,8 +965,14 @@ fn child_to_from_sql(
         } => {
             let inner_from = child_to_from_sql(child, registry, project_scan_columns)?;
             let mut selects = Vec::new();
-            for expr in group_by {
-                selects.push(expr.to_sql());
+            let keys = crate::dvm::parser::aggregate_group_names(group_by, aggregates);
+            for (expr, key) in group_by.iter().zip(keys) {
+                let sql = expr.to_sql();
+                selects.push(if key == expr.output_name() {
+                    sql
+                } else {
+                    format!("{sql} AS {}", quote_ident(&key))
+                });
             }
             // NOTE: do NOT include COUNT(*) AS __pgt_count here.
             // The intermediate aggregate delta output_cols excludes __pgt_count

@@ -39,9 +39,16 @@ async fn test_full_join_same_key_siblings_gain_and_lose_matches() {
             "left_counts",
             "SELECT a.k, count(*) AS copies FROM a LEFT JOIN b ON a.k=b.k GROUP BY a.k",
         ),
+        // A new sibling changes the count, but must keep the same group identity
+        // when the aggregate is named after the source key.
         (
             "nested_counts",
-            "SELECT s.ak, s.k FROM (SELECT a.k AS ak, count(*) AS k FROM a GROUP BY a.k) s",
+            "SELECT s.ak, s.k FROM (SELECT k AS ak, count(*) AS k FROM a GROUP BY a.k) s",
+        ),
+        (
+            "rescanned_counts",
+            "SELECT s.ak, max(s.k) AS m FROM (SELECT a.k AS ak, count(*) AS k FROM a GROUP BY a.k) s
+             GROUP BY s.ak",
         ),
         (
             "joined_counts",
@@ -50,7 +57,7 @@ async fn test_full_join_same_key_siblings_gain_and_lose_matches() {
         ),
         (
             "renamed_key",
-            "SELECT a.k AS ak, count(*) AS k FROM a GROUP BY a.k",
+            "SELECT a.k AS ak, count(*) AS k FROM a GROUP BY k",
         ),
         (
             "renamed_sum",

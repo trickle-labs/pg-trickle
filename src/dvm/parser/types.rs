@@ -2277,13 +2277,11 @@ impl OpTree {
     /// matching the storage table's column names.
     pub fn group_by_columns(&self) -> Option<Vec<String>> {
         match self {
-            OpTree::Aggregate { group_by, .. } => {
-                if group_by.is_empty() {
-                    None
-                } else {
-                    Some(group_by.iter().map(|e| e.output_name()).collect())
-                }
-            }
+            OpTree::Aggregate {
+                group_by,
+                aggregates,
+                ..
+            } => (!group_by.is_empty()).then(|| aggregate_group_names(group_by, aggregates)),
             OpTree::Project {
                 child,
                 aliases,

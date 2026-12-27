@@ -170,10 +170,12 @@ fn infer_plan_row_id_schema(op: &OpTree) -> Result<RowIdSchema, String> {
             Ok(left_schema)
         }
         OpTree::Aggregate {
-            group_by, child, ..
+            group_by,
+            child,
+            aggregates,
         } => {
             let _child_schema = infer_plan_row_id_schema(child)?;
-            let columns: Vec<String> = group_by.iter().map(|expr| expr.output_name()).collect();
+            let columns = crate::dvm::parser::aggregate_group_names(group_by, aggregates);
             if columns.is_empty() {
                 Ok(RowIdSchema::Derived)
             } else {
