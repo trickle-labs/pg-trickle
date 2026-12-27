@@ -64,23 +64,182 @@ async fn refresh_history_action_count(db: &E2eDb, st_name: &str, action: &str) -
     .unwrap()
 }
 
-async fn chunk_topology_identity_snapshot(db: &E2eDb, schema: &str, hypertable: &str) -> String {
+async fn chunk_logical_membership_snapshot(db: &E2eDb, schema: &str, hypertable: &str) -> String {
     sqlx::query_scalar(
-        "SELECT string_agg(format('%s:%s:%s', chunk_oid, chunk_creation_time, storage_identity), ',' ORDER BY range_start)
-         FROM (
-             SELECT range_start,
-                    format('%I.%I', chunk_schema, chunk_name)::regclass::oid::bigint AS chunk_oid,
-                    chunk_creation_time,
-                    pg_relation_filenode(format('%I.%I', chunk_schema, chunk_name)::regclass)::bigint AS storage_identity
-             FROM timescaledb_information.chunks
-             WHERE hypertable_schema = $1 AND hypertable_name = $2
-         ) chunks",
+        "SELECT COALESCE(jsonb_agg(jsonb_build_object(
+                    'oid', format('%I.%I', chunk_schema, chunk_name)::regclass::oid::bigint,
+                    'name', format('%I.%I', chunk_schema, chunk_name),
+                    'range_start', range_start::text,
+                    'range_end', range_end::text,
+                    'creation_time', chunk_creation_time::text
+                ) ORDER BY range_start)::text, '[]')
+         FROM timescaledb_information.chunks
+         WHERE hypertable_schema = $1 AND hypertable_name = $2",
     )
     .bind(schema)
     .bind(hypertable)
     .fetch_one(&db.pool)
     .await
-    .unwrap_or_else(|error| panic!("failed to read chunk storage identity snapshot: {error}"))
+    .unwrap_or_else(|error| panic!("failed to read logical chunk membership: {error}"))
+}
+
+async fn chunk_storage_identity_snapshot(db: &E2eDb, schema: &str, hypertable: &str) -> String {
+    sqlx::query_scalar(
+        "SELECT COALESCE(string_agg(
+                    format('%s:%s', format('%I.%I', chunk_schema, chunk_name)::regclass::oid,
+                           pg_catalog.pg_relation_filenode(format('%I.%I', chunk_schema, chunk_name)::regclass)),
+                    ',' ORDER BY range_start), '')
+         FROM timescaledb_information.chunks
+         WHERE hypertable_schema = $1 AND hypertable_name = $2",
+    )
+    .bind(schema)
+    .bind(hypertable)
+    .fetch_one(&db.pool)
+    .await
+    .unwrap_or_else(|error| panic!("failed to read chunk storage identities: {error}"))
+}
+
+async fn chunk_physical_storage_snapshot(db: &E2eDb, schema: &str, hypertable: &str) -> String {
+    sqlx::query_scalar(
+        "SELECT COALESCE(jsonb_agg(jsonb_build_object(
+                    'logical_oid', format('%I.%I', chunk_schema, chunk_name)::regclass::oid::bigint,
+                    'logical_relation', format('%I.%I', chunk_schema, chunk_name),
+                    'logical_filenode', pg_catalog.pg_relation_filenode(format('%I.%I', chunk_schema, chunk_name)::regclass),
+                    'logical_relation_bytes', pg_catalog.pg_total_relation_size(c.oid),
+                    'logical_access_method', am.amname,
+                    'timescaledb_chunk_record', to_jsonb(ch),
+                    'timescaledb_catalog_chunk_records', COALESCE((
+                        SELECT jsonb_agg(to_jsonb(tc) ORDER BY to_jsonb(tc)::text)
+                        FROM _timescaledb_catalog.chunk tc
+                        WHERE tc.relid = format('%I.%I', ch.chunk_schema, ch.chunk_name)::regclass
+                    ), '[]'::jsonb),
+                    'internal_chunk_relations', COALESCE((
+                        SELECT jsonb_agg(jsonb_build_object(
+                            'oid', physical.oid::bigint,
+                            'name', format('%I.%I', physical_ns.nspname, physical.relname),
+                            'filenode', pg_catalog.pg_relation_filenode(physical.oid),
+                            'bytes', pg_catalog.pg_total_relation_size(physical.oid),
+                            'access_method', physical_am.amname,
+                            'triggers', COALESCE((
+                                SELECT jsonb_agg(jsonb_build_object(
+                                    'oid', t.oid::bigint,
+                                    'name', t.tgname,
+                                    'function_oid', t.tgfoid::bigint,
+                                    'enabled', t.tgenabled,
+                                    'definition', pg_catalog.pg_get_triggerdef(t.oid, true)
+                                ) ORDER BY t.oid)
+                                FROM pg_catalog.pg_trigger t
+                                WHERE t.tgrelid = physical.oid
+                            ), '[]'::jsonb)
+                        ) ORDER BY physical.oid)
+                        FROM pg_catalog.pg_class physical
+                        JOIN pg_catalog.pg_namespace physical_ns ON physical_ns.oid = physical.relnamespace
+                        LEFT JOIN pg_catalog.pg_am physical_am ON physical_am.oid = physical.relam
+                        WHERE physical_ns.nspname = ch.chunk_schema
+                          AND physical.relkind IN ('r', 'p')
+                          AND starts_with(physical.relname, ch.chunk_name)
+                    ), '[]'::jsonb)
+                ) ORDER BY range_start)::text, '[]')
+         FROM timescaledb_information.chunks ch
+         JOIN pg_catalog.pg_class c
+           ON c.oid = format('%I.%I', ch.chunk_schema, ch.chunk_name)::regclass
+         JOIN pg_catalog.pg_am am ON am.oid = c.relam
+         WHERE hypertable_schema = $1 AND hypertable_name = $2",
+    )
+    .bind(schema)
+    .bind(hypertable)
+    .fetch_one(&db.pool)
+    .await
+    .unwrap_or_else(|error| panic!("failed to read physical chunk storage: {error}"))
+}
+
+async fn source_capture_identity_snapshot(db: &E2eDb, hypertable: &str) -> String {
+    sqlx::query_scalar(
+        "WITH source AS (
+             SELECT source_stable_name
+             FROM pgtrickle.pgt_change_tracking
+             WHERE source_relid = $1::regclass
+         ), functions AS (
+             SELECT p.oid, p.pronamespace, p.proowner, p.proname, p.prolang, p.prorettype,
+                    p.proargtypes, p.prosecdef, p.proconfig, p.provolatile, p.proparallel,
+                    p.proisstrict, p.proretset, p.prokind, p.proleakproof
+             FROM source s
+             JOIN pg_catalog.pg_namespace n ON n.nspname = 'pgtrickle_changes'
+             JOIN pg_catalog.pg_proc p ON p.pronamespace = n.oid
+                                       AND p.proname LIKE 'pg_trickle_cdc_%' || s.source_stable_name
+         )
+         SELECT jsonb_build_object(
+             'functions', COALESCE((
+                 SELECT jsonb_agg(jsonb_build_object(
+                     'oid', f.oid::bigint,
+                     'schema', n.nspname,
+                     'owner', pg_catalog.pg_get_userbyid(f.proowner),
+                     'name', f.proname,
+                     'body_md5', md5(pg_catalog.pg_get_functiondef(f.oid)),
+                     'language', l.lanname,
+                     'return_type', pg_catalog.format_type(f.prorettype, NULL),
+                     'arguments', f.proargtypes::text,
+                     'security_definer', f.prosecdef,
+                     'configuration', f.proconfig,
+                     'volatility', f.provolatile,
+                     'parallel', f.proparallel,
+                     'strict', f.proisstrict,
+                     'returns_set', f.proretset,
+                     'kind', f.prokind,
+                     'leakproof', f.proleakproof
+                 ) ORDER BY f.oid)
+                 FROM functions f
+                 JOIN pg_catalog.pg_language l ON l.oid = f.prolang
+                 JOIN pg_catalog.pg_namespace n ON n.oid = f.pronamespace
+             ), '[]'::jsonb),
+             'triggers', COALESCE((
+                 SELECT jsonb_agg(jsonb_build_object(
+                     'oid', t.oid::bigint,
+                     'relation_oid', t.tgrelid::bigint,
+                     'name', t.tgname,
+                     'function_oid', t.tgfoid::bigint,
+                     'enabled', t.tgenabled,
+                     'type', t.tgtype,
+                     'constraint_oid', t.tgconstraint::bigint,
+                     'deferrable', t.tgdeferrable,
+                     'initially_deferred', t.tginitdeferred,
+                     'internal', t.tgisinternal,
+                     'arguments_hex', encode(t.tgargs, 'hex'),
+                     'definition', pg_catalog.pg_get_triggerdef(t.oid, true)
+                 ) ORDER BY t.tgrelid, t.oid)
+                 FROM pg_catalog.pg_trigger t
+                 WHERE t.tgfoid IN (SELECT oid FROM functions)
+             ), '[]'::jsonb)
+         )::text",
+    )
+    .bind(hypertable)
+    .fetch_one(&db.pool)
+    .await
+    .unwrap_or_else(|error| panic!("failed to read capture identity: {error}"))
+}
+
+async fn pending_cdc_snapshot(db: &E2eDb, hypertable: &str) -> String {
+    let source_oid = db.table_oid(hypertable).await as i64;
+    let buffer = db.change_buffer_table(source_oid).await;
+    db.query_scalar(&format!(
+        "SELECT COALESCE(jsonb_agg(to_jsonb(cdc) ORDER BY to_jsonb(cdc)::text)::text, '[]') FROM {buffer} cdc"
+    ))
+    .await
+}
+
+async fn persisted_topology_snapshot(db: &E2eDb, st_name: &str, source: &str) -> Option<String> {
+    sqlx::query_scalar(
+        "SELECT (d.column_snapshot->'partition_descendants')::text
+         FROM pgtrickle.pgt_stream_tables st
+         JOIN pgtrickle.pgt_dependencies d USING (pgt_id)
+         WHERE (st.pgt_schema || '.' || st.pgt_name = $1 OR st.pgt_name = $1)
+           AND d.source_relid = $2::regclass",
+    )
+    .bind(st_name)
+    .bind(source)
+    .fetch_one(&db.pool)
+    .await
+    .unwrap_or_else(|error| panic!("failed to read persisted topology for {st_name}: {error}"))
 }
 
 async fn st_state(db: &E2eDb, st_name: &str) -> (String, bool, String, Option<String>) {
@@ -1418,16 +1577,58 @@ async fn test_timescaledb_columnstore_policy_and_conversion_distinguishes_contin
     .into_iter()
     .enumerate()
     {
-        let storage_snapshot_before = chunk_topology_identity_snapshot(&db, "cl", "h").await;
+        let logical_before = chunk_logical_membership_snapshot(&db, "cl", "h").await;
+        let storage_identity_before = chunk_storage_identity_snapshot(&db, "cl", "h").await;
+        let physical_before = chunk_physical_storage_snapshot(&db, "cl", "h").await;
+        let capture_before = source_capture_identity_snapshot(&db, "cl.h").await;
+        let pending_before = e2e::timescaledb::pending_buffer_rows(&db, "cl.h").await;
+        let pending_cdc_before = pending_cdc_snapshot(&db, "cl.h").await;
+        let source_frontier_before = e2e::timescaledb::source_frontier(&db, "cl.h").await;
+        let mut consumer_frontiers_before = std::collections::BTreeMap::new();
+        let mut persisted_before = std::collections::BTreeMap::new();
+        for st in ["cl.fast", "cl.slow"] {
+            consumer_frontiers_before.insert(st, st_state(&db, st).await.3);
+            persisted_before.insert(st, persisted_topology_snapshot(&db, st, "cl.h").await);
+        }
         db.execute(&format!(
             "CALL {procedure}({conversion_chunk_oid}::oid::regclass)"
         ))
         .await;
-        let storage_snapshot_after = chunk_topology_identity_snapshot(&db, "cl", "h").await;
+        let logical_after_operation = chunk_logical_membership_snapshot(&db, "cl", "h").await;
+        let storage_identity_after_operation =
+            chunk_storage_identity_snapshot(&db, "cl", "h").await;
+        let physical_after_operation = chunk_physical_storage_snapshot(&db, "cl", "h").await;
+        let capture_after_operation = source_capture_identity_snapshot(&db, "cl.h").await;
+        let pending_after_operation = e2e::timescaledb::pending_buffer_rows(&db, "cl.h").await;
+        let pending_cdc_after_operation = pending_cdc_snapshot(&db, "cl.h").await;
+        let source_frontier_after_operation = e2e::timescaledb::source_frontier(&db, "cl.h").await;
+        let mut consumer_frontiers_after_operation = std::collections::BTreeMap::new();
+        let mut persisted_after_operation = std::collections::BTreeMap::new();
+        for st in ["cl.fast", "cl.slow"] {
+            consumer_frontiers_after_operation.insert(st, st_state(&db, st).await.3);
+            persisted_after_operation
+                .insert(st, persisted_topology_snapshot(&db, st, "cl.h").await);
+        }
         assert_eq!(
-            storage_snapshot_before != storage_snapshot_after,
+            logical_before, logical_after_operation,
+            "columnstore conversion must preserve logical membership and ranges during cycle {cycle}"
+        );
+        assert_eq!(
+            consumer_frontiers_before, consumer_frontiers_after_operation,
+            "physical storage conversion must not advance a consumer frontier during cycle {cycle}"
+        );
+        assert_eq!(
+            persisted_before, persisted_after_operation,
+            "physical storage conversion must not rewrite the persisted consumer topology before refresh during cycle {cycle}"
+        );
+        assert_eq!(
+            capture_before, capture_after_operation,
+            "storage conversion must preserve capture trigger and function identity during cycle {cycle}"
+        );
+        assert_eq!(
+            storage_identity_before != storage_identity_after_operation,
             topology_changes,
-            "unexpected chunk topology identity change during cycle {cycle} ({procedure}): {storage_snapshot_before} -> {storage_snapshot_after}"
+            "unexpected physical filenode change during cycle {cycle} ({procedure}): {storage_identity_before} -> {storage_identity_after_operation}"
         );
         let is_compressed: bool = db
             .query_scalar(&format!(
@@ -1436,8 +1637,11 @@ async fn test_timescaledb_columnstore_policy_and_conversion_distinguishes_contin
             ))
             .await;
         assert_eq!(is_compressed, expect_compressed);
+        let mut refresh_observations = Vec::new();
         for (st, expected_action) in [("cl.fast", fast_action), ("cl.slow", slow_action)] {
+            let started = std::time::Instant::now();
             db.refresh_st(st).await;
+            let duration_ms = started.elapsed().as_secs_f64() * 1000.0;
             let (action, status, _) = latest_refresh_action_and_status(&db, st).await;
             let reason = latest_refresh_reason(&db, st).await;
             assert_eq!(
@@ -1452,7 +1656,46 @@ async fn test_timescaledb_columnstore_policy_and_conversion_distinguishes_contin
                     "fast recovery must preserve CDC for the slow consumer"
                 );
             }
+            refresh_observations.push(serde_json::json!({
+                "consumer": st,
+                "action": action,
+                "status": status,
+                "reason": reason,
+                "duration_ms": duration_ms,
+                "frontier": st_state(&db, st).await.3,
+                "persisted_topology": persisted_topology_snapshot(&db, st, "cl.h").await,
+                "pending_cdc_rows": e2e::timescaledb::pending_buffer_rows(&db, "cl.h").await,
+            }));
         }
+        let compression_observation = serde_json::json!({
+            "cycle": cycle,
+            "operation": procedure,
+            "expected_compressed": expect_compressed,
+            "before": {
+                "logical_membership_ranges_creation": logical_before,
+                "storage_filenodes": storage_identity_before,
+                "physical_chunk_records": physical_before,
+                "capture_functions_and_triggers": capture_before,
+                "persisted_topology_by_consumer": persisted_before,
+                "source_frontier": source_frontier_before,
+                "consumer_frontiers": consumer_frontiers_before,
+                "pending_cdc_rows": pending_before,
+                "pending_cdc_records": pending_cdc_before,
+            },
+            "after_operation_before_refresh": {
+                "logical_membership_ranges_creation": logical_after_operation,
+                "storage_filenodes": storage_identity_after_operation,
+                "physical_chunk_records": physical_after_operation,
+                "capture_functions_and_triggers": capture_after_operation,
+                "persisted_topology_by_consumer": persisted_after_operation,
+                "source_frontier": source_frontier_after_operation,
+                "consumer_frontiers": consumer_frontiers_after_operation,
+                "pending_cdc_rows": pending_after_operation,
+                "pending_cdc_records": pending_cdc_after_operation,
+            },
+            "consumer_refreshes": refresh_observations,
+        });
+        eprintln!("TIMESCALEDB_COMPRESSION_JSON {compression_observation}");
         for st in ["cl.fast", "cl.slow"] {
             let reinitializations = refresh_history_action_count(&db, st, "REINITIALIZE").await;
             db.refresh_st(st).await;
