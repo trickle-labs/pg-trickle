@@ -32267,6 +32267,18 @@
       "observed_light_s": 0.461,
       "observed_full_s": null
     },
+    "e2e_window_tests::test_window_differential_renamed_group_key_preserves_rank": {
+      "allocation": "light_only",
+      "features": "light-e2e",
+      "harness": "stock PG 18.6 with packaged extension",
+      "risk_surface": "Window over grouped join with renamed key",
+      "assertion": "Rank ties and key movement match native SQL without full fallback",
+      "isolation": "parallel",
+      "dual_reason": null,
+      "cfg_note": null,
+      "observed_light_s": null,
+      "observed_full_s": null
+    },
     "e2e_window_tests::test_window_differential_partition_key_change": {
       "allocation": "light_only",
       "features": "light-e2e",
