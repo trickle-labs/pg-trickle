@@ -99,17 +99,25 @@ async fn test_vector_aggregate_repeated_commits_bound_backend_cache_growth() {
                 .await
                 .unwrap();
         }
-        sqlx::raw_sql(
-            "DO $$ BEGIN FOR i IN 1..128 LOOP
-                UPDATE cache_src SET v = v + 1 WHERE id <= 50;
-                COMMIT;
-                PERFORM pgtrickle.refresh_stream_table('cache_st');
-                COMMIT;
-            END LOOP; END $$",
-        )
-        .execute(&mut *conn)
-        .await
-        .unwrap();
+        for half in 0..2 {
+            sqlx::raw_sql(
+                "DO $$ BEGIN FOR i IN 1..64 LOOP
+                    UPDATE cache_src SET v = v + 1 WHERE id <= 50;
+                    COMMIT;
+                    PERFORM pgtrickle.refresh_stream_table('cache_st');
+                    COMMIT;
+                END LOOP; END $$",
+            )
+            .execute(&mut *conn)
+            .await
+            .unwrap();
+            if batch == 0 && half == 0 {
+                // Warm persistent table statistics before the first sample.
+                // Otherwise autoanalyze can first populate them mid-measurement.
+                // All scratch tables have already been dropped at COMMIT.
+                db.execute("ANALYZE").await;
+            }
+        }
         *sample = sqlx::query_scalar(
             "SELECT used_bytes FROM pg_backend_memory_contexts WHERE name = 'CacheMemoryContext'",
         )
