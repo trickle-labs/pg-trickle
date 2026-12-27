@@ -2436,25 +2436,32 @@ async fn test_timescaledb_cdc_rebuild_fences_dml_before_function_replacement() {
     rebuild_tx.commit().await.unwrap();
     assert_eq!(writer.await.unwrap().unwrap().rows_affected(), 1);
     db.refresh_st("rf.st").await;
-    let effective_mode = e2e::timescaledb::refresh_evidence(&db, "rf.st")
-        .await
-        .effective_mode;
+    let evidence = e2e::timescaledb::refresh_evidence(&db, "rf.st").await;
     assert!(
         matches!(
-            effective_mode.as_deref(),
+            evidence.effective_mode.as_deref(),
             Some("DIFFERENTIAL" | "APPEND_ONLY")
         ),
-        "unexpected effective mode after an insert-only differential refresh: {effective_mode:?}"
+        "unexpected effective mode after an insert-only differential refresh: {evidence:?}"
     );
-    e2e::timescaledb::assert_refresh(
-        &db,
-        "rf.st",
-        "DIFFERENTIAL",
-        effective_mode.as_deref().unwrap_or(""),
-        "DIFFERENTIAL",
-        None,
-    )
-    .await;
+    assert_eq!(evidence.stream_status, "ACTIVE");
+    assert_eq!(evidence.requested_mode, "DIFFERENTIAL");
+    assert_eq!(
+        (evidence.action.as_str(), evidence.status.as_str()),
+        ("DIFFERENTIAL", "COMPLETED")
+    );
+    assert!(
+        evidence.strategy.is_some() && evidence.strategy.as_deref() != Some("FULL"),
+        "missing or unexpected FULL differential strategy: {evidence:?}"
+    );
+    assert!(
+        !evidence.full_fallback,
+        "unexpected FULL fallback: {evidence:?}"
+    );
+    assert!(
+        !evidence.needs_reinit,
+        "unexpected needs_reinit: {evidence:?}"
+    );
     db.assert_st_matches_query("rf.st", query).await;
 
     let source_oid = db.table_oid("rf.h").await as i64;
