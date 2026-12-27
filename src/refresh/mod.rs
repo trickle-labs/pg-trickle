@@ -429,6 +429,66 @@ pub(crate) fn source_visibility_key(
     Ok((source_table, columns))
 }
 
+/// ON COMMIT DROP cannot invalidate catalog misses for rows that never
+/// existed. Evict those keys locally after the last use of a scratch table.
+fn forget_scratch_cache_entries(table: &str) {
+    use pgrx::pg_sys;
+
+    let Ok(relation) = pgrx::PgRelation::open_with_name_and_share_lock(table) else {
+        return;
+    };
+    if !relation.is_table() {
+        return;
+    }
+
+    // The planner looks up column statistics even for a fresh accumulator
+    // or when analyze_before_delta is off. Scratch tables have no children.
+    let cache = pg_sys::SysCacheIdentifier::STATRELATTINH as i32;
+    for attnum in 1..=relation.tuple_desc().len() {
+        // SAFETY: PG18 keys are (starelid oid, staattnum int2, stainherit bool).
+        // The locked table descriptor bounds the one-based attribute number.
+        unsafe {
+            let hash = pg_sys::GetSysCacheHashValue(
+                cache,
+                pg_sys::Datum::from(relation.oid()),
+                pg_sys::Datum::from(attnum as i16),
+                pg_sys::Datum::from(false),
+                pg_sys::Datum::from(0usize),
+            );
+            pg_sys::SysCacheInvalidate(cache, hash);
+        }
+    }
+
+    // PostgreSQL checks the TOAST name for collisions but creates no row type.
+    // SAFETY: The locked scratch relation owns rd_rel. Its TOAST table is
+    // private to this backend. get_rel_name returns a palloc'd C string,
+    // valid through hashing the PG18 (typname name, typnamespace oid) key.
+    unsafe {
+        let toast = (*relation.rd_rel).reltoastrelid;
+        if toast == pg_sys::InvalidOid {
+            return;
+        }
+        let namespace = pg_sys::get_rel_namespace(toast);
+        if !pg_sys::isTempToastNamespace(namespace) {
+            return;
+        }
+        let name = pg_sys::get_rel_name(toast);
+        if name.is_null() {
+            return;
+        }
+        let cache = pg_sys::SysCacheIdentifier::TYPENAMENSP as i32;
+        let hash = pg_sys::GetSysCacheHashValue(
+            cache,
+            pg_sys::Datum::from(name),
+            pg_sys::Datum::from(namespace),
+            pg_sys::Datum::from(0usize),
+            pg_sys::Datum::from(0usize),
+        );
+        pg_sys::pfree(name.cast());
+        pg_sys::SysCacheInvalidate(cache, hash);
+    }
+}
+
 /// Create a `pg_temp`-qualified scratch table and return its qualified name
 /// for callers to use in later SQL.
 ///

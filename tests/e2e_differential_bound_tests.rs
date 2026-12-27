@@ -747,6 +747,174 @@ async fn assert_no_full_fallback(db: &E2eDb, st: &str) {
     assert_eq!(fallbacks, 0, "race must not be hidden by a FULL fallback");
 }
 
+#[tokio::test]
+async fn test_full_join_fanout_preserves_staggered_cuts() {
+    use e2e::{oracle, property_support::TraceConfig, timescaledb};
+
+    const JOIN: &str = "SELECT coalesce(l.k,r.k) AS bucket, l.v, r.w, count(*) AS copies
+                        FROM fan_l l FULL JOIN fan_r r ON l.k=r.k
+                        GROUP BY coalesce(l.k,r.k), l.v, r.w";
+    const SLOW: &str = "SELECT l.k, l.v, r.w FROM fan_l l JOIN fan_r r ON l.k=r.k";
+    const TOTAL: &str = "SELECT bucket, sum(copies) AS n, sum(v*copies) AS s, sum(w*copies) AS t
+                         FROM fan_fast GROUP BY bucket";
+
+    // Retained images belong to different windows even within one shared buffer.
+    async fn pending(db: &E2eDb, st: &str, source: &str, expected: (i64, i64)) -> i64 {
+        let (key, buffer) = if source == "fan_fast" {
+            let key = format!("pgt_{}", pgt_id(db, "fan_fast").await);
+            let buffer = format!("pgtrickle_changes.changes_{key}");
+            (key, buffer)
+        } else {
+            let oid = i64::from(db.table_oid(source).await);
+            (oid.to_string(), db.change_buffer_table(oid).await)
+        };
+        let (lsn, ins, del): (i64, i64, i64) = sqlx::query_as(AssertSqlSafe(format!(
+            "SELECT (cut - '0/0'::pg_lsn)::bigint, count(*) FILTER (WHERE action='I'), count(*) FILTER (WHERE action='D')
+             FROM (SELECT (frontier->'sources'->$1->>'lsn')::pg_lsn AS cut
+                   FROM pgtrickle.pgt_stream_tables WHERE pgt_name=$2) s
+             LEFT JOIN {buffer} b ON b.lsn > cut GROUP BY cut"
+        )))
+        .bind(key)
+        .bind(st)
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
+        assert_eq!((ins, del), expected, "{st} pending on {source} at {lsn}");
+        lsn
+    }
+
+    async fn assert_incremental(db: &E2eDb, name: &str) {
+        let evidence = timescaledb::assert_differential_refresh(db, name, "DIFFERENTIAL").await;
+        assert!(
+            matches!(
+                evidence.strategy.as_deref(),
+                Some("merge" | "merge_prepared" | "explicit_dml" | "explicit_dml_exact_join")
+            ),
+            "unexpected strategy for {name}: {evidence:?}"
+        );
+    }
+
+    let seed = TraceConfig::from_env().seed_override.unwrap_or(20261227);
+    let moved = 1 + seed % 2;
+    let amount = 1 + (seed / 2) % 100;
+    let batch = format!(
+        "BEGIN;
+         UPDATE fan_l SET k=3, v={amount} WHERE id={moved};
+         SAVEPOINT s; DELETE FROM fan_l; DELETE FROM fan_r; ROLLBACK TO s;
+         DELETE FROM fan_l WHERE id=3;
+         DELETE FROM fan_r WHERE k=1;
+         INSERT INTO fan_r VALUES (5,2,NULL);
+         COMMIT"
+    );
+    let writer = "BEGIN;
+                  UPDATE fan_r SET k=3 WHERE id=5;
+                  INSERT INTO fan_l VALUES (5,1,NULL);
+                  INSERT INTO fan_r VALUES (6,1,5);
+                  COMMIT";
+    eprintln!("PGS_PROP_SEED={seed}\n{batch}\nfan_fast input_boundary: {writer}");
+    let db = E2eDb::new().await.with_extension().await;
+    e2e::disable_scheduler(&db).await;
+    db.execute_seq(&[
+        "CREATE TABLE fan_l(id int PRIMARY KEY, k int, v int)",
+        "CREATE TABLE fan_r(id int PRIMARY KEY, k int, w int)",
+        "INSERT INTO fan_l VALUES (1,1,NULL),(2,1,NULL),(3,2,7),(4,NULL,8)",
+        "INSERT INTO fan_r VALUES (1,1,5),(2,1,5),(3,3,6),(4,NULL,9)",
+        &format!("CREATE TABLE fast_initial AS {JOIN}"),
+        &format!("CREATE TABLE slow_initial AS {SLOW}"),
+    ])
+    .await;
+    for (name, query) in [("fan_fast", JOIN), ("fan_slow", SLOW), ("fan_total", TOTAL)] {
+        db.create_st(name, query, "24h", "DIFFERENTIAL").await;
+        oracle::assert_st_query_exact(
+            &db,
+            name,
+            &query.replace("fan_fast", "fast_initial"),
+            "initial",
+        )
+        .await;
+    }
+    for (op, expected) in [("EXCEPT ALL", (1, 0)), ("UNION ALL", (0, 1))] {
+        let query = format!("SELECT * FROM slow_initial {op} SELECT 1,NULL::int,5");
+        let diff = oracle::compare_st_to_query(&db, "fan_slow", &query)
+            .await
+            .unwrap_err();
+        assert_eq!((diff.extra_count, diff.missing_count), expected);
+    }
+    sqlx::raw_sql(AssertSqlSafe(batch))
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    db.execute(&format!("CREATE TABLE fast_first AS {JOIN}"))
+        .await;
+    let mut cuts = Vec::new();
+    for src in ["fan_l", "fan_r"] {
+        timescaledb::assert_cdc_mode(&db, src, timescaledb::CdcMode::Statement).await;
+        let fast = pending(&db, "fan_fast", src, (1, 2)).await;
+        let slow = pending(&db, "fan_slow", src, (1, 2)).await;
+        cuts.push((src, fast, slow));
+    }
+    let (mut blocker, id, task) = start_bounded_refresh(&db, "fan_fast").await;
+    tokio::time::timeout(
+        Duration::from_secs(5),
+        sqlx::raw_sql(writer).execute(&db.pool),
+    )
+    .await
+    .expect("writer must commit while refresh is paused")
+    .unwrap();
+    finish_bounded_refresh(&mut blocker, id, task).await;
+
+    for (previous, current, child_delta) in [
+        ("fast_initial", "fast_first", (3, 3)),
+        ("fast_first", "fast_last", (2, 2)),
+    ] {
+        let first = current == "fast_first";
+        if !first {
+            db.execute(&format!("CREATE TABLE fast_last AS {JOIN}"))
+                .await;
+            refresh_normally(&db, "fan_fast").await;
+        }
+        assert_incremental(&db, "fan_fast").await;
+        let fast = format!("SELECT * FROM {current}");
+        oracle::assert_st_query_exact(&db, "fan_fast", &fast, current).await;
+        oracle::assert_st_query_exact(
+            &db,
+            "fan_total",
+            &TOTAL.replace("fan_fast", previous),
+            previous,
+        )
+        .await;
+        oracle::assert_st_query_exact(&db, "fan_slow", "SELECT * FROM slow_initial", current).await;
+        for (src, fast_cut, slow_cut) in &mut cuts {
+            let (remaining, backlog) = if *src == "fan_l" {
+                ((1, 0), (2, 2))
+            } else {
+                ((2, 1), (3, 3))
+            };
+            let next = pending(&db, "fan_fast", src, if first { remaining } else { (0, 0) }).await;
+            assert!(next > *fast_cut, "fast consumer stalled on {src}");
+            *fast_cut = next;
+            assert_eq!(pending(&db, "fan_slow", src, backlog).await, *slow_cut);
+        }
+        let child_cut = pending(&db, "fan_total", "fan_fast", child_delta).await;
+        refresh_normally(&db, "fan_total").await;
+        assert_incremental(&db, "fan_total").await;
+        assert!(pending(&db, "fan_total", "fan_fast", (0, 0)).await > child_cut);
+        oracle::assert_st_query_exact(
+            &db,
+            "fan_total",
+            &TOTAL.replace("fan_fast", current),
+            current,
+        )
+        .await;
+    }
+    refresh_normally(&db, "fan_slow").await;
+    assert_incremental(&db, "fan_slow").await;
+    for (src, _, slow_cut) in cuts {
+        assert!(pending(&db, "fan_slow", src, (0, 0)).await > slow_cut);
+    }
+    oracle::assert_st_query_exact(&db, "fan_slow", SLOW, "catch-up").await;
+}
+
 async fn extremum_case(minimum: bool) {
     let db = E2eDb::new().await.with_extension().await;
     db.execute("CREATE TABLE bound_src(id int PRIMARY KEY, g int, v numeric)")
@@ -4465,8 +4633,8 @@ async fn test_issue_1642_ignore_pre_fix_l2_sql() {
         "DIFFERENTIAL",
     )
     .await;
-    // V2 predates keyed capture ordering, V3 predates exact join endpoint images.
-    for (version, expected) in [(2, 5), (3, 6)] {
+    // Reject SQL generated before each change to capture order, endpoint images or join padding.
+    for (version, expected) in [(2, 5), (3, 6), (4, 7)] {
         let planted = sqlx::query(
             "UPDATE pgtrickle.pgt_template_cache SET planning_version=$1, delta_sql='stale_template_sql' \
              WHERE pgt_id=(SELECT pgt_id FROM pgtrickle.pgt_stream_tables WHERE pgt_name='old1642_st')",
@@ -4491,7 +4659,7 @@ async fn test_issue_1642_ignore_pre_fix_l2_sql() {
         );
         let regenerated: bool = db
             .query_scalar(
-                "SELECT planning_version>=4 AND delta_sql <> 'stale_template_sql' \
+                "SELECT planning_version>=5 AND delta_sql <> 'stale_template_sql' \
              FROM pgtrickle.pgt_template_cache JOIN pgtrickle.pgt_stream_tables USING(pgt_id) \
              WHERE pgt_name='old1642_st'",
             )

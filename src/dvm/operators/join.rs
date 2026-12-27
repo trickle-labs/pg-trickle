@@ -2079,9 +2079,12 @@ fn output_column_type_oid(tree: &OpTree, name: &str) -> Option<u32> {
             output_column_type_oid(body, source_name)
         }
         OpTree::Aggregate {
-            group_by, child, ..
+            group_by,
+            child,
+            aggregates,
         } => {
-            let expression = group_by.iter().find(|expr| expr.output_name() == name)?;
+            let keys = crate::dvm::parser::aggregate_group_names(group_by, aggregates);
+            let expression = group_by.get(keys.iter().position(|key| key == name)?)?;
             let Expr::ColumnRef { column_name, .. } = expression else {
                 return None;
             };

@@ -663,6 +663,56 @@ fn source_boundary_fallback(
     execute_full_refresh(st)
 }
 
+// A pre-v5 template could use a projected count as GROUP_KEY if its alias
+// matched a source key. Upgrading the binary leaves those physical IDs intact.
+fn has_legacy_group_identity(
+    st: &StreamTableMeta,
+    query: &str,
+    tree: &dvm::parser::OpTree,
+) -> Result<bool, PgTrickleError> {
+    use dvm::parser::OpTree;
+    let mut node = tree;
+    while let OpTree::Project { child, .. }
+    | OpTree::Filter { child, .. }
+    | OpTree::Subquery { child, .. } = node
+    {
+        node = child;
+    }
+    let OpTree::Aggregate {
+        group_by,
+        aggregates,
+        ..
+    } = node
+    else {
+        return Ok(false);
+    };
+    if !group_by.iter().any(|key| {
+        let name = key.output_name();
+        aggregates.iter().any(|agg| agg.alias == name)
+    }) {
+        return Ok(false);
+    }
+    with_stream_owner(st, || {
+        let identity = dvm::row_id_expr_for_tree(query, Some(tree));
+        if !identity.starts_with("pgtrickle.encode_row_id_v3('GROUP_KEY',") {
+            return Ok(false);
+        }
+        let sql = format!(
+            "SELECT EXISTS (SELECT FROM {}.{} sub WHERE sub.__pgt_row_id IS DISTINCT FROM {identity})",
+            dvm::diff::quote_ident(&st.pgt_schema),
+            dvm::diff::quote_ident(&st.pgt_name),
+        );
+        Spi::get_one::<bool>(&sql)
+            .map(|mismatch| mismatch.unwrap_or(true))
+            .map_err(|e| {
+                PgTrickleError::SpiError(format!(
+                    "checking group identities for {}.{}: {e}",
+                    st.pgt_schema, st.pgt_name
+                ))
+            })
+    })
+}
+
 fn validate_differential_refresh_inputs(
     st: &StreamTableMeta,
     prev_frontier: &Frontier,
@@ -1776,6 +1826,13 @@ fn execute_differential_refresh_inner(
         new_frontier,
         &dependencies,
     )?;
+    if has_legacy_group_identity(st, &effective_defining_query, &parsed_query.tree)? {
+        return source_boundary_fallback(
+            st,
+            &dependencies,
+            "stored row identity does not match the grouping key after an aggregate alias collision",
+        );
+    }
     // Reuse the owner-resolved shape within this refresh; never cache it across DDL.
     let query_has_join = crate::dvm::operators::join_common::tree_contains_join(&parsed_query.tree);
     let has_distance_subscriptions = crate::api::has_distance_subscriptions(st);
@@ -5464,6 +5521,15 @@ fn execute_differential_refresh_inner(
     // invalidated the lock-free inverse views, then clean them up after the
     // final DVM read so they cannot pin source table DDL across transactions.
     delta_stage.verify_and_cleanup_bounded_views()?;
+    for table in delta_stage.source_tables().values() {
+        super::forget_scratch_cache_entries(table);
+    }
+    if materializes_delta {
+        super::forget_scratch_cache_entries(&delta_table);
+    }
+    if let Some((_, accumulator, ..)) = &vector_runtime {
+        super::forget_scratch_cache_entries(accumulator);
+    }
     Ok((effective_count, 0))
 }
 

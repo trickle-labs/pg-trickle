@@ -53,6 +53,28 @@ void CreateComments(uint32_t oid, uint32_t classid, int32_t subid, const char *t
 }
 void CommandCounterIncrement(void) { __builtin_trap(); }
 
+/* Eager Linux relocations for scratch-table cleanup and pgrx relation
+ * guards. Only an installed backend can exercise these operations. */
+uintptr_t to_regclass(void *fcinfo) { (void)fcinfo; __builtin_trap(); }
+void *relation_open(uint32_t oid, int lockmode) {
+    (void)oid; (void)lockmode; __builtin_trap();
+}
+void relation_close(void *rel, int lockmode) {
+    (void)rel; (void)lockmode; __builtin_trap();
+}
+void RelationClose(void *rel) { (void)rel; __builtin_trap(); }
+void DecrTupleDescRefCount(void *desc) { (void)desc; __builtin_trap(); }
+char *get_rel_name(uint32_t oid) { (void)oid; __builtin_trap(); }
+uint32_t get_rel_namespace(uint32_t oid) { (void)oid; __builtin_trap(); }
+_Bool isTempToastNamespace(uint32_t oid) { (void)oid; __builtin_trap(); }
+uint32_t GetSysCacheHashValue(int cache_id, uintptr_t k1, uintptr_t k2,
+                              uintptr_t k3, uintptr_t k4) {
+    (void)cache_id; (void)k1; (void)k2; (void)k3; (void)k4; __builtin_trap();
+}
+void SysCacheInvalidate(int cache_id, uint32_t hash) {
+    (void)cache_id; (void)hash; __builtin_trap();
+}
+
 /* ── Error handling globals ───────────────────────────────────────────── */
 void *error_context_stack       = NULL;
 void *PG_exception_stack        = NULL;

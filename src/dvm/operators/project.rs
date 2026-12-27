@@ -19,7 +19,7 @@ use crate::dvm::row_identity_domain;
 use crate::dvm::schema::{ColumnProvenance, RelationColumn, RelationSchema};
 use crate::error::PgTrickleError;
 
-fn aggregate_group_position(
+pub(super) fn aggregate_group_position(
     expressions: &[Expr],
     group_by: &[Expr],
     position: usize,
@@ -196,6 +196,14 @@ pub fn diff_project(ctx: &mut DiffContext, op: &OpTree) -> Result<DiffResult, Pg
         .as_ref()
         .map_or(child_cols.as_slice(), |input| input.column_names.as_slice());
     let resolve_project_expr = |index: usize, expr: &Expr| {
+        // The positional CTE renamed both keys in GROUP BY l.k, r.k.
+        if child_input.is_some()
+            && let OpTree::Aggregate { group_by, .. } = resolution_child
+            && let Some(group) = aggregate_group_position(expressions, group_by, index)
+            && let Some(column) = resolve_cols.get(group)
+        {
+            return quote_ident(column);
+        }
         positional_columns
             .as_ref()
             .and_then(|columns| columns.get(index))

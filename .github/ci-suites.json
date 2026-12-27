@@ -2281,6 +2281,18 @@
       "observed_light_s": 7.056,
       "observed_full_s": null
     },
+    "e2e_aggregate_coverage_tests::test_vector_aggregate_repeated_commits_bound_backend_cache_growth": {
+      "allocation": "light_only",
+      "features": "light-e2e",
+      "harness": "stock PG 18.6 with packaged extension",
+      "risk_surface": "Repeated vector aggregate refresh on one backend",
+      "assertion": "Bound catalog cache growth across committed differential refreshes and check the multiset",
+      "isolation": "parallel",
+      "dual_reason": null,
+      "cfg_note": null,
+      "observed_light_s": null,
+      "observed_full_s": null
+    },
     "e2e_aggregate_coverage_tests::test_vector_aggregate_selected_for_bounded_mixed_pages_and_text_key_falls_back": {
       "allocation": "light_only",
       "features": "light-e2e",
@@ -9373,6 +9385,18 @@
       "observed_light_s": null,
       "observed_full_s": null
     },
+    "e2e_differential_bound_tests::test_full_join_fanout_preserves_staggered_cuts": {
+      "allocation": "full_only",
+      "features": "pg18",
+      "harness": "custom E2E container (shared_preload_libraries + logical WAL + bgworker)",
+      "risk_surface": "FULL JOIN multiplicity across concurrent shared-source refreshes",
+      "assertion": "Check both join windows and downstream totals against frozen native results and pending CDC",
+      "isolation": "parallel",
+      "dual_reason": null,
+      "cfg_note": null,
+      "observed_light_s": null,
+      "observed_full_s": null
+    },
     "e2e_differential_bound_tests::exists_grouped_count_excludes_future_partner_until_next_window": {
       "allocation": "full_only",
       "features": "pg18",
@@ -12036,6 +12060,30 @@
       "cfg_note": null,
       "observed_light_s": 10.749,
       "observed_full_s": 12.364
+    },
+    "e2e_full_join_aggregate_tests::test_aggregate_legacy_count_identity_rebuilds_before_replay": {
+      "allocation": "full_only",
+      "features": "pg18",
+      "harness": "custom E2E container (shared_preload_libraries + logical WAL + bgworker)",
+      "risk_surface": "Stored identities after a count alias previously shadowed the grouping key",
+      "assertion": "Repair legacy identity with pending writes and resume differential refresh",
+      "isolation": "parallel",
+      "dual_reason": null,
+      "cfg_note": null,
+      "observed_light_s": null,
+      "observed_full_s": null
+    },
+    "e2e_full_join_aggregate_tests::test_full_join_same_key_siblings_gain_and_lose_matches": {
+      "allocation": "full_only",
+      "features": "pg18",
+      "harness": "custom E2E container (shared_preload_libraries + logical WAL + bgworker)",
+      "risk_surface": "FULL JOIN group multiplicity and key projection",
+      "assertion": "Compare both join orientations with native counts after simultaneous first and last matches",
+      "isolation": "parallel",
+      "dual_reason": null,
+      "cfg_note": null,
+      "observed_light_s": null,
+      "observed_full_s": null
     },
     "e2e_full_join_aggregate_tests::test_full_join_aggregate_count_multi_cycle": {
       "allocation": "full_only",
@@ -26772,6 +26820,42 @@
       "observed_light_s": null,
       "observed_full_s": null
     },
+    "e2e_soak_tests::test_soak_rejects_zero_duration": {
+      "allocation": "scheduled_only",
+      "features": "pg18",
+      "harness": "e2e-nightly",
+      "risk_surface": "Soak workload configuration",
+      "assertion": "Reject a zero-duration soak before qualification",
+      "isolation": "scheduled",
+      "dual_reason": null,
+      "cfg_note": null,
+      "observed_light_s": null,
+      "observed_full_s": null
+    },
+    "e2e_soak_tests::test_soak_worker_check_rejects_other_database_scheduler": {
+      "allocation": "scheduled_only",
+      "features": "pg18",
+      "harness": "e2e-nightly",
+      "risk_surface": "Soak scheduler liveness",
+      "assertion": "A scheduler for a different database cannot certify the measured database",
+      "isolation": "scheduled",
+      "dual_reason": null,
+      "cfg_note": null,
+      "observed_light_s": null,
+      "observed_full_s": null
+    },
+    "e2e_soak_tests::test_soak_measured_backend_reports_first_refresh_error": {
+      "allocation": "scheduled_only",
+      "features": "pg18",
+      "harness": "e2e-nightly",
+      "risk_surface": "Soak refresh error handling",
+      "assertion": "The measured backend surfaces a first-attempt failure even if later recovery succeeds",
+      "isolation": "scheduled",
+      "dual_reason": null,
+      "cfg_note": null,
+      "observed_light_s": null,
+      "observed_full_s": null
+    },
     "e2e_soak_tests::test_soak_join_refresh_error_is_not_suppressed": {
       "allocation": "scheduled_only",
       "features": "pg18",
@@ -32298,6 +32382,18 @@
       "harness": "stock PG 18.6 with packaged extension",
       "risk_surface": "Window over grouped join with renamed key",
       "assertion": "Rank ties and key movement match native SQL without full fallback",
+      "isolation": "parallel",
+      "dual_reason": null,
+      "cfg_note": null,
+      "observed_light_s": null,
+      "observed_full_s": null
+    },
+    "e2e_window_tests::test_window_grouped_projection_preserves_partition_changes": {
+      "allocation": "light_only",
+      "features": "light-e2e",
+      "harness": "stock PG 18.6 with packaged extension",
+      "risk_surface": "Grouped window partition and order expressions",
+      "assertion": "Moved and deleted keys match SQL despite swapped and repeated aliases",
       "isolation": "parallel",
       "dual_reason": null,
       "cfg_note": null,

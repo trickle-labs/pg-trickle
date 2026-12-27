@@ -25,7 +25,10 @@ amount to 14. Replay the other row with seed 20261227.
 4. Kill and restart PostgreSQL. Check the saved boundaries before advancing
    the fast branch and then the join. Compare with native queries on the
    now stationary input. Each manual refresh must cover its pending capture
-   positions and report differential execution without full fallback.
+   positions, change rows and report differential execution without full
+   fallback. The test requires `explicit_dml` for the projection, `merge`
+   for the aggregate and `explicit_dml_exact_join` for the join. A join
+   repaired by reconciliation could otherwise hide an incorrect delta.
 
 ### Out-of-order commits and crash recovery
 

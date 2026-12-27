@@ -427,7 +427,7 @@ bench-tpch-sf1: build-e2e-image
 
 # ── Correctness Gate (Phase 9) ────────────────────────────────────────────
 
-# G17-SOAK: Long-running stability soak test (default 10 min, rebuilds Docker image)
+# G17-SOAK: Long-running stability soak test (default 1 hour, rebuilds Docker image)
 [group: "test"]
 test-soak duration_hours="1": build-e2e-image
     SOAK_DURATION_SECS=$(({{ duration_hours }} * 3600)) ./scripts/run_e2e_tests.sh --test e2e_soak_tests --run-ignored all --no-capture

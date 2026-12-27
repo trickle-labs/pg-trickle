@@ -1035,7 +1035,7 @@ fn build_filter_snapshot_sql(
     }
 }
 
-fn build_project_snapshot_sql(
+pub(super) fn build_project_snapshot_sql(
     expressions: &[Expr],
     aliases: &[String],
     child: &OpTree,
@@ -1043,12 +1043,32 @@ fn build_project_snapshot_sql(
     inline_from_fn: &dyn Fn(&OpTree) -> Option<String>,
 ) -> String {
     let child_columns = child.output_columns();
-    let (from_clause, where_sql, expr_ctx) =
+    let (mut from_clause, where_sql, expr_ctx) =
         prepare_snapshot_source(child, snap_fn, inline_from_fn);
+    let positional = (matches!(child, OpTree::Aggregate { .. })
+        && crate::dvm::diff::has_duplicate_column_names(&child_columns))
+    .then(|| {
+        let names = crate::dvm::diff::unique_positional_column_names(&child_columns);
+        let list = names
+            .iter()
+            .map(|name| quote_ident(name))
+            .collect::<Vec<_>>();
+        from_clause.push_str(&format!("({})", list.join(", ")));
+        list
+    });
     let selects: Vec<String> = expressions
         .iter()
         .zip(aliases.iter())
-        .map(|(expr, alias)| {
+        .enumerate()
+        .map(|(index, (expr, alias))| {
+            if let Some(columns) = &positional
+                && let OpTree::Aggregate { group_by, .. } = child
+                && let Some(pos) =
+                    super::project::aggregate_group_position(expressions, group_by, index)
+                && let Some(column) = columns.get(pos)
+            {
+                return format!("{column} AS {}", quote_ident(alias));
+            }
             let expr = crate::dvm::operators::project::rewrite_aggregate_projection_expr(
                 expr,
                 &child_columns,
@@ -1082,16 +1102,14 @@ fn build_aggregate_snapshot_sql(
         prepare_snapshot_source(child, snap_fn, inline_from_fn);
     let mut selects = Vec::with_capacity(group_by.len() + aggregates.len());
     let mut group_by_items = Vec::with_capacity(group_by.len());
-    for expr in group_by {
+    let names = crate::dvm::parser::aggregate_group_names(group_by, aggregates);
+    for (expr, name) in group_by.iter().zip(names) {
         let rewritten = rewrite_expr_for_snapshot_ctx(expr, &expr_ctx);
         let rewritten_sql = rewritten.to_sql();
-        if rewritten_sql == expr.to_sql() {
+        if rewritten_sql == expr.to_sql() && name == expr.output_name() {
             selects.push(rewritten_sql.clone());
         } else {
-            selects.push(format!(
-                "{rewritten_sql} AS {}",
-                quote_ident(&expr.output_name())
-            ));
+            selects.push(format!("{rewritten_sql} AS {}", quote_ident(&name)));
         }
         group_by_items.push(rewritten_sql);
     }
