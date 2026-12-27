@@ -250,6 +250,51 @@ async fn test_timescaledb_sql_rollups() {
             }
         }
     }
+
+    let rollover_query = "SELECT time_bucket(interval '1 hour', ts) AS bucket, device,
+        count(*) AS samples, sum(v) AS total, avg(v) AS mean, min(v) AS lo, max(v) AS hi
+        FROM rollover_readings GROUP BY 1,2";
+    ts::create_hypertable(
+        &db,
+        "CREATE TABLE rollover_readings(id int, ts timestamptz NOT NULL, device int, v int, PRIMARY KEY(id,ts))",
+        "rollover_readings",
+        "ts",
+        "1 day",
+    )
+    .await;
+    db.execute("INSERT INTO rollover_readings VALUES (1,'2024-03-01 10:00+00',1,10)")
+        .await;
+    create(&db, "rollover_rollup", rollover_query, "DIFFERENTIAL").await;
+
+    for (sql, expected_chunks) in [
+        (
+            "INSERT INTO rollover_readings VALUES (2,'2024-03-02 00:00+00',1,20)",
+            2,
+        ),
+        (
+            "INSERT INTO rollover_readings VALUES (3,'2024-02-28 12:00+00',2,30)",
+            3,
+        ),
+    ] {
+        db.execute(sql).await;
+        assert_eq!(
+            db.query_scalar::<i64>(
+                "SELECT count(*) FROM timescaledb_information.chunks
+                 WHERE hypertable_name='rollover_readings'",
+            )
+            .await,
+            expected_chunks,
+            "the write must create the expected logical chunk"
+        );
+        refresh(
+            &db,
+            "rollover_rollup",
+            rollover_query,
+            "DIFFERENTIAL",
+            false,
+        )
+        .await;
+    }
 }
 
 #[ignore = "requires the TimescaleDB qualification image"]

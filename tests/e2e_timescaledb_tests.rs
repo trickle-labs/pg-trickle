@@ -674,6 +674,143 @@ async fn test_timescaledb_scheduled_zero_dml_drop_detach_and_concurrency() {
     );
     db.assert_st_matches_query("sd.agg_st", q_agg).await;
     db.assert_st_matches_query("sd.det_st", q_det).await;
+
+    // Execute a real native TimescaleDB retention policy job. Keep two consumers
+    // at different frontiers so protected recovery cannot discard CDC needed by
+    // the slower consumer when old logical chunks disappear without source DML.
+    db.execute_seq(&[
+        "CREATE TABLE sd.policy_h (id INT NOT NULL, d DATE NOT NULL, v INT NOT NULL, PRIMARY KEY (id, d))",
+        "SELECT create_hypertable('sd.policy_h', by_range('d', interval '1 month'))",
+        "INSERT INTO sd.policy_h VALUES
+            (1, '2020-01-10', 10),
+            (2, '2020-02-10', 20),
+            (3, '2099-01-10', 30)",
+    ])
+    .await;
+    let cross_chunk_update =
+        sqlx::query("UPDATE sd.policy_h SET d = date '2020-06-10' WHERE id = 3")
+            .execute(&db.pool)
+            .await
+            .expect_err("TimescaleDB does not support UPDATEs that move rows between chunks");
+    let cross_chunk_error = cross_chunk_update.to_string();
+    assert!(
+        cross_chunk_error.to_ascii_lowercase().contains("partition")
+            || cross_chunk_error.to_ascii_lowercase().contains("chunk"),
+        "expected the upstream chunk-movement rejection, got: {cross_chunk_error}"
+    );
+    assert_eq!(
+        db.query_scalar::<i64>(
+            "SELECT count(*) FROM sd.policy_h WHERE id = 3 AND d = date '2099-01-10'",
+        )
+        .await,
+        1,
+        "upstream rejection must leave the source row unchanged"
+    );
+    let policy_query = "SELECT id, d, v FROM sd.policy_h";
+    db.create_st("sd.policy_fast", policy_query, "1h", "DIFFERENTIAL")
+        .await;
+    db.create_st("sd.policy_slow", policy_query, "1h", "DIFFERENTIAL")
+        .await;
+    db.execute("UPDATE sd.policy_h SET v = v + 1 WHERE id = 3")
+        .await;
+    db.refresh_st("sd.policy_fast").await;
+    assert_eq!(
+        latest_refresh_action_and_status(&db, "sd.policy_fast")
+            .await
+            .0,
+        "DIFFERENTIAL"
+    );
+    assert!(
+        e2e::timescaledb::pending_buffer_rows(&db, "sd.policy_h").await > 0,
+        "the slow consumer must retain its pre-policy CDC row"
+    );
+
+    let retention_job_id: i32 = db
+        .query_scalar("SELECT add_retention_policy('sd.policy_h', INTERVAL '1 year')")
+        .await;
+    let (retention_job_owner, retention_source_owner): (String, String) = sqlx::query_as(
+        "SELECT j.owner::text, pg_get_userbyid(c.relowner)::text
+         FROM timescaledb_information.jobs j
+         JOIN pg_catalog.pg_class c ON c.oid = 'sd.policy_h'::regclass
+         WHERE j.job_id = $1 AND j.hypertable_schema = 'sd' AND j.hypertable_name = 'policy_h'",
+    )
+    .bind(retention_job_id)
+    .fetch_one(&db.pool)
+    .await
+    .unwrap_or_else(|error| panic!("failed to inspect retention policy ownership: {error}"));
+    assert_eq!(
+        retention_job_owner, retention_source_owner,
+        "the native retention job must run as its hypertable owner"
+    );
+    db.execute(&format!("CALL run_job({retention_job_id})"))
+        .await;
+    assert!(
+        db.wait_for_condition(
+            "native retention policy job success",
+            &format!(
+                "SELECT COALESCE((SELECT last_run_started_at IS NOT NULL \
+                                  AND lower(last_run_status) = 'success' \
+                                  FROM timescaledb_information.job_stats \
+                                  WHERE job_id = {retention_job_id}), false)"
+            ),
+            std::time::Duration::from_secs(30),
+            std::time::Duration::from_millis(50),
+        )
+        .await,
+        "the manually executed native retention policy job must finish successfully"
+    );
+    let remaining_chunks: i64 = db
+        .query_scalar(
+            "SELECT count(*) FROM timescaledb_information.chunks
+             WHERE hypertable_schema = 'sd' AND hypertable_name = 'policy_h'",
+        )
+        .await;
+    assert_eq!(
+        remaining_chunks, 1,
+        "retention must remove the two old chunks"
+    );
+    let remaining_source_rows: i64 = db.query_scalar("SELECT count(*) FROM sd.policy_h").await;
+    assert_eq!(remaining_source_rows, 1);
+
+    for (st, expected_action) in [
+        ("sd.policy_fast", "REINITIALIZE"),
+        ("sd.policy_slow", "REINITIALIZE"),
+    ] {
+        db.refresh_st(st).await;
+        let (action, status, _) = latest_refresh_action_and_status(&db, st).await;
+        assert_eq!(
+            (action.as_str(), status.as_str()),
+            (expected_action, "COMPLETED"),
+            "a native retention policy's zero-DML chunk removal must recover {st}"
+        );
+        let (stream_status, needs_reinit, mode, _) = st_state(&db, st).await;
+        assert_eq!(
+            (stream_status.as_str(), needs_reinit, mode.as_str()),
+            ("ACTIVE", false, "FULL"),
+            "protected recovery must report its FULL baseline execution"
+        );
+        db.assert_st_matches_query(st, policy_query).await;
+        if st == "sd.policy_fast" {
+            assert!(
+                e2e::timescaledb::pending_buffer_rows(&db, "sd.policy_h").await > 0,
+                "fast consumer recovery must preserve CDC for the slow consumer"
+            );
+        }
+    }
+
+    db.execute("UPDATE sd.policy_h SET v = v + 1 WHERE id = 3")
+        .await;
+    for st in ["sd.policy_fast", "sd.policy_slow"] {
+        db.refresh_st(st).await;
+        let (action, status, _) = latest_refresh_action_and_status(&db, st).await;
+        assert_eq!(
+            (action.as_str(), status.as_str()),
+            ("DIFFERENTIAL", "COMPLETED"),
+            "healthy source DML after native retention recovery must resume differential maintenance"
+        );
+        assert_eq!(st_state(&db, st).await.2, "DIFFERENTIAL");
+        db.assert_st_matches_query(st, policy_query).await;
+    }
 }
 
 #[ignore = "requires pg_trickle_e2e_timescaledb image with timescaledb installed"]
@@ -2422,8 +2559,17 @@ async fn test_timescaledb_chunk_rollover_ingest_refresh_smoke() {
         refresh_history_action_count(&db, "sm.tenant_agg_fast", "REINITIALIZE").await,
         refresh_history_action_count(&db, "sm.tenant_agg_slow", "REINITIALIZE").await,
     ];
+    let mut no_data_refresh_ms = Vec::with_capacity(2);
+    for st in ["sm.tenant_agg_fast", "sm.tenant_agg_slow"] {
+        let started = std::time::Instant::now();
+        db.refresh_st(st).await;
+        no_data_refresh_ms.push(started.elapsed().as_secs_f64() * 1000.0);
+        assert_eq!(latest_refresh_action_and_status(&db, st).await.0, "NO_DATA");
+    }
     let mut fast_batch_ms = Vec::with_capacity(11);
     let mut slow_batch_ms = Vec::with_capacity(5);
+    let mut post_compression_refresh_ms = Vec::with_capacity(2);
+    let mut post_compression_refresh_actions = Vec::with_capacity(2);
     let mut ingest_ms = 0.0;
     let mut max_buffer_rows = initial_buffer_rows;
     for batch in 1..=10_i32 {
@@ -2490,6 +2636,8 @@ async fn test_timescaledb_chunk_rollover_ingest_refresh_smoke() {
             metadata_query_ms += metadata_started.elapsed().as_secs_f64() * 1000.0;
         }
     }
+    let ordinary_rollover_fast_refresh_ms = fast_batch_ms.clone();
+    let ordinary_rollover_slow_refresh_ms = slow_batch_ms.clone();
 
     let rollover_reinitialize_counts = [
         refresh_history_action_count(&db, "sm.tenant_agg_fast", "REINITIALIZE").await,
@@ -2515,13 +2663,16 @@ async fn test_timescaledb_chunk_rollover_ingest_refresh_smoke() {
     ] {
         let started = std::time::Instant::now();
         db.refresh_st(st).await;
-        timings.push(started.elapsed().as_secs_f64() * 1000.0);
+        let compression_refresh_ms = started.elapsed().as_secs_f64() * 1000.0;
+        timings.push(compression_refresh_ms);
+        post_compression_refresh_ms.push(compression_refresh_ms);
         let metadata_started = std::time::Instant::now();
         let (action, status, _) = latest_refresh_action_and_status(&db, st).await;
         assert!(
             action == "DIFFERENTIAL" || action == "REINITIALIZE",
             "compression transition must refresh differentially or recover: {st} {action}"
         );
+        post_compression_refresh_actions.push(action);
         assert_eq!(status, "COMPLETED", "{st} compression refresh failed");
         db.assert_st_matches_query(st, q).await;
         metadata_query_ms += metadata_started.elapsed().as_secs_f64() * 1000.0;
@@ -2545,14 +2696,15 @@ async fn test_timescaledb_chunk_rollover_ingest_refresh_smoke() {
         .await
         .consumer_frontier;
     let total_refresh_ms: f64 = fast_batch_ms.iter().chain(&slow_batch_ms).sum();
-    let mut all_latency_ms: Vec<_> = fast_batch_ms
+    let mut ordinary_latency_ms: Vec<_> = ordinary_rollover_fast_refresh_ms
         .iter()
-        .chain(&slow_batch_ms)
+        .chain(&ordinary_rollover_slow_refresh_ms)
         .copied()
         .collect();
-    all_latency_ms.sort_by(f64::total_cmp);
+    ordinary_latency_ms.sort_by(f64::total_cmp);
     let percentile = |p: f64| {
-        all_latency_ms[((p * all_latency_ms.len() as f64).ceil() as usize).saturating_sub(1)]
+        ordinary_latency_ms
+            [((p * ordinary_latency_ms.len() as f64).ceil() as usize).saturating_sub(1)]
     };
     let mut strategy_counts = std::collections::BTreeMap::<String, i64>::new();
     let mut full_count = 0_i64;
@@ -2598,8 +2750,12 @@ async fn test_timescaledb_chunk_rollover_ingest_refresh_smoke() {
         "ingest_throughput_rows_per_second": total_ingest_rows as f64 / (ingest_ms / 1000.0),
         "total_refresh_duration_ms": total_refresh_ms,
         "per_batch_refresh_duration_ms": {"fast_consumer": fast_batch_ms, "slow_consumer": slow_batch_ms},
-        "refresh_latency_median_ms": percentile(0.50),
-        "refresh_latency_p95_ms": percentile(0.95),
+        "ordinary_rollover_refresh_duration_ms": {"fast_consumer": ordinary_rollover_fast_refresh_ms, "slow_consumer": ordinary_rollover_slow_refresh_ms},
+        "no_data_refresh_duration_ms": no_data_refresh_ms,
+        "post_compression_refresh_duration_ms": post_compression_refresh_ms,
+        "post_compression_refresh_actions": post_compression_refresh_actions,
+        "ordinary_rollover_refresh_latency_median_ms": percentile(0.50),
+        "ordinary_rollover_refresh_latency_p95_ms": percentile(0.95),
         "refresh_strategy_counts": strategy_counts,
         "initial_full_refresh_count": initial_full_count,
         "full_refresh_count": full_count,

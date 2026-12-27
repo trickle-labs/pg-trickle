@@ -237,6 +237,7 @@
     "e2e_soak_tests",
     "e2e_timescaledb_sql_tests",
     "e2e_timescaledb_tests",
+    "e2e_timescaledb_recovery_tests",
     "e2e_tpch_dag_tests",
     "e2e_tpch_tests"
   ],
@@ -27569,6 +27570,30 @@
       "harness": "real TimescaleDB 2.32.3 (PG 18.7) E2E image / release qualification",
       "risk_surface": "Background scheduler zero-DML drop_chunks & detach_chunk convergence plus concurrent multi-chunk writes",
       "assertion": "Autonomous scheduler convergence and native-query multiset equivalence under concurrent load",
+      "isolation": "dedicated_instance",
+      "dual_reason": null,
+      "cfg_note": "#[ignore]",
+      "observed_light_s": null,
+      "observed_full_s": null
+    },
+    "e2e_timescaledb_recovery_tests::test_timescaledb_independent_frontiers_survive_recovery_and_restart": {
+      "allocation": "scheduled_only",
+      "features": "pg18",
+      "harness": "real TimescaleDB 2.31.2, 2.32.1, and 2.32.3 (PG 18.7) E2E images / release qualification",
+      "risk_surface": "Independent consumer frontiers across topology recovery, PostgreSQL restart, pending committed CDC, and resumed differential execution",
+      "assertion": "Per-consumer REINITIALIZE and DIFFERENTIAL actions, frontier persistence, slow-consumer buffer retention, and exact native-query multiset equality",
+      "isolation": "dedicated_restartable",
+      "dual_reason": null,
+      "cfg_note": "#[ignore]",
+      "observed_light_s": null,
+      "observed_full_s": null
+    },
+    "e2e_timescaledb_recovery_tests::test_timescaledb_topology_metadata_scales_with_chunks_and_consumers": {
+      "allocation": "scheduled_only",
+      "features": "pg18",
+      "harness": "real TimescaleDB 2.31.2, 2.32.1, and 2.32.3 (PG 18.7) E2E images / release qualification",
+      "risk_surface": "Combined logical chunk and consumer workload staircase with filtered nested metadata observations",
+      "assertion": "Measured no-data and differential refresh latency, matching filtered nested-query calls/time, actual differential strategy, retained buffer bounds, and exact native-query multiset equality",
       "isolation": "dedicated_instance",
       "dual_reason": null,
       "cfg_note": "#[ignore]",

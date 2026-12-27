@@ -843,6 +843,7 @@ impl E2eDb {
             "pg_trickle_test",
             false,
             IsolationLevel::DedicatedRestartable,
+            None,
         )
         .await
     }
@@ -855,6 +856,18 @@ impl E2eDb {
             "pg_trickle_dedicated",
             false,
             IsolationLevel::DedicatedInstance,
+            None,
+        )
+        .await
+    }
+
+    /// Start a dedicated instance with explicit PostgreSQL command arguments.
+    pub async fn new_dedicated_instance_with_postgres_args(args: &[&str]) -> Self {
+        Self::new_with_db_and_isolation(
+            "pg_trickle_dedicated",
+            false,
+            IsolationLevel::DedicatedInstance,
+            Some(args),
         )
         .await
     }
@@ -865,6 +878,7 @@ impl E2eDb {
             "pg_trickle_qualification_disabled",
             true,
             IsolationLevel::DedicatedInstance,
+            None,
         )
         .await
     }
@@ -1006,6 +1020,7 @@ impl E2eDb {
         db_name: &str,
         disable_output_delta_qualification: bool,
         isolation: IsolationLevel,
+        extra_postgres_args: Option<&[&str]>,
     ) -> Self {
         let (img_name, img_tag) = e2e_image();
         assert_docker_image_exists(&img_name, &img_tag).await;
@@ -1034,7 +1049,9 @@ impl E2eDb {
             image = image.with_mount(mount);
         }
 
-        if disable_output_delta_qualification {
+        if let Some(args) = extra_postgres_args {
+            image = image.with_cmd(args.iter().copied());
+        } else if disable_output_delta_qualification {
             image = image.with_cmd([
                 "postgres",
                 "-c",
