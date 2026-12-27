@@ -1,0 +1,580 @@
+=== TimescaleDB compatibility configuration: timescaledb-pg18.7-2.31.2 ===
+Full E2E run id: full-e2e-52490-1798395120
+warning: pgrx-pg-sys@0.18.0: In file included from /private/tmp/pg-trickle-pr1871/target/debug/build/pgrx-pg-sys/709c2c67096657d0/out/pgrx-cshim.c:15:
+warning: pgrx-pg-sys@0.18.0: In file included from /private/tmp/pg-trickle-pr1871/target/debug/build/pgrx-pg-sys/709c2c67096657d0/out/pgrx-cshim-static-pg18.c:1:
+warning: pgrx-pg-sys@0.18.0: In file included from /private/tmp/pg-trickle-pr1871/vendor/pgrx-pg-sys/include/pg18.h:14:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/funcapi.h:21:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/executor/executor.h:17:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/executor/execdesc.h:18:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/nodes/execnodes.h:32:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/access/tupconvert.h:20:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/executor/tuptable.h:18:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/access/htup_details.h:21:
+warning: pgrx-pg-sys@0.18.0: /opt/homebrew/include/postgresql@18/server/storage/bufpage.h:329:44: warning: unused parameter 'page' [-Wunused-parameter]
+warning: pgrx-pg-sys@0.18.0:   329 | PageValidateSpecialPointer(const PageData *page)
+warning: pgrx-pg-sys@0.18.0:       |                                            ^
+warning: pgrx-pg-sys@0.18.0: In file included from /private/tmp/pg-trickle-pr1871/target/debug/build/pgrx-pg-sys/709c2c67096657d0/out/pgrx-cshim.c:15:
+warning: pgrx-pg-sys@0.18.0: In file included from /private/tmp/pg-trickle-pr1871/target/debug/build/pgrx-pg-sys/709c2c67096657d0/out/pgrx-cshim-static-pg18.c:1:
+warning: pgrx-pg-sys@0.18.0: In file included from /private/tmp/pg-trickle-pr1871/vendor/pgrx-pg-sys/include/pg18.h:14:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/funcapi.h:21:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/executor/executor.h:17:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/executor/execdesc.h:18:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/nodes/execnodes.h:35:
+warning: pgrx-pg-sys@0.18.0: /opt/homebrew/include/postgresql@18/server/lib/ilist.h:537:29: warning: unused parameter 'head' [-Wunused-parameter]
+warning: pgrx-pg-sys@0.18.0:   537 | dlist_next_node(dlist_head *head, dlist_node *node)
+warning: pgrx-pg-sys@0.18.0:       |                             ^
+warning: pgrx-pg-sys@0.18.0: /opt/homebrew/include/postgresql@18/server/lib/ilist.h:547:29: warning: unused parameter 'head' [-Wunused-parameter]
+warning: pgrx-pg-sys@0.18.0:   547 | dlist_prev_node(dlist_head *head, dlist_node *node)
+warning: pgrx-pg-sys@0.18.0:       |                             ^
+warning: pgrx-pg-sys@0.18.0: /opt/homebrew/include/postgresql@18/server/lib/ilist.h:1054:29: warning: unused parameter 'head' [-Wunused-parameter]
+warning: pgrx-pg-sys@0.18.0:  1054 | slist_next_node(slist_head *head, slist_node *node)
+warning: pgrx-pg-sys@0.18.0:       |                             ^
+warning: pgrx-pg-sys@0.18.0: In file included from /private/tmp/pg-trickle-pr1871/target/debug/build/pgrx-pg-sys/709c2c67096657d0/out/pgrx-cshim.c:15:
+warning: pgrx-pg-sys@0.18.0: In file included from /private/tmp/pg-trickle-pr1871/target/debug/build/pgrx-pg-sys/709c2c67096657d0/out/pgrx-cshim-static-pg18.c:1:
+warning: pgrx-pg-sys@0.18.0: In file included from /private/tmp/pg-trickle-pr1871/vendor/pgrx-pg-sys/include/pg18.h:25:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/access/heapam.h:23:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/access/tableam.h:24:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/storage/read_stream.h:17:
+warning: pgrx-pg-sys@0.18.0: /opt/homebrew/include/postgresql@18/server/storage/bufmgr.h:406:26: warning: unused parameter 'buffer' [-Wunused-parameter]
+warning: pgrx-pg-sys@0.18.0:   406 | BufferGetPageSize(Buffer buffer)
+warning: pgrx-pg-sys@0.18.0:       |                          ^
+warning: pgrx-pg-sys@0.18.0: 5 warnings generated.
+   Compiling pg_trickle v0.111.0 (/private/tmp/pg-trickle-pr1871)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 7.76s
+────────────
+ Nextest run ID 048e6d53-8f61-4b26-baf4-5ac5d7259720 with nextest profile: default
+    Starting 26 tests across 4 binaries (21 tests skipped)
+{"type":"suite","event":"started","test_count":2,"nextest":{"crate":"pg_trickle","test_binary":"e2e_hypertable_tests","kind":"test"}}
+{"type":"test","event":"started","name":"pg_trickle::e2e_hypertable_tests$test_timescaledb_hypertable_immediate_rejected_and_conversion_contained"}
+{"type":"suite","event":"ok","passed":0,"failed":0,"ignored":2,"measured":0,"filtered_out":12,"exec_time":0,"nextest":{"crate":"pg_trickle","test_binary":"e2e_hypertable_tests","kind":"test"}}
+{"type":"suite","event":"started","test_count":2,"nextest":{"crate":"pg_trickle","test_binary":"e2e_hypertable_tests","kind":"test"}}
+{"type":"test","event":"started","name":"pg_trickle::e2e_hypertable_tests$test_timescaledb_hypertable_wal_admission_blocked_and_conversion_recovers"}
+{"type":"suite","event":"ok","passed":0,"failed":0,"ignored":2,"measured":0,"filtered_out":12,"exec_time":0,"nextest":{"crate":"pg_trickle","test_binary":"e2e_hypertable_tests","kind":"test"}}
+        PASS [   5.604s] ( 1/26) pg_trickle::e2e_hypertable_tests test_timescaledb_hypertable_wal_admission_blocked_and_conversion_recovers
+{"type":"suite","event":"started","test_count":2,"nextest":{"crate":"pg_trickle","test_binary":"e2e_hypertable_tests","kind":"test"}}
+{"type":"test","event":"ok","name":"pg_trickle::e2e_hypertable_tests$test_timescaledb_hypertable_wal_admission_blocked_and_conversion_recovers","exec_time":5.603930375}
+{"type":"suite","event":"started","test_count":2,"nextest":{"crate":"pg_trickle","test_binary":"e2e_timescaledb_recovery_tests","kind":"test"}}
+{"type":"test","event":"started","name":"pg_trickle::e2e_timescaledb_recovery_tests$test_timescaledb_independent_frontiers_survive_recovery_and_restart"}
+{"type":"suite","event":"ok","passed":0,"failed":0,"ignored":2,"measured":0,"filtered_out":3,"exec_time":0,"nextest":{"crate":"pg_trickle","test_binary":"e2e_timescaledb_recovery_tests","kind":"test"}}
+        PASS [   6.037s] ( 2/26) pg_trickle::e2e_hypertable_tests test_timescaledb_hypertable_immediate_rejected_and_conversion_contained
+{"type":"test","event":"ok","name":"pg_trickle::e2e_hypertable_tests$test_timescaledb_hypertable_immediate_rejected_and_conversion_contained","exec_time":6.036778375}
+{"type":"suite","event":"started","test_count":2,"nextest":{"crate":"pg_trickle","test_binary":"e2e_timescaledb_recovery_tests","kind":"test"}}
+{"type":"test","event":"started","name":"pg_trickle::e2e_timescaledb_recovery_tests$test_timescaledb_topology_metadata_scales_with_chunks_and_consumers"}
+{"type":"suite","event":"ok","passed":0,"failed":0,"ignored":2,"measured":0,"filtered_out":3,"exec_time":0,"nextest":{"crate":"pg_trickle","test_binary":"e2e_timescaledb_recovery_tests","kind":"test"}}
+        PASS [   3.866s] ( 3/26) pg_trickle::e2e_timescaledb_recovery_tests test_timescaledb_topology_metadata_scales_with_chunks_and_consumers
+{"type":"suite","event":"started","test_count":2,"nextest":{"crate":"pg_trickle","test_binary":"e2e_timescaledb_recovery_tests","kind":"test"}}
+{"type":"test","event":"ok","name":"pg_trickle::e2e_timescaledb_recovery_tests$test_timescaledb_topology_metadata_scales_with_chunks_and_consumers","exec_time":3.865703791}
+{"type":"suite","event":"started","test_count":9,"nextest":{"crate":"pg_trickle","test_binary":"e2e_timescaledb_sql_tests","kind":"test"}}
+{"type":"test","event":"started","name":"pg_trickle::e2e_timescaledb_sql_tests$test_timescaledb_retention_alignment"}
+{"type":"suite","event":"ok","passed":0,"failed":0,"ignored":9,"measured":0,"filtered_out":3,"exec_time":0,"nextest":{"crate":"pg_trickle","test_binary":"e2e_timescaledb_sql_tests","kind":"test"}}
+        PASS [   4.738s] ( 4/26) pg_trickle::e2e_timescaledb_recovery_tests test_timescaledb_independent_frontiers_survive_recovery_and_restart
+{"type":"test","event":"ok","name":"pg_trickle::e2e_timescaledb_recovery_tests$test_timescaledb_independent_frontiers_survive_recovery_and_restart","exec_time":4.737663042}
+{"type":"suite","event":"started","test_count":9,"nextest":{"crate":"pg_trickle","test_binary":"e2e_timescaledb_sql_tests","kind":"test"}}
+{"type":"test","event":"started","name":"pg_trickle::e2e_timescaledb_sql_tests$test_timescaledb_retention_dimensions"}
+{"type":"suite","event":"ok","passed":0,"failed":0,"ignored":9,"measured":0,"filtered_out":3,"exec_time":0,"nextest":{"crate":"pg_trickle","test_binary":"e2e_timescaledb_sql_tests","kind":"test"}}
+        PASS [   3.385s] ( 5/26) pg_trickle::e2e_timescaledb_sql_tests test_timescaledb_retention_alignment
+{"type":"suite","event":"started","test_count":9,"nextest":{"crate":"pg_trickle","test_binary":"e2e_timescaledb_sql_tests","kind":"test"}}
+{"type":"test","event":"ok","name":"pg_trickle::e2e_timescaledb_sql_tests$test_timescaledb_retention_alignment","exec_time":3.3853839580000002}
+{"type":"test","event":"started","name":"pg_trickle::e2e_timescaledb_sql_tests$test_timescaledb_sql_aggregate_contract"}
+        PASS [   4.037s] ( 6/26) pg_trickle::e2e_timescaledb_sql_tests test_timescaledb_retention_dimensions
+{"type":"test","event":"ok","name":"pg_trickle::e2e_timescaledb_sql_tests$test_timescaledb_retention_dimensions","exec_time":4.037307417}
+{"type":"test","event":"started","name":"pg_trickle::e2e_timescaledb_sql_tests$test_timescaledb_sql_boundaries"}
+        PASS [   4.703s] ( 7/26) pg_trickle::e2e_timescaledb_sql_tests test_timescaledb_sql_aggregate_contract
+{"type":"test","event":"ok","name":"pg_trickle::e2e_timescaledb_sql_tests$test_timescaledb_sql_aggregate_contract","exec_time":4.702880916}
+{"type":"test","event":"started","name":"pg_trickle::e2e_timescaledb_sql_tests$test_timescaledb_sql_gapfill"}
+        PASS [   4.686s] ( 8/26) pg_trickle::e2e_timescaledb_sql_tests test_timescaledb_sql_boundaries
+{"type":"test","event":"ok","name":"pg_trickle::e2e_timescaledb_sql_tests$test_timescaledb_sql_boundaries","exec_time":4.686050041}
+{"type":"test","event":"started","name":"pg_trickle::e2e_timescaledb_sql_tests$test_timescaledb_sql_identity"}
+        PASS [   5.112s] ( 9/26) pg_trickle::e2e_timescaledb_sql_tests test_timescaledb_sql_gapfill
+{"type":"test","event":"ok","name":"pg_trickle::e2e_timescaledb_sql_tests$test_timescaledb_sql_gapfill","exec_time":5.111589541}
+{"type":"test","event":"started","name":"pg_trickle::e2e_timescaledb_sql_tests$test_timescaledb_sql_joins_and_cascade"}
+        PASS [   4.541s] (10/26) pg_trickle::e2e_timescaledb_sql_tests test_timescaledb_sql_identity
+{"type":"test","event":"ok","name":"pg_trickle::e2e_timescaledb_sql_tests$test_timescaledb_sql_identity","exec_time":4.541282583}
+{"type":"test","event":"started","name":"pg_trickle::e2e_timescaledb_sql_tests$test_timescaledb_sql_rollups"}
+        PASS [   3.927s] (11/26) pg_trickle::e2e_timescaledb_sql_tests test_timescaledb_sql_joins_and_cascade
+{"type":"test","event":"ok","name":"pg_trickle::e2e_timescaledb_sql_tests$test_timescaledb_sql_joins_and_cascade","exec_time":3.9273812919999997}
+{"type":"test","event":"started","name":"pg_trickle::e2e_timescaledb_sql_tests$test_timescaledb_sql_smoke"}
+        PASS [   7.376s] (12/26) pg_trickle::e2e_timescaledb_sql_tests test_timescaledb_sql_smoke
+{"type":"test","event":"ok","name":"pg_trickle::e2e_timescaledb_sql_tests$test_timescaledb_sql_smoke","exec_time":7.376175209}
+{"type":"suite","event":"started","test_count":13,"nextest":{"crate":"pg_trickle","test_binary":"e2e_timescaledb_tests","kind":"test"}}
+{"type":"test","event":"started","name":"pg_trickle::e2e_timescaledb_tests$test_timescaledb_cdc_rebuild_fences_dml_before_function_replacement"}
+{"type":"suite","event":"ok","passed":0,"failed":0,"ignored":13,"measured":0,"filtered_out":3,"exec_time":0,"nextest":{"crate":"pg_trickle","test_binary":"e2e_timescaledb_tests","kind":"test"}}
+        FAIL [  12.754s] (13/26) pg_trickle::e2e_timescaledb_tests test_timescaledb_cdc_rebuild_fences_dml_before_function_replacement
+  output ───
+
+    running 1 test
+
+    thread 'test_timescaledb_cdc_rebuild_fences_dml_before_function_replacement' (21787221) panicked at tests/e2e/timescaledb.rs:235:5:
+    assertion `left == right` failed: effective refresh mode changed for rf.st
+      left: Some("APPEND_ONLY")
+     right: Some("DIFFERENTIAL")
+    note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+    test test_timescaledb_cdc_rebuild_fences_dml_before_function_replacement ... FAILED
+
+    failures:
+
+    failures:
+        test_timescaledb_cdc_rebuild_fences_dml_before_function_replacement
+
+    test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 15 filtered out; finished in 12.10s
+
+
+{"type":"suite","event":"started","test_count":13,"nextest":{"crate":"pg_trickle","test_binary":"e2e_timescaledb_tests","kind":"test"}}
+{"type":"test","event":"failed","name":"pg_trickle::e2e_timescaledb_tests$test_timescaledb_cdc_rebuild_fences_dml_before_function_replacement","exec_time":12.753976583,"stdout":"\nthread 'test_timescaledb_cdc_rebuild_fences_dml_before_function_replacement' (21787221) panicked at tests/e2e/timescaledb.rs:235:5:\nassertion `left == right` failed: effective refresh mode changed for rf.st\n  left: Some(\"APPEND_ONLY\")\n right: Some(\"DIFFERENTIAL\")\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n"}
+{"type":"test","event":"started","name":"pg_trickle::e2e_timescaledb_tests$test_timescaledb_chunk_rollover_differential_vs_uncertain_recovery"}
+        PASS [   5.622s] (14/26) pg_trickle::e2e_timescaledb_tests test_timescaledb_chunk_rollover_differential_vs_uncertain_recovery
+{"type":"test","event":"ok","name":"pg_trickle::e2e_timescaledb_tests$test_timescaledb_chunk_rollover_differential_vs_uncertain_recovery","exec_time":5.621698125}
+{"type":"test","event":"started","name":"pg_trickle::e2e_timescaledb_tests$test_timescaledb_chunk_rollover_ingest_refresh_smoke"}
+        PASS [  33.074s] (15/26) pg_trickle::e2e_timescaledb_sql_tests test_timescaledb_sql_rollups
+{"type":"test","event":"ok","name":"pg_trickle::e2e_timescaledb_sql_tests$test_timescaledb_sql_rollups","exec_time":33.074426041}
+{"type":"test","event":"started","name":"pg_trickle::e2e_timescaledb_tests$test_timescaledb_columnstore_mixed_joins_keyless_bulk_and_cascades"}
+        PASS [   4.386s] (16/26) pg_trickle::e2e_timescaledb_tests test_timescaledb_chunk_rollover_ingest_refresh_smoke
+{"type":"test","event":"ok","name":"pg_trickle::e2e_timescaledb_tests$test_timescaledb_chunk_rollover_ingest_refresh_smoke","exec_time":4.38562975}
+{"type":"test","event":"started","name":"pg_trickle::e2e_timescaledb_tests$test_timescaledb_columnstore_policy_and_conversion_distinguishes_continuity"}
+        PASS [   3.911s] (17/26) pg_trickle::e2e_timescaledb_tests test_timescaledb_columnstore_mixed_joins_keyless_bulk_and_cascades
+{"type":"test","event":"ok","name":"pg_trickle::e2e_timescaledb_tests$test_timescaledb_columnstore_mixed_joins_keyless_bulk_and_cascades","exec_time":3.910530916}
+{"type":"test","event":"started","name":"pg_trickle::e2e_timescaledb_tests$test_timescaledb_logical_restore_adopts_and_reinitializes_time_bucket_consumers"}
+        PASS [   5.393s] (18/26) pg_trickle::e2e_timescaledb_tests test_timescaledb_columnstore_policy_and_conversion_distinguishes_continuity
+{"type":"test","event":"ok","name":"pg_trickle::e2e_timescaledb_tests$test_timescaledb_columnstore_policy_and_conversion_distinguishes_continuity","exec_time":5.392501166}
+{"type":"test","event":"started","name":"pg_trickle::e2e_timescaledb_tests$test_timescaledb_populated_attach_without_source_dml_reinitializes"}
+        PASS [   3.625s] (19/26) pg_trickle::e2e_timescaledb_tests test_timescaledb_logical_restore_adopts_and_reinitializes_time_bucket_consumers
+{"type":"test","event":"ok","name":"pg_trickle::e2e_timescaledb_tests$test_timescaledb_logical_restore_adopts_and_reinitializes_time_bucket_consumers","exec_time":3.62532225}
+{"type":"test","event":"started","name":"pg_trickle::e2e_timescaledb_tests$test_timescaledb_repro_1656_auto_row_cdc_rebuild_columnstore_and_heap_control"}
+        PASS [   3.577s] (20/26) pg_trickle::e2e_timescaledb_tests test_timescaledb_populated_attach_without_source_dml_reinitializes
+{"type":"test","event":"ok","name":"pg_trickle::e2e_timescaledb_tests$test_timescaledb_populated_attach_without_source_dml_reinitializes","exec_time":3.576969666}
+{"type":"test","event":"started","name":"pg_trickle::e2e_timescaledb_tests$test_timescaledb_repro_1657_drop_detach_zero_dml_and_detached_write_isolation"}
+        PASS [   3.365s] (21/26) pg_trickle::e2e_timescaledb_tests test_timescaledb_repro_1656_auto_row_cdc_rebuild_columnstore_and_heap_control
+{"type":"test","event":"ok","name":"pg_trickle::e2e_timescaledb_tests$test_timescaledb_repro_1656_auto_row_cdc_rebuild_columnstore_and_heap_control","exec_time":3.365120625}
+{"type":"test","event":"started","name":"pg_trickle::e2e_timescaledb_tests$test_timescaledb_rollback_concurrency_restart_and_extension_order"}
+        PASS [   3.617s] (22/26) pg_trickle::e2e_timescaledb_tests test_timescaledb_repro_1657_drop_detach_zero_dml_and_detached_write_isolation
+{"type":"test","event":"ok","name":"pg_trickle::e2e_timescaledb_tests$test_timescaledb_repro_1657_drop_detach_zero_dml_and_detached_write_isolation","exec_time":3.616876}
+{"type":"test","event":"started","name":"pg_trickle::e2e_timescaledb_tests$test_timescaledb_scheduled_zero_dml_drop_detach_and_concurrency"}
+        PASS [   9.748s] (23/26) pg_trickle::e2e_timescaledb_tests test_timescaledb_rollback_concurrency_restart_and_extension_order
+{"type":"test","event":"ok","name":"pg_trickle::e2e_timescaledb_tests$test_timescaledb_rollback_concurrency_restart_and_extension_order","exec_time":9.748098833}
+{"type":"test","event":"started","name":"pg_trickle::e2e_timescaledb_tests$test_timescaledb_split_merge_replacement_reinitializes_each_consumer"}
+        PASS [   2.990s] (24/26) pg_trickle::e2e_timescaledb_tests test_timescaledb_split_merge_replacement_reinitializes_each_consumer
+{"type":"test","event":"ok","name":"pg_trickle::e2e_timescaledb_tests$test_timescaledb_split_merge_replacement_reinitializes_each_consumer","exec_time":2.989948709}
+{"type":"test","event":"started","name":"pg_trickle::e2e_timescaledb_tests$test_timescaledb_trusted_classification_roles_and_negative_controls"}
+        PASS [  15.017s] (25/26) pg_trickle::e2e_timescaledb_tests test_timescaledb_scheduled_zero_dml_drop_detach_and_concurrency
+{"type":"test","event":"ok","name":"pg_trickle::e2e_timescaledb_tests$test_timescaledb_scheduled_zero_dml_drop_detach_and_concurrency","exec_time":15.016567083}
+        PASS [   8.286s] (26/26) pg_trickle::e2e_timescaledb_tests test_timescaledb_trusted_classification_roles_and_negative_controls
+{"type":"test","event":"ok","name":"pg_trickle::e2e_timescaledb_tests$test_timescaledb_trusted_classification_roles_and_negative_controls","exec_time":8.2864555}
+────────────
+     Summary [  88.611s] 26 tests run: 25 passed, 1 failed, 21 skipped
+        FAIL [  12.754s] (13/26) pg_trickle::e2e_timescaledb_tests test_timescaledb_cdc_rebuild_fences_dml_before_function_replacement
+{"type":"suite","event":"ok","passed":2,"failed":0,"ignored":2,"measured":0,"filtered_out":10,"exec_time":11.64070875,"nextest":{"crate":"pg_trickle","test_binary":"e2e_hypertable_tests","kind":"test"}}
+{"type":"suite","event":"ok","passed":2,"failed":0,"ignored":2,"measured":0,"filtered_out":1,"exec_time":8.603366833,"nextest":{"crate":"pg_trickle","test_binary":"e2e_timescaledb_recovery_tests","kind":"test"}}
+{"type":"suite","event":"ok","passed":9,"failed":0,"ignored":9,"measured":0,"filtered_out":18446744073709551610,"exec_time":70.842476998,"nextest":{"crate":"pg_trickle","test_binary":"e2e_timescaledb_sql_tests","kind":"test"}}
+{"type":"suite","event":"failed","passed":12,"failed":1,"ignored":13,"measured":0,"filtered_out":18446744073709551606,"exec_time":82.289695206,"nextest":{"crate":"pg_trickle","test_binary":"e2e_timescaledb_tests","kind":"test"}}
+error: test run failed
+TimescaleDB compatibility report: /private/tmp/pgtrickle-pr1871-arm64-8569894-tierB-r1/timescaledb-pg18.7-2.31.2/qualification.json
+=== TimescaleDB compatibility configuration: timescaledb-pg18.7-2.32.1 ===
+Full E2E run id: full-e2e-54229-1798395218
+warning: pgrx-pg-sys@0.18.0: In file included from /private/tmp/pg-trickle-pr1871/target/debug/build/pgrx-pg-sys/709c2c67096657d0/out/pgrx-cshim.c:15:
+warning: pgrx-pg-sys@0.18.0: In file included from /private/tmp/pg-trickle-pr1871/target/debug/build/pgrx-pg-sys/709c2c67096657d0/out/pgrx-cshim-static-pg18.c:1:
+warning: pgrx-pg-sys@0.18.0: In file included from /private/tmp/pg-trickle-pr1871/vendor/pgrx-pg-sys/include/pg18.h:14:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/funcapi.h:21:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/executor/executor.h:17:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/executor/execdesc.h:18:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/nodes/execnodes.h:32:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/access/tupconvert.h:20:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/executor/tuptable.h:18:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/access/htup_details.h:21:
+warning: pgrx-pg-sys@0.18.0: /opt/homebrew/include/postgresql@18/server/storage/bufpage.h:329:44: warning: unused parameter 'page' [-Wunused-parameter]
+warning: pgrx-pg-sys@0.18.0:   329 | PageValidateSpecialPointer(const PageData *page)
+warning: pgrx-pg-sys@0.18.0:       |                                            ^
+warning: pgrx-pg-sys@0.18.0: In file included from /private/tmp/pg-trickle-pr1871/target/debug/build/pgrx-pg-sys/709c2c67096657d0/out/pgrx-cshim.c:15:
+warning: pgrx-pg-sys@0.18.0: In file included from /private/tmp/pg-trickle-pr1871/target/debug/build/pgrx-pg-sys/709c2c67096657d0/out/pgrx-cshim-static-pg18.c:1:
+warning: pgrx-pg-sys@0.18.0: In file included from /private/tmp/pg-trickle-pr1871/vendor/pgrx-pg-sys/include/pg18.h:14:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/funcapi.h:21:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/executor/executor.h:17:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/executor/execdesc.h:18:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/nodes/execnodes.h:35:
+warning: pgrx-pg-sys@0.18.0: /opt/homebrew/include/postgresql@18/server/lib/ilist.h:537:29: warning: unused parameter 'head' [-Wunused-parameter]
+warning: pgrx-pg-sys@0.18.0:   537 | dlist_next_node(dlist_head *head, dlist_node *node)
+warning: pgrx-pg-sys@0.18.0:       |                             ^
+warning: pgrx-pg-sys@0.18.0: /opt/homebrew/include/postgresql@18/server/lib/ilist.h:547:29: warning: unused parameter 'head' [-Wunused-parameter]
+warning: pgrx-pg-sys@0.18.0:   547 | dlist_prev_node(dlist_head *head, dlist_node *node)
+warning: pgrx-pg-sys@0.18.0:       |                             ^
+warning: pgrx-pg-sys@0.18.0: /opt/homebrew/include/postgresql@18/server/lib/ilist.h:1054:29: warning: unused parameter 'head' [-Wunused-parameter]
+warning: pgrx-pg-sys@0.18.0:  1054 | slist_next_node(slist_head *head, slist_node *node)
+warning: pgrx-pg-sys@0.18.0:       |                             ^
+warning: pgrx-pg-sys@0.18.0: In file included from /private/tmp/pg-trickle-pr1871/target/debug/build/pgrx-pg-sys/709c2c67096657d0/out/pgrx-cshim.c:15:
+warning: pgrx-pg-sys@0.18.0: In file included from /private/tmp/pg-trickle-pr1871/target/debug/build/pgrx-pg-sys/709c2c67096657d0/out/pgrx-cshim-static-pg18.c:1:
+warning: pgrx-pg-sys@0.18.0: In file included from /private/tmp/pg-trickle-pr1871/vendor/pgrx-pg-sys/include/pg18.h:25:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/access/heapam.h:23:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/access/tableam.h:24:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/storage/read_stream.h:17:
+warning: pgrx-pg-sys@0.18.0: /opt/homebrew/include/postgresql@18/server/storage/bufmgr.h:406:26: warning: unused parameter 'buffer' [-Wunused-parameter]
+warning: pgrx-pg-sys@0.18.0:   406 | BufferGetPageSize(Buffer buffer)
+warning: pgrx-pg-sys@0.18.0:       |                          ^
+warning: pgrx-pg-sys@0.18.0: 5 warnings generated.
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.39s
+────────────
+ Nextest run ID 24118906-5e90-4d4a-964a-36a02cb8f64b with nextest profile: default
+    Starting 26 tests across 4 binaries (21 tests skipped)
+{"type":"suite","event":"started","test_count":2,"nextest":{"crate":"pg_trickle","test_binary":"e2e_hypertable_tests","kind":"test"}}
+{"type":"test","event":"started","name":"pg_trickle::e2e_hypertable_tests$test_timescaledb_hypertable_wal_admission_blocked_and_conversion_recovers"}
+{"type":"suite","event":"ok","passed":0,"failed":0,"ignored":2,"measured":0,"filtered_out":12,"exec_time":0,"nextest":{"crate":"pg_trickle","test_binary":"e2e_hypertable_tests","kind":"test"}}
+{"type":"suite","event":"started","test_count":2,"nextest":{"crate":"pg_trickle","test_binary":"e2e_hypertable_tests","kind":"test"}}
+{"type":"test","event":"started","name":"pg_trickle::e2e_hypertable_tests$test_timescaledb_hypertable_immediate_rejected_and_conversion_contained"}
+{"type":"suite","event":"ok","passed":0,"failed":0,"ignored":2,"measured":0,"filtered_out":12,"exec_time":0,"nextest":{"crate":"pg_trickle","test_binary":"e2e_hypertable_tests","kind":"test"}}
+        PASS [   4.127s] ( 1/26) pg_trickle::e2e_hypertable_tests test_timescaledb_hypertable_wal_admission_blocked_and_conversion_recovers
+{"type":"suite","event":"started","test_count":2,"nextest":{"crate":"pg_trickle","test_binary":"e2e_hypertable_tests","kind":"test"}}
+{"type":"test","event":"ok","name":"pg_trickle::e2e_hypertable_tests$test_timescaledb_hypertable_wal_admission_blocked_and_conversion_recovers","exec_time":4.126558875}
+{"type":"suite","event":"started","test_count":2,"nextest":{"crate":"pg_trickle","test_binary":"e2e_timescaledb_recovery_tests","kind":"test"}}
+{"type":"test","event":"started","name":"pg_trickle::e2e_timescaledb_recovery_tests$test_timescaledb_independent_frontiers_survive_recovery_and_restart"}
+{"type":"suite","event":"ok","passed":0,"failed":0,"ignored":2,"measured":0,"filtered_out":3,"exec_time":0,"nextest":{"crate":"pg_trickle","test_binary":"e2e_timescaledb_recovery_tests","kind":"test"}}
+        PASS [   4.380s] ( 2/26) pg_trickle::e2e_hypertable_tests test_timescaledb_hypertable_immediate_rejected_and_conversion_contained
+{"type":"test","event":"ok","name":"pg_trickle::e2e_hypertable_tests$test_timescaledb_hypertable_immediate_rejected_and_conversion_contained","exec_time":4.380397}
+{"type":"suite","event":"started","test_count":2,"nextest":{"crate":"pg_trickle","test_binary":"e2e_timescaledb_recovery_tests","kind":"test"}}
+{"type":"test","event":"started","name":"pg_trickle::e2e_timescaledb_recovery_tests$test_timescaledb_topology_metadata_scales_with_chunks_and_consumers"}
+{"type":"suite","event":"ok","passed":0,"failed":0,"ignored":2,"measured":0,"filtered_out":3,"exec_time":0,"nextest":{"crate":"pg_trickle","test_binary":"e2e_timescaledb_recovery_tests","kind":"test"}}
+        PASS [   3.403s] ( 3/26) pg_trickle::e2e_timescaledb_recovery_tests test_timescaledb_topology_metadata_scales_with_chunks_and_consumers
+{"type":"suite","event":"started","test_count":2,"nextest":{"crate":"pg_trickle","test_binary":"e2e_timescaledb_recovery_tests","kind":"test"}}
+{"type":"test","event":"ok","name":"pg_trickle::e2e_timescaledb_recovery_tests$test_timescaledb_topology_metadata_scales_with_chunks_and_consumers","exec_time":3.40341675}
+{"type":"suite","event":"started","test_count":9,"nextest":{"crate":"pg_trickle","test_binary":"e2e_timescaledb_sql_tests","kind":"test"}}
+{"type":"test","event":"started","name":"pg_trickle::e2e_timescaledb_sql_tests$test_timescaledb_retention_alignment"}
+{"type":"suite","event":"ok","passed":0,"failed":0,"ignored":9,"measured":0,"filtered_out":3,"exec_time":0,"nextest":{"crate":"pg_trickle","test_binary":"e2e_timescaledb_sql_tests","kind":"test"}}
+        PASS [   4.244s] ( 4/26) pg_trickle::e2e_timescaledb_recovery_tests test_timescaledb_independent_frontiers_survive_recovery_and_restart
+{"type":"test","event":"ok","name":"pg_trickle::e2e_timescaledb_recovery_tests$test_timescaledb_independent_frontiers_survive_recovery_and_restart","exec_time":4.244275375}
+{"type":"suite","event":"started","test_count":9,"nextest":{"crate":"pg_trickle","test_binary":"e2e_timescaledb_sql_tests","kind":"test"}}
+{"type":"test","event":"started","name":"pg_trickle::e2e_timescaledb_sql_tests$test_timescaledb_retention_dimensions"}
+{"type":"suite","event":"ok","passed":0,"failed":0,"ignored":9,"measured":0,"filtered_out":3,"exec_time":0,"nextest":{"crate":"pg_trickle","test_binary":"e2e_timescaledb_sql_tests","kind":"test"}}
+        PASS [   3.021s] ( 5/26) pg_trickle::e2e_timescaledb_sql_tests test_timescaledb_retention_alignment
+{"type":"suite","event":"started","test_count":9,"nextest":{"crate":"pg_trickle","test_binary":"e2e_timescaledb_sql_tests","kind":"test"}}
+{"type":"test","event":"ok","name":"pg_trickle::e2e_timescaledb_sql_tests$test_timescaledb_retention_alignment","exec_time":3.020670708}
+{"type":"test","event":"started","name":"pg_trickle::e2e_timescaledb_sql_tests$test_timescaledb_sql_aggregate_contract"}
+        PASS [   3.215s] ( 6/26) pg_trickle::e2e_timescaledb_sql_tests test_timescaledb_retention_dimensions
+{"type":"test","event":"ok","name":"pg_trickle::e2e_timescaledb_sql_tests$test_timescaledb_retention_dimensions","exec_time":3.214549667}
+{"type":"test","event":"started","name":"pg_trickle::e2e_timescaledb_sql_tests$test_timescaledb_sql_boundaries"}
+        PASS [   3.985s] ( 7/26) pg_trickle::e2e_timescaledb_sql_tests test_timescaledb_sql_aggregate_contract
+{"type":"test","event":"ok","name":"pg_trickle::e2e_timescaledb_sql_tests$test_timescaledb_sql_aggregate_contract","exec_time":3.984545666}
+{"type":"test","event":"started","name":"pg_trickle::e2e_timescaledb_sql_tests$test_timescaledb_sql_gapfill"}
+        PASS [   4.369s] ( 8/26) pg_trickle::e2e_timescaledb_sql_tests test_timescaledb_sql_boundaries
+{"type":"test","event":"ok","name":"pg_trickle::e2e_timescaledb_sql_tests$test_timescaledb_sql_boundaries","exec_time":4.369232667}
+{"type":"test","event":"started","name":"pg_trickle::e2e_timescaledb_sql_tests$test_timescaledb_sql_identity"}
+        PASS [   4.928s] ( 9/26) pg_trickle::e2e_timescaledb_sql_tests test_timescaledb_sql_gapfill
+{"type":"test","event":"ok","name":"pg_trickle::e2e_timescaledb_sql_tests$test_timescaledb_sql_gapfill","exec_time":4.927507375}
+{"type":"test","event":"started","name":"pg_trickle::e2e_timescaledb_sql_tests$test_timescaledb_sql_joins_and_cascade"}
+        PASS [   3.909s] (10/26) pg_trickle::e2e_timescaledb_sql_tests test_timescaledb_sql_identity
+{"type":"test","event":"ok","name":"pg_trickle::e2e_timescaledb_sql_tests$test_timescaledb_sql_identity","exec_time":3.90862125}
+{"type":"test","event":"started","name":"pg_trickle::e2e_timescaledb_sql_tests$test_timescaledb_sql_rollups"}
+        PASS [   4.318s] (11/26) pg_trickle::e2e_timescaledb_sql_tests test_timescaledb_sql_joins_and_cascade
+{"type":"test","event":"ok","name":"pg_trickle::e2e_timescaledb_sql_tests$test_timescaledb_sql_joins_and_cascade","exec_time":4.318465583}
+{"type":"test","event":"started","name":"pg_trickle::e2e_timescaledb_sql_tests$test_timescaledb_sql_smoke"}
+        PASS [   7.610s] (12/26) pg_trickle::e2e_timescaledb_sql_tests test_timescaledb_sql_smoke
+{"type":"test","event":"ok","name":"pg_trickle::e2e_timescaledb_sql_tests$test_timescaledb_sql_smoke","exec_time":7.610475458}
+{"type":"suite","event":"started","test_count":13,"nextest":{"crate":"pg_trickle","test_binary":"e2e_timescaledb_tests","kind":"test"}}
+{"type":"test","event":"started","name":"pg_trickle::e2e_timescaledb_tests$test_timescaledb_cdc_rebuild_fences_dml_before_function_replacement"}
+{"type":"suite","event":"ok","passed":0,"failed":0,"ignored":13,"measured":0,"filtered_out":3,"exec_time":0,"nextest":{"crate":"pg_trickle","test_binary":"e2e_timescaledb_tests","kind":"test"}}
+        FAIL [   2.909s] (13/26) pg_trickle::e2e_timescaledb_tests test_timescaledb_cdc_rebuild_fences_dml_before_function_replacement
+  output ───
+
+    running 1 test
+
+    thread 'test_timescaledb_cdc_rebuild_fences_dml_before_function_replacement' (21809295) panicked at tests/e2e/timescaledb.rs:235:5:
+    assertion `left == right` failed: effective refresh mode changed for rf.st
+      left: Some("APPEND_ONLY")
+     right: Some("DIFFERENTIAL")
+    note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+    test test_timescaledb_cdc_rebuild_fences_dml_before_function_replacement ... FAILED
+
+    failures:
+
+    failures:
+        test_timescaledb_cdc_rebuild_fences_dml_before_function_replacement
+
+    test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 15 filtered out; finished in 2.62s
+
+
+{"type":"suite","event":"started","test_count":13,"nextest":{"crate":"pg_trickle","test_binary":"e2e_timescaledb_tests","kind":"test"}}
+{"type":"test","event":"failed","name":"pg_trickle::e2e_timescaledb_tests$test_timescaledb_cdc_rebuild_fences_dml_before_function_replacement","exec_time":2.909452,"stdout":"\nthread 'test_timescaledb_cdc_rebuild_fences_dml_before_function_replacement' (21809295) panicked at tests/e2e/timescaledb.rs:235:5:\nassertion `left == right` failed: effective refresh mode changed for rf.st\n  left: Some(\"APPEND_ONLY\")\n right: Some(\"DIFFERENTIAL\")\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n"}
+{"type":"test","event":"started","name":"pg_trickle::e2e_timescaledb_tests$test_timescaledb_chunk_rollover_differential_vs_uncertain_recovery"}
+        PASS [   3.262s] (14/26) pg_trickle::e2e_timescaledb_tests test_timescaledb_chunk_rollover_differential_vs_uncertain_recovery
+{"type":"test","event":"ok","name":"pg_trickle::e2e_timescaledb_tests$test_timescaledb_chunk_rollover_differential_vs_uncertain_recovery","exec_time":3.26173675}
+{"type":"test","event":"started","name":"pg_trickle::e2e_timescaledb_tests$test_timescaledb_chunk_rollover_ingest_refresh_smoke"}
+        PASS [  19.837s] (15/26) pg_trickle::e2e_timescaledb_sql_tests test_timescaledb_sql_rollups
+{"type":"test","event":"ok","name":"pg_trickle::e2e_timescaledb_sql_tests$test_timescaledb_sql_rollups","exec_time":19.836925875}
+{"type":"test","event":"started","name":"pg_trickle::e2e_timescaledb_tests$test_timescaledb_columnstore_mixed_joins_keyless_bulk_and_cascades"}
+        PASS [   3.988s] (16/26) pg_trickle::e2e_timescaledb_tests test_timescaledb_chunk_rollover_ingest_refresh_smoke
+{"type":"test","event":"ok","name":"pg_trickle::e2e_timescaledb_tests$test_timescaledb_chunk_rollover_ingest_refresh_smoke","exec_time":3.987949042}
+{"type":"test","event":"started","name":"pg_trickle::e2e_timescaledb_tests$test_timescaledb_columnstore_policy_and_conversion_distinguishes_continuity"}
+        PASS [   3.552s] (17/26) pg_trickle::e2e_timescaledb_tests test_timescaledb_columnstore_mixed_joins_keyless_bulk_and_cascades
+{"type":"test","event":"ok","name":"pg_trickle::e2e_timescaledb_tests$test_timescaledb_columnstore_mixed_joins_keyless_bulk_and_cascades","exec_time":3.552057875}
+{"type":"test","event":"started","name":"pg_trickle::e2e_timescaledb_tests$test_timescaledb_logical_restore_adopts_and_reinitializes_time_bucket_consumers"}
+        PASS [   3.491s] (18/26) pg_trickle::e2e_timescaledb_tests test_timescaledb_logical_restore_adopts_and_reinitializes_time_bucket_consumers
+{"type":"test","event":"ok","name":"pg_trickle::e2e_timescaledb_tests$test_timescaledb_logical_restore_adopts_and_reinitializes_time_bucket_consumers","exec_time":3.490974667}
+{"type":"test","event":"started","name":"pg_trickle::e2e_timescaledb_tests$test_timescaledb_populated_attach_without_source_dml_reinitializes"}
+        PASS [   5.160s] (19/26) pg_trickle::e2e_timescaledb_tests test_timescaledb_columnstore_policy_and_conversion_distinguishes_continuity
+{"type":"test","event":"ok","name":"pg_trickle::e2e_timescaledb_tests$test_timescaledb_columnstore_policy_and_conversion_distinguishes_continuity","exec_time":5.159631459}
+{"type":"test","event":"started","name":"pg_trickle::e2e_timescaledb_tests$test_timescaledb_repro_1656_auto_row_cdc_rebuild_columnstore_and_heap_control"}
+        PASS [   2.997s] (20/26) pg_trickle::e2e_timescaledb_tests test_timescaledb_populated_attach_without_source_dml_reinitializes
+{"type":"test","event":"ok","name":"pg_trickle::e2e_timescaledb_tests$test_timescaledb_populated_attach_without_source_dml_reinitializes","exec_time":2.9971718750000003}
+{"type":"test","event":"started","name":"pg_trickle::e2e_timescaledb_tests$test_timescaledb_repro_1657_drop_detach_zero_dml_and_detached_write_isolation"}
+        PASS [   3.184s] (21/26) pg_trickle::e2e_timescaledb_tests test_timescaledb_repro_1656_auto_row_cdc_rebuild_columnstore_and_heap_control
+{"type":"test","event":"ok","name":"pg_trickle::e2e_timescaledb_tests$test_timescaledb_repro_1656_auto_row_cdc_rebuild_columnstore_and_heap_control","exec_time":3.1844495}
+{"type":"test","event":"started","name":"pg_trickle::e2e_timescaledb_tests$test_timescaledb_rollback_concurrency_restart_and_extension_order"}
+        PASS [   3.315s] (22/26) pg_trickle::e2e_timescaledb_tests test_timescaledb_repro_1657_drop_detach_zero_dml_and_detached_write_isolation
+{"type":"test","event":"ok","name":"pg_trickle::e2e_timescaledb_tests$test_timescaledb_repro_1657_drop_detach_zero_dml_and_detached_write_isolation","exec_time":3.314858875}
+{"type":"test","event":"started","name":"pg_trickle::e2e_timescaledb_tests$test_timescaledb_scheduled_zero_dml_drop_detach_and_concurrency"}
+        PASS [   9.512s] (23/26) pg_trickle::e2e_timescaledb_tests test_timescaledb_rollback_concurrency_restart_and_extension_order
+{"type":"test","event":"ok","name":"pg_trickle::e2e_timescaledb_tests$test_timescaledb_rollback_concurrency_restart_and_extension_order","exec_time":9.511846542}
+{"type":"test","event":"started","name":"pg_trickle::e2e_timescaledb_tests$test_timescaledb_split_merge_replacement_reinitializes_each_consumer"}
+        PASS [   3.082s] (24/26) pg_trickle::e2e_timescaledb_tests test_timescaledb_split_merge_replacement_reinitializes_each_consumer
+{"type":"test","event":"ok","name":"pg_trickle::e2e_timescaledb_tests$test_timescaledb_split_merge_replacement_reinitializes_each_consumer","exec_time":3.081875583}
+{"type":"test","event":"started","name":"pg_trickle::e2e_timescaledb_tests$test_timescaledb_trusted_classification_roles_and_negative_controls"}
+        PASS [  12.524s] (25/26) pg_trickle::e2e_timescaledb_tests test_timescaledb_scheduled_zero_dml_drop_detach_and_concurrency
+{"type":"test","event":"ok","name":"pg_trickle::e2e_timescaledb_tests$test_timescaledb_scheduled_zero_dml_drop_detach_and_concurrency","exec_time":12.523743042}
+        PASS [   8.307s] (26/26) pg_trickle::e2e_timescaledb_tests test_timescaledb_trusted_classification_roles_and_negative_controls
+{"type":"test","event":"ok","name":"pg_trickle::e2e_timescaledb_tests$test_timescaledb_trusted_classification_roles_and_negative_controls","exec_time":8.307453959}
+────────────
+     Summary [  71.052s] 26 tests run: 25 passed, 1 failed, 21 skipped
+        FAIL [   2.909s] (13/26) pg_trickle::e2e_timescaledb_tests test_timescaledb_cdc_rebuild_fences_dml_before_function_replacement
+{"type":"suite","event":"ok","passed":2,"failed":0,"ignored":2,"measured":0,"filtered_out":10,"exec_time":8.506955875,"nextest":{"crate":"pg_trickle","test_binary":"e2e_hypertable_tests","kind":"test"}}
+{"type":"suite","event":"ok","passed":2,"failed":0,"ignored":2,"measured":0,"filtered_out":1,"exec_time":7.647692125,"nextest":{"crate":"pg_trickle","test_binary":"e2e_timescaledb_recovery_tests","kind":"test"}}
+{"type":"suite","event":"ok","passed":9,"failed":0,"ignored":9,"measured":0,"filtered_out":18446744073709551610,"exec_time":55.190994249,"nextest":{"crate":"pg_trickle","test_binary":"e2e_timescaledb_sql_tests","kind":"test"}}
+{"type":"suite","event":"failed","passed":12,"failed":1,"ignored":13,"measured":0,"filtered_out":18446744073709551606,"exec_time":65.283201169,"nextest":{"crate":"pg_trickle","test_binary":"e2e_timescaledb_tests","kind":"test"}}
+error: test run failed
+TimescaleDB compatibility report: /private/tmp/pgtrickle-pr1871-arm64-8569894-tierB-r1/timescaledb-pg18.7-2.32.1/qualification.json
+=== TimescaleDB compatibility configuration: timescaledb-pg18.7-2.32.3 ===
+Full E2E run id: full-e2e-55010-1798395291
+warning: pgrx-pg-sys@0.18.0: In file included from /private/tmp/pg-trickle-pr1871/target/debug/build/pgrx-pg-sys/709c2c67096657d0/out/pgrx-cshim.c:15:
+warning: pgrx-pg-sys@0.18.0: In file included from /private/tmp/pg-trickle-pr1871/target/debug/build/pgrx-pg-sys/709c2c67096657d0/out/pgrx-cshim-static-pg18.c:1:
+warning: pgrx-pg-sys@0.18.0: In file included from /private/tmp/pg-trickle-pr1871/vendor/pgrx-pg-sys/include/pg18.h:14:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/funcapi.h:21:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/executor/executor.h:17:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/executor/execdesc.h:18:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/nodes/execnodes.h:32:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/access/tupconvert.h:20:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/executor/tuptable.h:18:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/access/htup_details.h:21:
+warning: pgrx-pg-sys@0.18.0: /opt/homebrew/include/postgresql@18/server/storage/bufpage.h:329:44: warning: unused parameter 'page' [-Wunused-parameter]
+warning: pgrx-pg-sys@0.18.0:   329 | PageValidateSpecialPointer(const PageData *page)
+warning: pgrx-pg-sys@0.18.0:       |                                            ^
+warning: pgrx-pg-sys@0.18.0: In file included from /private/tmp/pg-trickle-pr1871/target/debug/build/pgrx-pg-sys/709c2c67096657d0/out/pgrx-cshim.c:15:
+warning: pgrx-pg-sys@0.18.0: In file included from /private/tmp/pg-trickle-pr1871/target/debug/build/pgrx-pg-sys/709c2c67096657d0/out/pgrx-cshim-static-pg18.c:1:
+warning: pgrx-pg-sys@0.18.0: In file included from /private/tmp/pg-trickle-pr1871/vendor/pgrx-pg-sys/include/pg18.h:14:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/funcapi.h:21:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/executor/executor.h:17:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/executor/execdesc.h:18:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/nodes/execnodes.h:35:
+warning: pgrx-pg-sys@0.18.0: /opt/homebrew/include/postgresql@18/server/lib/ilist.h:537:29: warning: unused parameter 'head' [-Wunused-parameter]
+warning: pgrx-pg-sys@0.18.0:   537 | dlist_next_node(dlist_head *head, dlist_node *node)
+warning: pgrx-pg-sys@0.18.0:       |                             ^
+warning: pgrx-pg-sys@0.18.0: /opt/homebrew/include/postgresql@18/server/lib/ilist.h:547:29: warning: unused parameter 'head' [-Wunused-parameter]
+warning: pgrx-pg-sys@0.18.0:   547 | dlist_prev_node(dlist_head *head, dlist_node *node)
+warning: pgrx-pg-sys@0.18.0:       |                             ^
+warning: pgrx-pg-sys@0.18.0: /opt/homebrew/include/postgresql@18/server/lib/ilist.h:1054:29: warning: unused parameter 'head' [-Wunused-parameter]
+warning: pgrx-pg-sys@0.18.0:  1054 | slist_next_node(slist_head *head, slist_node *node)
+warning: pgrx-pg-sys@0.18.0:       |                             ^
+warning: pgrx-pg-sys@0.18.0: In file included from /private/tmp/pg-trickle-pr1871/target/debug/build/pgrx-pg-sys/709c2c67096657d0/out/pgrx-cshim.c:15:
+warning: pgrx-pg-sys@0.18.0: In file included from /private/tmp/pg-trickle-pr1871/target/debug/build/pgrx-pg-sys/709c2c67096657d0/out/pgrx-cshim-static-pg18.c:1:
+warning: pgrx-pg-sys@0.18.0: In file included from /private/tmp/pg-trickle-pr1871/vendor/pgrx-pg-sys/include/pg18.h:25:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/access/heapam.h:23:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/access/tableam.h:24:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/storage/read_stream.h:17:
+warning: pgrx-pg-sys@0.18.0: /opt/homebrew/include/postgresql@18/server/storage/bufmgr.h:406:26: warning: unused parameter 'buffer' [-Wunused-parameter]
+warning: pgrx-pg-sys@0.18.0:   406 | BufferGetPageSize(Buffer buffer)
+warning: pgrx-pg-sys@0.18.0:       |                          ^
+warning: pgrx-pg-sys@0.18.0: 5 warnings generated.
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.36s
+────────────
+ Nextest run ID a4d0e770-97e6-4fe5-9715-053a217c9966 with nextest profile: default
+    Starting 26 tests across 4 binaries (21 tests skipped)
+{"type":"suite","event":"started","test_count":2,"nextest":{"crate":"pg_trickle","test_binary":"e2e_hypertable_tests","kind":"test"}}
+{"type":"test","event":"started","name":"pg_trickle::e2e_hypertable_tests$test_timescaledb_hypertable_wal_admission_blocked_and_conversion_recovers"}
+{"type":"suite","event":"ok","passed":0,"failed":0,"ignored":2,"measured":0,"filtered_out":12,"exec_time":0,"nextest":{"crate":"pg_trickle","test_binary":"e2e_hypertable_tests","kind":"test"}}
+{"type":"suite","event":"started","test_count":2,"nextest":{"crate":"pg_trickle","test_binary":"e2e_hypertable_tests","kind":"test"}}
+{"type":"test","event":"started","name":"pg_trickle::e2e_hypertable_tests$test_timescaledb_hypertable_immediate_rejected_and_conversion_contained"}
+{"type":"suite","event":"ok","passed":0,"failed":0,"ignored":2,"measured":0,"filtered_out":12,"exec_time":0,"nextest":{"crate":"pg_trickle","test_binary":"e2e_hypertable_tests","kind":"test"}}
+        PASS [   4.307s] ( 1/26) pg_trickle::e2e_hypertable_tests test_timescaledb_hypertable_wal_admission_blocked_and_conversion_recovers
+{"type":"suite","event":"started","test_count":2,"nextest":{"crate":"pg_trickle","test_binary":"e2e_hypertable_tests","kind":"test"}}
+{"type":"test","event":"ok","name":"pg_trickle::e2e_hypertable_tests$test_timescaledb_hypertable_wal_admission_blocked_and_conversion_recovers","exec_time":4.307417042}
+{"type":"suite","event":"started","test_count":2,"nextest":{"crate":"pg_trickle","test_binary":"e2e_timescaledb_recovery_tests","kind":"test"}}
+{"type":"test","event":"started","name":"pg_trickle::e2e_timescaledb_recovery_tests$test_timescaledb_independent_frontiers_survive_recovery_and_restart"}
+{"type":"suite","event":"ok","passed":0,"failed":0,"ignored":2,"measured":0,"filtered_out":3,"exec_time":0,"nextest":{"crate":"pg_trickle","test_binary":"e2e_timescaledb_recovery_tests","kind":"test"}}
+        PASS [   4.363s] ( 2/26) pg_trickle::e2e_hypertable_tests test_timescaledb_hypertable_immediate_rejected_and_conversion_contained
+{"type":"test","event":"ok","name":"pg_trickle::e2e_hypertable_tests$test_timescaledb_hypertable_immediate_rejected_and_conversion_contained","exec_time":4.36294375}
+{"type":"suite","event":"started","test_count":2,"nextest":{"crate":"pg_trickle","test_binary":"e2e_timescaledb_recovery_tests","kind":"test"}}
+{"type":"test","event":"started","name":"pg_trickle::e2e_timescaledb_recovery_tests$test_timescaledb_topology_metadata_scales_with_chunks_and_consumers"}
+{"type":"suite","event":"ok","passed":0,"failed":0,"ignored":2,"measured":0,"filtered_out":3,"exec_time":0,"nextest":{"crate":"pg_trickle","test_binary":"e2e_timescaledb_recovery_tests","kind":"test"}}
+        PASS [   2.954s] ( 3/26) pg_trickle::e2e_timescaledb_recovery_tests test_timescaledb_topology_metadata_scales_with_chunks_and_consumers
+{"type":"suite","event":"started","test_count":2,"nextest":{"crate":"pg_trickle","test_binary":"e2e_timescaledb_recovery_tests","kind":"test"}}
+{"type":"test","event":"ok","name":"pg_trickle::e2e_timescaledb_recovery_tests$test_timescaledb_topology_metadata_scales_with_chunks_and_consumers","exec_time":2.953557708}
+{"type":"suite","event":"started","test_count":9,"nextest":{"crate":"pg_trickle","test_binary":"e2e_timescaledb_sql_tests","kind":"test"}}
+{"type":"test","event":"started","name":"pg_trickle::e2e_timescaledb_sql_tests$test_timescaledb_retention_alignment"}
+{"type":"suite","event":"ok","passed":0,"failed":0,"ignored":9,"measured":0,"filtered_out":3,"exec_time":0,"nextest":{"crate":"pg_trickle","test_binary":"e2e_timescaledb_sql_tests","kind":"test"}}
+        PASS [   3.795s] ( 4/26) pg_trickle::e2e_timescaledb_recovery_tests test_timescaledb_independent_frontiers_survive_recovery_and_restart
+{"type":"test","event":"ok","name":"pg_trickle::e2e_timescaledb_recovery_tests$test_timescaledb_independent_frontiers_survive_recovery_and_restart","exec_time":3.7954579170000002}
+{"type":"suite","event":"started","test_count":9,"nextest":{"crate":"pg_trickle","test_binary":"e2e_timescaledb_sql_tests","kind":"test"}}
+{"type":"test","event":"started","name":"pg_trickle::e2e_timescaledb_sql_tests$test_timescaledb_retention_dimensions"}
+{"type":"suite","event":"ok","passed":0,"failed":0,"ignored":9,"measured":0,"filtered_out":3,"exec_time":0,"nextest":{"crate":"pg_trickle","test_binary":"e2e_timescaledb_sql_tests","kind":"test"}}
+        PASS [   2.709s] ( 5/26) pg_trickle::e2e_timescaledb_sql_tests test_timescaledb_retention_alignment
+{"type":"suite","event":"started","test_count":9,"nextest":{"crate":"pg_trickle","test_binary":"e2e_timescaledb_sql_tests","kind":"test"}}
+{"type":"test","event":"ok","name":"pg_trickle::e2e_timescaledb_sql_tests$test_timescaledb_retention_alignment","exec_time":2.709078208}
+{"type":"test","event":"started","name":"pg_trickle::e2e_timescaledb_sql_tests$test_timescaledb_sql_aggregate_contract"}
+        PASS [   3.089s] ( 6/26) pg_trickle::e2e_timescaledb_sql_tests test_timescaledb_retention_dimensions
+{"type":"test","event":"ok","name":"pg_trickle::e2e_timescaledb_sql_tests$test_timescaledb_retention_dimensions","exec_time":3.089279833}
+{"type":"test","event":"started","name":"pg_trickle::e2e_timescaledb_sql_tests$test_timescaledb_sql_boundaries"}
+        PASS [   3.491s] ( 7/26) pg_trickle::e2e_timescaledb_sql_tests test_timescaledb_sql_aggregate_contract
+{"type":"test","event":"ok","name":"pg_trickle::e2e_timescaledb_sql_tests$test_timescaledb_sql_aggregate_contract","exec_time":3.491250292}
+{"type":"test","event":"started","name":"pg_trickle::e2e_timescaledb_sql_tests$test_timescaledb_sql_gapfill"}
+        PASS [   4.131s] ( 8/26) pg_trickle::e2e_timescaledb_sql_tests test_timescaledb_sql_boundaries
+{"type":"test","event":"ok","name":"pg_trickle::e2e_timescaledb_sql_tests$test_timescaledb_sql_boundaries","exec_time":4.131356}
+{"type":"test","event":"started","name":"pg_trickle::e2e_timescaledb_sql_tests$test_timescaledb_sql_identity"}
+        PASS [   4.796s] ( 9/26) pg_trickle::e2e_timescaledb_sql_tests test_timescaledb_sql_gapfill
+{"type":"test","event":"ok","name":"pg_trickle::e2e_timescaledb_sql_tests$test_timescaledb_sql_gapfill","exec_time":4.795903208}
+{"type":"test","event":"started","name":"pg_trickle::e2e_timescaledb_sql_tests$test_timescaledb_sql_joins_and_cascade"}
+        PASS [   3.736s] (10/26) pg_trickle::e2e_timescaledb_sql_tests test_timescaledb_sql_identity
+{"type":"test","event":"ok","name":"pg_trickle::e2e_timescaledb_sql_tests$test_timescaledb_sql_identity","exec_time":3.73561275}
+{"type":"test","event":"started","name":"pg_trickle::e2e_timescaledb_sql_tests$test_timescaledb_sql_rollups"}
+        PASS [   3.682s] (11/26) pg_trickle::e2e_timescaledb_sql_tests test_timescaledb_sql_joins_and_cascade
+{"type":"test","event":"ok","name":"pg_trickle::e2e_timescaledb_sql_tests$test_timescaledb_sql_joins_and_cascade","exec_time":3.681515208}
+{"type":"test","event":"started","name":"pg_trickle::e2e_timescaledb_sql_tests$test_timescaledb_sql_smoke"}
+        PASS [   6.889s] (12/26) pg_trickle::e2e_timescaledb_sql_tests test_timescaledb_sql_smoke
+{"type":"test","event":"ok","name":"pg_trickle::e2e_timescaledb_sql_tests$test_timescaledb_sql_smoke","exec_time":6.889479834}
+{"type":"suite","event":"started","test_count":13,"nextest":{"crate":"pg_trickle","test_binary":"e2e_timescaledb_tests","kind":"test"}}
+{"type":"test","event":"started","name":"pg_trickle::e2e_timescaledb_tests$test_timescaledb_cdc_rebuild_fences_dml_before_function_replacement"}
+{"type":"suite","event":"ok","passed":0,"failed":0,"ignored":13,"measured":0,"filtered_out":3,"exec_time":0,"nextest":{"crate":"pg_trickle","test_binary":"e2e_timescaledb_tests","kind":"test"}}
+        FAIL [   2.716s] (13/26) pg_trickle::e2e_timescaledb_tests test_timescaledb_cdc_rebuild_fences_dml_before_function_replacement
+  output ───
+
+    running 1 test
+
+    thread 'test_timescaledb_cdc_rebuild_fences_dml_before_function_replacement' (21813387) panicked at tests/e2e/timescaledb.rs:235:5:
+    assertion `left == right` failed: effective refresh mode changed for rf.st
+      left: Some("APPEND_ONLY")
+     right: Some("DIFFERENTIAL")
+    note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+    test test_timescaledb_cdc_rebuild_fences_dml_before_function_replacement ... FAILED
+
+    failures:
+
+    failures:
+        test_timescaledb_cdc_rebuild_fences_dml_before_function_replacement
+
+    test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 15 filtered out; finished in 2.45s
+
+
+{"type":"suite","event":"started","test_count":13,"nextest":{"crate":"pg_trickle","test_binary":"e2e_timescaledb_tests","kind":"test"}}
+{"type":"test","event":"failed","name":"pg_trickle::e2e_timescaledb_tests$test_timescaledb_cdc_rebuild_fences_dml_before_function_replacement","exec_time":2.716431584,"stdout":"\nthread 'test_timescaledb_cdc_rebuild_fences_dml_before_function_replacement' (21813387) panicked at tests/e2e/timescaledb.rs:235:5:\nassertion `left == right` failed: effective refresh mode changed for rf.st\n  left: Some(\"APPEND_ONLY\")\n right: Some(\"DIFFERENTIAL\")\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n"}
+{"type":"test","event":"started","name":"pg_trickle::e2e_timescaledb_tests$test_timescaledb_chunk_rollover_differential_vs_uncertain_recovery"}
+        PASS [   3.086s] (14/26) pg_trickle::e2e_timescaledb_tests test_timescaledb_chunk_rollover_differential_vs_uncertain_recovery
+{"type":"test","event":"ok","name":"pg_trickle::e2e_timescaledb_tests$test_timescaledb_chunk_rollover_differential_vs_uncertain_recovery","exec_time":3.085837584}
+{"type":"test","event":"started","name":"pg_trickle::e2e_timescaledb_tests$test_timescaledb_chunk_rollover_ingest_refresh_smoke"}
+        PASS [  18.578s] (15/26) pg_trickle::e2e_timescaledb_sql_tests test_timescaledb_sql_rollups
+{"type":"test","event":"ok","name":"pg_trickle::e2e_timescaledb_sql_tests$test_timescaledb_sql_rollups","exec_time":18.578103666}
+{"type":"test","event":"started","name":"pg_trickle::e2e_timescaledb_tests$test_timescaledb_columnstore_mixed_joins_keyless_bulk_and_cascades"}
+        PASS [   3.857s] (16/26) pg_trickle::e2e_timescaledb_tests test_timescaledb_chunk_rollover_ingest_refresh_smoke
+{"type":"test","event":"ok","name":"pg_trickle::e2e_timescaledb_tests$test_timescaledb_chunk_rollover_ingest_refresh_smoke","exec_time":3.856634625}
+{"type":"test","event":"started","name":"pg_trickle::e2e_timescaledb_tests$test_timescaledb_columnstore_policy_and_conversion_distinguishes_continuity"}
+        PASS [   3.638s] (17/26) pg_trickle::e2e_timescaledb_tests test_timescaledb_columnstore_mixed_joins_keyless_bulk_and_cascades
+{"type":"test","event":"ok","name":"pg_trickle::e2e_timescaledb_tests$test_timescaledb_columnstore_mixed_joins_keyless_bulk_and_cascades","exec_time":3.638353}
+{"type":"test","event":"started","name":"pg_trickle::e2e_timescaledb_tests$test_timescaledb_logical_restore_adopts_and_reinitializes_time_bucket_consumers"}
+        PASS [   5.173s] (18/26) pg_trickle::e2e_timescaledb_tests test_timescaledb_columnstore_policy_and_conversion_distinguishes_continuity
+{"type":"test","event":"ok","name":"pg_trickle::e2e_timescaledb_tests$test_timescaledb_columnstore_policy_and_conversion_distinguishes_continuity","exec_time":5.172720167}
+{"type":"test","event":"started","name":"pg_trickle::e2e_timescaledb_tests$test_timescaledb_populated_attach_without_source_dml_reinitializes"}
+        PASS [   3.345s] (19/26) pg_trickle::e2e_timescaledb_tests test_timescaledb_logical_restore_adopts_and_reinitializes_time_bucket_consumers
+{"type":"test","event":"ok","name":"pg_trickle::e2e_timescaledb_tests$test_timescaledb_logical_restore_adopts_and_reinitializes_time_bucket_consumers","exec_time":3.3447280839999998}
+{"type":"test","event":"started","name":"pg_trickle::e2e_timescaledb_tests$test_timescaledb_repro_1656_auto_row_cdc_rebuild_columnstore_and_heap_control"}
+        PASS [   2.990s] (20/26) pg_trickle::e2e_timescaledb_tests test_timescaledb_populated_attach_without_source_dml_reinitializes
+{"type":"test","event":"ok","name":"pg_trickle::e2e_timescaledb_tests$test_timescaledb_populated_attach_without_source_dml_reinitializes","exec_time":2.9903591670000003}
+{"type":"test","event":"started","name":"pg_trickle::e2e_timescaledb_tests$test_timescaledb_repro_1657_drop_detach_zero_dml_and_detached_write_isolation"}
+        PASS [   3.071s] (21/26) pg_trickle::e2e_timescaledb_tests test_timescaledb_repro_1656_auto_row_cdc_rebuild_columnstore_and_heap_control
+{"type":"test","event":"ok","name":"pg_trickle::e2e_timescaledb_tests$test_timescaledb_repro_1656_auto_row_cdc_rebuild_columnstore_and_heap_control","exec_time":3.070899166}
+{"type":"test","event":"started","name":"pg_trickle::e2e_timescaledb_tests$test_timescaledb_rollback_concurrency_restart_and_extension_order"}
+        PASS [   3.235s] (22/26) pg_trickle::e2e_timescaledb_tests test_timescaledb_repro_1657_drop_detach_zero_dml_and_detached_write_isolation
+{"type":"test","event":"ok","name":"pg_trickle::e2e_timescaledb_tests$test_timescaledb_repro_1657_drop_detach_zero_dml_and_detached_write_isolation","exec_time":3.2345395}
+{"type":"test","event":"started","name":"pg_trickle::e2e_timescaledb_tests$test_timescaledb_scheduled_zero_dml_drop_detach_and_concurrency"}
+        PASS [   9.547s] (23/26) pg_trickle::e2e_timescaledb_tests test_timescaledb_rollback_concurrency_restart_and_extension_order
+{"type":"test","event":"ok","name":"pg_trickle::e2e_timescaledb_tests$test_timescaledb_rollback_concurrency_restart_and_extension_order","exec_time":9.547307583}
+{"type":"test","event":"started","name":"pg_trickle::e2e_timescaledb_tests$test_timescaledb_split_merge_replacement_reinitializes_each_consumer"}
+        PASS [   3.076s] (24/26) pg_trickle::e2e_timescaledb_tests test_timescaledb_split_merge_replacement_reinitializes_each_consumer
+{"type":"test","event":"ok","name":"pg_trickle::e2e_timescaledb_tests$test_timescaledb_split_merge_replacement_reinitializes_each_consumer","exec_time":3.075758833}
+{"type":"test","event":"started","name":"pg_trickle::e2e_timescaledb_tests$test_timescaledb_trusted_classification_roles_and_negative_controls"}
+        PASS [  10.693s] (25/26) pg_trickle::e2e_timescaledb_tests test_timescaledb_scheduled_zero_dml_drop_detach_and_concurrency
+{"type":"test","event":"ok","name":"pg_trickle::e2e_timescaledb_tests$test_timescaledb_scheduled_zero_dml_drop_detach_and_concurrency","exec_time":10.693228208}
+        PASS [   8.518s] (26/26) pg_trickle::e2e_timescaledb_tests test_timescaledb_trusted_classification_roles_and_negative_controls
+{"type":"test","event":"ok","name":"pg_trickle::e2e_timescaledb_tests$test_timescaledb_trusted_classification_roles_and_negative_controls","exec_time":8.517978959}
+────────────
+     Summary [  68.834s] 26 tests run: 25 passed, 1 failed, 21 skipped
+        FAIL [   2.716s] (13/26) pg_trickle::e2e_timescaledb_tests test_timescaledb_cdc_rebuild_fences_dml_before_function_replacement
+{"type":"suite","event":"ok","passed":2,"failed":0,"ignored":2,"measured":0,"filtered_out":10,"exec_time":8.670360792,"nextest":{"crate":"pg_trickle","test_binary":"e2e_hypertable_tests","kind":"test"}}
+{"type":"suite","event":"ok","passed":2,"failed":0,"ignored":2,"measured":0,"filtered_out":1,"exec_time":6.749015625,"nextest":{"crate":"pg_trickle","test_binary":"e2e_timescaledb_recovery_tests","kind":"test"}}
+{"type":"suite","event":"ok","passed":9,"failed":0,"ignored":9,"measured":0,"filtered_out":18446744073709551610,"exec_time":51.101578999,"nextest":{"crate":"pg_trickle","test_binary":"e2e_timescaledb_sql_tests","kind":"test"}}
+{"type":"suite","event":"failed","passed":12,"failed":1,"ignored":13,"measured":0,"filtered_out":18446744073709551606,"exec_time":62.94477646,"nextest":{"crate":"pg_trickle","test_binary":"e2e_timescaledb_tests","kind":"test"}}
+error: test run failed
+TimescaleDB compatibility report: /private/tmp/pgtrickle-pr1871-arm64-8569894-tierB-r1/timescaledb-pg18.7-2.32.3/qualification.json
+=== TimescaleDB compatibility configuration: postgres-pg18.7-no-timescaledb ===
+Full E2E run id: full-e2e-56993-1798395362
+warning: pgrx-pg-sys@0.18.0: In file included from /private/tmp/pg-trickle-pr1871/target/debug/build/pgrx-pg-sys/709c2c67096657d0/out/pgrx-cshim.c:15:
+warning: pgrx-pg-sys@0.18.0: In file included from /private/tmp/pg-trickle-pr1871/target/debug/build/pgrx-pg-sys/709c2c67096657d0/out/pgrx-cshim-static-pg18.c:1:
+warning: pgrx-pg-sys@0.18.0: In file included from /private/tmp/pg-trickle-pr1871/vendor/pgrx-pg-sys/include/pg18.h:14:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/funcapi.h:21:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/executor/executor.h:17:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/executor/execdesc.h:18:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/nodes/execnodes.h:32:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/access/tupconvert.h:20:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/executor/tuptable.h:18:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/access/htup_details.h:21:
+warning: pgrx-pg-sys@0.18.0: /opt/homebrew/include/postgresql@18/server/storage/bufpage.h:329:44: warning: unused parameter 'page' [-Wunused-parameter]
+warning: pgrx-pg-sys@0.18.0:   329 | PageValidateSpecialPointer(const PageData *page)
+warning: pgrx-pg-sys@0.18.0:       |                                            ^
+warning: pgrx-pg-sys@0.18.0: In file included from /private/tmp/pg-trickle-pr1871/target/debug/build/pgrx-pg-sys/709c2c67096657d0/out/pgrx-cshim.c:15:
+warning: pgrx-pg-sys@0.18.0: In file included from /private/tmp/pg-trickle-pr1871/target/debug/build/pgrx-pg-sys/709c2c67096657d0/out/pgrx-cshim-static-pg18.c:1:
+warning: pgrx-pg-sys@0.18.0: In file included from /private/tmp/pg-trickle-pr1871/vendor/pgrx-pg-sys/include/pg18.h:14:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/funcapi.h:21:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/executor/executor.h:17:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/executor/execdesc.h:18:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/nodes/execnodes.h:35:
+warning: pgrx-pg-sys@0.18.0: /opt/homebrew/include/postgresql@18/server/lib/ilist.h:537:29: warning: unused parameter 'head' [-Wunused-parameter]
+warning: pgrx-pg-sys@0.18.0:   537 | dlist_next_node(dlist_head *head, dlist_node *node)
+warning: pgrx-pg-sys@0.18.0:       |                             ^
+warning: pgrx-pg-sys@0.18.0: /opt/homebrew/include/postgresql@18/server/lib/ilist.h:547:29: warning: unused parameter 'head' [-Wunused-parameter]
+warning: pgrx-pg-sys@0.18.0:   547 | dlist_prev_node(dlist_head *head, dlist_node *node)
+warning: pgrx-pg-sys@0.18.0:       |                             ^
+warning: pgrx-pg-sys@0.18.0: /opt/homebrew/include/postgresql@18/server/lib/ilist.h:1054:29: warning: unused parameter 'head' [-Wunused-parameter]
+warning: pgrx-pg-sys@0.18.0:  1054 | slist_next_node(slist_head *head, slist_node *node)
+warning: pgrx-pg-sys@0.18.0:       |                             ^
+warning: pgrx-pg-sys@0.18.0: In file included from /private/tmp/pg-trickle-pr1871/target/debug/build/pgrx-pg-sys/709c2c67096657d0/out/pgrx-cshim.c:15:
+warning: pgrx-pg-sys@0.18.0: In file included from /private/tmp/pg-trickle-pr1871/target/debug/build/pgrx-pg-sys/709c2c67096657d0/out/pgrx-cshim-static-pg18.c:1:
+warning: pgrx-pg-sys@0.18.0: In file included from /private/tmp/pg-trickle-pr1871/vendor/pgrx-pg-sys/include/pg18.h:25:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/access/heapam.h:23:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/access/tableam.h:24:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/storage/read_stream.h:17:
+warning: pgrx-pg-sys@0.18.0: /opt/homebrew/include/postgresql@18/server/storage/bufmgr.h:406:26: warning: unused parameter 'buffer' [-Wunused-parameter]
+warning: pgrx-pg-sys@0.18.0:   406 | BufferGetPageSize(Buffer buffer)
+warning: pgrx-pg-sys@0.18.0:       |                          ^
+warning: pgrx-pg-sys@0.18.0: 5 warnings generated.
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.44s
+────────────
+ Nextest run ID d569f48e-7e4d-4faf-8a85-375f2b845e15 with nextest profile: default
+    Starting 6 tests across 3 binaries (135 tests skipped)
+{"type":"suite","event":"started","test_count":4,"nextest":{"crate":"pg_trickle","test_binary":"e2e_hypertable_tests","kind":"test"}}
+{"type":"test","event":"started","name":"pg_trickle::e2e_hypertable_tests$test_hypertable_spoofed_metadata_ignored_and_ordinary_row_cdc_has_zero_guard"}
+{"type":"test","event":"started","name":"pg_trickle::e2e_hypertable_tests$test_inheritance_immediate_suspends_and_native_partition_control_passes"}
+        PASS [   2.792s] (1/6) pg_trickle::e2e_hypertable_tests test_hypertable_spoofed_metadata_ignored_and_ordinary_row_cdc_has_zero_guard
+{"type":"test","event":"ok","name":"pg_trickle::e2e_hypertable_tests$test_hypertable_spoofed_metadata_ignored_and_ordinary_row_cdc_has_zero_guard","exec_time":2.791850042}
+{"type":"suite","event":"started","test_count":4,"nextest":{"crate":"pg_trickle","test_binary":"e2e_partition_tests","kind":"test"}}
+{"type":"test","event":"started","name":"pg_trickle::e2e_partition_tests$test_partition_range_differential_refresh"}
+        PASS [   2.855s] (2/6) pg_trickle::e2e_hypertable_tests test_inheritance_immediate_suspends_and_native_partition_control_passes
+{"type":"test","event":"ok","name":"pg_trickle::e2e_hypertable_tests$test_inheritance_immediate_suspends_and_native_partition_control_passes","exec_time":2.854853625}
+{"type":"suite","event":"ok","passed":2,"failed":0,"ignored":2,"measured":0,"filtered_out":10,"exec_time":5.646703667,"nextest":{"crate":"pg_trickle","test_binary":"e2e_hypertable_tests","kind":"test"}}
+{"type":"test","event":"started","name":"pg_trickle::e2e_partition_tests$test_retention_concurrent_detach_preserves_retained_history"}
+        PASS [   2.895s] (3/6) pg_trickle::e2e_partition_tests test_partition_range_differential_refresh
+{"type":"test","event":"ok","name":"pg_trickle::e2e_partition_tests$test_partition_range_differential_refresh","exec_time":2.8945057910000003}
+{"type":"suite","event":"started","test_count":2,"nextest":{"crate":"pg_trickle","test_binary":"e2e_stmt_cdc_tests","kind":"test"}}
+{"type":"test","event":"started","name":"pg_trickle::e2e_stmt_cdc_tests$test_stmt_cdc_default_trigger_is_statement_level"}
+        PASS [   3.000s] (4/6) pg_trickle::e2e_partition_tests test_retention_concurrent_detach_preserves_retained_history
+{"type":"test","event":"ok","name":"pg_trickle::e2e_partition_tests$test_retention_concurrent_detach_preserves_retained_history","exec_time":2.999671916}
+{"type":"suite","event":"ok","passed":2,"failed":0,"ignored":2,"measured":0,"filtered_out":106,"exec_time":5.894177707,"nextest":{"crate":"pg_trickle","test_binary":"e2e_partition_tests","kind":"test"}}
+{"type":"test","event":"started","name":"pg_trickle::e2e_stmt_cdc_tests$test_stmt_cdc_pending_changes_and_retention_survive_rebuild"}
+        PASS [   2.985s] (5/6) pg_trickle::e2e_stmt_cdc_tests test_stmt_cdc_default_trigger_is_statement_level
+{"type":"test","event":"ok","name":"pg_trickle::e2e_stmt_cdc_tests$test_stmt_cdc_default_trigger_is_statement_level","exec_time":2.9847502500000003}
+        PASS [   3.077s] (6/6) pg_trickle::e2e_stmt_cdc_tests test_stmt_cdc_pending_changes_and_retention_survive_rebuild
+{"type":"test","event":"ok","name":"pg_trickle::e2e_stmt_cdc_tests$test_stmt_cdc_pending_changes_and_retention_survive_rebuild","exec_time":3.07703075}
+{"type":"suite","event":"ok","passed":2,"failed":0,"ignored":0,"measured":0,"filtered_out":15,"exec_time":6.061781,"nextest":{"crate":"pg_trickle","test_binary":"e2e_stmt_cdc_tests","kind":"test"}}
+────────────
+     Summary [   8.932s] 6 tests run: 6 passed, 135 skipped
+TimescaleDB compatibility report: /private/tmp/pgtrickle-pr1871-arm64-8569894-tierB-r1/postgres-pg18.7-no-timescaledb/qualification.json

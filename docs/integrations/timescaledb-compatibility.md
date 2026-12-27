@@ -123,13 +123,13 @@ runner.
 The upstream Docker upgrade guide describes switching the image while reusing
 its data directory, then running `ALTER EXTENSION timescaledb UPDATE` in each
 database. It says patch releases should be safe and directs operators to
-release notes for non-patch steps. The original PR #1871 chain used an earlier
-package/source and lacked its exact command transcript. The corrected
-reconciled candidate re-executed 2.31.2 → 2.32.1 → 2.32.3 on a reused
-PostgreSQL 18.7 data directory with pending CDC at both image switches; refresh
-after each switch was differential with exact results. Its script and full
+release notes for non-patch steps. The earlier PR #1871 chain used an earlier
+package/source and did not retain its command transcript. The final
+f839255f candidate re-executed 2.31.2 → 2.32.1 → 2.32.3 on a reused PostgreSQL
+18.7 data directory with pending CDC at both image switches; each catch-up was
+differential and matched the native query exactly. Its exact script and full
 command/output transcript are in the
-[reconciled ARM64 evidence](../../tests/release/evidence/v0.112.0-pr1871-reconciled-arm64/README.md).
+[final ARM64 evidence](../../tests/release/evidence/v0.112.0-pr1871-f839255f/README.md).
 The run used rowstore chunks and the pg_trickle 0.111.0 development package;
 compressed data, a direct 2.31.2 → 2.32.3 switch, pg_trickle upgrade order and
 the exact v0.112.0 package remain unqualified. See the
@@ -328,32 +328,50 @@ scaling law, or explain the full refresh regression.
 
 ### Reconciled current-candidate qualification
 
-Current-candidate Tier B qualification was executed from runtime and test
-source `866a4b157bcf13f202c5686910ee4e5d00b81bfb`, based on reconciled main
-`3d3fcb517db87c24a5d4a54f1da6a51d56de2b5a`. The candidate package identifies
-as pg_trickle 0.111.0. Full ARM64 provenance, installed-extension digest,
-image IDs, selected case counts, native-query results and logs are retained in
-the [ARM64 qualification record](../../tests/release/evidence/v0.112.0-pr1871-reconciled-arm64/README.md).
-The hosted Linux AMD64 matrix is [Tier B run 52138461431](https://github.com/trickle-labs/pg-trickle/actions/runs/52138461431). Its qualification reports bind runtime and test source to commit `866a4b15` and a test-source tree SHA-256 of `dc16af38bb79049b71c44fa70e096915a170ae32e3c762c1b09a0a442ace0042`. All four reports verified the same 159-file candidate package payload, SHA-256 `44357d0db917f54259de49b1213c9f6c390c46dd7d05b7e9837f99cba80caee5`, and installed `pg_trickle.so` SHA-256 `7aa39fe9d77dd6ff233645d1ffceb6f8737b7be10229d5d8560798762d910d66`.
+Final-candidate Tier B qualification was executed from runtime and test
+source `f839255fec68ba317c86e3b98fe10ca51d502411`, based on reconciled main
+`3d3fcb517db87c24a5d4a54f1da6a51d56de2b5a`. Its E2E test tree SHA-256 is
+`e824b18ae51f10d77184a8886dc88bb4d94aeb43a25120c90914e3fc2f7aec3e`. Both
+architecture packages identify as pg_trickle 0.111.0 and contain 159 verified
+files. Full package manifests, installed-file attestations, exact case
+selections, image identities, native-query results, first-attempt failures
+and logs are retained in the
+[f839255f evidence record](../../tests/release/evidence/v0.112.0-pr1871-f839255f/README.md).
 
-Each version selected and passed all required cases with zero failures,
-skips, retries or exclusions. Native PostgreSQL 18.7 passed all six controls
-with the same zero counts. Actual versions, package payload hashes, installed
-extension hashes and image identities are in the platform-specific reports.
+The hosted Linux AMD64 Tier B workflow is
+[run 52151128566](https://github.com/trickle-labs/pg-trickle/actions/runs/52151128566).
+The current-candidate ARM64 suite ran in Linux ARM64 containers from macOS
+27.2.1 ARM64. Each declared TimescaleDB version selected and passed all 26
+required cases on both architectures; native PostgreSQL 18.7 passed all six
+controls on both. All configurations had zero failures, skips, retries and
+exclusions.
 
-| Configuration | Required / passed | Failed / skipped / retries / excluded | Pinned base-image digest | Built image ID |
-|---|---:|---|---|---|
-| Linux AMD64, PostgreSQL 18.7 / TimescaleDB 2.31.2 | 26 / 26 | 0 / 0 / 0 / 0 | `sha256:e3777b7d120cd448606f32b3e1fd020d9931c32f7a63f3d3dff51cb560b61d6e` (platform `sha256:3f6847035899cdb831e764da170032efb5646445a0996677db961d247613c5fb`) | `sha256:d6572e267bd94538bcc58689e4f570871cf241db2722800c52c32245e6b4ba72` |
-| Linux AMD64, PostgreSQL 18.7 / TimescaleDB 2.32.1 | 26 / 26 | 0 / 0 / 0 / 0 | `sha256:8168160432bbbbf89aa6147bb8cf3a6bdb292dad939b22927a60327bb6b067b2` (platform `sha256:5f5256bd9c4a4abb5f2f2b4a2b0048d6c6428bef5e39b34e9bafb92515001375`) | `sha256:e97d28e0940a6b956785f50587715f6ab9738054caef16f02b2c553b311058ce` |
-| Linux AMD64, PostgreSQL 18.7 / TimescaleDB 2.32.3 | 26 / 26 | 0 / 0 / 0 / 0 | `sha256:cc6bd9c12357c7434219f0be607d7731fe19a68e529d1d97ac58077505ab1067` (platform `sha256:4f582ce219161eb27749a0429a742ab8d7a80a3c7a0996ac93e090277ad8f35d`) | `sha256:bc112ec5c4c0eb1d1145690d8e989933de908541c72cab097dca743f8858777d` |
-| Linux AMD64, PostgreSQL 18.7 / no TimescaleDB | 6 / 6 | 0 / 0 / 0 / 0 | `sha256:ece55f7868da684e400f82f1030a050718adbdd65c23aa500c486f6e2950dc0f` (platform `sha256:a197bcc7150b0a7e35796ef0c110693cba6edd41e92b564cc50b976f17532423`) | `sha256:68d93cf199aa9d180569ddd1dcee49939dba81ee3fc46910351d8bbe97846bfa` |
+| Configuration | ARM64 built image ID | AMD64 built image ID | Required / passed per architecture | Failures / skips / retries / exclusions |
+|---|---|---|---:|---:|
+| PostgreSQL 18.7 / TimescaleDB 2.31.2 | `sha256:57673db8e8f02f63f3cfbba81268f7b36e1ea3d88dc4cc60595e2ef6b1c658f9` | `sha256:2eec3c5e44e97182268d61651453b326c442a6c9a1ef6a8cdbcb04c06e546429` | 26 / 26 | 0 / 0 / 0 / 0 |
+| PostgreSQL 18.7 / TimescaleDB 2.32.1 | `sha256:ef075cef7b7c9e00801a0c795abfc514167e65b2f805edb38f5176d61e4f4e78` | `sha256:0c3cde108e849e254ee1708e531f2b02387368023921a9b994f764eac71d6b65` | 26 / 26 | 0 / 0 / 0 / 0 |
+| PostgreSQL 18.7 / TimescaleDB 2.32.3 | `sha256:f86e481b33f4f22309c72f91975e51ae67d10cee9729cf5ea4630e169498f52b` | `sha256:d46c0bebad41599aa90061ebe08da0ea93845e29285ce0e783ecd44151c70393` | 26 / 26 | 0 / 0 / 0 / 0 |
+| PostgreSQL 18.7 / native controls | `sha256:a71751484643c534c369580374fd9f261c480823fa4278d7e69a50fcb4d9ad41` | `sha256:b1469df9911db9e3da86ecd790f8ed363fce92eef47593ee0990306a698949dc` | 6 / 6 | 0 / 0 / 0 / 0 |
 
-ARM64 ran in Linux ARM64 containers from a macOS 27.2.1 ARM64 host, and
-AMD64 ran on hosted Linux. Both use zero retries and retain first-attempt
-reports. Earlier ARM64 startup/port-observation attempts had reported failures
-but their temporary raw logs were unavailable; those logs have not been
-recreated. The current complete ARM64 matrix passed every required case and
-is the qualifying evidence for this candidate.
+The ARM64 package payload SHA-256 is
+`74e1aa02e888d5d85356e32daed64d5579b66d2fb42fa63c663e5ee424fb3eaf`; its
+installed `pg_trickle.so` SHA-256 is
+`f6cae9c6740196c3292d0c694193fea9e5946d46cd2ebe3e0bf2a49478ac0972`. The
+AMD64 payload SHA-256 is
+`6e453a13b23d3c2a636141552ed0414291a69d512950a3e76ca6c67055e1777a`; its
+installed `pg_trickle.so` SHA-256 is
+`7aa39fe9d77dd6ff233645d1ffceb6f8737b7be10229d5d8560798762d910d66`.
+Both packages were verified against the exact candidate commit, PG 18.7,
+release profile, `pg18` feature, no instrumentation and no unsafe E2E hooks.
+
+The exact first-attempt failures are retained alongside the reports. An
+intermediate AMD64 2.32.3 run exposed an overly narrow effective-mode
+assertion; the next ARM64 run exposed a scheduler race from reading latest
+refresh evidence twice; the final assertion captures one evidence snapshot.
+The first f839255 ARM64 attempt stopped before executing cases because system
+Python 3.9 could not evaluate `str | None`; Python 3.12.14 passed the full
+matrix. Older ARM64 startup/port-observation failures had no retained logs and
+were not reconstructed.
 
 The built-in current-candidate smoke is one sample per platform/version and
 is characterization, not a paired architecture comparison or performance
@@ -361,12 +379,12 @@ budget:
 
 | Runner | TimescaleDB | Ordinary-refresh median / p95 ms | Total refresh ms | Rollover reinitializations | Post-compression reinitializations |
 |---|---:|---:|---:|---:|---:|
-| ARM64 | 2.31.2 | 52.47 / 79.22 | 887.38 | 0 | 2 |
-| ARM64 | 2.32.1 | 51.09 / 62.46 | 833.84 | 0 | 2 |
-| ARM64 | 2.32.3 | 51.60 / 66.01 | 838.45 | 0 | 2 |
-| AMD64 | 2.31.2 | 106.10 / 205.45 | 1788.08 | 0 | 2 |
-| AMD64 | 2.32.1 | 58.34 / 116.40 | 1028.72 | 0 | 2 |
-| AMD64 | 2.32.3 | 88.17 / 110.65 | 1418.88 | 0 | 2 |
+| ARM64 | 2.31.2 | 51.28 / 61.32 | 817.50 | 0 | 2 |
+| ARM64 | 2.32.1 | 52.17 / 125.29 | 907.54 | 0 | 2 |
+| ARM64 | 2.32.3 | 51.04 / 67.49 | 849.39 | 0 | 2 |
+| AMD64 | 2.31.2 | 62.69 / 124.39 | 1102.62 | 0 | 2 |
+| AMD64 | 2.32.1 | 62.14 / 75.29 | 1041.15 | 0 | 2 |
+| AMD64 | 2.32.3 | 102.50 / 118.07 | 1637.27 | 0 | 2 |
 
 The older three-run paired comparison shows material overhead relative to its
 historical baseline but does not attribute the cost to a specific check. Both

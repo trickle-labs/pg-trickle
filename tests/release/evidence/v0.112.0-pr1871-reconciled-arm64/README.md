@@ -1,8 +1,6 @@
 # PR #1871 reconciled ARM64 evidence
 
-This record binds the corrected lifecycle test source to the reconciled base
-and its installed-extension qualification. It is development evidence for the
-scoped PR #1871 delivery, not exact v0.112.0 release qualification.
+This record preserves the earlier reconciled candidate `866a4b157bcf13f202c5686910ee4e5d00b81bfb` and its installed-extension evidence. It is superseded for final PR #1871 Tier B qualification by the [f839255f evidence record](../v0.112.0-pr1871-f839255f/README.md). It remains development evidence, not exact v0.112.0 release qualification.
 
 ## Candidate and package provenance
 
@@ -22,11 +20,11 @@ scoped PR #1871 delivery, not exact v0.112.0 release qualification.
 - The full candidate provenance manifest is `candidate-provenance.json`.
 
 The package and test source both identify commit `866a4b15…`. Later PR commits
-that update this evidence, compatibility documentation and the implementation
-plan do not change runtime or E2E test source. The final PR head and integrated
-merge candidate are recorded on the PR after their checks finish.
+changed documentation/evidence and one E2E refresh assertion. The production
+runtime source did not change, but the E2E source did; use the f839255f record
+for final candidate selection and results.
 
-## Current-candidate Tier B
+## Earlier reconciled-candidate Tier B
 
 Command:
 
@@ -74,7 +72,7 @@ Compression still causes conservative reinitialization of both consumers; its
 cause remains unresolved. These are one sample per TimescaleDB version, not
 independent-axis scaling or causal attribution.
 
-## Current-candidate chained TimescaleDB upgrade
+## Earlier reconciled-candidate chained TimescaleDB upgrade
 
 `upgrade-chain.sh` is the executed command sequence; `upgrade-chain-r3.log`
 retains its complete `bash -x` transcript and output. It used the exact
