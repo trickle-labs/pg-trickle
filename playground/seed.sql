@@ -115,7 +115,7 @@ SELECT pgtrickle.create_stream_table(
         SELECT c.id AS customer_id,
                c.name,
                c.region,
-               COUNT(DISTINCT o.id)              AS order_count,
+               COUNT(*)                           AS order_count,
                SUM(o.quantity)                    AS total_items,
                SUM(o.quantity * p.price)          AS total_revenue,
                MIN(o.order_date)                  AS first_order,
