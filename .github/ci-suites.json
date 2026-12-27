@@ -26819,6 +26819,42 @@
       "observed_light_s": null,
       "observed_full_s": null
     },
+    "e2e_soak_tests::test_soak_rejects_zero_duration": {
+      "allocation": "scheduled_only",
+      "features": "pg18",
+      "harness": "e2e-nightly",
+      "risk_surface": "Soak workload configuration",
+      "assertion": "Reject a zero-duration soak before qualification",
+      "isolation": "scheduled",
+      "dual_reason": null,
+      "cfg_note": null,
+      "observed_light_s": null,
+      "observed_full_s": null
+    },
+    "e2e_soak_tests::test_soak_worker_check_rejects_other_database_scheduler": {
+      "allocation": "scheduled_only",
+      "features": "pg18",
+      "harness": "e2e-nightly",
+      "risk_surface": "Soak scheduler liveness",
+      "assertion": "A scheduler for a different database cannot certify the measured database",
+      "isolation": "scheduled",
+      "dual_reason": null,
+      "cfg_note": null,
+      "observed_light_s": null,
+      "observed_full_s": null
+    },
+    "e2e_soak_tests::test_soak_measured_backend_reports_first_refresh_error": {
+      "allocation": "scheduled_only",
+      "features": "pg18",
+      "harness": "e2e-nightly",
+      "risk_surface": "Soak refresh error handling",
+      "assertion": "The measured backend surfaces a first-attempt failure even if later recovery succeeds",
+      "isolation": "scheduled",
+      "dual_reason": null,
+      "cfg_note": null,
+      "observed_light_s": null,
+      "observed_full_s": null
+    },
     "e2e_soak_tests::test_soak_join_refresh_error_is_not_suppressed": {
       "allocation": "scheduled_only",
       "features": "pg18",
