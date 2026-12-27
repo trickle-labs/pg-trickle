@@ -142,3 +142,32 @@ calls, median per-call refresh p95 including commit rose from 22.38 to
 61.00 ms for vector_agg and 22.35 to 52.49 ms for merge. The history table
 also grew during each run. These observations cannot isolate the effect of
 cache growth on latency. The stability test and its 20% limit still apply.
+
+### Same workload after scratch catalog cleanup
+
+[Follow-up samples](sustained-after.csv.gz) use the same commands in reverse
+order, merge first. The runtime matches `06999df4499a3298b27c6db727bc363f5bb3a7ce`
+and the image ID is
+`sha256:ffdeb73ddd45123ae498a2e97cba84fcf8f549d43655d352c55fcd3d58f0cf31`.
+The harness was `aea3fe8c0893e3f93cfd460cd124aa36d3d0f67d`.
+Both runs completed on December 27, 2026. All 2,000 comparisons passed.
+An earlier incomplete capture lost its output file and is excluded.
+
+| Strategy | Cache bytes at 100 | At 50,000 | At 100,000 | Final RSS KiB | Final anonymous KiB |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| merge | 1844048 | 1898688 | 1900304 | 186976 | 21368 |
+| vector_agg | 1868864 | 1923376 | 1926056 | 187288 | 21648 |
+
+Over the last 50,000 refreshes, cache use rose by 1,616 bytes on merge
+and 2,680 on vector_agg. Median per-call p95 from the first to last ten
+calls rose from 34.63 to 65.92 ms on merge and from 22.85 to 53.74 ms
+on vector_agg. Late merge p95 was higher than in the earlier run.
+The host was shared and the revisions include other changes. These
+single runs cannot establish a throughput improvement.
+
+The separate one-hour stability workload still failed its 20% RSS limit
+on this image. The backend grew from 91,096 to 124,620 KiB in 6,490 cycles
+despite all five final comparisons matching. Shared pages accounted for
+31,920 KiB of that increase and anonymous memory for 1,604 KiB. The
+original log was lost after measurement. See [the stability report](https://github.com/trickle-labs/pg-trickle/issues/1880)
+for the commands and comparison with the earlier runtime.
