@@ -42,6 +42,24 @@ The [RSS samples](soak.csv) include all periodic readings. Blank component
 fields mean that only total RSS was logged. The final row comparisons
 matched in both one-hour runs. Both failed on memory growth.
 
+### After integrating the capture changes
+
+The rows labeled `integrated` use the same test at
+`61ce45593a9b17fa5fb494825a24d217c363f1b7` with the runtime from
+`8d84f1aa179b2d7f0151a0c7ad24bac0ef0be265`. The new image ID was
+`sha256:b80f46633e063c94925dd2323ea0a6c379ca67ed25bc73a912ff4bc7811c4a93`.
+Some local validation and performance tests ran at the same time.
+
+| Seconds | Cycles | Initial KiB | Final KiB | Growth | Limit |
+| ---: | ---: | ---: | ---: | ---: | --- |
+| 30 | 53 | 91020 | 98980 | 8.7% | Passed |
+| 600 | 1067 | 90244 | 106780 | 18.3% | Passed |
+| 3600 | 6546 | 90840 | 136812 | 50.6% | Failed |
+
+All final row comparisons passed. Over the hour, shared RSS increased by
+32,956 KiB and anonymous RSS by 13,016 KiB. File-backed RSS stayed at
+22,372 KiB. The ten-minute pass did not predict the one-hour result.
+
 ## Isolating memory growth
 
 Run the [profile](profile.sh) in fresh disposable containers. The first six
@@ -89,3 +107,38 @@ flat while RSS still increased. These controls do not establish which
 extension statements account for the growth. A useful next comparison is
 to sample cache usage around each individual staging statement for one
 fixed input. Keep total RSS as the qualification measure.
+
+## A single backend over 100,000 refreshes
+
+Use the [sustained run](sustained.sh) to test whether the cache levels off.
+Each command starts a fresh container with two CPUs, 2 GiB RAM and scheduling
+disabled. Each call makes 100 updates to batches of 50 rows, with one source
+commit and one manual differential refresh commit per batch. For a smoke
+test use two calls. The recorded runs used 1,000 each.
+
+```sh
+bash benchmarks/consumer-boundaries/soak/sustained.sh pg_trickle_e2e:latest on 1000 > vector.csv
+bash benchmarks/consumer-boundaries/soak/sustained.sh pg_trickle_e2e:latest off 1000 > merge.csv
+```
+
+The session setting `pg_trickle.aggregate_fast_path` selects the path.
+Both runs used the integrated image above, with other work on the host.
+Each call checks the backend PID, every source value, 100 nonempty
+differential refreshes with the requested strategy and no full fallback,
+and the public result against native SQL using `EXCEPT ALL` both ways.
+All 2,000 comparisons passed. The [samples](sustained.csv.gz) contain
+the two runs in order, with one CSV header. The replay script suppresses
+an initial blank line and names the temporary procedure `measure_refreshes`.
+
+| Strategy | Cache bytes at 100 | At 50,000 | At 100,000 | Final RSS KiB | Final anonymous KiB |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| vector_agg | 2048264 | 89154624 | 176383816 | 360136 | 194376 |
+| merge | 1888720 | 23745288 | 45597688 | 230532 | 64884 |
+
+CacheMemoryContext usage rose by 1,745 and 437 bytes per refresh respectively
+over the final 50,000. Shared RSS changed by less than 500 KiB on either
+path in that interval. Both paths slowed. Comparing the first and last ten
+calls, median per-call refresh p95 including commit rose from 22.38 to
+61.00 ms for vector_agg and 22.35 to 52.49 ms for merge. The history table
+also grew during each run. These observations cannot isolate the effect of
+cache growth on latency. The stability test and its 20% limit still apply.
