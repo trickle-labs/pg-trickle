@@ -2280,6 +2280,18 @@
       "observed_light_s": 7.056,
       "observed_full_s": null
     },
+    "e2e_aggregate_coverage_tests::test_vector_aggregate_repeated_commits_bound_backend_cache_growth": {
+      "allocation": "light_only",
+      "features": "light-e2e",
+      "harness": "stock PG 18.6 with packaged extension",
+      "risk_surface": "Repeated vector aggregate refresh on one backend",
+      "assertion": "Bound catalog cache growth across committed differential refreshes and check the multiset",
+      "isolation": "parallel",
+      "dual_reason": null,
+      "cfg_note": null,
+      "observed_light_s": null,
+      "observed_full_s": null
+    },
     "e2e_aggregate_coverage_tests::test_vector_aggregate_selected_for_bounded_mixed_pages_and_text_key_falls_back": {
       "allocation": "light_only",
       "features": "light-e2e",
@@ -32265,6 +32277,18 @@
       "dual_reason": null,
       "cfg_note": null,
       "observed_light_s": 0.461,
+      "observed_full_s": null
+    },
+    "e2e_window_tests::test_window_differential_renamed_group_key_preserves_rank": {
+      "allocation": "light_only",
+      "features": "light-e2e",
+      "harness": "stock PG 18.6 with packaged extension",
+      "risk_surface": "Window over grouped join with renamed key",
+      "assertion": "Rank ties and key movement match native SQL without full fallback",
+      "isolation": "parallel",
+      "dual_reason": null,
+      "cfg_note": null,
+      "observed_light_s": null,
       "observed_full_s": null
     },
     "e2e_window_tests::test_window_differential_partition_key_change": {

@@ -1248,6 +1248,35 @@ async fn test_ec03_coalesce_window_data_correctness() {
 /// DELETE(old) + INSERT(new); the old partition-key triggers recompute of
 /// partition A, the new partition-key triggers recompute of partition B.
 #[tokio::test]
+async fn test_window_differential_renamed_group_key_preserves_rank() {
+    let db = E2eDb::new().await.with_extension().await;
+    e2e::disable_scheduler(&db).await;
+    db.execute("CREATE TABLE ranked_products (id int PRIMARY KEY, category text, name text)")
+        .await;
+    db.execute("CREATE TABLE ranked_orders (id int PRIMARY KEY, product_id int, qty int)")
+        .await;
+    db.execute("INSERT INTO ranked_products VALUES (1,'A','a'),(2,'A','b'),(3,'B','c')")
+        .await;
+    db.execute("INSERT INTO ranked_orders VALUES (1,1,1),(2,2,3),(3,3,1)")
+        .await;
+    let query = "SELECT p.category, p.name AS product_name, sum(o.qty) AS sold, \
+                 rank() OVER (PARTITION BY category ORDER BY sum(o.qty) DESC) AS rnk \
+                 FROM ranked_orders o JOIN ranked_products p ON p.id=o.product_id \
+                 GROUP BY p.category,p.name";
+    db.create_st("ranked", query, "1h", "DIFFERENTIAL").await;
+    for change in [
+        "INSERT INTO ranked_orders VALUES (4,1,2)",
+        "UPDATE ranked_products SET name='new',category='B' WHERE id=1",
+        "DELETE FROM ranked_orders WHERE id=3",
+    ] {
+        db.execute(change).await;
+        refresh_window_st_differential(&db, "ranked").await;
+        assert_window_refresh_was_differential(&db, "ranked").await;
+        db.assert_st_matches_query("ranked", query).await;
+    }
+}
+
+#[tokio::test]
 async fn test_window_differential_partition_key_change() {
     let db = E2eDb::new().await.with_extension().await;
 

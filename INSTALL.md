@@ -405,28 +405,38 @@ dyld[66617]: symbol not found in flat namespace '_CacheMemoryContext'
 **This affects local development only** — integration tests, E2E tests, and the
 extension itself running inside PostgreSQL are unaffected.
 
-The fix is built into the `just test-unit` recipe. It automatically:
+Run `just test-unit` from the repository root. On macOS and Linux,
+[`scripts/run_unit_tests.sh`](https://github.com/trickle-labs/pg-trickle/blob/main/scripts/run_unit_tests.sh)
+builds a test-only library from `scripts/pg_stub.c` and preloads it with
+`DYLD_INSERT_LIBRARIES` or `LD_PRELOAD`. This lets the standalone Rust test
+binary resolve backend symbols. Use the installed-extension tests to
+exercise PostgreSQL operations.
 
-1. Compiles a tiny C stub library (`scripts/pg_stub.c` → `target/libpg_stub.dylib`)
-   that provides NULL/no-op definitions for the ~28 PostgreSQL symbols.
-2. Compiles the test binary with `--no-run`.
-3. Runs the binary with `DYLD_INSERT_LIBRARIES` pointing to the stub.
-
-The stub is only built on macOS 26+. On Linux or older macOS, `just test-unit`
-runs `cargo test --lib` directly with no changes.
-
-> **Note:** The stub symbols are never called — unit tests exercise pure Rust
-> logic only. If a test accidentally calls a PostgreSQL function it will crash
-> with a NULL dereference (the desired fail-fast behavior).
-
-If you run unit tests without `just` (e.g. directly via `cargo test --lib`),
-you can use the wrapper script instead:
+Without `just`, run the wrapper directly. The second command should report
+one passing test. A successful exit with zero tests means the filter
+matched nothing.
 
 ```bash
 ./scripts/run_unit_tests.sh pg18
+./scripts/run_unit_tests.sh pg18 test_quote_ident_qualified_basic
+```
 
-# With test name filter:
-./scripts/run_unit_tests.sh pg18 -- test_parse_basic
+### Standalone unit tests on Linux arm64
+
+If the test binary reports an undefined PostgreSQL symbol before any tests
+run, check that the wrapper built `libpg_stub.so` from the same checkout.
+New backend references may need matching definitions in `scripts/pg_stub.c`.
+
+On Debian arm64 with GNU ld 2.44, the standalone binary can instead stop
+with `SIGSEGV` during an expected-panic test. If your Rust toolchain ships
+LLD, try it for this command only. Run from the repository root so Cargo
+also reads the project's Linux linker flags.
+
+```bash
+lld_dir="$(rustc --print sysroot)/lib/rustlib/aarch64-unknown-linux-gnu/bin/gcc-ld"
+test -x "$lld_dir/ld.lld" &&
+  CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUSTFLAGS="-Clink-arg=-B$lld_dir -Clink-arg=-fuse-ld=lld" \
+  ./scripts/run_unit_tests.sh pg18
 ```
 
 ### Extension fails to load
