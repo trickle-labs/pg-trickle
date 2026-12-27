@@ -54,7 +54,7 @@ impl StatisticalAggSupport {
 }
 
 /// A SQL expression (simplified representation).
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Expr {
     /// A column reference: `table.column` or just `column`.
     ColumnRef {
@@ -103,6 +103,11 @@ impl Expr {
                 Some(alias) => {
                     append_quoted_ident(buf, alias);
                     buf.push('.');
+                    append_quoted_ident(buf, column_name);
+                }
+                // PostgreSQL folds bare identifiers to lowercase. A rescan
+                // must read the same column as the quoted change image.
+                None if column_name.bytes().any(|b| b.is_ascii_uppercase()) => {
                     append_quoted_ident(buf, column_name);
                 }
                 None => buf.push_str(column_name),
@@ -235,6 +240,17 @@ fn append_quoted_ident(buf: &mut String, name: &str) {
 #[cfg(test)]
 mod expr_sql_tests {
     use super::*;
+
+    #[test]
+    fn test_unqualified_rescan_keeps_case_distinct_columns() {
+        let column = |name: &str| Expr::ColumnRef {
+            table_alias: None,
+            column_name: name.into(),
+        };
+        assert_eq!(column("v").to_sql(), "v");
+        assert_eq!(column("V").to_sql(), "\"V\"");
+        assert_eq!(column("A\"b").to_sql(), "\"A\"\"b\"");
+    }
 
     #[test]
     fn to_sql_escapes_quoted_alias_and_column_without_changing_sql() {
