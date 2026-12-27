@@ -9,6 +9,18 @@ import unittest
 
 
 class UpgradeSliceCommandTests(unittest.TestCase):
+    def test_upgrade_platform_hint_preserves_build_failure(self):
+        with tempfile.TemporaryDirectory() as directory:
+            docker = Path(directory) / "docker"
+            docker.write_text('#!/bin/sh\nif [ "$1" = build ]; then exit 17; fi\necho linux/arm64\n')
+            docker.chmod(0o755)
+            env = {**os.environ, "PATH": directory + os.pathsep + os.environ["PATH"],
+                   "DOCKER_DEFAULT_PLATFORM": "linux/amd64"}
+            result = subprocess.run(["bash", "tests/build_e2e_upgrade_image.sh", "0.110.0", "0.111.0"],
+                                    cwd=Path(__file__).resolve().parents[1], env=env, capture_output=True, text=True)
+            self.assertEqual(result.returncode, 17)
+            self.assertIn("export DOCKER_DEFAULT_PLATFORM=linux/arm64", result.stderr)
+
     def test_upgrade_image_builder_uses_requested_tag(self):
         root = Path(__file__).resolve().parents[1]
         with tempfile.TemporaryDirectory() as directory:
@@ -30,8 +42,12 @@ class UpgradeSliceCommandTests(unittest.TestCase):
             root = Path(directory)
             (root / "scripts").mkdir()
             (root / "tests").mkdir()
-            for command in ("curl", "shasum", "tar"):
+            for command in ("curl", "tar"):
                 (root / command).symlink_to("/usr/bin/true")
+            # Consume the checksum line like shasum. An early exit can SIGPIPE the producer.
+            checksum = root / "shasum"
+            checksum.write_text('#!/bin/sh\nread -r digest archive && test -n "$archive"\n')
+            checksum.chmod(0o755)
             builder = root / "tests/build_e2e_upgrade_image.sh"
             builder.write_text('#!/bin/sh\necho "$1 $2" > built\n')
             builder.chmod(0o755)

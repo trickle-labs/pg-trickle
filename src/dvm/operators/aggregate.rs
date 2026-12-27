@@ -830,10 +830,19 @@ fn child_to_from_sql(
             // correctly in the rescan CTE.
             let inner = child_to_from_sql(child, registry, project_scan_columns)?;
             let child_columns = child.output_columns();
-            let has_duplicate_child_columns = child_columns
-                .iter()
-                .enumerate()
-                .any(|(index, column)| child_columns[..index].contains(column));
+            let has_duplicate_child_columns =
+                crate::dvm::diff::has_duplicate_column_names(&child_columns);
+            // Both l.id and r.id are now columns of one grouped subquery.
+            if has_duplicate_child_columns && matches!(child.as_ref(), OpTree::Aggregate { .. }) {
+                let projected = super::join_common::build_project_snapshot_sql(
+                    expressions,
+                    aliases,
+                    child,
+                    &|_| inner.clone(),
+                    &|_| None,
+                );
+                return Some(format!("{projected} __pgt_proj"));
+            }
             let is_positional_passthrough = has_duplicate_child_columns
                 && child_columns.len() == expressions.len()
                 && expressions
@@ -965,8 +974,14 @@ fn child_to_from_sql(
         } => {
             let inner_from = child_to_from_sql(child, registry, project_scan_columns)?;
             let mut selects = Vec::new();
-            for expr in group_by {
-                selects.push(expr.to_sql());
+            let keys = crate::dvm::parser::aggregate_group_names(group_by, aggregates);
+            for (expr, key) in group_by.iter().zip(keys) {
+                let sql = expr.to_sql();
+                selects.push(if key == expr.output_name() {
+                    sql
+                } else {
+                    format!("{sql} AS {}", quote_ident(&key))
+                });
             }
             // NOTE: do NOT include COUNT(*) AS __pgt_count here.
             // The intermediate aggregate delta output_cols excludes __pgt_count
@@ -2393,7 +2408,7 @@ fn generate_direct_agg_delta(
     let new_lsn = ctx.get_new_lsn(*table_oid);
 
     // Collect group-by column names
-    let group_output: Vec<String> = group_by.iter().map(|e| e.output_name()).collect();
+    let group_output = crate::dvm::parser::aggregate_group_names(group_by, aggregates);
 
     // Maps aggregate alias -> rewritten CASE expression using c."col" refs.
     let mut case_rewrites: std::collections::HashMap<String, String> =
@@ -2467,9 +2482,13 @@ fn generate_direct_agg_delta(
         }
     };
 
-    // Group columns: the direct reference already carries its output name.
-    for name in &group_output {
-        push_qualified(&mut delta_sql, name);
+    for (key, output) in group_by.iter().zip(&group_output) {
+        let name = key.output_name();
+        push_qualified(&mut delta_sql, &name);
+        if name != *output {
+            delta_sql.push_str(" AS ");
+            push_quoted_ident(&mut delta_sql, output);
+        }
         delta_sql.push_str(",\n       ");
     }
 
@@ -2560,11 +2579,11 @@ fn generate_direct_agg_delta(
 
     if !group_output.is_empty() {
         delta_sql.push_str("\nGROUP BY ");
-        for (i, name) in group_output.iter().enumerate() {
+        for (i, key) in group_by.iter().enumerate() {
             if i > 0 {
                 delta_sql.push_str(", ");
             }
-            push_qualified(&mut delta_sql, name);
+            push_qualified(&mut delta_sql, &key.output_name());
         }
     }
 
@@ -2709,7 +2728,7 @@ pub fn diff_aggregate(ctx: &mut DiffContext, op: &OpTree) -> Result<DiffResult, 
             .iter()
             .map(|e| resolve_group_col(e, child_cols))
             .collect();
-        let group_output: Vec<String> = group_by.iter().map(|e| e.output_name()).collect();
+        let group_output = crate::dvm::parser::aggregate_group_names(group_by, aggregates);
 
         let group_by_clause = if group_resolved.is_empty() {
             String::new()

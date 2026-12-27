@@ -34,7 +34,7 @@ The seed script (`seed.sql`) creates:
 
 | Stream Table | Query | Demonstrates |
 |--------------|-------|-------------|
-| `sales_by_region` | `SUM(total)` grouped by region | Basic aggregate with DIFFERENTIAL mode |
+| `sales_by_region` | `SUM(quantity * price)` grouped by region | Basic aggregate with DIFFERENTIAL mode |
 | `top_products` | `SUM(quantity)` ranked by category | Window function (`RANK()`) |
 | `customer_lifetime_value` | Revenue + order count per customer | Multi-table join + aggregates |
 | `daily_revenue` | Revenue per day | Time-series aggregation |
@@ -48,14 +48,15 @@ After starting the playground, try these exercises:
 
 ```sql
 -- Check current state
-SELECT * FROM sales_by_region ORDER BY region;
+SELECT region, order_count, total_revenue FROM sales_by_region ORDER BY region;
 
 -- Insert a new order
 INSERT INTO orders (customer_id, product_id, quantity, order_date)
 VALUES (1, 1, 10, CURRENT_DATE);
 
--- Wait ~1 second for the refresh, then check again
-SELECT * FROM sales_by_region ORDER BY region;
+-- Refresh now to see the result even if the scheduler has not run yet.
+SELECT pgtrickle.refresh_stream_table('sales_by_region');
+SELECT region, order_count, total_revenue FROM sales_by_region ORDER BY region;
 ```
 
 ### 2. Inspect how pg_trickle works
@@ -86,17 +87,24 @@ SELECT * FROM pgtrickle.change_buffer_sizes();
 -- Update a product price
 UPDATE products SET price = 99.99 WHERE name = 'Widget';
 
--- After refresh, customer_lifetime_value re-calculates
-SELECT * FROM customer_lifetime_value ORDER BY total_revenue DESC LIMIT 5;
+SELECT pgtrickle.refresh_stream_table('customer_lifetime_value');
+SELECT name, order_count, total_revenue
+FROM customer_lifetime_value ORDER BY total_revenue DESC LIMIT 5;
 
 -- Delete a customer's orders
 DELETE FROM orders WHERE customer_id = 3;
 
 -- Stream tables update to reflect the removal
-SELECT * FROM sales_by_region ORDER BY region;
+SELECT pgtrickle.refresh_stream_table('sales_by_region');
+SELECT region, order_count, total_revenue FROM sales_by_region ORDER BY region;
 ```
 
 ### 4. Create your own stream table
+
+Each order joins to one customer and one product, so the seeded
+`customer_lifetime_value` counts orders with `COUNT(*)`. Here a customer can
+buy several products in one category. Counting each buyer once requires
+`DISTINCT`, which uses a full refresh for this join.
 
 ```sql
 SELECT pgtrickle.create_stream_table(
@@ -110,10 +118,11 @@ SELECT pgtrickle.create_stream_table(
         GROUP BY p.category
         HAVING SUM(o.quantity) > 5
     $$,
-    schedule => '2s'
+    schedule => '2s',
+    refresh_mode => 'FULL'
 );
 
-SELECT * FROM my_experiment;
+SELECT category, unique_buyers, total_units FROM my_experiment;
 ```
 
 ## Tear Down

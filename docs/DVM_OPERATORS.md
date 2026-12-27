@@ -284,7 +284,7 @@ Similar to inner join, but additionally handles NULL-padded rows:
 $$\Delta(R \text{ LEFT JOIN } S) = (\Delta R \bowtie_L S) \cup (R' \bowtie_L \Delta S)$$
 
 With special handling for:
-- Rows in ΔR that have no match in S → emit `('+', row, NULLs)`
+- Rows in ΔR unmatched in both the old and new S → emit the signed change with NULLs for S
 - Rows in ΔS that create a first match for an R row → emit `('-', row, NULLs)` and `('+', row, s_data)`
 - Rows in ΔS that remove the last match for an R row → emit `('-', row, s_data)` and `('+', row, NULLs)`
 
@@ -294,13 +294,21 @@ Uses anti-join detection (via `NOT EXISTS`) to correctly handle the NULL padding
 
 **FULL OUTER JOIN Delta Rule:**
 
-FULL OUTER JOIN extends the LEFT JOIN delta with symmetric right-side handling. The delta is computed as an 8-part `UNION ALL`:
+The matched pairs use the inner join delta. For each side, the operator
+also checks whether the opposite side has any match before and after the
+refresh. The same rules apply to both sides.
 
-1. Parts 1–5: Same as LEFT JOIN delta (inserted/deleted rows from both sides, with NULL-padding transitions)
-2. Parts 6–7: Symmetric anti-join transitions for the right side (rows in ΔL that remove/create the last/first match for an S row)
-3. Part 8: Right-side insertions that have no match in the left side → emit `('+', NULLs, s_data)`
+| Matched before | Matched after | Change to NULL-padded rows |
+|---|---|---|
+| No | No | Apply the signed changes on this side with NULLs for the other side. |
+| No | Yes | Remove every padded copy from the old snapshot. |
+| Yes | No | Insert every padded copy from the new snapshot. |
+| Yes | Yes | None. |
 
-Each part uses pre-computed delta flags (`__has_ins_*`, `__has_del_*`) to efficiently detect first-match/last-match transitions without redundant subqueries.
+For example, one order has no matching product. A second order for the
+same product and the product itself arrive together. The refresh removes
+one padded order and adds two matched orders. Skipping the removal because
+the second order shares the key would leave a count of three.
 
 **Nested Join Support:**
 

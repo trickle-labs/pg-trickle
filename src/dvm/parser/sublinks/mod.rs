@@ -3372,7 +3372,7 @@ unsafe fn parse_select_stmt_inner(
         // expression name (l_suppkey), losing the alias. Detect renames
         // BEFORE moving group_by into the Aggregate.
         // SAFETY: Parse-tree pointer from PostgreSQL's raw_parser; valid within current memory context.
-        let (target_exprs, target_aliases, unwrapped_casts) =
+        let (mut target_exprs, target_aliases, unwrapped_casts) =
             unsafe { parse_target_list_with_unwrapped_casts(&target_list)? };
         for group_expr in &mut group_by {
             let sql = group_expr.to_sql();
@@ -3438,6 +3438,29 @@ unsafe fn parse_select_stmt_inner(
             ))
         };
 
+        // USING exposes one key even though the delta carries both physical columns.
+        for key in &mut group_by {
+            if let Expr::ColumnRef {
+                table_alias: None,
+                column_name,
+            } = key
+                && tree
+                    .output_columns()
+                    .iter()
+                    .filter(|c| *c == column_name)
+                    .nth(1)
+                    .is_some()
+            {
+                let merged = join_using_column(&tree, column_name)?;
+                for target in &mut target_exprs {
+                    if matches!(target, Expr::ColumnRef { table_alias: None, column_name: name } if name == column_name)
+                    {
+                        *target = merged.clone();
+                    }
+                }
+                *key = merged;
+            }
+        }
         let target_projection = aggregate_target_projection(
             &target_exprs,
             &target_aliases,
@@ -3577,11 +3600,8 @@ fn aggregate_target_projection(
     aggregates: &[AggExpr],
     coalesced_sum_defaults: &std::collections::HashMap<String, Expr>,
 ) -> Option<(Vec<Expr>, Vec<String>)> {
-    let aggregate_output: Vec<String> = group_by
-        .iter()
-        .map(Expr::output_name)
-        .chain(aggregates.iter().map(|aggregate| aggregate.alias.clone()))
-        .collect();
+    let mut aggregate_output = crate::dvm::parser::aggregate_group_names(group_by, aggregates);
+    aggregate_output.extend(aggregates.iter().map(|agg| agg.alias.clone()));
     let expressions: Vec<Expr> = target_exprs
         .iter()
         .zip(target_aliases)
@@ -3604,13 +3624,42 @@ fn aggregate_target_projection(
                     column_name: alias.clone(),
                 };
             }
-            if let Some(group_expr) = group_by
+            let sql = expr.to_sql();
+            if let Some(index) = group_by
                 .iter()
-                .find(|group_expr| group_expr.to_sql() == expr.to_sql())
+                .position(|key| key.to_sql() == sql)
+                .or_else(|| {
+                    let Expr::ColumnRef {
+                        table_alias,
+                        column_name,
+                    } = expr
+                    else {
+                        return None;
+                    };
+                    let mut candidates = group_by.iter().enumerate().filter(|(_, key)| {
+                        matches!(key, Expr::ColumnRef { table_alias: source, column_name: name }
+                        if name == column_name && (source.is_none() || table_alias.is_none()))
+                    });
+                    let (index, _) = candidates.next()?;
+                    candidates.next().is_none().then_some(index)
+                })
             {
+                // SELECT order can differ from GROUP BY order for l.k and r.k.
+                if let Expr::ColumnRef {
+                    table_alias: Some(_),
+                    column_name,
+                } = &group_by[index]
+                    && aggregate_output
+                        .iter()
+                        .filter(|name| *name == column_name)
+                        .nth(1)
+                        .is_some()
+                {
+                    return group_by[index].clone();
+                }
                 return Expr::ColumnRef {
                     table_alias: None,
-                    column_name: group_expr.output_name(),
+                    column_name: aggregate_output[index].clone(),
                 };
             }
             expr.clone()
@@ -9059,6 +9108,43 @@ mod unit_tests {
             order_within_group: None,
             statistical_support: None,
         }
+    }
+
+    #[test]
+    fn test_aggregate_alias_does_not_replace_group_identity() {
+        let key = Expr::ColumnRef {
+            table_alias: None,
+            column_name: "k".into(),
+        };
+        let group_by = vec![Expr::ColumnRef {
+            table_alias: Some("a".into()),
+            column_name: "k".into(),
+        }];
+        let aggregates = vec![make_count_star_agg("k")];
+        let (expressions, aliases) = aggregate_target_projection(
+            &[Expr::Raw("count(*)".into()), key],
+            &["k".into(), "ak".into()],
+            &group_by,
+            &aggregates,
+            &Default::default(),
+        )
+        .unwrap();
+        let tree = OpTree::Project {
+            expressions,
+            aliases,
+            child: Box::new(OpTree::Aggregate {
+                group_by,
+                aggregates,
+                child: Box::new(make_scan("a")),
+            }),
+        };
+        let expected = Some(vec!["ak".to_string()]);
+        assert_eq!(tree.group_by_columns(), expected);
+        assert_eq!(
+            crate::dvm::parser::exact_window_identity_columns(&tree),
+            expected
+        );
+        assert_eq!(tree.row_id_key_positions(), Some(vec![1]));
     }
 
     // Helper: build a minimal Scan node for OpTree tests.

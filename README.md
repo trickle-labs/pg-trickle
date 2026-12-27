@@ -433,7 +433,7 @@ SELECT pgtrickle.refresh_stream_table('regional_totals');
 SELECT pgtrickle.alter_stream_table(
     'regional_totals',
     query => 'SELECT region, SUM(amount) AS total, COUNT(*) AS cnt
-              FROM orders WHERE active GROUP BY region'
+              FROM orders WHERE amount >= 100 GROUP BY region'
 );
 
 -- Check status and overall health

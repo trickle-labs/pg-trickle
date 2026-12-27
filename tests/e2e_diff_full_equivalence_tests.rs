@@ -645,7 +645,7 @@ async fn test_diff_full_equivalence_full_join_old_match_guard_mutation() {
         .await;
     db.execute("UPDATE dfe_fj_guard_b SET value = 'b30-updated' WHERE id = 3000")
         .await;
-    // A same-key left DELETE suppresses Part 4's broader same-key exclusion.
+    // The surviving sibling must keep exactly one padded copy.
     db.execute("DELETE FROM dfe_fj_guard_l WHERE id = 2").await;
     if campaign {
         dvm_mutation_pilot::refresh_target(&db, "dfe_fj_guard_st", "full-join-old-match-guard")
