@@ -372,6 +372,92 @@ async fn test_cdc_capture_function_replacement_waits_for_refresh_certification()
 }
 
 #[tokio::test]
+async fn test_cdc_capture_function_search_path_change_recovers_before_frontier() {
+    let db = E2eDb::new().await.with_extension().await;
+    db.execute("CREATE TABLE cdc_fn_path_src (id INT PRIMARY KEY)")
+        .await;
+    db.execute("INSERT INTO cdc_fn_path_src VALUES (1)").await;
+    db.create_st(
+        "cdc_fn_path_st",
+        "SELECT id FROM cdc_fn_path_src",
+        "1m",
+        "DIFFERENTIAL",
+    )
+    .await;
+    db.refresh_st("cdc_fn_path_st").await;
+
+    let source_oid = db.table_oid("cdc_fn_path_src").await as i64;
+    let buffer = db.change_buffer_table(source_oid).await;
+    let stable_name: String = db
+        .query_scalar(&format!(
+            "SELECT source_stable_name FROM pgtrickle.pgt_change_tracking \
+             WHERE source_relid = {source_oid}::oid"
+        ))
+        .await;
+    db.execute("CREATE SCHEMA cdc_lsn_shadow").await;
+    db.execute(
+        "CREATE FUNCTION cdc_lsn_shadow.pg_current_wal_insert_lsn() \
+         RETURNS pg_lsn LANGUAGE sql IMMUTABLE AS $$ SELECT '0/0'::pg_lsn $$",
+    )
+    .await;
+    db.execute(&format!(
+        "ALTER FUNCTION pgtrickle_changes.pg_trickle_cdc_ins_fn_{stable_name}() \
+         SET search_path = cdc_lsn_shadow, pg_catalog, pg_temp"
+    ))
+    .await;
+    db.execute("INSERT INTO cdc_fn_path_src VALUES (2)").await;
+    let captured_lsn: String = db
+        .query_scalar(&format!(
+            "SELECT lsn::text FROM {buffer} WHERE action = 'I' AND id = 2"
+        ))
+        .await;
+    assert_eq!(
+        captured_lsn, "0/0",
+        "the shadow function must expose the LSN gap"
+    );
+
+    db.refresh_st("cdc_fn_path_st").await;
+    let action: String = db
+        .query_scalar(
+            "SELECT h.action || '|' || h.status FROM pgtrickle.pgt_refresh_history h \
+             JOIN pgtrickle.pgt_stream_tables st USING (pgt_id) \
+             WHERE st.pgt_name = 'cdc_fn_path_st' \
+             ORDER BY h.refresh_id DESC LIMIT 1",
+        )
+        .await;
+    assert_eq!(action, "REINITIALIZE|COMPLETED");
+    db.assert_st_matches_query("public.cdc_fn_path_st", "SELECT id FROM cdc_fn_path_src")
+        .await;
+
+    let safe_config: bool = db
+        .query_scalar(&format!(
+            "SELECT p.prosecdef AND p.prolang = l.oid \
+             AND p.proconfig = ARRAY['search_path=pgtrickle_changes, pgtrickle, pg_catalog, pg_temp'] \
+             FROM pg_catalog.pg_proc p JOIN pg_catalog.pg_language l ON l.lanname = 'plpgsql' \
+             WHERE p.oid = 'pgtrickle_changes.pg_trickle_cdc_ins_fn_{stable_name}()'::regprocedure"
+        ))
+        .await;
+    assert!(
+        safe_config,
+        "protected recovery must restore CDC function attributes"
+    );
+
+    db.execute("INSERT INTO cdc_fn_path_src VALUES (3)").await;
+    db.refresh_st("cdc_fn_path_st").await;
+    let resumed_action: String = db
+        .query_scalar(
+            "SELECT action FROM pgtrickle.pgt_refresh_history h \
+             JOIN pgtrickle.pgt_stream_tables st USING (pgt_id) \
+             WHERE st.pgt_name = 'cdc_fn_path_st' \
+             ORDER BY h.refresh_id DESC LIMIT 1",
+        )
+        .await;
+    assert_eq!(resumed_action, "DIFFERENTIAL");
+    db.assert_st_matches_query("public.cdc_fn_path_st", "SELECT id FROM cdc_fn_path_src")
+        .await;
+}
+
+#[tokio::test]
 async fn test_trigger_captures_update() {
     let db = E2eDb::new().await.with_extension().await;
 

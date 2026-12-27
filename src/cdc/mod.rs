@@ -3314,7 +3314,16 @@ pub(crate) fn source_capture_triggers_healthy(
         delete_body,
     ] = expected_capture_function_bodies(source_oid, &stable_name, &change_schema, None)?;
     Spi::get_one_with_args::<bool>(
-        "WITH RECURSIVE rels(oid) AS ( \
+        "WITH RECURSIVE expected_functions AS ( \
+             SELECT p.oid, p.proname, p.prosrc FROM pg_catalog.pg_proc p \
+             JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace \
+             JOIN pg_catalog.pg_language l ON l.oid = p.prolang \
+             WHERE n.nspname::text = $14 AND l.lanname = 'plpgsql' \
+               AND p.prorettype = 'trigger'::pg_catalog.regtype AND p.prosecdef \
+               AND p.proconfig = ARRAY[ \
+                   'search_path=pgtrickle_changes, pgtrickle, pg_catalog, pg_temp' \
+               ]::text[] \
+         ), rels(oid) AS ( \
              SELECT $1::oid UNION \
              SELECT i.inhrelid FROM pg_catalog.pg_inherits i JOIN rels r ON i.inhparent = r.oid \
          ), row_mode(enabled) AS ( \
@@ -3324,61 +3333,55 @@ pub(crate) fn source_capture_triggers_healthy(
          SELECT CASE WHEN row_mode.enabled THEN \
              NOT EXISTS (SELECT 1 FROM rels r WHERE NOT EXISTS ( \
                  SELECT 1 FROM pg_catalog.pg_trigger t \
-                 JOIN pg_catalog.pg_proc p ON p.oid = t.tgfoid \
-                 JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace \
+                 JOIN expected_functions p ON p.oid = t.tgfoid \
                   WHERE t.tgrelid = r.oid AND t.tgname = $2 \
                     AND t.tgenabled IN ('O', 'A') \
                     AND (t.tgtype::int & 1) = 1 AND (t.tgtype::int & 2) = 0 \
                     AND (t.tgtype::int & 28) = $3 \
                     AND t.tgqual IS NULL \
-                    AND p.proname = $4 AND n.nspname::text = $14 \
+                    AND p.proname = $4 \
                     AND p.prosrc = $15 \
              )) \
              AND EXISTS (SELECT 1 FROM pg_catalog.pg_trigger t \
-                         JOIN pg_catalog.pg_proc p ON p.oid = t.tgfoid \
-                         JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace \
+                         JOIN expected_functions p ON p.oid = t.tgfoid \
                           WHERE t.tgrelid = $1 AND t.tgname = $5 \
                             AND t.tgenabled IN ('O', 'A') AND (t.tgtype::int & 32) = 32 \
                             AND t.tgqual IS NULL \
-                            AND p.proname = $6 AND n.nspname::text = $14 \
+                            AND p.proname = $6 \
                             AND p.prosrc = $16) \
          ELSE \
              EXISTS (SELECT 1 FROM pg_catalog.pg_trigger t \
-                     JOIN pg_catalog.pg_proc p ON p.oid = t.tgfoid \
-                     JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace \
+                     JOIN expected_functions p ON p.oid = t.tgfoid \
                       WHERE t.tgrelid = $1 AND t.tgname = $7 \
                         AND t.tgenabled IN ('O', 'A') AND (t.tgtype::int & 1) = 0 \
                         AND (t.tgtype::int & 2) = 0 AND (t.tgtype::int & 28) = 4 \
                         AND t.tgqual IS NULL \
-                        AND p.proname = $8 AND n.nspname::text = $14 \
+                        AND p.proname = $8 \
                         AND p.prosrc = $17) \
              AND ($13::boolean OR ( \
                  EXISTS (SELECT 1 FROM pg_catalog.pg_trigger t \
-                         JOIN pg_catalog.pg_proc p ON p.oid = t.tgfoid \
-                         JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace \
+                         JOIN expected_functions p ON p.oid = t.tgfoid \
                           WHERE t.tgrelid = $1 AND t.tgname = $9 \
                             AND t.tgenabled IN ('O', 'A') AND (t.tgtype::int & 1) = 0 \
                             AND (t.tgtype::int & 2) = 0 AND (t.tgtype::int & 28) = 16 \
                             AND t.tgqual IS NULL \
-                            AND p.proname = $10 AND n.nspname::text = $14 \
+                            AND p.proname = $10 \
                             AND p.prosrc = $18) \
                  AND EXISTS (SELECT 1 FROM pg_catalog.pg_trigger t \
-                             JOIN pg_catalog.pg_proc p ON p.oid = t.tgfoid \
-                             JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace \
+                             JOIN expected_functions p ON p.oid = t.tgfoid \
                               WHERE t.tgrelid = $1 AND t.tgname = $11 \
                                 AND t.tgenabled IN ('O', 'A') AND (t.tgtype::int & 1) = 0 \
                                 AND (t.tgtype::int & 2) = 0 AND (t.tgtype::int & 28) = 8 \
                                 AND t.tgqual IS NULL \
-                                AND p.proname = $12 AND n.nspname::text = $14 \
+                                AND p.proname = $12 \
                                 AND p.prosrc = $19) \
              )) \
              AND EXISTS (SELECT 1 FROM pg_catalog.pg_trigger t \
-                         JOIN pg_catalog.pg_proc p ON p.oid = t.tgfoid \
-                         JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace \
+                         JOIN expected_functions p ON p.oid = t.tgfoid \
                           WHERE t.tgrelid = $1 AND t.tgname = $5 \
                             AND t.tgenabled IN ('O', 'A') AND (t.tgtype::int & 32) = 32 \
                             AND t.tgqual IS NULL \
-                            AND p.proname = $6 AND n.nspname::text = $14 \
+                            AND p.proname = $6 \
                             AND p.prosrc = $16) \
          END FROM row_mode",
         &[
@@ -3492,30 +3495,37 @@ pub(crate) fn hypertable_capture_triggers_healthy(
         function_lookup,
     )?;
     Spi::get_one_with_args::<bool>(
-        "WITH RECURSIVE rels(oid) AS ( \
+        "WITH RECURSIVE expected_functions AS ( \
+             SELECT p.oid, p.proname, p.prosrc FROM pg_catalog.pg_proc p \
+             JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace \
+             JOIN pg_catalog.pg_language l ON l.oid = p.prolang \
+             WHERE n.nspname::text = $5 AND l.lanname = 'plpgsql' \
+               AND p.prorettype = 'trigger'::pg_catalog.regtype AND p.prosecdef \
+               AND p.proconfig = ARRAY[ \
+                   'search_path=pgtrickle_changes, pgtrickle, pg_catalog, pg_temp' \
+               ]::text[] \
+         ), rels(oid) AS ( \
              SELECT $1::oid UNION \
              SELECT i.inhrelid FROM pg_catalog.pg_inherits i JOIN rels r ON i.inhparent = r.oid \
          ) \
          SELECT NOT EXISTS ( \
              SELECT 1 FROM rels r WHERE NOT EXISTS ( \
                  SELECT 1 FROM pg_catalog.pg_trigger t \
-                 JOIN pg_catalog.pg_proc p ON p.oid = t.tgfoid \
-                 JOIN pg_catalog.pg_namespace pn ON pn.oid = p.pronamespace \
+                 JOIN expected_functions p ON p.oid = t.tgfoid \
                  WHERE t.tgrelid = r.oid AND t.tgname = $2 \
                    AND t.tgenabled IN ('O','A') \
                    AND (t.tgtype::int & 1) = 1 AND (t.tgtype::int & 2) = 0 \
                    AND (t.tgtype::int & 28) = $3 \
                    AND t.tgqual IS NULL \
-                   AND p.proname = $4 AND pn.nspname::text = $5 \
+                   AND p.proname = $4 \
                    AND p.prosrc = $9 \
              ) \
          ) AND EXISTS ( \
                  SELECT 1 FROM pg_catalog.pg_trigger t \
-                 JOIN pg_catalog.pg_proc p ON p.oid = t.tgfoid \
-                 JOIN pg_catalog.pg_namespace pn ON pn.oid = p.pronamespace \
+                 JOIN expected_functions p ON p.oid = t.tgfoid \
                  WHERE t.tgrelid = $1::oid AND t.tgname = $6 \
                    AND t.tgenabled IN ('O','A') AND (t.tgtype::int & 32) = 32 \
-                   AND p.proname = $7 AND pn.nspname::text = $5 \
+                   AND p.proname = $7 \
                    AND p.prosrc = $10 \
          )",
         &[
