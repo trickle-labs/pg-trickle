@@ -27,6 +27,7 @@ on:
       - 'tests/e2e_hypertable_tests.rs'
       - 'tests/e2e_partition_tests.rs'
       - 'tests/e2e_stmt_cdc_tests.rs'
+      - 'tests/e2e_timescaledb_recovery_tests.rs'
       - 'tests/e2e_timescaledb_sql_tests.rs'
       - 'tests/e2e_timescaledb_tests.rs'
       - 'tests/release/timescaledb-compatibility-matrix.json'
@@ -104,10 +105,18 @@ jobs:
           echo "Selected Tier $tier: $configurations at $candidate"
 
   package:
-    name: Build exact candidate package
+    name: Build exact candidate package (${{ matrix.arch }})
     needs: [select]
-    runs-on: ubuntu-24.04
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
     steps:
       - uses: actions/checkout@v7
         with:
@@ -131,21 +140,22 @@ jobs:
       - name: Retain immutable package input
         uses: actions/upload-artifact@v7
         with:
-          name: timescaledb-candidate-${{ needs.select.outputs.candidate_commit }}-${{ github.run_id }}-${{ github.run_attempt }}
+          name: timescaledb-candidate-${{ needs.select.outputs.candidate_commit }}-${{ matrix.arch }}-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/pg_trickle_candidate.tar.gz
           retention-days: 30
           if-no-files-found: error
 
   compatibility:
-    name: ${{ matrix.configuration_id }}
+    name: ${{ matrix.configuration_id }} (${{ matrix.arch }})
     needs: [select, package]
-    runs-on: ubuntu-24.04
+    runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
     timeout-minutes: 120
     strategy:
       fail-fast: false
       max-parallel: 2
       matrix:
         configuration_id: ${{ fromJSON(needs.select.outputs.configurations) }}
+        arch: [amd64, arm64]
     steps:
       - uses: actions/checkout@v7
         with:
@@ -154,12 +164,12 @@ jobs:
       - name: Download exact candidate package
         uses: actions/download-artifact@v8
         with:
-          name: timescaledb-candidate-${{ needs.select.outputs.candidate_commit }}-${{ github.run_id }}-${{ github.run_attempt }}
+          name: timescaledb-candidate-${{ needs.select.outputs.candidate_commit }}-${{ matrix.arch }}-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/candidate
       - name: Verify package and build isolated PostgreSQL image
         env:
           CANDIDATE_COMMIT: ${{ needs.select.outputs.candidate_commit }}
-          DOCKER_PLATFORM: linux/amd64
+          DOCKER_PLATFORM: linux/${{ matrix.arch }}
         run: |
           mkdir -p "$RUNNER_TEMP/extracted"
           tar -xzf "$RUNNER_TEMP/candidate/pg_trickle_candidate.tar.gz" -C "$RUNNER_TEMP/extracted"
@@ -181,7 +191,7 @@ jobs:
       - name: Execute exact required cases with zero retries
         env:
           CANDIDATE_COMMIT: ${{ needs.select.outputs.candidate_commit }}
-          DOCKER_PLATFORM: linux/amd64
+          DOCKER_PLATFORM: linux/${{ matrix.arch }}
           PGT_RELEASE_MACHINE_FORMAT: "1"
         run: |
           mkdir -p "$RUNNER_TEMP/timescaledb-evidence"
@@ -197,7 +207,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: timescaledb-${{ matrix.configuration_id }}-${{ github.run_id }}-${{ github.run_attempt }}
+          name: timescaledb-${{ matrix.configuration_id }}-${{ matrix.arch }}-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/timescaledb-evidence/
           retention-days: 90
           if-no-files-found: warn

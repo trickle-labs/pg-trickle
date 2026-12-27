@@ -61,12 +61,13 @@ not include TimescaleDB.
 provides the sustained real-extension workflow:
 
 - **Tier A** runs the newest verified TimescaleDB configuration and native
-  PostgreSQL controls on relevant PR paths. It keeps unrelated PRs out of the
-  multi-version job set.
+  PostgreSQL controls on relevant PR paths on native AMD64 and ARM64 runners.
+  It keeps unrelated PRs out of the multi-version job set.
 - **Tier B** runs the complete declared matrix weekly and on manual dispatch.
   Dispatch can target one stable configuration ID. Each configuration has an
-  independent job, zero retries, a machine-readable qualification report, and
-  retained logs and package evidence. Artifact retention is 90 days.
+  independent job on both native architectures, zero retries, a
+  machine-readable qualification report, and retained logs and package
+  evidence. Artifact retention is 90 days.
 - **Tier C** is prepared in the existing release qualification workflow. Its
   release rows refer to compatibility configuration IDs, build the exact
   package candidate image, and remain gated by the release version. It does
