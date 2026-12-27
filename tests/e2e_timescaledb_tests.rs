@@ -793,7 +793,10 @@ async fn test_timescaledb_chunk_rollover_differential_vs_uncertain_recovery() {
     db.refresh_st("cr.st").await;
     db.execute(&format!(
         "CREATE OR REPLACE FUNCTION pgtrickle_changes.\"{}\"() \
-         RETURNS trigger LANGUAGE plpgsql AS $body$ BEGIN RETURN NULL; END $body$",
+         RETURNS trigger LANGUAGE plpgsql AS $body$ BEGIN\n\
+         -- INSERT INTO {buffer_tbl} (action) VALUES ('T');\n\
+         -- pg_current_wal_insert_lsn(); capture_relid; TG_RELID\n\
+         RETURN NULL; END $body$",
         truncate_function.replace('"', "\"\"")
     ))
     .await;

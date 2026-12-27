@@ -552,6 +552,50 @@ pub(crate) fn lock_source_topology(source_oids: &[pg_sys::Oid]) -> Result<(), Pg
     lock_source_relations_with_mode(source_oids, SourceRelationLockMode::ShareUpdateExclusive)
 }
 
+/// Hold the active capture-function definitions stable through refresh commit.
+pub(crate) fn lock_capture_trigger_functions(
+    source_oid: pg_sys::Oid,
+) -> Result<(), PgTrickleError> {
+    let stable_name = get_cdc_name_for_source(source_oid);
+    let change_schema = crate::config::pg_trickle_change_buffer_schema();
+    let function_names = [
+        format!("pg_trickle_cdc_fn_{stable_name}"),
+        format!("pg_trickle_cdc_ins_fn_{stable_name}"),
+        format!("pg_trickle_cdc_upd_fn_{stable_name}"),
+        format!("pg_trickle_cdc_del_fn_{stable_name}"),
+        format!("pg_trickle_cdc_truncate_fn_{stable_name}"),
+    ];
+    Spi::connect(|client| {
+        let rows = client
+            .select(
+                "SELECT p.oid::text FROM pg_catalog.pg_proc p \
+                 JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace \
+                 WHERE n.nspname::text = $1 \
+                   AND p.proname IN ($2, $3, $4, $5, $6) \
+                 ORDER BY p.oid FOR SHARE OF p",
+                None,
+                &[
+                    change_schema.as_str().into(),
+                    function_names[0].as_str().into(),
+                    function_names[1].as_str().into(),
+                    function_names[2].as_str().into(),
+                    function_names[3].as_str().into(),
+                    function_names[4].as_str().into(),
+                ],
+            )
+            .map_err(|e| PgTrickleError::SpiError(format!("capture function lock failed: {e}")))?;
+        for row in rows {
+            let _: String = row
+                .get(1)
+                .map_err(|e| PgTrickleError::SpiError(e.to_string()))?
+                .ok_or_else(|| {
+                    PgTrickleError::InternalError("capture function OID is NULL".into())
+                })?;
+        }
+        Ok(())
+    })
+}
+
 #[derive(Clone, Copy)]
 enum SourceRelationLockMode {
     Share,
@@ -3262,6 +3306,13 @@ pub(crate) fn source_capture_triggers_healthy(
     let update_function = format!("pg_trickle_cdc_upd_fn_{stable_name}");
     let delete_trigger = format!("pg_trickle_cdc_del_{stable_name}");
     let delete_function = format!("pg_trickle_cdc_del_fn_{stable_name}");
+    let [
+        row_body,
+        truncate_body,
+        insert_body,
+        update_body,
+        delete_body,
+    ] = expected_capture_function_bodies(source_oid, &stable_name, &change_schema, None)?;
     Spi::get_one_with_args::<bool>(
         "WITH RECURSIVE rels(oid) AS ( \
              SELECT $1::oid UNION \
@@ -3281,6 +3332,7 @@ pub(crate) fn source_capture_triggers_healthy(
                     AND (t.tgtype::int & 28) = $3 \
                     AND t.tgqual IS NULL \
                     AND p.proname = $4 AND n.nspname::text = $14 \
+                    AND p.prosrc = $15 \
              )) \
              AND EXISTS (SELECT 1 FROM pg_catalog.pg_trigger t \
                          JOIN pg_catalog.pg_proc p ON p.oid = t.tgfoid \
@@ -3288,7 +3340,8 @@ pub(crate) fn source_capture_triggers_healthy(
                           WHERE t.tgrelid = $1 AND t.tgname = $5 \
                             AND t.tgenabled IN ('O', 'A') AND (t.tgtype::int & 32) = 32 \
                             AND t.tgqual IS NULL \
-                            AND p.proname = $6 AND n.nspname::text = $14) \
+                            AND p.proname = $6 AND n.nspname::text = $14 \
+                            AND p.prosrc = $16) \
          ELSE \
              EXISTS (SELECT 1 FROM pg_catalog.pg_trigger t \
                      JOIN pg_catalog.pg_proc p ON p.oid = t.tgfoid \
@@ -3297,7 +3350,8 @@ pub(crate) fn source_capture_triggers_healthy(
                         AND t.tgenabled IN ('O', 'A') AND (t.tgtype::int & 1) = 0 \
                         AND (t.tgtype::int & 2) = 0 AND (t.tgtype::int & 28) = 4 \
                         AND t.tgqual IS NULL \
-                        AND p.proname = $8 AND n.nspname::text = $14) \
+                        AND p.proname = $8 AND n.nspname::text = $14 \
+                        AND p.prosrc = $17) \
              AND ($13::boolean OR ( \
                  EXISTS (SELECT 1 FROM pg_catalog.pg_trigger t \
                          JOIN pg_catalog.pg_proc p ON p.oid = t.tgfoid \
@@ -3306,7 +3360,8 @@ pub(crate) fn source_capture_triggers_healthy(
                             AND t.tgenabled IN ('O', 'A') AND (t.tgtype::int & 1) = 0 \
                             AND (t.tgtype::int & 2) = 0 AND (t.tgtype::int & 28) = 16 \
                             AND t.tgqual IS NULL \
-                            AND p.proname = $10 AND n.nspname::text = $14) \
+                            AND p.proname = $10 AND n.nspname::text = $14 \
+                            AND p.prosrc = $18) \
                  AND EXISTS (SELECT 1 FROM pg_catalog.pg_trigger t \
                              JOIN pg_catalog.pg_proc p ON p.oid = t.tgfoid \
                              JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace \
@@ -3314,7 +3369,8 @@ pub(crate) fn source_capture_triggers_healthy(
                                 AND t.tgenabled IN ('O', 'A') AND (t.tgtype::int & 1) = 0 \
                                 AND (t.tgtype::int & 2) = 0 AND (t.tgtype::int & 28) = 8 \
                                 AND t.tgqual IS NULL \
-                                AND p.proname = $12 AND n.nspname::text = $14) \
+                                AND p.proname = $12 AND n.nspname::text = $14 \
+                                AND p.prosrc = $19) \
              )) \
              AND EXISTS (SELECT 1 FROM pg_catalog.pg_trigger t \
                          JOIN pg_catalog.pg_proc p ON p.oid = t.tgfoid \
@@ -3322,7 +3378,8 @@ pub(crate) fn source_capture_triggers_healthy(
                           WHERE t.tgrelid = $1 AND t.tgname = $5 \
                             AND t.tgenabled IN ('O', 'A') AND (t.tgtype::int & 32) = 32 \
                             AND t.tgqual IS NULL \
-                            AND p.proname = $6 AND n.nspname::text = $14) \
+                            AND p.proname = $6 AND n.nspname::text = $14 \
+                            AND p.prosrc = $16) \
          END FROM row_mode",
         &[
             source_oid.into(),
@@ -3339,6 +3396,11 @@ pub(crate) fn source_capture_triggers_healthy(
             delete_function.as_str().into(),
             insert_only.into(),
             change_schema.as_str().into(),
+            row_body.as_str().into(),
+            truncate_body.as_str().into(),
+            insert_body.as_str().into(),
+            update_body.as_str().into(),
+            delete_body.as_str().into(),
         ],
     )
     .map_err(|e| {
@@ -3348,6 +3410,50 @@ pub(crate) fn source_capture_triggers_healthy(
         ))
     })
     .map(|healthy| healthy.unwrap_or(false))
+}
+
+fn trigger_function_body(sql: &str) -> Result<String, PgTrickleError> {
+    sql.split_once(" AS $$")
+        .and_then(|(_, body)| body.strip_suffix("$$"))
+        .map(str::to_owned)
+        .ok_or_else(|| {
+            PgTrickleError::InternalError(
+                "generated CDC trigger function SQL has no body delimiter".into(),
+            )
+        })
+}
+
+fn expected_capture_function_bodies(
+    source_oid: pg_sys::Oid,
+    stable_name: &str,
+    change_schema: &str,
+    hypertable_lookup: Option<(&str, &str)>,
+) -> Result<[String; 5], PgTrickleError> {
+    let pk_columns = resolve_pk_columns(source_oid)?;
+    let columns = resolve_referenced_column_defs(source_oid)?;
+    let sync_commit = buffer_uses_sync_commit(&format!("changes_{stable_name}"))?;
+    let row = build_row_trigger_fn_sql(
+        change_schema,
+        stable_name,
+        &pk_columns,
+        &columns,
+        hypertable_lookup,
+    );
+    let (insert, update, delete) = build_stmt_trigger_fn_sql(
+        change_schema,
+        stable_name,
+        &pk_columns,
+        &columns,
+        has_immediate_primary_key(source_oid)?,
+    );
+    let truncate = build_truncate_trigger_fn_sql(change_schema, stable_name, sync_commit);
+    Ok([
+        trigger_function_body(&with_sync_guard(&row, sync_commit))?,
+        trigger_function_body(&truncate)?,
+        trigger_function_body(&with_sync_guard(&insert, sync_commit))?,
+        trigger_function_body(&with_sync_guard(&update, sync_commit))?,
+        trigger_function_body(&with_sync_guard(&delete, sync_commit))?,
+    ])
 }
 
 /// Verify that the root and every current chunk have the expected active row
@@ -3378,6 +3484,13 @@ pub(crate) fn hypertable_capture_triggers_healthy(
     let truncate_trigger = format!("pg_trickle_cdc_truncate_{stable_name}");
     let truncate_function = format!("pg_trickle_cdc_truncate_fn_{stable_name}");
     let buffer_name = format!("changes_{stable_name}");
+    let function_lookup = hypertable_trigger_root_lookup(source_oid)?;
+    let [row_body, truncate_body, _, _, _] = expected_capture_function_bodies(
+        source_oid,
+        &stable_name,
+        &change_schema,
+        function_lookup,
+    )?;
     Spi::get_one_with_args::<bool>(
         "WITH RECURSIVE rels(oid) AS ( \
              SELECT $1::oid UNION \
@@ -3394,8 +3507,7 @@ pub(crate) fn hypertable_capture_triggers_healthy(
                    AND (t.tgtype::int & 28) = $3 \
                    AND t.tgqual IS NULL \
                    AND p.proname = $4 AND pn.nspname::text = $5 \
-                   AND pg_catalog.pg_get_functiondef(p.oid) LIKE '%capture_relid%' \
-                   AND pg_catalog.pg_get_functiondef(p.oid) LIKE '%TG_RELID%' \
+                   AND p.prosrc = $9 \
              ) \
          ) AND EXISTS ( \
                  SELECT 1 FROM pg_catalog.pg_trigger t \
@@ -3404,8 +3516,7 @@ pub(crate) fn hypertable_capture_triggers_healthy(
                  WHERE t.tgrelid = $1::oid AND t.tgname = $6 \
                    AND t.tgenabled IN ('O','A') AND (t.tgtype::int & 32) = 32 \
                    AND p.proname = $7 AND pn.nspname::text = $5 \
-                   AND p.prosrc LIKE '%' || $8 || '%' \
-                   AND p.prosrc LIKE '%''T''%' \
+                   AND p.prosrc = $10 \
          )",
         &[
             source_oid.into(),
@@ -3416,6 +3527,8 @@ pub(crate) fn hypertable_capture_triggers_healthy(
             truncate_trigger.as_str().into(),
             truncate_function.as_str().into(),
             buffer_name.as_str().into(),
+            row_body.as_str().into(),
+            truncate_body.as_str().into(),
         ],
     )
     .map_err(|e| {
@@ -4753,6 +4866,18 @@ mod tests {
         let sync_fn = with_sync_guard(trigger_fn, true);
         assert!(sync_fn.contains("set_config('synchronous_commit', 'on', true)"));
         assert!(!sync_fn.contains("pgt_change_buffers"));
+    }
+
+    #[test]
+    fn trigger_function_body_extracts_only_the_generated_plpgsql_body() {
+        assert_eq!(
+            trigger_function_body(
+                "CREATE FUNCTION x() RETURNS trigger AS $$\nBEGIN\nRETURN NULL;\nEND;\n$$"
+            )
+            .unwrap(),
+            "\nBEGIN\nRETURN NULL;\nEND;\n"
+        );
+        assert!(trigger_function_body("CREATE FUNCTION x() RETURNS trigger").is_err());
     }
 
     #[test]

@@ -3387,6 +3387,19 @@ pub(crate) fn reconcile_source_descendants(
     // The first pass may have waited behind ATTACH/DETACH. With each root now
     // locked, this pass includes any descendants committed while it waited.
     crate::cdc::lock_source_topology(&topology_sources)?;
+    if !st.refresh_mode.is_immediate() {
+        for source_relid in table_sources.iter().filter(|source_relid| {
+            deps.iter().any(|dep| {
+                dep.source_type == "TABLE"
+                    && dep.source_relid == **source_relid
+                    && dep.cdc_mode == CdcMode::Trigger
+            })
+        }) {
+            // Keep function replacement behind this refresh's authoritative
+            // capture check; relation and topology locks are acquired first.
+            crate::cdc::lock_capture_trigger_functions(*source_relid)?;
+        }
+    }
 
     let mut invalidated: Vec<(pg_sys::Oid, Vec<u32>, bool, bool)> = Vec::new();
     let mut chunk_additions_only: Vec<pg_sys::Oid> = Vec::new();
