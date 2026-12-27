@@ -33,6 +33,7 @@ try:
         configuration_for_version,
         configurations_for_tier,
         load_matrix,
+        lifecycle_capability_results,
         required_cases,
     )
 except ImportError:  # pragma: no cover - direct script invocation
@@ -51,6 +52,7 @@ except ImportError:  # pragma: no cover - direct script invocation
         configuration_for_version,
         configurations_for_tier,
         load_matrix,
+        lifecycle_capability_results,
         required_cases,
     )
 
@@ -551,6 +553,12 @@ def run_configuration(
         "required_cases": expected_cases,
         "excluded_cases": [],
         "observed_cases": observed_cases,
+        "lifecycle_capabilities": lifecycle_capability_results(
+            matrix,
+            config,
+            observed_cases,
+            suite_passed=status == "passed",
+        ),
         "counts": test_counts,
         "performance_smoke": performance_smoke,
         "retry_count": 0,
@@ -633,6 +641,12 @@ def main(argv: list[str] | None = None) -> int:
                     "command": [],
                     "required_cases": cases,
                     "observed_cases": [],
+                    "lifecycle_capabilities": lifecycle_capability_results(
+                        matrix,
+                        config,
+                        [],
+                        suite_passed=False,
+                    ),
                     "excluded_cases": [],
                     "counts": {"passed": 0, "failed": 0, "skipped": 0},
                     "performance_smoke": None,

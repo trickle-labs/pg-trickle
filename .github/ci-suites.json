@@ -27528,6 +27528,18 @@
       "observed_light_s": null,
       "observed_full_s": null
     },
+    "e2e_timescaledb_tests::test_timescaledb_concurrent_chunk_creation_and_refresh_preserve_frontiers": {
+      "allocation": "scheduled_only",
+      "features": "pg18",
+      "harness": "real TimescaleDB 2.31.2, 2.32.1, and 2.32.3 (PG 18.7) E2E images / release qualification",
+      "risk_surface": "Concurrent first-write creation of multiple hypertable chunks while refresh is queued with consumers at different CDC frontiers",
+      "assertion": "Observed root relation lock modes and ordering, exact multiset equality, differential actions, and no unnecessary reinitialization",
+      "isolation": "dedicated_instance",
+      "dual_reason": null,
+      "cfg_note": "#[ignore]",
+      "observed_light_s": null,
+      "observed_full_s": null
+    },
     "e2e_timescaledb_tests::test_timescaledb_populated_attach_without_source_dml_reinitializes": {
       "allocation": "scheduled_only",
       "features": "pg18",
@@ -27559,6 +27571,30 @@
       "risk_surface": "Columnstore policy jobs and repeated rowstore/columnstore transitions with independently lagging consumers",
       "assertion": "Owner and job completion, changed combined chunk-identity snapshot, protected recovery disposition, pending CDC preservation, and exact native-query multiset equivalence",
       "isolation": "per_test_db",
+      "dual_reason": null,
+      "cfg_note": "#[ignore]",
+      "observed_light_s": null,
+      "observed_full_s": null
+    },
+    "e2e_timescaledb_tests::test_timescaledb_autonomous_retention_and_columnstore_policies_recover_consumers": {
+      "allocation": "scheduled_only",
+      "features": "pg18",
+      "harness": "real TimescaleDB 2.31.2, 2.32.1, and 2.32.3 (PG 18.7) E2E images / release qualification",
+      "risk_surface": "Autonomous TimescaleDB policy scheduling, zero-DML source removal, columnstore conversion, and independent consumer frontiers",
+      "assertion": "Actual job execution/status, one-second schedule, owner, logical versus physical chunk snapshots, protected recovery, and exact native-query multisets",
+      "isolation": "dedicated_instance",
+      "dual_reason": null,
+      "cfg_note": "#[ignore]",
+      "observed_light_s": null,
+      "observed_full_s": null
+    },
+    "e2e_timescaledb_tests::test_timescaledb_heap_conversion_rename_move_and_rebuild_preserve_capture": {
+      "allocation": "scheduled_only",
+      "features": "pg18",
+      "harness": "real TimescaleDB 2.31.2, 2.32.1, and 2.32.3 (PG 18.7) E2E images / release qualification",
+      "risk_surface": "Tracked empty and populated heap conversion, source OID changes, rename/schema move, trigger rebuild, pending CDC, and multiple consumers",
+      "assertion": "Trigger inventory, source/consumer frontiers, protected conversion recovery, differential catch-up, and exact native-query multisets",
+      "isolation": "dedicated_instance",
       "dual_reason": null,
       "cfg_note": "#[ignore]",
       "observed_light_s": null,

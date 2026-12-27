@@ -165,6 +165,36 @@ check and calls `CALL run_job(job_id)`; both fixtures use the default
 topology change, but do not qualify a non-superuser job owner or an unattended
 scheduled firing.
 
+## PR 3A lifecycle operation contract
+
+The PR 3A candidate expands the required TimescaleDB suite from the historical
+26 cases to 29 on each declared version. The matrix's
+`lifecycle_operation_contract` maps every operation disposition to required
+case witnesses. Each per-version `lifecycle_dispositions` entry is an expected
+contract; it is not a qualification result by itself. The exact-package runner
+adds `lifecycle_capabilities` to each `qualification.json` and emits a
+disposition only when the complete required suite, package attestation and all
+of that operation's witnesses pass. Otherwise the observed disposition is
+`unqualified` and the individual witness statuses remain visible.
+
+The current expected disposition groups are:
+
+| Disposition | Operations |
+|---|---|
+| `supported-differential` | Ordinary chunk creation and rollover; supported bulk and direct-child DML; trigger rebuild with pending CDC; rollback, savepoints and independent consumer frontiers. |
+| `supported-protected-recovery` | Populated attachment and reattachment; logical removal; split, merge and concurrent merge; supported detach/reattach replacement; truncate; uncertain columnstore continuity; autonomous retention and columnstore policy effects; tracked heap conversion. |
+| `verified-physical-only` | Columnstore storage transitions that preserve logical membership and create no logical CDC delta. |
+| `conditionally-supported` | Hypertable rename and schema move while the relation OID remains stable and the stored stream SQL is updated before refresh resumes. |
+| `rejected-upstream` | Cross-time-chunk UPDATE and columnstore MERGE UPDATE/DELETE actions, with source state unchanged after rejection. |
+| `rejected-by-pg-trickle` | TimescaleDB hypertables configured for WAL CDC or IMMEDIATE refresh; admission remains contained until a supported mode is selected. |
+| `unavailable-upstream` | The separate recompression policy API and `replace_chunk` API absent from all three pinned TimescaleDB versions. |
+
+This records expected API behavior for 2.31.2, 2.32.1 and 2.32.3. Only a
+passing exact-package report can qualify a row for a specific package and
+architecture. Historical PR #1871 reports remain 26-case evidence for their
+recorded 0.111.0 development package; they do not qualify this expanded suite
+or the v0.112.0 release package.
+
 ## PR #1871 continuation witnesses
 
 The continuation adds four real-extension witnesses to the required case set
@@ -394,7 +424,7 @@ performance analysis remain follow-up PR 3D work.
 
 ## Time-series SQL qualification (#1665)
 
-The current required-case manifest selects 26 cases on each TimescaleDB image,
+The PR 3A required-case manifest selects 29 cases on each TimescaleDB image,
 including SQL/lifecycle, restart and scaling witnesses. The
 [`e2e_timescaledb_sql_tests`](../../tests/e2e_timescaledb_sql_tests.rs) suite
 contains seven SQL cases and two retention proof cases. The stock control does
