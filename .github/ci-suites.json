@@ -31535,6 +31535,18 @@
       "observed_light_s": null,
       "observed_full_s": null
     },
+    "e2e_wal_receipt_recovery_tests::test_trigger_pitr_shared_consumers_resume_at_named_cut": {
+      "allocation": "full_only",
+      "features": "pg18",
+      "harness": "custom E2E container (shared_preload_libraries + logical WAL + bgworker)",
+      "risk_surface": "point-in-time recovery / shared trigger buffer",
+      "assertion": "Named restore point excludes later changes and both consumers resume differentially from their own frontiers",
+      "isolation": "dedicated_instance",
+      "dual_reason": null,
+      "cfg_note": null,
+      "observed_light_s": null,
+      "observed_full_s": null
+    },
     "e2e_wal_receipt_recovery_tests::test_wal_basebackup_missing_slot_suspends_stream": {
       "allocation": "full_only",
       "features": "pg18",
