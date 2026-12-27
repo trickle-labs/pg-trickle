@@ -196,13 +196,46 @@ The logical restore witness backs up the entire database while a compressed
 hypertable has pending CDC, disables pg_trickle workers in the target database,
 creates TimescaleDB there first, and uses `timescaledb_pre_restore()` /
 `timescaledb_post_restore()` with a single `pg_restore` worker. A logical
-restore changes relation identities and is treated as a cloned capture
-instance: an operator adopts it, reads each definition back from restored
-pg_trickle catalog metadata, recreates the stream tables from those restored
-exports, rebuilds capture triggers, and establishes a new exact baseline. The
-test verifies the restored `time_bucket()` definition, compressed data, both
-consumer results, and resumed differential refresh. It does not claim that
-pending CDC frontiers remain usable across logical restore.
+restore changes source and stream-table relation identities and is treated as a
+cloned capture instance. The test records two different consumer frontiers and
+pending shared-buffer rows before backup; the archive restores those values,
+but they are historical clone state and do not certify continuity. After
+`recover_capture_instance()`, both restored consumers have NULL frontiers and
+are suspended with `needs_reinit`. An operator reads each definition back from
+the restored pg_trickle catalog, recreates the stream tables from those
+restored exports, rebuilds triggers, and establishes a new exact baseline.
+The test verifies the restored `time_bucket()` definition, changed relation
+identities, compressed data, both consumer results, and resumed differential
+refresh. It does not claim that pending CDC can be consumed as continuous
+history across a logical restore.
+
+## PR 3B candidate recovery and upgrade witnesses
+
+Two additional required cases extend the operational proof:
+
+| Witness | Verified behavior | Evidence boundary |
+|---|---|---|
+| Scheduler restart with pending CDC | With `ts_sched.fast` and `ts_sched.slow` at different frontiers, pause both scheduler nodes, commit more hypertable DML, and restart PostgreSQL. The due fast consumer refreshes with `initiated_by = 'SCHEDULER'`; the slow consumer retains its CDC and catches up later. Exact results match the native query. | Locally executed on ARM64, PostgreSQL 18.7 / TimescaleDB 2.32.3. The three-version and AMD64 results require the current hosted matrix run. |
+| pg_trickle package upgrade with TimescaleDB installed | Install the digest-verified published v0.110.0 package, create rowstore and columnstore chunks and two consumers, leave different frontiers plus pending CDC, switch to the candidate package, update the extension, rebuild capture triggers, catch up both consumers, then verify later differential DML. | Locally executed on ARM64, PostgreSQL 18.7 / TimescaleDB 2.32.3 with the development v0.111.0 package. The v0.110.0 ARM64 archive SHA-256 is `4f2aac90e52d4f786ef265b3c4da500c9d05b1ded0038d795738664d89da6141`. All declared TimescaleDB versions, AMD64, and the exact v0.112.0 package remain required gates. |
+
+The compatibility runner fetches the published v0.110.0 package for the runner
+architecture, verifies its pinned archive digest, and records the package
+identity in the report. The candidate package must include staged upgrade SQL;
+the workflow now stages those SQL files before emitting package provenance.
+The actual supported operator order for this witness is: quiesce pg_trickle,
+install candidate library and extension files, restart PostgreSQL, run
+`ALTER EXTENSION pg_trickle UPDATE`, rebuild capture triggers, then resume
+pg_trickle. The test preserves the pending buffer record count and both
+consumer frontiers across package replacement; its exact multiset checks
+prevent a stale frontier from certifying a missed write.
+
+This witness covers one pg_trickle update with TimescaleDB already installed.
+The reverse pg_trickle-then-TimescaleDB order, both combined upgrade sequences
+through their intermediate states, direct TimescaleDB 2.31.2 → 2.32.3, and
+compressed-data TimescaleDB updates remain unqualified. The executed
+2.31.2 → 2.32.1 → 2.32.3 rowstore chain above remains the only combined
+TimescaleDB version path demonstrated. Do not infer upgrade-order support from
+the availability of update scripts.
 
 ## Bounded rollover smoke baseline
 

@@ -13,6 +13,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -364,6 +365,54 @@ def _write_report(path: Path, report: dict[str, Any]) -> None:
         output.write(json.dumps(report, indent=2, sort_keys=True) + "\n")
 
 
+def stage_pg_trickle_upgrade_source(report_dir: Path, platform_name: str) -> tuple[Path, dict[str, str]]:
+    assets = {
+        "linux/amd64": (
+            "pg_trickle-0.110.0-pg18-linux-amd64.tar.gz",
+            "0fcd8bf532fa30d05d67a77f184b5da6be7a633b53f141f2599326ba09062a2f",
+        ),
+        "linux/arm64": (
+            "pg_trickle-0.110.0-pg18-linux-arm64.tar.gz",
+            "4f2aac90e52d4f786ef265b3c4da500c9d05b1ded0038d795738664d89da6141",
+        ),
+    }
+    try:
+        asset, expected_sha256 = assets[platform_name]
+    except KeyError as error:
+        raise ValueError(f"no verified v0.110.0 upgrade package for {platform_name}") from error
+
+    input_dir = report_dir / "upgrade-input"
+    if input_dir.exists():
+        raise FileExistsError(f"refusing to overwrite historical package evidence: {input_dir}")
+    input_dir.mkdir(parents=True)
+    archive_path = input_dir / asset
+    url = f"https://github.com/trickle-labs/pg-trickle/releases/download/v0.110.0/{asset}"
+    with urllib.request.urlopen(url, timeout=60) as response, archive_path.open("xb") as archive:
+        while chunk := response.read(1024 * 1024):
+            archive.write(chunk)
+    digest = hashlib.sha256(archive_path.read_bytes()).hexdigest()
+    if digest != expected_sha256:
+        raise ValueError(f"published v0.110.0 package digest mismatch: expected {expected_sha256}, got {digest}")
+
+    package_dir = input_dir / "package"
+    package_dir.mkdir()
+    subprocess.run(
+        ["tar", "xzf", str(archive_path), "-C", str(package_dir), "--strip-components=1"],
+        cwd=ROOT,
+        check=True,
+    )
+    library = package_dir / "lib/pg_trickle.so"
+    control = package_dir / "extension/pg_trickle.control"
+    if not library.is_file() or not control.is_file() or "default_version = '0.110.0'" not in control.read_text(encoding="utf-8"):
+        raise ValueError("verified v0.110.0 package does not contain its expected library and control file")
+    return package_dir, {
+        "version": "0.110.0",
+        "asset": asset,
+        "url": url,
+        "archive_sha256": digest,
+    }
+
+
 def run_configuration(
     *,
     matrix: dict[str, Any],
@@ -443,6 +492,10 @@ def run_configuration(
     env["PGT_TIMESCALEDB_SMOKE_PATH"] = str(performance_path)
     env["PGT_RELEASE_MIN_POSTMASTER_START_EPOCH"] = str(time.time())
     env["PGT_EXPECTED_POSTGRES_VERSION"] = config["postgres_version"]
+    historical_package = None
+    if "e2e_timescaledb_recovery_tests::test_timescaledb_pg_trickle_upgrade_from_v01100_preserves_pending_cdc" in expected_cases:
+        historical_dir, historical_package = stage_pg_trickle_upgrade_source(report_dir, platform_name)
+        env["PGS_UPGRADE_HISTORICAL_DIR"] = str(historical_dir)
     if config["kind"] == "timescaledb":
         env["TIMESCALEDB_EXPECTED_VERSION"] = config["timescaledb_version"]
     else:
@@ -540,6 +593,7 @@ def run_configuration(
         "test_source": test_source_identity(),
         "package_archive_sha256": package_sha256 or os.environ.get("PGT_RELEASE_ARTIFACT_SHA256"),
         "package_provenance": package_proof,
+        "historical_upgrade_source": historical_package,
         "installation_attestation_count": installation_count if report_error is None else 0,
         "image": base_proof,
         "runner": {
