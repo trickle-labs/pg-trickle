@@ -1924,6 +1924,18 @@ pub(crate) fn apply_column_aliases(columns: &[String], aliases: &[String]) -> Ve
         .collect()
 }
 
+/// Keep aggregate aliases (also used for auxiliary state) distinct from input
+/// keys, as in SELECT k AS bucket, count(*) AS k FROM t GROUP BY k.
+pub(crate) fn aggregate_group_names(group_by: &[Expr], aggregates: &[AggExpr]) -> Vec<String> {
+    let mut keys = group_by.iter().map(Expr::output_name).collect::<Vec<_>>();
+    if aggregates.iter().any(|agg| keys.contains(&agg.alias)) {
+        keys.extend(aggregates.iter().map(|agg| agg.alias.clone()));
+        keys = crate::dvm::diff::unique_positional_column_names(&keys);
+        keys.truncate(group_by.len());
+    }
+    keys
+}
+
 impl OpTree {
     /// Get the alias for this node (used in CTE naming).
     pub fn alias(&self) -> &str {
@@ -2665,7 +2677,7 @@ impl OpTree {
                 ..
             } => {
                 columns.reserve(group_by.len() + aggregates.len());
-                columns.extend(group_by.iter().map(Expr::output_name));
+                columns.extend(aggregate_group_names(group_by, aggregates));
                 columns.extend(aggregates.iter().map(|aggregate| aggregate.alias.clone()));
             }
             OpTree::Distinct { child } => child.append_output_columns(columns),

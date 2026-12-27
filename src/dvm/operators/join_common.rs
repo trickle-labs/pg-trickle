@@ -1062,13 +1062,9 @@ fn build_project_snapshot_sql(
         .enumerate()
         .map(|(index, (expr, alias))| {
             if let Some(columns) = &positional
-                && let Some(pos) = super::project::aggregate_projection_position(
-                    expressions,
-                    aliases,
-                    index,
-                    child,
-                    &child_columns,
-                )
+                && let OpTree::Aggregate { group_by, .. } = child
+                && let Some(pos) =
+                    super::project::aggregate_group_position(expressions, group_by, index)
                 && let Some(column) = columns.get(pos)
             {
                 return format!("{column} AS {}", quote_ident(alias));
@@ -1106,16 +1102,14 @@ fn build_aggregate_snapshot_sql(
         prepare_snapshot_source(child, snap_fn, inline_from_fn);
     let mut selects = Vec::with_capacity(group_by.len() + aggregates.len());
     let mut group_by_items = Vec::with_capacity(group_by.len());
-    for expr in group_by {
+    let names = crate::dvm::parser::aggregate_group_names(group_by, aggregates);
+    for (expr, name) in group_by.iter().zip(names) {
         let rewritten = rewrite_expr_for_snapshot_ctx(expr, &expr_ctx);
         let rewritten_sql = rewritten.to_sql();
-        if rewritten_sql == expr.to_sql() {
+        if rewritten_sql == expr.to_sql() && name == expr.output_name() {
             selects.push(rewritten_sql.clone());
         } else {
-            selects.push(format!(
-                "{rewritten_sql} AS {}",
-                quote_ident(&expr.output_name())
-            ));
+            selects.push(format!("{rewritten_sql} AS {}", quote_ident(&name)));
         }
         group_by_items.push(rewritten_sql);
     }

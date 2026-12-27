@@ -2393,7 +2393,7 @@ fn generate_direct_agg_delta(
     let new_lsn = ctx.get_new_lsn(*table_oid);
 
     // Collect group-by column names
-    let group_output: Vec<String> = group_by.iter().map(|e| e.output_name()).collect();
+    let group_output = crate::dvm::parser::aggregate_group_names(group_by, aggregates);
 
     // Maps aggregate alias -> rewritten CASE expression using c."col" refs.
     let mut case_rewrites: std::collections::HashMap<String, String> =
@@ -2467,9 +2467,13 @@ fn generate_direct_agg_delta(
         }
     };
 
-    // Group columns: the direct reference already carries its output name.
-    for name in &group_output {
-        push_qualified(&mut delta_sql, name);
+    for (key, output) in group_by.iter().zip(&group_output) {
+        let name = key.output_name();
+        push_qualified(&mut delta_sql, &name);
+        if name != *output {
+            delta_sql.push_str(" AS ");
+            push_quoted_ident(&mut delta_sql, output);
+        }
         delta_sql.push_str(",\n       ");
     }
 
@@ -2560,11 +2564,11 @@ fn generate_direct_agg_delta(
 
     if !group_output.is_empty() {
         delta_sql.push_str("\nGROUP BY ");
-        for (i, name) in group_output.iter().enumerate() {
+        for (i, key) in group_by.iter().enumerate() {
             if i > 0 {
                 delta_sql.push_str(", ");
             }
-            push_qualified(&mut delta_sql, name);
+            push_qualified(&mut delta_sql, &key.output_name());
         }
     }
 
@@ -2709,7 +2713,7 @@ pub fn diff_aggregate(ctx: &mut DiffContext, op: &OpTree) -> Result<DiffResult, 
             .iter()
             .map(|e| resolve_group_col(e, child_cols))
             .collect();
-        let group_output: Vec<String> = group_by.iter().map(|e| e.output_name()).collect();
+        let group_output = crate::dvm::parser::aggregate_group_names(group_by, aggregates);
 
         let group_by_clause = if group_resolved.is_empty() {
             String::new()

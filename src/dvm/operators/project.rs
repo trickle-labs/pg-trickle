@@ -19,12 +19,12 @@ use crate::dvm::row_identity_domain;
 use crate::dvm::schema::{ColumnProvenance, RelationColumn, RelationSchema};
 use crate::error::PgTrickleError;
 
-fn aggregate_group_position(
+pub(super) fn aggregate_group_position(
     expressions: &[Expr],
     group_by: &[Expr],
     position: usize,
 ) -> Option<usize> {
-    let is_same_column = |left: &Expr, right: &Expr, exact: bool| match (left, right) {
+    let is_same_column = |left: &Expr, right: &Expr| match (left, right) {
         (
             Expr::ColumnRef {
                 column_name: left_name,
@@ -36,15 +36,13 @@ fn aggregate_group_position(
             },
         ) => {
             left_name == right_name
-                && (left_table == right_table
-                    || (!exact && (left_table.is_none() || right_table.is_none())))
+                && (left_table == right_table || left_table.is_none() || right_table.is_none())
         }
         _ => false,
     };
-    // An unqualified aggregate alias before a qualified key is not another key.
     let occurrence = expressions[..position]
         .iter()
-        .filter(|previous| is_same_column(previous, &expressions[position], true))
+        .filter(|previous| is_same_column(previous, &expressions[position]))
         .count();
     let positional_group = group_by.iter().enumerate().find_map(|(index, group)| {
         matches!(
@@ -58,39 +56,10 @@ fn aggregate_group_position(
         group_by
             .iter()
             .enumerate()
-            .filter(|(_, group)| is_same_column(&expressions[position], group, false))
+            .filter(|(_, group)| is_same_column(&expressions[position], group))
             .nth(occurrence)
             .map(|(index, _)| index)
     })
-}
-
-// Both the snapshot and delta rename colliding aggregate outputs by position.
-// The delta may include auxiliary columns between keys and aggregate values.
-pub(super) fn aggregate_projection_position(
-    expressions: &[Expr],
-    aliases: &[String],
-    index: usize,
-    child: &OpTree,
-    columns: &[String],
-) -> Option<usize> {
-    let OpTree::Aggregate {
-        group_by,
-        aggregates,
-        ..
-    } = child
-    else {
-        return None;
-    };
-    if let Expr::ColumnRef {
-        table_alias: None,
-        column_name,
-    } = &expressions[index]
-        && aliases.get(index) == Some(column_name)
-        && aggregates.iter().any(|agg| agg.alias == *column_name)
-    {
-        return columns.iter().rposition(|name| name == column_name);
-    }
-    aggregate_group_position(expressions, group_by, index)
 }
 
 /// Differentiate a Project node.
@@ -227,15 +196,11 @@ pub fn diff_project(ctx: &mut DiffContext, op: &OpTree) -> Result<DiffResult, Pg
         .as_ref()
         .map_or(child_cols.as_slice(), |input| input.column_names.as_slice());
     let resolve_project_expr = |index: usize, expr: &Expr| {
+        // The positional CTE renamed both keys in GROUP BY l.k, r.k.
         if child_input.is_some()
-            && let Some(pos) = aggregate_projection_position(
-                expressions,
-                aliases,
-                index,
-                resolution_child,
-                child_cols,
-            )
-            && let Some(column) = resolve_cols.get(pos)
+            && let OpTree::Aggregate { group_by, .. } = resolution_child
+            && let Some(group) = aggregate_group_position(expressions, group_by, index)
+            && let Some(column) = resolve_cols.get(group)
         {
             return quote_ident(column);
         }

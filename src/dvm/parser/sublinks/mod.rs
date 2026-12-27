@@ -3577,11 +3577,8 @@ fn aggregate_target_projection(
     aggregates: &[AggExpr],
     coalesced_sum_defaults: &std::collections::HashMap<String, Expr>,
 ) -> Option<(Vec<Expr>, Vec<String>)> {
-    let aggregate_output: Vec<String> = group_by
-        .iter()
-        .map(Expr::output_name)
-        .chain(aggregates.iter().map(|aggregate| aggregate.alias.clone()))
-        .collect();
+    let mut aggregate_output = crate::dvm::parser::aggregate_group_names(group_by, aggregates);
+    aggregate_output.extend(aggregates.iter().map(|agg| agg.alias.clone()));
     let expressions: Vec<Expr> = target_exprs
         .iter()
         .zip(target_aliases)
@@ -3604,26 +3601,26 @@ fn aggregate_target_projection(
                     column_name: alias.clone(),
                 };
             }
-            if let Some(group_expr) = group_by
+            if let Some(index) = group_by
                 .iter()
-                .find(|group_expr| group_expr.to_sql() == expr.to_sql())
+                .position(|group_expr| group_expr.to_sql() == expr.to_sql())
             {
                 // SELECT order can differ from GROUP BY order for l.k and r.k.
                 if let Expr::ColumnRef {
                     table_alias: Some(_),
                     column_name,
-                } = group_expr
+                } = &group_by[index]
                     && aggregate_output
                         .iter()
                         .filter(|name| *name == column_name)
                         .nth(1)
                         .is_some()
                 {
-                    return group_expr.clone();
+                    return group_by[index].clone();
                 }
                 return Expr::ColumnRef {
                     table_alias: None,
-                    column_name: group_expr.output_name(),
+                    column_name: aggregate_output[index].clone(),
                 };
             }
             expr.clone()

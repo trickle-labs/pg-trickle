@@ -48,6 +48,18 @@ async fn test_full_join_same_key_siblings_gain_and_lose_matches() {
             "SELECT s.ak, s.k FROM (SELECT count(*) AS k, a.k AS ak FROM a GROUP BY a.k) s
              JOIN b ON b.k=s.ak",
         ),
+        (
+            "renamed_key",
+            "SELECT a.k AS ak, count(*) AS k FROM a GROUP BY a.k",
+        ),
+        (
+            "renamed_sum",
+            "SELECT a.k AS ak, sum(id) AS k FROM a GROUP BY a.k",
+        ),
+        (
+            "count_first",
+            "SELECT s.ak, s.k FROM (SELECT count(*) AS k, k AS ak FROM a GROUP BY k) s",
+        ),
     ];
     for (name, query) in queries {
         db.create_st(name, query, "24h", "DIFFERENTIAL").await;
