@@ -197,3 +197,48 @@ verification query referenced a nonexistent test helper and caused the
 single-command seed transaction to roll back; the disposable seed was then
 created in separate successful commands. No qualification data or user data
 was lost.
+
+## Current-head hosted Tier B development run
+
+[TimescaleDB compatibility run 52120294368](https://github.com/trickle-labs/pg-trickle/actions/runs/52120294368)
+completed on Linux amd64 with the exact candidate package from source commit
+`fdb2b02d9584324fa3fa3be854754e7782578087`. Each declared TimescaleDB
+configuration executed all 26 required cases: 26 passed, zero failed, zero
+skipped, zero retries, and zero exclusions. Native PostgreSQL 18.7 executed
+all 6 controls with the same zero failure/skip/retry/exclusion counts. The
+first current-head attempt, run 52117641427, executed every TimescaleDB case
+but failed the post-run report contract because the validator expected retired
+percentile field names; the corrected candidate validator passed in this run.
+
+The candidate package payload SHA-256 was
+`1528e4dd7735cea6e56a3d4a23f06f7a9daef9379c003d41c5024c3405975e05`; the
+installed PostgreSQL 18 `pg_trickle.so` SHA-256 was
+`9754389dabf6fff85c975867a9294aa558f5a962b2505db87a7ceefb2144215c`. The
+package still identifies as pg_trickle 0.111.0. These development results do
+not qualify the exact v0.112.0 release package.
+
+| Configuration | Pinned base image | Platform image digest | Built image ID | Cases |
+|---|---|---|---|---:|
+| PostgreSQL 18.7 / TimescaleDB 2.31.2 | `timescale/timescaledb-ha:pg18.7-ts2.31.2@sha256:e3777b7d120cd448606f32b3e1fd020d9931c32f7a63f3d3dff51cb560b61d6e` | `sha256:3f6847035899cdb831e764da170032efb5646445a0996677db961d247613c5fb` | `sha256:c3ccc1d907fdd54cbd2407c222528f8936ec83aaad3713b6e89cc5adaa8db313` | 26/26 |
+| PostgreSQL 18.7 / TimescaleDB 2.32.1 | `timescale/timescaledb-ha:pg18.7-ts2.32.1@sha256:8168160432bbbbf89aa6147bb8cf3a6bdb292dad939b22927a60327bb6b067b2` | `sha256:5f5256bd9c4a4abb5f2f2b4a2b0048d6c6428bef5e39b34e9bafb92515001375` | `sha256:94ee35354329c5479e13792c4157c8a498b7b35dcb16b0972f8c16a6b99c1ba6` | 26/26 |
+| PostgreSQL 18.7 / TimescaleDB 2.32.3 | `timescale/timescaledb-ha:pg18.7-ts2.32.3@sha256:cc6bd9c12357c7434219f0be607d7731fe19a68e529d1d97ac58077505ab1067` | `sha256:4f582ce219161eb27749a0429a742ab8d7a80a3c7a0996ac93e090277ad8f35d` | `sha256:863898788f16b1d7180cc56f4c83b3cbc7fb1d7438a3b9c4fb1757328fd76194` | 26/26 |
+| PostgreSQL 18.7 without TimescaleDB | `postgres:18.7-bookworm@sha256:ece55f7868da684e400f82f1030a050718adbdd65c23aa500c486f6e2950dc0f` | `sha256:a197bcc7150b0a7e35796ef0c110693cba6edd41e92b564cc50b976f17532423` | `sha256:a3db7388a75e851e3b8e3a665bdf9fa89619cfbe7d7185dc3acb87657830457d` | 6/6 |
+
+This run's single smoke observation per TimescaleDB version is retained in
+its workflow artifacts, not used as a paired performance comparison:
+
+| TimescaleDB | Ingest rows/s | Refresh total ms | Ordinary median / p95 ms | Metadata observation ms | Rollover reinits | Compression reinits | Peak/final buffer rows |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| 2.31.2 | 13,078 | 1,031.7 | 59.1 / 120.9 | 106.4 | 0 | 2 | 2,009 / 1 |
+| 2.32.1 | 14,850 | 1,306.9 | 74.6 / 135.0 | 124.8 | 0 | 2 | 2,009 / 1 |
+| 2.32.3 | 8,602 | 1,491.8 | 89.3 / 114.6 | 152.2 | 0 | 2 | 2,009 / 1 |
+
+The smoke run confirms zero ordinary-rollover reinitializations, two protected
+post-compression reinitializations, no maintenance FULL refreshes, and bounded
+buffers. Compression attribution remains unresolved: the witness's combined
+chunk identity snapshot does not distinguish logical membership from physical
+filenode changes. This Tier B run used the prior examined base and source
+commit `fdb2b02`; later PR commits only corrected documentation and a CI
+assertion string. The target `main` now includes intervening commits through
+`d053ad64`, while this PR branch does not; integrated merge-queue evidence
+remains required.
