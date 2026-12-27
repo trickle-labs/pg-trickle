@@ -559,6 +559,18 @@ pub fn execute_vectorized_aggregate(
     })
     .map_err(|error| PgTrickleError::SpiError(format!("vector cursor open: {error}")))?;
 
+    let relation_name = execution.accumulator_relation;
+    let relation_oid = Spi::get_one_with_args::<pg_sys::Oid>(
+        "SELECT to_regclass($1)::oid",
+        &[relation_name.into()],
+    )
+    .map_err(|error| PgTrickleError::SpiError(error.to_string()))?
+    .ok_or_else(|| {
+        PgTrickleError::InternalError(format!(
+            "vector accumulator relation '{relation_name}' is missing"
+        ))
+    })?;
+    let expected_oids = accumulator_oids(plan);
     let mut stats = VectorAggregateStats::default();
     let mut accumulated = HashMap::<Vec<Option<ScalarValue>>, ReducedGroup>::new();
     let group_limit = aggregate_group_limit(plan, execution.page_byte_limit);
@@ -579,7 +591,7 @@ pub fn execute_vectorized_aggregate(
             if !accumulated.contains_key(&key) && accumulated.len() >= group_limit {
                 stats.groups_emitted = checked_stat_add(
                     stats.groups_emitted,
-                    flush_groups(plan, execution.accumulator_relation, &mut accumulated)?,
+                    flush_groups(relation_oid, &expected_oids, &mut accumulated)?,
                 )?;
             }
             if let Some(existing) = accumulated.get_mut(&key) {
@@ -595,7 +607,7 @@ pub fn execute_vectorized_aggregate(
     if stats.pages_completed > 0 {
         stats.groups_emitted = checked_stat_add(
             stats.groups_emitted,
-            flush_groups(plan, execution.accumulator_relation, &mut accumulated)?,
+            flush_groups(relation_oid, &expected_oids, &mut accumulated)?,
         )?;
         let apply_started = Instant::now();
         let delta_rows = Spi::connect_mut(|client| {
@@ -604,6 +616,7 @@ pub fn execute_vectorized_aggregate(
                 .map(|result| result.len())
                 .map_err(|error| PgTrickleError::SpiError(format!("vector finalize: {error}")))
         })?;
+        forget_accumulator_stats(relation_oid, expected_oids.len());
         prepare_apply(execution.delta_relation, delta_rows)?;
         for sql in execution.apply_page_sql {
             let applied = Spi::connect_mut(|client| {
@@ -623,8 +636,8 @@ pub fn execute_vectorized_aggregate(
 
 #[cfg(not(test))]
 fn flush_groups(
-    plan: &VectorAggregatePlan,
-    relation_name: &str,
+    relation_oid: pg_sys::Oid,
+    expected_oids: &[u32],
     groups: &mut HashMap<Vec<Option<ScalarValue>>, ReducedGroup>,
 ) -> Result<u64, PgTrickleError> {
     let emitted = groups.len() as u64;
@@ -633,7 +646,7 @@ fn flush_groups(
         group.key = key;
         rows.push(group);
     }
-    insert_groups(plan, relation_name, &rows)?;
+    insert_groups(relation_oid, expected_oids, &rows)?;
     Ok(emitted)
 }
 
@@ -1167,23 +1180,34 @@ fn read_datum(
         .map_err(|error| PgTrickleError::SpiError(error.to_string()))
 }
 
+// Planning the finalizer caches missing pg_statistic rows for the fresh
+// accumulator. ON COMMIT DROP cannot invalidate rows that never existed.
+// Evict just those backend-local keys while we still know the table OID.
+#[cfg(not(test))]
+fn forget_accumulator_stats(relation_oid: pg_sys::Oid, columns: usize) {
+    let cache = pg_sys::SysCacheIdentifier::STATRELATTINH as i32;
+    for attnum in 1..=columns {
+        // SAFETY: PG18 keys are (starelid oid, staattnum int2, stainherit bool).
+        // The validated temp table descriptor bounds attnum. No inheritance.
+        unsafe {
+            let hash = pg_sys::GetSysCacheHashValue(
+                cache,
+                pg_sys::Datum::from(relation_oid),
+                pg_sys::Datum::from(attnum as i16),
+                pg_sys::Datum::from(false),
+                pg_sys::Datum::from(0usize),
+            );
+            pg_sys::SysCacheInvalidate(cache, hash);
+        }
+    }
+}
+
 #[cfg(not(test))]
 fn insert_groups(
-    plan: &VectorAggregatePlan,
-    relation_name: &str,
+    relation_oid: pg_sys::Oid,
+    expected_oids: &[u32],
     groups: &[ReducedGroup],
 ) -> Result<(), PgTrickleError> {
-    let relation_oid = Spi::get_one_with_args::<pg_sys::Oid>(
-        "SELECT to_regclass($1)::oid",
-        &[relation_name.into()],
-    )
-    .map_err(|error| PgTrickleError::SpiError(error.to_string()))?
-    .ok_or_else(|| {
-        PgTrickleError::InternalError(format!(
-            "vector accumulator relation '{relation_name}' is missing"
-        ))
-    })?;
-    let expected_oids = accumulator_oids(plan);
     let relation = unsafe {
         // SAFETY: relation_oid resolved in this backend and transaction.
         pg_sys::table_open(relation_oid, pg_sys::RowExclusiveLock as _)
@@ -1195,25 +1219,17 @@ fn insert_groups(
     }
     let result = (|| {
         let descriptor = unsafe {
-            // SAFETY: table_open returned a live relation.
-            (*relation).rd_att
+            // SAFETY: table_open owns rd_att until table_close below. Borrow it
+            // without changing its reference count.
+            pgrx::PgTupleDesc::from_pg_unchecked((*relation).rd_att)
         };
-        let columns = unsafe {
-            // SAFETY: rd_att is the live relation descriptor.
-            (*descriptor).natts as usize
-        };
-        if columns != expected_oids.len() {
+        if descriptor.len() != expected_oids.len() {
             return Err(PgTrickleError::TypeMismatch(
                 "vector accumulator column count changed".to_string(),
             ));
         }
-        for (index, expected_oid) in expected_oids.iter().enumerate() {
-            let actual_oid = unsafe {
-                // SAFETY: index is within the validated descriptor length.
-                (*pg_sys::TupleDescAttr(descriptor, index as _))
-                    .atttypid
-                    .to_u32()
-            };
+        for (index, (attr, expected_oid)) in descriptor.iter().zip(expected_oids).enumerate() {
+            let actual_oid = attr.atttypid.to_u32();
             if actual_oid != *expected_oid {
                 return Err(PgTrickleError::TypeMismatch(format!(
                     "vector accumulator column {} changed from OID {expected_oid} to OID {actual_oid}",
@@ -1223,7 +1239,10 @@ fn insert_groups(
         }
         let slot = unsafe {
             // SAFETY: descriptor belongs to the open accumulator relation.
-            pg_sys::MakeSingleTupleTableSlot(descriptor, &pg_sys::TTSOpsHeapTuple as *const _)
+            pg_sys::MakeSingleTupleTableSlot(
+                descriptor.as_ptr(),
+                &pg_sys::TTSOpsHeapTuple as *const _,
+            )
         };
         if slot.is_null() {
             return Err(PgTrickleError::InternalError(
@@ -1235,7 +1254,7 @@ fn insert_groups(
                 let (values, nulls) = group_datums(group);
                 let tuple = unsafe {
                     // SAFETY: values and nulls match the validated descriptor.
-                    pg_sys::heap_form_tuple(descriptor, values.as_ptr(), nulls.as_ptr())
+                    pg_sys::heap_form_tuple(descriptor.as_ptr(), values.as_ptr(), nulls.as_ptr())
                 };
                 if tuple.is_null() {
                     return Err(PgTrickleError::InternalError(

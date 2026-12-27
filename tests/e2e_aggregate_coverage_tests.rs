@@ -71,6 +71,64 @@ async fn refresh_vector_st(db: &E2eDb, stream_table: &str) {
 // ═══════════════════════════════════════════════════════════════════════
 
 #[tokio::test]
+async fn test_vector_aggregate_repeated_commits_bound_backend_cache_growth() {
+    let db = E2eDb::new().await.with_extension().await;
+    db.execute("CREATE TABLE cache_src (id int PRIMARY KEY, g int, v int)")
+        .await;
+    db.execute("INSERT INTO cache_src SELECT i, i % 10, 0 FROM generate_series(1, 200) i")
+        .await;
+    let query =
+        "SELECT g, sum(v) AS total, count(*) AS n, avg(v) AS mean FROM cache_src GROUP BY g";
+    db.create_st("cache_st", query, "24h", "DIFFERENTIAL").await;
+
+    // Keep the same backend, but drop the scratch tables at every commit.
+    let mut conn = db.pool.acquire().await.unwrap();
+    sqlx::raw_sql(
+        "SET pg_trickle.aggregate_fast_path = on; SET pg_trickle.refresh_strategy = 'differential'",
+    )
+    .execute(&mut *conn)
+    .await
+    .unwrap();
+    let mut samples = [0_i64; 2];
+    for sample in &mut samples {
+        sqlx::raw_sql(
+            "DO $$ BEGIN FOR i IN 1..128 LOOP
+                UPDATE cache_src SET v = v + 1 WHERE id <= 50;
+                COMMIT;
+                PERFORM pgtrickle.refresh_stream_table('cache_st');
+                COMMIT;
+            END LOOP; END $$",
+        )
+        .execute(&mut *conn)
+        .await
+        .unwrap();
+        *sample = sqlx::query_scalar(
+            "SELECT used_bytes FROM pg_backend_memory_contexts WHERE name = 'CacheMemoryContext'",
+        )
+        .fetch_one(&mut *conn)
+        .await
+        .unwrap();
+    }
+    drop(conn);
+    db.assert_st_matches_query("cache_st", query).await;
+    let refreshed: i64 = db.query_scalar(
+        "SELECT count(*) FROM pgtrickle.pgt_refresh_history h
+         JOIN pgtrickle.pgt_stream_tables st USING (pgt_id)
+         WHERE st.pgt_name = 'cache_st' AND h.action = 'DIFFERENTIAL'
+         AND h.status = 'COMPLETED' AND NOT h.was_full_fallback
+         AND h.merge_strategy_used = 'vector_agg' AND h.rows_inserted + h.rows_updated + h.rows_deleted > 0",
+    ).await;
+    assert_eq!(refreshed, 256);
+    // Allow ordinary catalog churn after warmup. Retaining a statistics miss
+    // per accumulator column alone costs over 1.5 KiB per refresh on PG18.
+    let growth = samples[1] - samples[0];
+    assert!(
+        growth < 128 * 1024,
+        "cache grew by {growth} bytes across 128 refreshes: {samples:?}"
+    );
+}
+
+#[tokio::test]
 async fn test_vector_aggregate_selected_for_bounded_mixed_pages_and_text_key_falls_back() {
     let db = E2eDb::new().await.with_extension().await;
     db.execute("CREATE TABLE vector_page_source (id INT PRIMARY KEY, grp INT NOT NULL, val INT)")
