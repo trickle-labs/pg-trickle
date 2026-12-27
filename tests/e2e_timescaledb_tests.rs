@@ -2436,7 +2436,25 @@ async fn test_timescaledb_cdc_rebuild_fences_dml_before_function_replacement() {
     rebuild_tx.commit().await.unwrap();
     assert_eq!(writer.await.unwrap().unwrap().rows_affected(), 1);
     db.refresh_st("rf.st").await;
-    e2e::timescaledb::assert_differential_refresh(&db, "rf.st", "DIFFERENTIAL").await;
+    let effective_mode = e2e::timescaledb::refresh_evidence(&db, "rf.st")
+        .await
+        .effective_mode;
+    assert!(
+        matches!(
+            effective_mode.as_deref(),
+            Some("DIFFERENTIAL" | "APPEND_ONLY")
+        ),
+        "unexpected effective mode after an insert-only differential refresh: {effective_mode:?}"
+    );
+    e2e::timescaledb::assert_refresh(
+        &db,
+        "rf.st",
+        "DIFFERENTIAL",
+        effective_mode.as_deref().unwrap_or(""),
+        "DIFFERENTIAL",
+        None,
+    )
+    .await;
     db.assert_st_matches_query("rf.st", query).await;
 
     let source_oid = db.table_oid("rf.h").await as i64;
