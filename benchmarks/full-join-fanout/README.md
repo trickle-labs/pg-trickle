@@ -114,7 +114,7 @@ batch adds one row to the same group and alternates which stream runs first.
 bash benchmarks/full-join-fanout/run.sh pg_trickle_e2e:outer-candidate identity.sql
 ```
 
-The first command should exit 3 on the baseline after printing the raw
+The join workload should exit 3 on the baseline after printing the raw
 rows. [replay.sql](replay.sql) starts with 10,000 orders and 9,900 items.
 Odd batches add 100 orders and the first match for each of 100 keys.
 Even batches remove those orders and matches. Each batch commits, manually
@@ -129,3 +129,63 @@ manual refreshes and final equality. The quiet interval samples scheduler
 user and system CPU ticks over ten seconds. Relation bytes include allocated
 pages and indexes. Retained image count and allocated space measure different
 things.
+
+## Measurement record
+
+PostgreSQL 18.7, pg_trickle 0.111.0, pgrx 0.18.0, release build, preloaded
+library, logical WAL and statement-level trigger capture. The Docker
+Desktop 29.10.1 Linux arm64 VM on the shared Apple Silicon host had
+10 CPUs and 15.6 GiB RAM. Each timed database had two CPUs and 2 GiB
+RAM with no network. We ran the two workloads serially, first on the base,
+twice on the candidate, then on the base again. Each run used a new
+database. Timings include commits and cold samples. Percentiles below
+use the nearest rank across both matching runs. The runs are local
+observations. They provide no release throughput guarantee.
+
+| Image | Source revision | Image ID (SHA-256) |
+|---|---|---|
+| Base | `75edb67f0fa6e05a299c57437cd1e5c75db7dc8f` | `b504d5e4df9c48c21e37e6409c0ab8fd97ead005ab063f76855f2fcc3ddbddfa` |
+| Candidate | `b83bf13765041fabd35fca1a6c08223129f89a7b` | `b082dbd50cb5ebfb1aed0b86923bf4e9629a17002317beb69b391eaed6edfe48` |
+| Before legacy guard | `914d70923c78e0c0196946d266aaaee7e645c426` | `875821141677729a9ce449d80d81b61d3b084cff42718a84cc30c32c3c40929e` |
+
+The last image is used only for the identity cost comparison on a fresh
+cluster. It failed the two-image restart with an old count-first stream.
+The candidate passed. Three streams stayed incremental and one repaired
+its mismatched ID before resuming differential maintenance.
+
+The primary sample labels are `base1`, `candidate1`, `candidate2` and
+`base2`. [Join rows](join.csv), [profiling fields](profile.csv),
+[shared-buffer rows](shared.csv), [scheduler ticks](scheduler.csv)
+and [alias timings](identity.csv) include the pilot runs, excluded from
+the paired summary. The initial baseline `jbefore` printed 50 wrong
+results then hit an ambiguous `status` in the benchmark's history
+assertion. With that column qualified, `jbase` reached the explicit
+mismatch exception. `before` is the initial shared-consumer measurement.
+`identitypilot` ran before the legacy guard while the build was active.
+
+| Workload and build | Batches | Ingest p50 / p95 (ms) | Refresh p50 / p95 (ms) | Wrong boundaries |
+|---|---:|---:|---:|---:|
+| FULL JOIN base | 100 | 0.939 / 1.251 | 115.911 / 130.583 | 100 |
+| FULL JOIN candidate | 100 | 0.868 / 1.261 | 116.237 / 126.165 | 0 |
+| Shared base | 200 | 0.610 / 0.849 | 20.906 / 23.790 | Final checks passed |
+| Shared candidate | 200 | 0.571 / 0.779 | 20.455 / 22.467 | Final checks passed |
+
+Each wrong join boundary had 100 extra and 100 missing grouped rows.
+The candidate's median refresh took 0.326 ms longer. Merge execution
+dominated the profile at 92.34 ms median on the base and 93.07 ms on
+the candidate. The order of the runs mattered more than this difference.
+There is no evidence here of a general speedup.
+
+Both builds retained 100 to 500 images and grew from 65,536 to 1,572,864
+allocated bytes per run. Scheduler CPU at 100 ticks per second was 60 and
+40 ms on the base versus 50 and 40 ms on the candidate per ten-second
+interval. A one-tick difference is too small to establish a gain.
+
+The separate 24-batch identity comparison used the before-guard
+`outer-fix8` and candidate `outer-fix9` images. With distinct names,
+refresh p50/p95 was 16.182/17.248 ms before and 16.033/17.981 ms after.
+With a collision, it was 16.228/16.780 ms before and 20.605/22.230 ms
+after. Each run passed all 48 comparisons. A useful next measurement
+would vary the group count and investigate whether a durable, transactionally
+validated migration marker could avoid repeated identity checks without
+trusting stale or rolled-back state.
