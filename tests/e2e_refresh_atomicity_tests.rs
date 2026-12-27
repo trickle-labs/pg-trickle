@@ -1712,6 +1712,7 @@ async fn run_shared_consumers(decision: WriterDecision) {
     async fn check(
         db: &E2eDb,
         name: &str,
+        strategy: &str,
         before: &RefreshProgress,
         key: &str,
         end: &str,
@@ -1720,7 +1721,8 @@ async fn run_shared_consumers(decision: WriterDecision) {
         let covered: bool = sqlx::query_scalar(
             "SELECT (frontier->'sources'->$1->>'lsn')::pg_lsn >= $2::pg_lsn
              AND EXISTS (SELECT FROM pgtrickle.pgt_refresh_history h WHERE h.pgt_id=s.pgt_id
-                         AND refresh_id > $3 AND status='COMPLETED' AND initiated_by='MANUAL')
+                         AND refresh_id > $3 AND status='COMPLETED' AND initiated_by='MANUAL'
+                         AND rows_inserted + rows_updated + rows_deleted > 0)
              FROM pgtrickle.pgt_stream_tables s WHERE pgt_name=$4",
         )
         .bind(key)
@@ -1731,7 +1733,13 @@ async fn run_shared_consumers(decision: WriterDecision) {
         .await
         .unwrap();
         assert!(covered, "{name} did not consume through {end}");
-        e2e::timescaledb::assert_differential_refresh(db, name, "DIFFERENTIAL").await;
+        let evidence =
+            e2e::timescaledb::assert_differential_refresh(db, name, "DIFFERENTIAL").await;
+        assert_eq!(
+            evidence.strategy.as_deref(),
+            Some(strategy),
+            "{name}: {evidence:?}"
+        );
         oracle::assert_st_query_exact(db, name, query, "committed input boundary").await;
     }
 
@@ -1859,6 +1867,7 @@ async fn run_shared_consumers(decision: WriterDecision) {
         check(
             &db,
             "fast",
+            "explicit_dml",
             &before,
             &key,
             &end,
@@ -1876,6 +1885,7 @@ async fn run_shared_consumers(decision: WriterDecision) {
         check(
             &db,
             "totals",
+            "merge",
             &child_before,
             &upstream,
             &child_end,
@@ -1930,7 +1940,16 @@ async fn run_shared_consumers(decision: WriterDecision) {
     }
     let end = last_image(&db, &buffer).await;
     db.refresh_st("slow").await;
-    check(&db, "slow", &slow_initial, &key, &end, SLOW).await;
+    check(
+        &db,
+        "slow",
+        "explicit_dml_exact_join",
+        &slow_initial,
+        &key,
+        &end,
+        SLOW,
+    )
+    .await;
     assert_eq!(pending(&db, "slow", &key, &buffer).await, (0, 0));
 }
 
