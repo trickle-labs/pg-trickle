@@ -135,6 +135,27 @@ startup-preloaded witness. An earlier 2.32.1 attempt failed after restart becaus
 reported no mapped port; the final witness preloads `pg_stat_statements` at
 container startup and passed without restarting.
 
+## Continuation lifecycle and SQL witnesses
+
+After the paired performance runs, the current test source added three
+installed-extension witnesses. Each selected exactly one test with zero
+nextest retries against each local candidate image above on PostgreSQL 18.7 /
+TimescaleDB 2.31.2, 2.32.1 and 2.32.3. The test binary was built from
+continuation source commit `d6ebc2d`; the installed extension package remains
+the verified 0.111.0 candidate from `f51ef328`.
+
+| Witness | Selected case | Run IDs by TimescaleDB 2.31.2 / 2.32.1 / 2.32.3 | Result |
+|---|---|---|---|
+| Native retention policy removal with two consumer frontiers | `e2e_timescaledb_tests::test_timescaledb_scheduled_zero_dml_drop_detach_and_concurrency` | `full-e2e-36232-1798378707` / `full-e2e-36351-1798378735` / `full-e2e-36370-1798378750` | 1/1 each; owner check, successful `run_job`, zero-DML removal, per-consumer protected recovery, retained slow-consumer CDC, exact output, later differential DML. |
+| Split recovery, restart and committed CDC | `e2e_timescaledb_recovery_tests::test_timescaledb_independent_frontiers_survive_recovery_and_restart` | `full-e2e-36393-1798378778` / `full-e2e-36414-1798378782` / `full-e2e-36435-1798378786` | 1/1 each; independent frontiers, pending committed CDC across PostgreSQL restart, exact output and subsequent differential DML. |
+| Time-bucket first-write and late historical chunk | `e2e_timescaledb_sql_tests::test_timescaledb_sql_rollups` | `full-e2e-36477-1798378797` / `full-e2e-36509-1798378816` / `full-e2e-36540-1798378834` | 1/1 each; first write creates a new chunk, late data creates a historical chunk, refresh remains differential and matches the exact oracle. |
+
+The first unprivileged 2.31.2 retention invocation (`full-e2e-36139-1798378690`)
+could not access the local Docker socket and did not reach the test assertion.
+The escalated invocation is the passing first test execution for that image.
+These focused local passes are not a full 26-case matrix; current-head hosted
+Tier A/Tier B package qualification is still required.
+
 ## Persisted-data TimescaleDB upgrade
 
 The supported Docker image procedure was executed on a disposable PostgreSQL
