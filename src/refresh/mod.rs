@@ -429,6 +429,44 @@ pub(crate) fn source_visibility_key(
     Ok((source_table, columns))
 }
 
+/// A TOAST table has no row type. PostgreSQL checks for a name collision
+/// during creation but never drops a matching pg_type row. Each fresh
+/// pg_toast_<oid> can therefore leave a negative entry in this backend.
+fn forget_scratch_toast_type(table: &str) {
+    use pgrx::pg_sys;
+
+    let Ok(relation) = pgrx::PgRelation::open_with_name_and_share_lock(table) else {
+        return;
+    };
+    // SAFETY: The locked scratch relation owns rd_rel. Its TOAST table is
+    // private to this backend. get_rel_name returns a palloc'd C string,
+    // valid through hashing the PG18 (typname name, typnamespace oid) key.
+    unsafe {
+        let toast = (*relation.rd_rel).reltoastrelid;
+        if toast == pg_sys::InvalidOid {
+            return;
+        }
+        let namespace = pg_sys::get_rel_namespace(toast);
+        if !pg_sys::isTempToastNamespace(namespace) {
+            return;
+        }
+        let name = pg_sys::get_rel_name(toast);
+        if name.is_null() {
+            return;
+        }
+        let cache = pg_sys::SysCacheIdentifier::TYPENAMENSP as i32;
+        let hash = pg_sys::GetSysCacheHashValue(
+            cache,
+            pg_sys::Datum::from(name),
+            pg_sys::Datum::from(namespace),
+            pg_sys::Datum::from(0usize),
+            pg_sys::Datum::from(0usize),
+        );
+        pg_sys::pfree(name.cast());
+        pg_sys::SysCacheInvalidate(cache, hash);
+    }
+}
+
 /// Create a `pg_temp`-qualified scratch table and return its qualified name
 /// for callers to use in later SQL.
 ///
@@ -470,6 +508,7 @@ pub(crate) fn prepare_owner_temp_table(
         "GRANT SELECT, INSERT, TRUNCATE, MAINTAIN ON TABLE {table} TO {owner}"
     ))
     .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
+    forget_scratch_toast_type(&table);
     Ok(table)
 }
 

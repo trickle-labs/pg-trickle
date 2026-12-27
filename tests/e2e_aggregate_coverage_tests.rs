@@ -119,11 +119,12 @@ async fn test_vector_aggregate_repeated_commits_bound_backend_cache_growth() {
          AND h.merge_strategy_used = 'vector_agg' AND h.rows_inserted + h.rows_updated + h.rows_deleted > 0",
     ).await;
     assert_eq!(refreshed, 256);
-    // Allow ordinary catalog churn after warmup. Retaining a statistics miss
-    // per accumulator column alone costs over 1.5 KiB per refresh on PG18.
+    // Allow 256 bytes of ordinary catalog churn per cycle after warmup. On
+    // PG18 the two scratch TOAST names alone retained 416 bytes per cycle,
+    // in addition to over 1.5 KiB of accumulator statistics misses.
     let growth = samples[1] - samples[0];
     assert!(
-        growth < 128 * 1024,
+        growth < 128 * 256,
         "cache grew by {growth} bytes across 128 refreshes: {samples:?}"
     );
 }
