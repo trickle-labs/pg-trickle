@@ -739,7 +739,7 @@ async fn start_timescaledb_container(
 #[ignore = "requires timescale/timescaledb-ha:pg18 and matching-arch extension package in PGT_EXTENSION_DIR"]
 #[tokio::test]
 async fn test_timescaledb_hypertable_wal_admission_blocked_and_conversion_recovers() {
-    let (_container, pool) = start_timescaledb_container(&["pg_trickle.cdc_mode=auto"]).await;
+    let (container, pool) = start_timescaledb_container(&["pg_trickle.cdc_mode=auto"]).await;
 
     for stmt in [
         "CREATE EXTENSION IF NOT EXISTS timescaledb",
@@ -958,7 +958,23 @@ async fn test_timescaledb_hypertable_wal_admission_blocked_and_conversion_recove
         "UPDATE tm.conv_src SET v = 18 WHERE id = 2 AND d = '2026-02-15'",
         "DELETE FROM tm.conv_src WHERE id = 1 AND d = '2026-01-15'",
     ] {
-        sqlx::query(stmt).execute(&pool).await.unwrap();
+        if let Err(error) = sqlx::query(stmt).execute(&pool).await {
+            let server_logs = match tokio::process::Command::new("docker")
+                .args(["logs", "--tail", "500", container.id()])
+                .output()
+                .await
+            {
+                Ok(output) => format!(
+                    "{}{}",
+                    String::from_utf8_lossy(&output.stdout),
+                    String::from_utf8_lossy(&output.stderr)
+                ),
+                Err(log_error) => format!("could not read container logs: {log_error}"),
+            };
+            panic!(
+                "converted hypertable DML failed ({stmt}): {error}\nTimescaleDB server logs:\n{server_logs}"
+            );
+        }
     }
 
     // Verify exact convergence on all stream tables (hypertables, converted hypertable, heap control).
@@ -1607,9 +1623,28 @@ async fn test_timescaledb_hypertable_immediate_rejected_and_conversion_contained
         if suspended_count == 3 && remaining_ivm_trigs == 0 {
             break;
         }
+        let stream_states: String = sqlx::query_scalar(
+            "SELECT COALESCE(string_agg(\
+                 pgt_name::text || ':' || status::text || ':' || needs_reinit::text, ',' \
+                 ORDER BY pgt_name::text), '') \
+             FROM pgtrickle.pgt_stream_tables \
+             WHERE pgt_schema = 'tm' AND pgt_name IN ('conv_imm_st','conv_imm_ds','conv_dml_st')",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let source_state: String = sqlx::query_scalar(
+            "SELECT c.relkind::text || ':' || (EXISTS (\
+                 SELECT 1 FROM timescaledb_information.hypertables \
+                 WHERE hypertable_schema = 'tm' AND hypertable_name = 'conv_imm_src'\
+             ))::text FROM pg_class c WHERE c.oid = 'tm.conv_imm_src'::regclass",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
         assert!(
             std::time::Instant::now() < suspend_deadline,
-            "scheduler did not contain converted IMMEDIATE streams in time (suspended={suspended_count}, trigs={remaining_ivm_trigs})"
+            "scheduler did not contain converted IMMEDIATE streams in time (suspended={suspended_count}, trigs={remaining_ivm_trigs}, streams={stream_states}, source={source_state})"
         );
         tokio::time::sleep(std::time::Duration::from_millis(150)).await;
     }
