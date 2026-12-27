@@ -118,6 +118,15 @@ runner.
 | Full logical backup restore with compressed chunks and persisted time-series SQL | Protected recovery | Protected recovery | Protected recovery | Use TimescaleDB pre/post-restore hooks without parallel `pg_restore`; adopt the cloned capture instance, recreate stream tables from exported definitions, rebuild triggers, then reinitialize before differential work. |
 | TimescaleDB/pg_trickle upgrade ordering | Unqualified | Unqualified | Unqualified | No lifecycle witness establishes supported TimescaleDB or pg_trickle upgrade edges. |
 
+The upstream Docker upgrade guide describes switching the HA image while
+reusing its data directory, then running `ALTER EXTENSION timescaledb UPDATE`
+in each database. It says patch releases should be safe and directs operators
+to release notes for non-patch steps. That upstream procedure does not qualify
+pg_trickle topology or CDC continuity across an upgrade; no ordering of
+TimescaleDB and pg_trickle upgrades is tested here. The current PR 3 package
+still identifies as pg_trickle 0.111.0, so the v0.112.0 package edge also
+remains unqualified. See the [TimescaleDB Docker upgrade procedure](https://github.com/timescale/docs/blob/latest/self-hosted/upgrades/upgrade-docker.md).
+
 The columnstore test records logical chunk OIDs, creation times and relation
 filenodes around each conversion. Compression status alone is physical
 metadata and does not establish CDC continuity. When the complete observed
@@ -202,6 +211,31 @@ consumer counts, lock-wait attribution, and architecture comparison remain
 unqualified. The two post-compression recoveries remain conservative because
 the measured run does not prove that the transition preserved capture
 continuity.
+
+The exact PR 3 candidate package was also measured once on Linux arm64 and
+Linux amd64 with the same 5,500-row, 11-chunk, two-consumer workload. Each
+sample recorded two initial FULL builds, fourteen maintenance merges, zero
+maintenance FULL refreshes, zero ordinary rollover reinitializations, two
+conservative post-compression reinitializations, and buffer rows 1 / 2,009 / 1.
+
+| Runner | TimescaleDB | Ingest rows/s | Total refresh ms | Median ms | p95 ms | Topology/frontier observation ms |
+|---|---:|---:|---:|---:|---:|---:|
+| Linux arm64 | 2.31.2 | 14,194.546 | 934.055 | 57.150 | 86.977 | 122.845 |
+| Linux arm64 | 2.32.1 | 16,146.198 | 825.878 | 50.918 | 58.087 | 112.932 |
+| Linux arm64 | 2.32.3 | 14,173.618 | 989.420 | 58.808 | 82.230 | 128.830 |
+| Linux amd64 | 2.31.2 | 7,858.160 | 1,664.470 | 105.378 | 122.148 | 140.096 |
+| Linux amd64 | 2.32.1 | 8,610.692 | 2,002.225 | 92.328 | 246.562 | 130.922 |
+| Linux amd64 | 2.32.3 | 10,895.310 | 1,307.769 | 79.681 | 96.924 | 122.325 |
+
+These are single-run samples, not paired comparisons across architectures or
+versions, and do not attribute work to individual checks. The hosted Linux
+amd64 reports and raw samples are retained in [Tier B run 52093272406](https://github.com/trickle-labs/pg-trickle/actions/runs/52093272406).
+The local Linux arm64 runner reported 23/24 cases on 2.31.2 and 2.32.1 due to
+container-startup failures, and 24/24 on 2.32.3 plus 6/6 native controls. Its
+original temporary report and log directory is no longer present in the
+current workspace; the summarized results and failures remain recorded in
+[PR 1871](https://github.com/trickle-labs/pg-trickle/pull/1871), but the arm64
+raw reports are not retained as repository evidence.
 
 The re-executed v0.111.0 runtime measurements, image IDs, package and source
 identities, exact commands and cases, raw execution logs, and first-attempt
