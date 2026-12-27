@@ -2710,6 +2710,42 @@ fn query_partition_snapshot(
     })
 }
 
+/// Return the current logical hypertable members from the topology provider
+/// used by CDC reconciliation. This is an observation, not a protected cut.
+#[cfg(not(test))]
+pub(crate) fn current_hypertable_chunk_oids(
+    source_oid: pg_sys::Oid,
+) -> Result<Vec<u32>, PgTrickleError> {
+    if !crate::cdc::is_timescaledb_hypertable(source_oid)? {
+        return Err(PgTrickleError::InvalidArgument(
+            "retention source is not an authentic TimescaleDB hypertable".into(),
+        ));
+    }
+    let (oids, _) = query_partition_snapshot(source_oid, true)?;
+    let values = oids.as_array().ok_or_else(|| {
+        PgTrickleError::InternalError("invalid logical hypertable member list".into())
+    })?;
+    let mut seen = std::collections::HashSet::with_capacity(values.len());
+    values
+        .iter()
+        .map(|value| {
+            let oid = value
+                .as_u64()
+                .and_then(|value| u32::try_from(value).ok())
+                .filter(|oid| *oid != 0)
+                .ok_or_else(|| {
+                    PgTrickleError::InternalError("invalid logical hypertable member OID".into())
+                })?;
+            if !seen.insert(oid) {
+                return Err(PgTrickleError::InternalError(format!(
+                    "duplicate logical hypertable member OID {oid}"
+                )));
+            }
+            Ok(oid)
+        })
+        .collect()
+}
+
 #[cfg(not(test))]
 fn query_timescaledb_logical_chunks(
     source_oid: pg_sys::Oid,
