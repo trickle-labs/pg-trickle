@@ -32291,6 +32291,18 @@
       "observed_light_s": null,
       "observed_full_s": null
     },
+    "e2e_window_tests::test_window_grouped_projection_preserves_partition_changes": {
+      "allocation": "light_only",
+      "features": "light-e2e",
+      "harness": "stock PG 18.6 with packaged extension",
+      "risk_surface": "Grouped window partition and order expressions",
+      "assertion": "Moved and deleted keys match SQL despite swapped and repeated aliases",
+      "isolation": "parallel",
+      "dual_reason": null,
+      "cfg_note": null,
+      "observed_light_s": null,
+      "observed_full_s": null
+    },
     "e2e_window_tests::test_window_differential_partition_key_change": {
       "allocation": "light_only",
       "features": "light-e2e",
