@@ -242,3 +242,44 @@ commit `fdb2b02`; later PR commits only corrected documentation and a CI
 assertion string. The target `main` now includes intervening commits through
 `d053ad64`, while this PR branch does not; integrated merge-queue evidence
 remains required.
+
+## Latest PR head Tier B run
+
+[Run 52125194469](https://github.com/trickle-labs/pg-trickle/actions/runs/52125194469)
+qualified the exact PR head `efea4bfc0d9ccaa006bdded2fe4ba4c5729c1bc8` on
+Linux amd64. Reports recorded 26/26 required cases passed on each declared
+TimescaleDB version and 6/6 native PostgreSQL controls passed; all
+configurations had zero failed, skipped, retried, or excluded cases. The
+TimescaleDB base-image digests and PostgreSQL 18.7 version match the table in
+the preceding run section.
+
+The exact package payload SHA-256 was
+`0c366fe482a10cde4c1a5133a0f5acf46bc186c903205625b949ab0b727fba2d`; the
+installed `pg_trickle.so` SHA-256 remained
+`9754389dabf6fff85c975867a9294aa558f5a962b2505db87a7ceefb2144215c`. The
+package identifies as pg_trickle 0.111.0, so it remains development evidence,
+not final v0.112.0 qualification.
+
+| Configuration | Built image ID | Cases |
+|---|---|---:|
+| PostgreSQL 18.7 / TimescaleDB 2.31.2 | `sha256:4b858b21dc72320f1180d0ea93510f3491aa5ee6cb324733beb1b66f303cf399` | 26/26 |
+| PostgreSQL 18.7 / TimescaleDB 2.32.1 | `sha256:75a1b22794ad142c46f02bfadb06d0a7e4442b7e9efbbffa4a3248fc633e6e2f` | 26/26 |
+| PostgreSQL 18.7 / TimescaleDB 2.32.3 | `sha256:95ff0f47ef55e0f013e02a7202c6b2b20befc54176de7c6578fb1612cc3fd108` | 26/26 |
+| PostgreSQL 18.7 without TimescaleDB | `sha256:045be186280d8104f4b63b08f8ce2d3526f2046cda66aae48e62c7ebd6a2c906` | 6/6 |
+
+The one-run smoke results are retained in the workflow artifacts and are not
+cross-version performance comparisons:
+
+| TimescaleDB | Ingest rows/s | Refresh total ms | Ordinary median / p95 ms | Metadata observation ms | Rollover reinits | Compression reinits | Peak/final buffer rows |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| 2.31.2 | 18,882 | 979.4 | 51.5 / 125.0 | 87.5 | 0 | 2 | 2,009 / 1 |
+| 2.32.1 | 8,996 | 1,766.8 | 101.9 / 217.5 | 164.3 | 0 | 2 | 2,009 / 1 |
+| 2.32.3 | 16,412 | 1,050.1 | 62.2 / 74.2 | 88.8 | 0 | 2 | 2,009 / 1 |
+
+There were zero ordinary rollover reinitializations, zero maintenance FULL
+refreshes, two conservative post-compression reinitializations, and a final
+buffer of one row in each smoke report. Compression attribution remains
+unresolved because the witness compares a combined chunk OID, creation-time,
+and filenode snapshot. The current Tier B run still uses the previously
+examined base `75edb67`; `main` is now at `d053ad64`, so queue qualification on
+the integrated base remains required.
