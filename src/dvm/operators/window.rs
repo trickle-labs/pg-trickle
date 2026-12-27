@@ -184,6 +184,7 @@ fn build_agg_alias_map(child: &OpTree) -> std::collections::HashMap<String, Stri
 fn render_window_sql(
     w: &WindowExpr,
     agg_map: &std::collections::HashMap<String, String>,
+    group_aliases: &std::collections::HashMap<&str, &str>,
 ) -> String {
     // Always render manually (no early return for agg_map.is_empty()) so that
     // we can strip table qualifiers from every expression.  Within the
@@ -191,20 +192,22 @@ fn render_window_sql(
     // names (the pass-through aliases), never by the original table-qualified
     // form from the source query.
 
-    /// Resolve an expression against the aggregate alias map (case-insensitive).
-    fn resolve(sql: &str, m: &std::collections::HashMap<String, String>) -> String {
-        m.get(&sql.to_uppercase())
-            .map_or_else(|| sql.to_string(), |alias| quote_ident(alias))
-    }
+    let resolve = |expr: &Expr| {
+        if let Expr::ColumnRef { column_name, .. } = expr
+            && let Some(alias) = group_aliases.get(column_name.as_str())
+        {
+            return quote_ident(alias);
+        }
+        let sql = expr.strip_qualifier().to_sql();
+        agg_map
+            .get(&sql.to_uppercase())
+            .map_or(sql, |alias| quote_ident(alias))
+    };
 
     let args_sql = if w.args.is_empty() {
         String::new()
     } else {
-        w.args
-            .iter()
-            .map(|a| resolve(&a.strip_qualifier().to_sql(), agg_map))
-            .collect::<Vec<_>>()
-            .join(", ")
+        w.args.iter().map(resolve).collect::<Vec<_>>().join(", ")
     };
 
     let mut over_parts = Vec::new();
@@ -212,7 +215,7 @@ fn render_window_sql(
         let pb = w
             .partition_by
             .iter()
-            .map(|e| resolve(&e.strip_qualifier().to_sql(), agg_map))
+            .map(resolve)
             .collect::<Vec<_>>()
             .join(", ");
         over_parts.push(format!("PARTITION BY {pb}"));
@@ -222,7 +225,7 @@ fn render_window_sql(
             .order_by
             .iter()
             .map(|s| {
-                let resolved = resolve(&s.expr.strip_qualifier().to_sql(), agg_map);
+                let resolved = resolve(&s.expr);
                 let dir = if s.ascending { "ASC" } else { "DESC" };
                 let nulls = if s.ascending {
                     if s.nulls_first { " NULLS FIRST" } else { "" }
@@ -260,7 +263,43 @@ pub fn diff_window(ctx: &mut DiffContext, op: &OpTree) -> Result<DiffResult, PgT
     };
 
     // ── Differentiate child to get the delta ───────────────────────────
-    let child_result = ctx.diff_node(child)?;
+    let mut child_result = ctx.diff_node(child)?;
+
+    // Intermediate aggregates emit GROUP BY names. The stored window rows
+    // and their identity use SELECT aliases, including renamed group keys.
+    let mut group_aliases = std::collections::HashMap::new();
+    if let OpTree::Aggregate { .. } = child.as_ref() {
+        for (expr, alias) in pass_through {
+            if let Expr::ColumnRef { column_name, .. } = expr
+                && column_name != alias
+            {
+                group_aliases.insert(column_name.as_str(), alias.as_str());
+            }
+        }
+    }
+    if !group_aliases.is_empty() {
+        let projected = child_result
+            .columns
+            .iter()
+            .map(|name| {
+                let column = quote_ident(name);
+                match group_aliases.get(name.as_str()) {
+                    Some(alias) => format!("{column} AS {}", quote_ident(alias)),
+                    None => column,
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(", ");
+        let cte = ctx.next_cte_name("win_project");
+        ctx.add_cte(
+            cte.clone(),
+            format!(
+                "SELECT __pgt_row_id, __pgt_action, {projected} FROM {}",
+                child_result.cte_name
+            ),
+        );
+        child_result.cte_name = cte;
+    }
 
     let st_table = ctx
         .st_qualified_name
@@ -308,7 +347,15 @@ pub fn diff_window(ctx: &mut DiffContext, op: &OpTree) -> Result<DiffResult, PgT
     // generated CTEs the column is referenced by its unqualified output
     // name (i.e. the pass-through alias), never by the original table-qualified
     // form from the source query.
-    let partition_cols: Vec<String> = partition_by.iter().map(|e| e.output_name()).collect();
+    let partition_cols: Vec<String> = partition_by
+        .iter()
+        .map(|e| {
+            let name = e.output_name();
+            group_aliases
+                .get(name.as_str())
+                .map_or(name, |alias| (*alias).to_owned())
+        })
+        .collect();
 
     // ── CTE 1: Find changed partition keys ─────────────────────────────
     let changed_parts_cte = ctx.next_cte_name("win_parts");
@@ -330,7 +377,11 @@ pub fn diff_window(ctx: &mut DiffContext, op: &OpTree) -> Result<DiffResult, PgT
     }
 
     // ── join condition: st partition cols = cp partition cols ───────────
-    let partition_hash_safe = hash_safe_columns(&child_result.schema, child, &partition_cols);
+    // The child's type information is keyed by the original names.
+    let hash_safe = |cols: &[String]| {
+        group_aliases.is_empty() && hash_safe_columns(&child_result.schema, child, cols)
+    };
+    let partition_hash_safe = hash_safe(&partition_cols);
     let partition_join_st_cp = if partition_cols.is_empty() {
         "TRUE".to_string()
     } else {
@@ -434,14 +485,9 @@ pub fn diff_window(ctx: &mut DiffContext, op: &OpTree) -> Result<DiffResult, PgT
         let child_key_cols = stable_identity
             .clone()
             .filter(|keys| !keys.is_empty() && keys.iter().all(|key| pt_aliases.contains(key)));
-        let pass_through_hash_safe = hash_safe_columns(&child_result.schema, child, &pt_aliases);
+        let pass_through_hash_safe = hash_safe(&pt_aliases);
         let key_match_cond = child_key_cols.as_ref().map(|keys| {
-            key_match_condition(
-                "d2",
-                "o",
-                keys,
-                pass_through_hash_safe || hash_safe_columns(&child_result.schema, child, keys),
-            )
+            key_match_condition("d2", "o", keys, pass_through_hash_safe || hash_safe(keys))
         });
 
         // Fallback: match surviving old rows against explicit child DELETEs
@@ -559,7 +605,7 @@ pub fn diff_window(ctx: &mut DiffContext, op: &OpTree) -> Result<DiffResult, PgT
         .map(|w| {
             format!(
                 "{} AS {}",
-                render_window_sql(w, &agg_map),
+                render_window_sql(w, &agg_map, &group_aliases),
                 quote_ident(&w.alias)
             )
         })
