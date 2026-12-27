@@ -1273,8 +1273,7 @@ async fn test_wal_receipts_acknowledge_transaction_larger_than_poll_limit() {
     wait_for_exact(&db.pool, &fixture.stream, &fixture.journal).await;
 }
 
-// Boot the verified copy on the same disposable container's published port.
-async fn restore_basebackup(db: &mut E2eDb) {
+async fn take_basebackup(db: &E2eDb) {
     let backup = tokio::process::Command::new("docker")
         .args([
             "exec",
@@ -1291,7 +1290,9 @@ async fn restore_basebackup(db: &mut E2eDb) {
         .await
         .unwrap();
     assert!(backup.status.success(), "base backup failed: {backup:?}");
-    db.execute("CREATE TABLE after_backup(id int)").await;
+}
+
+async fn restart_backup_instance(db: &mut E2eDb) {
     db.pool.close().await;
     let restart = tokio::process::Command::new("docker")
         .args(["restart", db.container_id()])
@@ -1300,6 +1301,12 @@ async fn restore_basebackup(db: &mut E2eDb) {
         .unwrap();
     assert!(restart.status.success(), "restart failed: {restart:?}");
     db.pool = db.reconnect_after_restart().await;
+}
+
+// Boot the verified copy on the same disposable container's published port.
+async fn boot_basebackup(db: &mut E2eDb) {
+    db.execute("CREATE TABLE after_backup(id int)").await;
+    restart_backup_instance(db).await;
     assert!(
         db.query_scalar::<bool>(
             "SELECT current_setting('data_directory') = '/tmp/restore'
@@ -1321,7 +1328,8 @@ async fn test_wal_basebackup_missing_slot_suspends_stream() {
         fixture.slot
     );
     assert!(db.query_scalar::<bool>(&slot_exists).await);
-    restore_basebackup(db).await;
+    take_basebackup(db).await;
+    boot_basebackup(db).await;
     assert!(!db.query_scalar::<bool>(&slot_exists).await);
     let report: serde_json::Value = db
         .query_scalar("SELECT pgtrickle.validate_recovery()::jsonb")
@@ -1361,7 +1369,8 @@ async fn test_trigger_basebackup_preserves_sealed_history_and_pending_changes() 
         before,
         serde_json::json!([{"lower":"2025-01-01","upper":"2026-01-01"}])
     );
-    restore_basebackup(&mut db).await;
+    take_basebackup(&db).await;
+    boot_basebackup(&mut db).await;
     let report: serde_json::Value = db
         .query_scalar("SELECT pgtrickle.validate_recovery()::jsonb")
         .await;
@@ -1383,6 +1392,137 @@ async fn test_trigger_basebackup_preserves_sealed_history_and_pending_changes() 
         "sealed and outstanding rows after physical restore",
     )
     .await;
+}
+
+#[tokio::test]
+async fn test_trigger_pitr_shared_consumers_resume_at_named_cut() {
+    const FAST: &str = "SELECT id, bucket, v FROM facts";
+    const SLOW: &str = "SELECT bucket, count(*) AS n, sum(v) AS total FROM facts GROUP BY bucket";
+    let mut db = E2eDb::new_dedicated().await.with_extension().await;
+    db.alter_system_set_and_wait("pg_trickle.enabled", "off", "off")
+        .await;
+    db.execute("ALTER SYSTEM SET archive_mode = on").await;
+    db.execute(
+        "ALTER SYSTEM SET archive_command =
+        'mkdir -p /tmp/archive && test ! -f /tmp/archive/%f && cp %p /tmp/archive/%f'",
+    )
+    .await;
+    restart_backup_instance(&mut db).await;
+    db.execute("CREATE TABLE facts(id int PRIMARY KEY, bucket int, v int)")
+        .await;
+    db.execute("INSERT INTO facts VALUES (1,1,NULL),(2,1,10)")
+        .await;
+    db.create_st("fast", FAST, "24h", "DIFFERENTIAL").await;
+    db.create_st("slow", SLOW, "24h", "DIFFERENTIAL").await;
+    db.execute(&format!("CREATE TABLE slow_cut AS {SLOW}"))
+        .await;
+    take_basebackup(&db).await;
+
+    db.execute("UPDATE facts SET bucket=2, v=20 WHERE id=2")
+        .await;
+    db.refresh_st("fast").await;
+    e2e::timescaledb::assert_differential_refresh(&db, "fast", "DIFFERENTIAL").await;
+    db.execute(&format!("CREATE TABLE fast_cut AS {FAST}"))
+        .await;
+    db.execute("INSERT INTO facts VALUES (3,1,NULL)").await;
+    let source = "SELECT jsonb_agg(facts ORDER BY id) FROM facts";
+    let at_target: serde_json::Value = db.query_scalar(source).await;
+    let segment: String = db
+        .query_scalar("SELECT pg_walfile_name(pg_create_restore_point('consumer_cut'))")
+        .await;
+    db.execute("UPDATE facts SET v=999 WHERE id=2").await;
+    db.refresh_st("fast").await;
+    db.refresh_st("slow").await;
+    assert_eq!(
+        db.query_scalar::<i32>("SELECT v FROM fast WHERE id=2")
+            .await,
+        999
+    );
+    db.execute("SELECT pg_switch_wal()").await;
+    assert!(
+        db.wait_for_condition(
+            "archive the segment containing consumer_cut",
+            &format!(
+                "SELECT coalesce((pg_stat_file('/tmp/archive/{segment}', true)).size =
+                    pg_size_bytes(current_setting('wal_segment_size')), false)"
+            ),
+            Duration::from_secs(30),
+            Duration::from_millis(100)
+        )
+        .await,
+        "WAL segment {segment} was not archived"
+    );
+
+    // The original cluster may recycle the required WAL during shutdown.
+    let config = tokio::process::Command::new("docker")
+        .args([
+            "exec",
+            "-u",
+            "postgres",
+            db.container_id(),
+            "sh",
+            "-ec",
+            r#"touch /tmp/restore/recovery.signal
+               printf '%s\n' "restore_command = 'cp /tmp/archive/%f %p'" \
+                   "recovery_target_name = 'consumer_cut'" "recovery_target_action = 'promote'" \
+                   "hot_standby = off" >> "$PGDATA/postgresql.conf""#,
+        ])
+        .output()
+        .await
+        .unwrap();
+    assert!(config.status.success(), "recovery setup failed: {config:?}");
+    boot_basebackup(&mut db).await;
+    let report: serde_json::Value = db
+        .query_scalar("SELECT pgtrickle.validate_recovery()::jsonb")
+        .await;
+    assert_eq!(report["status"], "SAFE", "{report}");
+    assert!(
+        db.query_scalar::<bool>("SELECT pg_last_wal_replay_lsn() IS NOT NULL")
+            .await
+    );
+    assert_eq!(
+        db.query_scalar::<serde_json::Value>(source).await,
+        at_target
+    );
+    let oid: i64 = db
+        .query_scalar("SELECT 'facts'::regclass::oid::bigint")
+        .await;
+    let buffer = db.change_buffer_table(oid).await;
+    let end: String = db
+        .query_scalar(&format!(
+            "SELECT max(lsn)::text FROM {buffer} WHERE action IN ('I','D')"
+        ))
+        .await;
+    for (name, cut, query, pending) in [
+        ("fast", "SELECT * FROM fast_cut", FAST, 1),
+        ("slow", "SELECT * FROM slow_cut", SLOW, 3),
+    ] {
+        e2e::oracle::assert_st_query_exact(&db, name, cut, "restored boundary").await;
+        let remaining = format!(
+            "SELECT count(*) FROM {buffer} WHERE action IN ('I','D')
+            AND lsn > (SELECT (frontier->'sources'->'{oid}'->>'lsn')::pg_lsn
+                       FROM pgtrickle.pgt_stream_tables WHERE pgt_name='{name}')"
+        );
+        assert_eq!(db.query_scalar::<i64>(&remaining).await, pending, "{name}");
+        let history = format!(
+            "SELECT count(*) FROM pgtrickle.pgt_refresh_history h
+             JOIN pgtrickle.pgt_stream_tables USING (pgt_id)
+             WHERE pgt_name='{name}' AND h.initiated_by='MANUAL' AND h.status='COMPLETED'"
+        );
+        let prior: i64 = db.query_scalar(&history).await;
+        db.refresh_st(name).await;
+        assert_eq!(db.query_scalar::<i64>(&history).await, prior + 1, "{name}");
+        e2e::timescaledb::assert_differential_refresh(&db, name, "DIFFERENTIAL").await;
+        e2e::oracle::assert_st_query_exact(&db, name, query, "PITR catch-up").await;
+        assert!(
+            db.query_scalar::<bool>(&format!(
+                "SELECT (frontier->'sources'->'{oid}'->>'lsn')::pg_lsn >= '{end}'::pg_lsn
+             FROM pgtrickle.pgt_stream_tables WHERE pgt_name='{name}'"
+            ))
+            .await,
+            "{name} did not reach {end}"
+        );
+    }
 }
 
 #[tokio::test]

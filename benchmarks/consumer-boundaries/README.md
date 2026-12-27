@@ -55,14 +55,21 @@ for consecutive seeds to avoid scientific notation.
 ```sh
 PGS_PROP_SEED=2026122701 PGS_PROP_CYCLES=128 PGS_PROP_INITIAL_ROWS=64 scripts/run_e2e_tests.sh --test e2e_property_dag_tests --test e2e_property_snapshot_tests --test e2e_property_zset_tests --retries 0 --no-fail-fast --test-threads 2 -E 'test(/^test_prop_/)'
 PGS_PROP_CASES=4 PGS_PROP_CYCLES=128 scripts/run_e2e_tests.sh --test e2e_wal_receipt_recovery_tests --retries 0 --no-fail-fast --test-threads 1 -E 'test(=test_lifecycle_seeded_restore_lag_and_crash_preserve_committed_journal)'
-scripts/run_e2e_tests.sh --test e2e_wal_receipt_recovery_tests --retries 0 --no-fail-fast --test-threads 1 -E 'test(/_basebackup_/)'
+scripts/run_e2e_tests.sh --test e2e_wal_receipt_recovery_tests --retries 0 --no-fail-fast --test-threads 1 -E 'test(/_basebackup_/) | test(/_pitr_/)'
 ```
 
 The property traces check convergence. The WAL test records mutations
 under `artifacts/lifecycle-histories` by default. The last command boots
-two verified `pg_basebackup` copies. One checks suspension on a missing
+three verified `pg_basebackup` copies. One checks suspension on a missing
 logical slot. The other compares sealed and live groups with a journal
-copied before partition removal. See the [restore guide](../../docs/BACKUP_AND_RESTORE.md).
+copied before partition removal. A third case verifies point-in-time
+recovery. It archives WAL, moves a row between groups, advances only the
+projection and inserts another row before creating a named restore point.
+It then changes the input and advances both streams. After promotion at
+the named point, the source must match the saved input. The projection
+must still owe one image and the aggregate three. Each must catch up
+differentially from its own boundary. The archive lives inside the
+disposable test container. See the [restore guide](../../docs/BACKUP_AND_RESTORE.md).
 
 ## Measuring cost
 

@@ -56,7 +56,13 @@ that passes `pg_verifybackup` will need recovery for streams using WAL CDC.
    point-in-time-restored cluster may require protected reinitialization when
    the recoverable WAL position is behind a persisted frontier.
 
-**Point-in-time recovery (PITR).** The recovery validator compares each
+**Point-in-time recovery (PITR).** Choose a target after the base backup
+finished. Keep a [continuous WAL archive](https://www.postgresql.org/docs/18/continuous-archiving.html)
+through that target. PostgreSQL can recycle segments in the source
+cluster's `pg_wal` even when the backup itself passes `pg_verifybackup`.
+Rehearse the restore on an isolated copy before relying on it.
+
+The recovery validator compares each
 persisted frontier with the restored WAL position. If the frontier is ahead,
 the affected stream table is suspended with `RECOVERY_FRONTIER_UNPROVEN` and
 must be protected-rebuilt; it is never replayed from an unproven position.
