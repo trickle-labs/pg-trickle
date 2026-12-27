@@ -21,6 +21,25 @@ identified as pg_trickle 0.111.0.
   (native PostgreSQL).
 - The runner verified the exact input package provenance before installing it.
 
+## Read-only upgrade-script inventory
+
+The already-built test-image layers use the pinned base-image digests above.
+Their image IDs and direct TimescaleDB update-script files were inspected
+without starting PostgreSQL or running an upgrade:
+
+| Image tag | Image ID | Direct update assets observed |
+|---|---|---|
+| `pgt_pr3_1c5075:timescaledb-2.31.2` | `sha256:12ec410efa2e18abb744039f877a6f1f65abbd4e2cf27b0edfba86a57442c9b5` | No direct `2.31.2 -> 2.32.1/2.32.3` asset in this target image. |
+| `pgt_pr3_1c5075:timescaledb-2.32.1` | `sha256:aa4e70949b4971dde5348d3d1b27d7072241e97c7ed4134a733fd5c0c18b7700` | `2.31.2 -> 2.32.1` |
+| `pgt_pr3_1c5075:timescaledb-2.32.3` | `sha256:f40ab6794166b82237997820d8d4f7bae610748e4d8f9942792066c9f1ba08eb` | `2.31.2 -> 2.32.3`, `2.32.1 -> 2.32.3` |
+
+The inspection command was `docker run --rm --platform linux/arm64 --pull=never
+--entrypoint sh <image> -c 'find "$(pg_config --sharedir)/extension"
+-maxdepth 1 -type f -name "timescaledb--*.sql" -print | sort'`. These files
+prove only that direct script assets are packaged in the target images; they
+do not prove an operational upgrade, supported topology/CDC continuity, or
+pg_trickle upgrade ordering.
+
 ## First-attempt results
 
 | Configuration | Passed | Failed | Skipped | Retry count | Result |

@@ -127,6 +127,20 @@ TimescaleDB and pg_trickle upgrades is tested here. The current PR 3 package
 still identifies as pg_trickle 0.111.0, so the v0.112.0 package edge also
 remains unqualified. See the [TimescaleDB Docker upgrade procedure](https://github.com/timescale/docs/blob/latest/self-hosted/upgrades/upgrade-docker.md).
 
+Read-only inspection of the pinned Linux arm64 test-image layers found these
+direct TimescaleDB update-script assets:
+
+| From | To | Target image ID | Direct SQL update script | Disposition |
+|---|---|---|---|---|
+| 2.31.2 | 2.32.1 | `sha256:aa4e70949b4971dde5348d3d1b27d7072241e97c7ed4134a733fd5c0c18b7700` | `timescaledb--2.31.2--2.32.1.sql` | Asset present; upgrade not executed. |
+| 2.31.2 | 2.32.3 | `sha256:f40ab6794166b82237997820d8d4f7bae610748e4d8f9942792066c9f1ba08eb` | `timescaledb--2.31.2--2.32.3.sql` | Asset present; upgrade not executed. |
+| 2.32.1 | 2.32.3 | `sha256:f40ab6794166b82237997820d8d4f7bae610748e4d8f9942792066c9f1ba08eb` | `timescaledb--2.32.1--2.32.3.sql` | Asset present; upgrade not executed. |
+
+This file inventory identifies available direct SQL assets only. It does not
+establish that TimescaleDB supports every operational upgrade scenario, that
+the scripts execute successfully against existing data, or that pg_trickle
+consumers and pending CDC remain safe. No downgrade edge is claimed.
+
 The columnstore test records logical chunk OIDs, creation times and relation
 filenodes around each conversion. Compression status alone is physical
 metadata and does not establish CDC continuity. When the complete observed
