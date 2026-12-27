@@ -42,8 +42,12 @@ class UpgradeSliceCommandTests(unittest.TestCase):
             root = Path(directory)
             (root / "scripts").mkdir()
             (root / "tests").mkdir()
-            for command in ("curl", "shasum", "tar"):
+            for command in ("curl", "tar"):
                 (root / command).symlink_to("/usr/bin/true")
+            # Consume the checksum line like shasum. An early exit can SIGPIPE the producer.
+            checksum = root / "shasum"
+            checksum.write_text('#!/bin/sh\nread -r digest archive && test -n "$archive"\n')
+            checksum.chmod(0o755)
             builder = root / "tests/build_e2e_upgrade_image.sh"
             builder.write_text('#!/bin/sh\necho "$1 $2" > built\n')
             builder.chmod(0o755)
