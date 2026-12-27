@@ -630,7 +630,6 @@ impl DeltaStage {
                 },
             );
         }
-        super::forget_scratch_toast_type(&qualified_name);
         self.names.insert(source_oid, qualified_name);
         Ok(())
     }

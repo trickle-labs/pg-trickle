@@ -89,8 +89,16 @@ async fn test_vector_aggregate_repeated_commits_bound_backend_cache_growth() {
     .execute(&mut *conn)
     .await
     .unwrap();
-    let mut samples = [0_i64; 2];
-    for sample in &mut samples {
+    let mut samples = [0_i64; 3];
+    for (batch, sample) in samples.iter_mut().enumerate() {
+        // Skip ANALYZE in the final batch so CDC and delta columns also
+        // accumulate misses if the refresh only cleans the accumulator.
+        if batch == 2 {
+            sqlx::query("SET pg_trickle.analyze_before_delta = off")
+                .execute(&mut *conn)
+                .await
+                .unwrap();
+        }
         sqlx::raw_sql(
             "DO $$ BEGIN FOR i IN 1..128 LOOP
                 UPDATE cache_src SET v = v + 1 WHERE id <= 50;
@@ -118,15 +126,17 @@ async fn test_vector_aggregate_repeated_commits_bound_backend_cache_growth() {
          AND h.status = 'COMPLETED' AND NOT h.was_full_fallback
          AND h.merge_strategy_used = 'vector_agg' AND h.rows_inserted + h.rows_updated + h.rows_deleted > 0",
     ).await;
-    assert_eq!(refreshed, 256);
+    assert_eq!(refreshed, 384);
     // Allow 256 bytes of ordinary catalog churn per cycle after warmup. On
     // PG18 the two scratch TOAST names alone retained 416 bytes per cycle,
     // in addition to over 1.5 KiB of accumulator statistics misses.
-    let growth = samples[1] - samples[0];
-    assert!(
-        growth < 128 * 256,
-        "cache grew by {growth} bytes across 128 refreshes: {samples:?}"
-    );
+    for pair in samples.windows(2) {
+        let growth = pair[1] - pair[0];
+        assert!(
+            growth < 128 * 256,
+            "cache grew by {growth} bytes across 128 refreshes: {samples:?}"
+        );
+    }
 }
 
 #[tokio::test]
