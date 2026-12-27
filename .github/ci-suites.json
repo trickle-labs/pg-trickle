@@ -21767,6 +21767,18 @@
       "observed_light_s": null,
       "observed_full_s": 20.943
     },
+    "e2e_property_dag_tests::test_trace_seed_rejects_scientific_notation_instead_of_using_defaults": {
+      "allocation": "full_only",
+      "features": "pg18",
+      "harness": "custom E2E container (shared_preload_libraries + logical WAL + bgworker)",
+      "risk_surface": "Property trace reproduction",
+      "assertion": "Malformed replay seeds fail instead of silently exercising default traces",
+      "isolation": "parallel",
+      "dual_reason": null,
+      "cfg_note": null,
+      "observed_light_s": null,
+      "observed_full_s": null
+    },
     "e2e_property_dag_tests::test_prop_diamond_mixed_trace": {
       "allocation": "full_only",
       "features": "pg18",
