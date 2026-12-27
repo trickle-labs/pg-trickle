@@ -388,8 +388,13 @@ async fn test_timescaledb_scheduler_resumes_after_restart_with_pending_cdc() {
 #[ignore = "requires verified v0.110.0 package, candidate package, TimescaleDB image, and Docker access"]
 #[tokio::test]
 async fn test_timescaledb_pg_trickle_upgrade_from_v01100_preserves_pending_cdc() {
-    let mut db = E2eDb::new_dedicated().await;
+    let mut db = E2eDb::new_dedicated().await.with_extension().await;
     setup_timescaledb(&db).await;
+    assert!(
+        db.wait_for_scheduler(std::time::Duration::from_secs(30))
+            .await,
+        "the dedicated upgrade database must have a running scheduler before extension replacement"
+    );
     let timescaledb_version: String = db
         .query_scalar("SELECT extversion FROM pg_extension WHERE extname = 'timescaledb'")
         .await;
