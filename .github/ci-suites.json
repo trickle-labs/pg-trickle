@@ -31427,6 +31427,30 @@
       "observed_light_s": null,
       "observed_full_s": 8.447
     },
+    "e2e_wal_receipt_recovery_tests::test_trigger_basebackup_preserves_sealed_history_and_pending_changes": {
+      "allocation": "full_only",
+      "features": "pg18",
+      "harness": "custom E2E container (shared_preload_libraries + logical WAL + bgworker)",
+      "risk_surface": "physical restore / partition retention",
+      "assertion": "Restored differential refresh includes pending changes and preserves pre-removal history",
+      "isolation": "dedicated_instance",
+      "dual_reason": null,
+      "cfg_note": null,
+      "observed_light_s": null,
+      "observed_full_s": null
+    },
+    "e2e_wal_receipt_recovery_tests::test_wal_basebackup_missing_slot_suspends_stream": {
+      "allocation": "full_only",
+      "features": "pg18",
+      "harness": "custom E2E container (shared_preload_libraries + logical WAL + bgworker)",
+      "risk_surface": "physical restore / logical replication slot",
+      "assertion": "Missing WAL slot suspends the restored stream and requires reinitialization",
+      "isolation": "dedicated_instance",
+      "dual_reason": null,
+      "cfg_note": null,
+      "observed_light_s": null,
+      "observed_full_s": null
+    },
     "e2e_wal_receipt_recovery_tests::test_wal_recovery_identity_rejects_fresh_volume": {
       "allocation": "full_only",
       "features": "pg18",
