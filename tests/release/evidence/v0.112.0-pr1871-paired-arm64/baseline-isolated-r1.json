@@ -1,0 +1,95 @@
+{
+  "change_buffer_rows_final": 3,
+  "change_buffer_rows_initial": 1,
+  "change_buffer_rows_peak": 2009,
+  "columnstore_compressed_chunk_dml": true,
+  "consumer_frontiers": {
+    "fast": "{\"sources\": {\"19729\": {\"lsn\": \"0/3047C30\", \"snapshot_ts\": \"1798377247Z\"}}, \"data_timestamp\": \"1798377247Z\"}",
+    "slow": "{\"sources\": {\"19729\": {\"lsn\": \"0/3047C30\", \"snapshot_ts\": \"1798377247Z\"}}, \"data_timestamp\": \"1798377247Z\"}"
+  },
+  "consumer_refresh_cadence_batches": {
+    "fast": "each",
+    "slow": [
+      3,
+      6,
+      9,
+      10
+    ]
+  },
+  "full_refresh_count": 2,
+  "ingest_throughput_rows_per_second": 16755.30462975172,
+  "initial_full_refresh_count": 2,
+  "inserted_rows": 5000,
+  "logical_chunks": 11,
+  "maintenance_full_refresh_count": 0,
+  "metadata_observation_duration_ms": 123.84720700000001,
+  "no_data_refresh_duration_ms": [
+    16.407417,
+    13.084709
+  ],
+  "ordinary_rollover_refresh_duration_ms": {
+    "fast_consumer": [
+      33.434166000000005,
+      28.312167,
+      28.594042,
+      28.630667,
+      27.750166999999998,
+      30.297749999999997,
+      35.936125,
+      28.851499999999998,
+      29.984582999999997,
+      30.7775
+    ],
+    "slow_consumer": [
+      38.377666999999995,
+      38.550875,
+      34.689459,
+      46.189083
+    ]
+  },
+  "ordinary_rollover_refresh_latency_median_ms": 30.297749999999997,
+  "ordinary_rollover_refresh_latency_p95_ms": 46.189083,
+  "per_batch_refresh_duration_ms": {
+    "fast_consumer": [
+      33.434166000000005,
+      28.312167,
+      28.594042,
+      28.630667,
+      27.750166999999998,
+      30.297749999999997,
+      35.936125,
+      28.851499999999998,
+      29.984582999999997,
+      30.7775,
+      24.336917
+    ],
+    "slow_consumer": [
+      38.377666999999995,
+      38.550875,
+      34.689459,
+      46.189083,
+      22.968833
+    ]
+  },
+  "post_compression_refresh_actions": [
+    "DIFFERENTIAL",
+    "DIFFERENTIAL"
+  ],
+  "post_compression_refresh_duration_ms": [
+    24.336917,
+    22.968833
+  ],
+  "post_compression_reinitialize_count": 0,
+  "postgres_version": "18.7 (Debian 18.7-1.pgdg12+2)",
+  "refresh_strategy_counts": {
+    "FULL": 2,
+    "NO_DATA": 2,
+    "merge": 16
+  },
+  "reinitialize_count": 0,
+  "rollover_reinitialize_count": 0,
+  "source_frontier": "0/3047C30",
+  "source_rows": 5500,
+  "timescaledb_version": "2.32.3",
+  "total_refresh_duration_ms": 507.68150099999997
+}

@@ -111,43 +111,77 @@ runner.
 | Automatic chunk rollover and first write | Differential | Differential | Differential | Captured rollover avoids reinitialization. |
 | Populated attach and reattach | Protected recovery | Protected recovery | Protected recovery | Membership alone does not certify prior capture. |
 | `drop_chunks`, detach and retention-policy removal | Protected recovery | Protected recovery | Protected recovery | Zero-DML membership changes cannot certify stale results. |
+| Native retention policy invoked with `CALL run_job(job_id)` | Protected recovery | Protected recovery | Protected recovery | Job stats and source membership are checked; old rows disappear without source DML and each consumer recovers independently. |
+| UPDATE moving a row across the time dimension | Upstream unavailable | Upstream unavailable | Upstream unavailable | The installed TimescaleDB rejects the mutation and the source row remains unchanged. |
 | `split_chunk` and `merge_chunks` | Protected recovery | Protected recovery | Protected recovery | Each consumer promotes its own replacement baseline; later DML is differential. |
 | Columnstore policy job | Protected recovery | Protected recovery | Protected recovery | Wait for successful job status and all eligible chunks before reconciling; one recovery per consumer. |
 | `convert_to_rowstore` with unchanged chunk identity | Conditional | Conditional | Conditional | May return `NO_DATA`; a slow consumer still consumes pending CDC differentially. |
 | `convert_to_columnstore` changing chunk storage identity | Protected recovery | Protected recovery | Protected recovery | Each affected consumer reinitializes; stable refreshes stop reinitializing. |
 | Full logical backup restore with compressed chunks and persisted time-series SQL | Protected recovery | Protected recovery | Protected recovery | Use TimescaleDB pre/post-restore hooks without parallel `pg_restore`; adopt the cloned capture instance, recreate stream tables from exported definitions, rebuild triggers, then reinitialize before differential work. |
-| TimescaleDB/pg_trickle upgrade ordering | Unqualified | Unqualified | Unqualified | No lifecycle witness establishes supported TimescaleDB or pg_trickle upgrade edges. |
+| TimescaleDB patch upgrade on reused PostgreSQL 18.7 data directory (rowstore) | Conditional | Conditional | Conditional | The 2.31.2 → 2.32.1 → 2.32.3 chain was executed with pending CDC and differential catch-up; pg_trickle upgrade ordering and compressed-data upgrades are unqualified. |
 
-The upstream Docker upgrade guide describes switching the HA image while
-reusing its data directory, then running `ALTER EXTENSION timescaledb UPDATE`
-in each database. It says patch releases should be safe and directs operators
-to release notes for non-patch steps. That upstream procedure does not qualify
-pg_trickle topology or CDC continuity across an upgrade; no ordering of
-TimescaleDB and pg_trickle upgrades is tested here. The current PR 3 package
-still identifies as pg_trickle 0.111.0, so the v0.112.0 package edge also
-remains unqualified. See the [TimescaleDB Docker upgrade procedure](https://github.com/timescale/docs/blob/latest/self-hosted/upgrades/upgrade-docker.md).
+The upstream Docker upgrade guide describes switching the image while reusing
+its data directory, then running `ALTER EXTENSION timescaledb UPDATE` in each
+database. It says patch releases should be safe and directs operators to
+release notes for non-patch steps. PR #1871 executed the documented patch
+sequence 2.31.2 → 2.32.1 → 2.32.3 on a reused PostgreSQL 18.7 data directory.
+Pending CDC remained available across both image switches and each consumer
+refreshed differentially with exact results. The run used rowstore chunks and
+did not change the pg_trickle package, which identifies as 0.111.0; compressed
+data, a direct 2.31.2 → 2.32.3 switch, and pg_trickle upgrade order remain
+unqualified. See the [TimescaleDB Docker upgrade procedure](https://github.com/timescale/docs/blob/latest/self-hosted/upgrades/upgrade-docker.md)
+and the [raw PR #1871 paired/upgrade evidence](../../tests/release/evidence/v0.112.0-pr1871-paired-arm64/README.md).
 
 Read-only inspection of the pinned Linux arm64 test-image layers found these
 direct TimescaleDB update-script assets:
 
 | From | To | Target image ID | Direct SQL update script | Disposition |
 |---|---|---|---|---|
-| 2.31.2 | 2.32.1 | `sha256:aa4e70949b4971dde5348d3d1b27d7072241e97c7ed4134a733fd5c0c18b7700` | `timescaledb--2.31.2--2.32.1.sql` | Asset present; upgrade not executed. |
-| 2.31.2 | 2.32.3 | `sha256:f40ab6794166b82237997820d8d4f7bae610748e4d8f9942792066c9f1ba08eb` | `timescaledb--2.31.2--2.32.3.sql` | Asset present; upgrade not executed. |
-| 2.32.1 | 2.32.3 | `sha256:f40ab6794166b82237997820d8d4f7bae610748e4d8f9942792066c9f1ba08eb` | `timescaledb--2.32.1--2.32.3.sql` | Asset present; upgrade not executed. |
+| 2.31.2 | 2.32.1 | `sha256:aa4e70949b4971dde5348d3d1b27d7072241e97c7ed4134a733fd5c0c18b7700` | `timescaledb--2.31.2--2.32.1.sql` | Executed on reused data directory with pending CDC; differential catch-up passed. |
+| 2.31.2 | 2.32.3 | `sha256:f40ab6794166b82237997820d8d4f7bae610748e4d8f9942792066c9f1ba08eb` | `timescaledb--2.31.2--2.32.3.sql` | Direct image switch not executed; the documented chained path through 2.32.1 passed. |
+| 2.32.1 | 2.32.3 | `sha256:f40ab6794166b82237997820d8d4f7bae610748e4d8f9942792066c9f1ba08eb` | `timescaledb--2.32.1--2.32.3.sql` | Executed on reused data directory with pending CDC; differential catch-up passed. |
 
-This file inventory identifies available direct SQL assets only. It does not
-establish that TimescaleDB supports every operational upgrade scenario, that
-the scripts execute successfully against existing data, or that pg_trickle
-consumers and pending CDC remain safe. No downgrade edge is claimed.
+The earlier file inventory was not upgrade evidence. The executed sequence
+above qualifies only the documented chained patch path on rowstore data with
+the current 0.111.0 pg_trickle package. It does not qualify a direct 2.31.2 →
+2.32.3 switch, compressed chunks, pg_trickle update order, or downgrade. No
+downgrade edge is claimed.
 
 The columnstore test records logical chunk OIDs, creation times and relation
 filenodes around each conversion. Compression status alone is physical
 metadata and does not establish CDC continuity. When the complete observed
 identity changes, both consumers use protected recovery. Ordinary DML after
-the recovered baseline resumes differential refresh. The witness also checks
-the policy job's source owner, successful `job_stats` result, converted
-chunks, exact multiset results and independent pending CDC.
+the recovered baseline resumes differential refresh. The columnstore witness
+checks the policy job owner's match to the hypertable owner, successful
+`job_stats` result, converted chunks, exact multiset results and independent
+pending CDC. The retention-policy continuation witness uses the same owner
+check and calls `CALL run_job(job_id)`; both fixtures use the default
+`postgres` owner. They exercise the native job procedure and resulting
+topology change, but do not qualify a non-superuser job owner or an unattended
+scheduled firing.
+
+## PR #1871 continuation witnesses
+
+The continuation adds four real-extension witnesses to the required case set
+on all three declared TimescaleDB versions:
+
+| Witness | Executed behavior | Evidence boundary |
+|---|---|---|
+| Scheduled zero-DML removal | A registered native retention job removes two old chunks; two consumers at different frontiers both recover, the slow consumer's CDC remains available, exact output matches, and later DML is differential. | Job invocation is explicit through `CALL run_job`; this is not an unattended scheduler-timing test. |
+| Time-bucket rollover | A first write creates a new chunk, then a late historical write creates another; the existing rollup refreshes differentially and matches the native query. | Covers the common rollup plus first-write and historical-chunk capture. |
+| Restart and independent frontiers | `split_chunk` invalidates two consumers independently; committed CDC survives a PostgreSQL container restart, the slow consumer catches up, and subsequent DML remains differential. | Does not prove scheduler-worker resumption or a restart while topology invalidation is still unresolved. |
+| Chunk/consumer scaling | A dedicated PostgreSQL container starts with `pg_stat_statements` preloaded and measures stable-topology no-data and one-row differential refresh at 2/1, 10/2 and 30/4 logical chunk/consumer counts on each declared TimescaleDB version. | One sample per configuration; the combined workload points do not isolate chunk or consumer scaling, and filtered `pg_stat_statements` counts do not attribute lock waits. |
+
+The time-dimension UPDATE case is expected to be rejected by upstream
+TimescaleDB. The test checks that the row was unchanged after rejection; it is
+not a pg_trickle rejection or capture defect.
+
+The installed package in the prior hosted Tier B evidence identifies as
+pg_trickle 0.111.0. The current candidate's runtime sources are unchanged from
+that qualified source; the new assertions are E2E tests, measurement output
+and compatibility selection. This does not replace final v0.112.0
+exact-package qualification. The chained TimescaleDB patch upgrade is
+qualified as described above; pg_trickle upgrade ordering remains unqualified.
 
 TimescaleDB TRIM, RETAIN and automatic delete-with-source remain disabled.
 Successful split, merge, compression or conversion qualification does not
@@ -220,11 +254,14 @@ This current-main run is not a paired remeasurement against the historical
 baseline, and it does not attribute cost to any individual safety check.
 The current-main median and total remain materially above the reported
 baseline; p95 and ingest throughput do not show the same direction. No
-performance budget is inferred. Repeated paired measurements across chunk and
-consumer counts, lock-wait attribution, and architecture comparison remain
-unqualified. The two post-compression recoveries remain conservative because
-the measured run does not prove that the transition preserved capture
-continuity.
+performance budget is inferred. The three-run matched arm64 PR #1871 evidence
+in the linked README reproduces the baseline/runtime/candidate workload and
+records no-data, ordinary rollover and post-compression samples separately.
+It still cannot attribute cost to an individual authoritative check; observer
+time is test-side, lock wait was not measured, and scaling has one sample per
+chunk/consumer configuration. Both post-compression recoveries remain
+conservative because the observed logical identity changes do not prove
+capture continuity.
 
 The exact PR 3 candidate package was also measured once on Linux arm64 and
 Linux amd64 with the same 5,500-row, 11-chunk, two-consumer workload. Each
@@ -244,8 +281,8 @@ conservative post-compression reinitializations, and buffer rows 1 / 2,009 / 1.
 These are single-run samples, not paired comparisons across architectures or
 versions, and do not attribute work to individual checks. The hosted Linux
 amd64 reports and raw samples are retained in [Tier B run 52093272406](https://github.com/trickle-labs/pg-trickle/actions/runs/52093272406).
-The local Linux arm64 runner reported 23/24 cases on 2.31.2 and 2.32.1 due to
-container-startup failures, and 24/24 on 2.32.3 plus 6/6 native controls. Its
+The earlier local ARM64 attempt reported 23/24 cases on 2.31.2 and 2.32.1 due
+to container-startup failures, and 24/24 on 2.32.3 plus 6/6 native controls. Its
 original temporary report and log directory is no longer present in the
 current workspace; the summarized results and failures remain recorded in
 [PR 1871](https://github.com/trickle-labs/pg-trickle/pull/1871), but the arm64
@@ -259,14 +296,34 @@ These measurements are historical v0.111.0 baseline evidence, not v0.112.0
 qualification. They establish no numerical performance budget; identical
 workloads must be compared before proposing release thresholds.
 
+PR #1871 reran the 5,500-row, 11-chunk, two-consumer workload three times per
+package on a macOS 27.2.1 arm64 runner with linux/arm64 PostgreSQL 18.7 /
+TimescaleDB 2.32.3 containers. The pooled ordinary-refresh median/p95 was
+29.9/44.5 ms for the PR2 comparison baseline, 48.9/58.4 ms for the PR2 runtime
+package, and 49.2/61.0 ms for the current candidate; total refresh medians were
+497.8, 805.9, and 810.2 ms respectively. Current candidate ordinary refresh
+median remains 65% above the paired baseline and total median 63% above. The
+candidate versus PR2 runtime difference includes intervening merged changes
+and is not attributed to a specific check. All nine exact-filter runs had
+zero ordinary rollover reinitializations. Both PR2 runtime and current
+candidate reinitialized two consumers after compression; observed logical
+identity changes continue to justify conservative recovery. Exact ranges,
+no-data and post-compression samples, raw JSON, image IDs and payload hashes
+are in the [paired evidence report](../../tests/release/evidence/v0.112.0-pr1871-paired-arm64/README.md).
+The three-version chunk/consumer workload staircase has one sample per
+configuration, and each refresh shows 13 calls in the filtered nested-query
+set. It does not isolate either workload axis, count all metadata, establish a
+scaling law, or explain the full refresh regression.
+
 ## Time-series SQL qualification (#1665)
 
-The candidate matrix runs seven SQL cases and two retention proof cases in
-[`e2e_timescaledb_sql_tests`](../../tests/e2e_timescaledb_sql_tests.rs) in
-addition to the ten safety cases on each TimescaleDB image. The stock control
-does not install TimescaleDB. These are acceptance conditions for the current
-implementation. A release claim requires passing reports for the exact package,
-including the lifecycle combinations tracked in #1662.
+The current required-case manifest selects 26 cases on each TimescaleDB image,
+including SQL/lifecycle, restart and scaling witnesses. The
+[`e2e_timescaledb_sql_tests`](../../tests/e2e_timescaledb_sql_tests.rs) suite
+contains seven SQL cases and two retention proof cases. The stock control does
+not install TimescaleDB. These are acceptance conditions for the current
+implementation. A release claim requires passing reports for the exact
+package, including the lifecycle combinations tracked in #1662.
 
 | Expression or shape | FULL | DIFFERENTIAL | AUTO | Case suffix |
 |---|---|---|---|---|

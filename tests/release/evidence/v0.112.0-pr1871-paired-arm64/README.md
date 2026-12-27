@@ -1,0 +1,176 @@
+# PR #1871 continuation qualification evidence
+
+This directory contains current-candidate raw samples for the PR2 5,500-row
+smoke and the bounded chunk/consumer scaling witness. The E2E package reports
+pg_trickle 0.111.0. It is a development candidate, not final v0.112.0 package
+qualification.
+
+## Provenance
+
+All current-candidate measurements used source
+`f51ef3281ab5406a9cd7c566509a69c06a06457e`, PostgreSQL 18.7 in linux/arm64
+containers, a macOS 27.2.1 arm64 runner, and the `pg_trickle_builder:pg18` image
+`sha256:eb948039895f6ba90e23c9e1594f191c55abf3433939d327820ad7dec9f156dc`,
+and the pinned PostgreSQL base
+`postgres:18.7-bookworm@sha256:ece55f7868da684e400f82f1030a050718adbdd65c23aa500c486f6e2950dc0f`.
+The installed `pg_trickle.so` SHA-256 is
+`4c05cd409cd65c10473b282e933739130274eadd8e4b789e9707b74efa56bbef` in each
+current-candidate image.
+
+| TimescaleDB | Current-candidate image | Image ID | Pinned arm64 base manifest |
+|---:|---|---|---|
+| 2.31.2 | `pgt_pr2bench:candidate-f51ef328-ts2.31.2` | `sha256:9003943df6e649d47351171d67d0a9dbddeb9cccfa05d2f256b47424b4c55e7c` | `sha256:6249ba4115d00aaa9c21671e7f58991c7bc83435f391af197e628adb380335bf` |
+| 2.32.1 | `pgt_pr2bench:candidate-f51ef328-ts2.32.1` | `sha256:d8e6d1bca8c119ed4533dbac0e7ecc6859a996e79bf21fa806ec605cd7d30a76` | `sha256:ae7a4d07308978ee51ced221288d6644fe6193df1159059fb74f86af6b040a17` |
+| 2.32.3 | `pgt_pr2bench:candidate-f51ef328-ts2.32.3` | `sha256:c82ca89413e70520fb80804a7fddd8478f684efd27d44bdb213f2e5b6ceb5e7e` | `sha256:6707b596c7c1f8cd3bb8fad1871ba8234967b26fce9754ba1827bb05c03f403d` |
+
+The 2.32.3 candidate image ID above is the manifest digest
+`sha256:c82ca89413e70520fb80804a7fddd8478f684efd27d44bdb213f2e5b6ceb5e7e`.
+All three current-candidate images use the same pg_trickle package hash.
+
+## Repeated paired PR2 smoke
+
+The exact test was
+`test_timescaledb_chunk_rollover_ingest_refresh_smoke`. Each run used the
+filtered command below with the matching package image and a unique JSON output
+path:
+
+```sh
+DOCKER_DEFAULT_PLATFORM=linux/arm64 \
+DOCKER_HOST=unix:///Users/grove/.docker/run/docker.sock \
+PGS_E2E_IMAGE=pgt_pr2bench:<package-tag> \
+PGT_TIMESCALEDB_SMOKE_PATH=<unique-json-path> \
+scripts/run_e2e_tests.sh --test e2e_timescaledb_tests \
+  test_timescaledb_chunk_rollover_ingest_refresh_smoke --run-ignored all \
+  --retries 0 --no-fail-fast
+```
+
+Each package ran three times on the same macOS arm64 runner with linux/arm64
+containers against PostgreSQL 18.7 / TimescaleDB 2.32.3. Execution order was baseline → PR2 runtime → current
+candidate for rounds one and three, and current candidate → PR2 runtime →
+baseline for round two. All nine filtered test invocations passed with zero
+nextest retries. The first two attempts for baseline round one failed before
+the test started because Testcontainers requested an arm64 local image with
+the ambient `DOCKER_DEFAULT_PLATFORM=linux/amd64`; an explicit `DOCKER_HOST`
+alone did not change that. After matching `DOCKER_DEFAULT_PLATFORM=linux/arm64`
+to the verified image, the selected test passed. Those first-attempt failures
+are not measurement samples. Earlier unfiltered reports remain under their
+original `baseline-r*.json`, `pr2-runtime-r*.json` and `candidate-r*.json`
+names, but are superseded for the paired comparison below.
+
+| Package source | Image ID | `pg_trickle.so` SHA-256 |
+|---|---|---|
+| PR2 comparison baseline `8b5f9879d2999418b89fcd7e99e73b750e8d81de` | `sha256:62db07175812c07e8f59aa63c4770858467bfa057411583e1e09e904c52c4dc5` | `75a1d193375e21d8163203601511dd776a5c49bfca665fb7b45aaf22dc239245` |
+| PR2 runtime `81a22149f2c81b2f6855c5c834339f043a15cc91` | `sha256:e288cd1df2de3f0531e5e864e1bbbba18e97c6c07ca0d70f9074cd384d02ec48` | `4068831cee47f968d15c96c667a2490c63322dff491425c5ddf5bd8144c3cdd6` |
+| Current PR #1871 `f51ef3281ab5406a9cd7c566509a69c06a06457e` | `sha256:c82ca89413e70520fb80804a7fddd8478f684efd27d44bdb213f2e5b6ceb5e7e` | `4c05cd409cd65c10473b282e933739130274eadd8e4b789e9707b74efa56bbef` |
+
+The test uses 500 initial rows, ten 500-row ingest batches, 11 logical chunks,
+two consumers and a compressed-chunk DML check. The table reports medians of
+three run totals. Steady-state refresh median and p95 pool the 42 ordinary
+rollover refresh observations (14 per run), excluding the two final
+compression-transition refreshes per run.
+
+| Package source | Ingest rows/s median (range) | Total refresh ms median (range) | Ordinary refresh ms median / p95 | No-data refresh ms median | Post-compression refresh ms median | Observation ms median | Ordinary rollover reinitializations | Post-compression reinitializations |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| PR2 baseline | 17,066.5 (16,755.3–17,356.5) | 497.8 (486.6–507.7) | 29.9 / 44.5 | 14.0 | 23.5 | 117.9 | 0 | 0 |
+| PR2 runtime | 17,284.1 (16,335.6–17,563.9) | 805.9 (804.8–811.3) | 48.9 / 58.4 | 29.9 | 47.6 | 112.2 | 0 | 2 per run |
+| Current PR #1871 | 17,127.7 (16,043.5–17,165.0) | 810.2 (804.3–813.8) | 49.2 / 61.0 | 29.9 | 45.6 | 117.7 | 0 | 2 per run |
+
+The current candidate's ordinary-refresh median is 65% above the paired
+baseline median and its total refresh median is 63% above. The candidate and
+PR2 runtime package measured similar ordinary refresh and total times. No PR3
+runtime optimization was made; candidate-versus-PR2 differences include
+intervening merged runtime changes and do not attribute cost to an individual
+check. The observer time includes test-side frontier, buffer, status and
+oracle queries; it is not authoritative topology-validation time.
+
+Every run had two initial FULL materializations, zero maintenance FULLs, zero
+ordinary rollover reinitializations, a peak buffer of 2,009 rows, and a final
+buffer of one or three rows. The PR2 runtime and current candidate each
+reinitialized both consumers after the compression transition in every run.
+The compression lifecycle witness observed logical identity changes during
+columnstore conversion, so the transition remains protected recovery; these
+samples do not justify removing it.
+
+Raw exact-filter samples are `baseline-isolated-r1.json` through
+`baseline-isolated-r3.json`, `pr2-runtime-isolated-r1.json` through
+`pr2-runtime-isolated-r3.json`, and `candidate-isolated-r1.json` through
+`candidate-isolated-r3.json`. Full logs are retained for eight successful runs;
+the first corrected baseline round-one invocation output was returned directly
+by the test runner and its raw JSON sample is retained.
+
+## Chunk and consumer scaling
+
+The current candidate scaling test preloaded `pg_stat_statements` in a dedicated
+E2E container and enabled `pg_stat_statements.track = 'all'`. It used 2, 10
+and 30 logical chunks with 1, 2 and 4 consumers respectively. Each consumer performed one no-data
+refresh and one one-row differential refresh. These 2/1, 10/2 and 30/4 points
+form a combined chunk/consumer workload staircase; they do not isolate either
+variable. Each measurement is one bounded run per declared TimescaleDB version,
+not a cross-version performance claim.
+
+| TimescaleDB | Chunks / consumers | No-data median ms | Differential median ms | Matching filtered nested-query calls per refresh | Matching filtered nested-query time per differential refresh ms | Buffer peak / final |
+|---:|---:|---:|---:|---:|---:|---:|
+| 2.31.2 | 2 / 1 | 35.25 | 41.22 | 13 | 1.94 | 2 / 2 |
+| 2.31.2 | 10 / 2 | 32.25 | 37.17 | 13 | 1.98 | 2 / 2 |
+| 2.31.2 | 30 / 4 | 35.20 | 43.54 | 13 | 2.64 | 2 / 2 |
+| 2.32.1 | 2 / 1 | 30.33 | 35.64 | 13 | 1.73 | 2 / 2 |
+| 2.32.1 | 10 / 2 | 32.81 | 37.56 | 13 | 2.01 | 2 / 2 |
+| 2.32.1 | 30 / 4 | 35.09 | 40.07 | 13 | 2.50 | 2 / 2 |
+| 2.32.3 | 2 / 1 | 33.28 | 37.54 | 13 | 1.74 | 2 / 2 |
+| 2.32.3 | 10 / 2 | 35.21 | 37.37 | 13 | 1.97 | 2 / 2 |
+| 2.32.3 | 30 / 4 | 36.62 | 42.75 | 13 | 3.73 | 2 / 2 |
+
+The 13-call count filters nested queries mentioning `pg_inherits`,
+`timescaledb_information.chunks`, `pg_trigger`, or `pg_proc`. It is stable
+across these combined workload points, while measured latency varies. This
+does not count all metadata work, measure lock wait, establish separate
+chunk-count or consumer-count scaling, or show that the remaining end-to-end
+overhead is all metadata work.
+
+Final raw per-version JSON reports are `scale-final-2.31.2.json`,
+`scale-final-2.32.1.json` and `scale-final-2.32.3.json`, with matching `.log`
+files. Older `scale-*.json` and `scale-exact-*` files in this directory are
+superseded attempts; use only the `scale-final-*` reports for the completed
+startup-preloaded witness. An earlier 2.32.1 attempt failed after restart because Docker Desktop
+reported no mapped port; the final witness preloads `pg_stat_statements` at
+container startup and passed without restarting.
+
+## Persisted-data TimescaleDB upgrade
+
+The supported Docker image procedure was executed on a disposable PostgreSQL
+18.7 persistent volume mounted at `/var/lib/postgresql`, as required by the
+PostgreSQL 18 image layout. The current-candidate pg_trickle package stayed at
+0.111.0. A 2.31.2 hypertable had two chunks, a Differential stream table and a
+committed CDC insertion pending at the image switch.
+
+1. Started image `pgt_pr2bench:candidate-f51ef328-ts2.31.2` and created
+   `upgrade_qual.h`, its stream table, and pending source row 3.
+2. Stopped and removed that container without deleting its data volume. Started
+   `pgt_pr2bench:candidate-f51ef328-ts2.32.1` on the same volume and ran
+   `ALTER EXTENSION timescaledb UPDATE TO '2.32.1';`.
+3. Verified PostgreSQL 18.7, TimescaleDB 2.32.1, relation OID 19405, the prior
+   consumer frontier, 3 source rows, 2 materialized rows and 2 retained CDC
+   buffer rows. Refresh completed as `DIFFERENTIAL` / `merge`, `needs_reinit`
+   remained false, and bidirectional `EXCEPT ALL` returned zero rows.
+4. Inserted row 4 in a new logical chunk, stopped the 2.32.1 container, and
+   started `pgt_pr2bench:candidate-f51ef328-ts2.32.3` on the same volume. Ran
+   `ALTER EXTENSION timescaledb UPDATE TO '2.32.3';`.
+5. Verified 4 source rows, 3 materialized rows, 3 logical chunks and 3 retained
+   CDC rows, then refreshed as `DIFFERENTIAL` / `merge`, with no reinit and
+   zero bidirectional `EXCEPT ALL` differences. A subsequent UPDATE also
+   refreshed differentially with exact equality.
+
+This executes the chained 2.31.2 → 2.32.1 → 2.32.3 path with pending CDC at
+both image transitions. A direct 2.31.2 → 2.32.3 image switch was not executed.
+The witness uses rowstore chunks; compressed-data upgrades remain unqualified.
+It does not test a pg_trickle package upgrade or the reverse extension order:
+this development package identifies as 0.111.0, and the final 0.112.0 package
+and update edge remain a separate release gate.
+
+The first disposable start used the old `/var/lib/postgresql/data` mount and
+PostgreSQL 18 rejected it before database initialization; the volume was
+removed and the procedure rerun with the supported mount above. A separate
+verification query referenced a nonexistent test helper and caused the
+single-command seed transaction to roll back; the disposable seed was then
+created in separate successful commands. No qualification data or user data
+was lost.
