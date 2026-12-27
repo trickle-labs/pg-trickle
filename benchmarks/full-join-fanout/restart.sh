@@ -6,7 +6,9 @@ candidate=${2:?supply the candidate E2E image}
 docker image inspect "$base" "$candidate" --format '{{.Id}} {{.Architecture}}'
 src=$(docker run -d --network none -e POSTGRES_PASSWORD=postgres "$base")
 target=''
+log=''
 cleanup_swap() {
+  if [ -n "$log" ]; then rm -f "$log"; fi
   if [ -n "$target" ]; then docker stop "$target" >/dev/null; fi
   docker stop "$src" >/dev/null
   docker rm -v "$src" >/dev/null
@@ -42,8 +44,20 @@ SQL
 docker stop "$src" >/dev/null
 target=$(docker run -d --rm --network none --volumes-from "$src" -e POSTGRES_PASSWORD=postgres "$candidate")
 wait_pg "$target"
-docker exec -i "$target" psql -X -U postgres -v ON_ERROR_STOP=1 <<'SQL'
+log=$(mktemp)
+docker exec -i "$target" psql -X -U postgres -v ON_ERROR_STOP=1 2>&1 <<'SQL' | tee "$log"
 SET pg_trickle.refresh_strategy='differential';
+BEGIN;
+SELECT pgtrickle.set_orchestration_mode('rev'::regclass,'EXTERNAL');
+DO $$
+DECLARE roots regclass[] := ARRAY['rev'::regclass];
+BEGIN
+    PERFORM pgtrickle.refresh_graph_strict(roots,(SELECT graph_digest FROM pgtrickle.graph_contract(roots)),'ERROR');
+    RAISE EXCEPTION 'strict graph allowed an identity rebuild';
+EXCEPTION WHEN OTHERS THEN
+    IF SQLERRM NOT LIKE '%PGT_EXT_FULL_POLICY%stored row identity%' THEN RAISE; END IF;
+END $$;
+ROLLBACK;
 SELECT pgtrickle.refresh_stream_table('pairs');
 SELECT pgtrickle.refresh_stream_table('direct');
 SELECT pgtrickle.refresh_stream_table('nested');
@@ -83,3 +97,5 @@ BEGIN
     ) THEN RAISE EXCEPTION 'failed to resume differential refresh'; END IF;
 END $$;
 SQL
+grep -Fq 'Stream table public.rev refreshed (FULL fallback:' "$log"
+grep -Fq 'Stream table public.rev refreshed (DIFFERENTIAL:' "$log"

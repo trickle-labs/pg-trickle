@@ -92,7 +92,10 @@ local images, replay the upgrade and check that exactly one of the four
 streams needs a protected rebuild. This starts from actual baseline data,
 including its original row IDs, and commits writes before stopping the
 old server. The old and new containers use the same PostgreSQL 18 data
-volume in succession. The script removes that volume on exit.
+volume in succession. A strict graph must reject the rebuild. After
+rollback the script checks both the manual refresh history and the client
+messages for the repair and subsequent differential update. It removes
+the disposable volume on exit.
 
 ```bash
 bash benchmarks/full-join-fanout/restart.sh pg_trickle_e2e:outer-base pg_trickle_e2e:outer-candidate

@@ -1400,9 +1400,12 @@ fn execute_manual_differential_refresh(
     // strategy, RLS, set-operation state, etc.).  Such a rebuild reads the
     // source after acquiring SHARE locks, not at the differential's earlier
     // cut.  Persist the protected FULL frontier instead (#1417).
-    if refresh::current_effective_mode() == "FULL" {
+    let action = if refresh::current_effective_mode() == "FULL" {
         new_frontier = locked_manual_full_frontier(st, source_oids, &data_ts)?;
-    }
+        "FULL fallback"
+    } else {
+        "DIFFERENTIAL"
+    };
 
     // Store the new frontier and mark refresh complete in a single SPI call (S3).
     // Matches scheduler behavior: only update data_timestamp when rows were
@@ -1424,9 +1427,10 @@ fn execute_manual_differential_refresh(
     }
 
     pgrx::info!(
-        "Stream table {}.{} refreshed (DIFFERENTIAL: +{} -{})",
+        "Stream table {}.{} refreshed ({}: +{} -{})",
         schema,
         table_name,
+        action,
         rows_inserted,
         rows_deleted,
     );
