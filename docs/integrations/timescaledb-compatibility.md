@@ -123,14 +123,17 @@ runner.
 The upstream Docker upgrade guide describes switching the image while reusing
 its data directory, then running `ALTER EXTENSION timescaledb UPDATE` in each
 database. It says patch releases should be safe and directs operators to
-release notes for non-patch steps. PR #1871 executed the documented patch
-sequence 2.31.2 → 2.32.1 → 2.32.3 on a reused PostgreSQL 18.7 data directory.
-Pending CDC remained available across both image switches and each consumer
-refreshed differentially with exact results. The run used rowstore chunks and
-did not change the pg_trickle package, which identifies as 0.111.0; compressed
-data, a direct 2.31.2 → 2.32.3 switch, and pg_trickle upgrade order remain
-unqualified. See the [TimescaleDB Docker upgrade procedure](https://github.com/timescale/docs/blob/latest/self-hosted/upgrades/upgrade-docker.md)
-and the [raw PR #1871 paired/upgrade evidence](../../tests/release/evidence/v0.112.0-pr1871-paired-arm64/README.md).
+release notes for non-patch steps. The original PR #1871 chain used an earlier
+package/source and lacked its exact command transcript. The corrected
+reconciled candidate re-executed 2.31.2 → 2.32.1 → 2.32.3 on a reused
+PostgreSQL 18.7 data directory with pending CDC at both image switches; refresh
+after each switch was differential with exact results. Its script and full
+command/output transcript are in the
+[reconciled ARM64 evidence](../../tests/release/evidence/v0.112.0-pr1871-reconciled-arm64/README.md).
+The run used rowstore chunks and the pg_trickle 0.111.0 development package;
+compressed data, a direct 2.31.2 → 2.32.3 switch, pg_trickle upgrade order and
+the exact v0.112.0 package remain unqualified. See the
+[TimescaleDB Docker upgrade procedure](https://github.com/timescale/docs/blob/latest/self-hosted/upgrades/upgrade-docker.md).
 
 Read-only inspection of the pinned Linux arm64 test-image layers found these
 direct TimescaleDB update-script assets:
@@ -142,10 +145,10 @@ direct TimescaleDB update-script assets:
 | 2.32.1 | 2.32.3 | `sha256:f40ab6794166b82237997820d8d4f7bae610748e4d8f9942792066c9f1ba08eb` | `timescaledb--2.32.1--2.32.3.sql` | Executed on reused data directory with pending CDC; differential catch-up passed. |
 
 The earlier file inventory was not upgrade evidence. The executed sequence
-above qualifies only the documented chained patch path on rowstore data with
-the current 0.111.0 pg_trickle package. It does not qualify a direct 2.31.2 →
-2.32.3 switch, compressed chunks, pg_trickle update order, or downgrade. No
-downgrade edge is claimed.
+qualifies only the documented chained patch path on rowstore data with the
+current-candidate 0.111.0 pg_trickle package. It does not qualify a direct
+2.31.2 → 2.32.3 switch, compressed chunks, pg_trickle update order, or
+downgrade. No downgrade edge is claimed.
 
 The columnstore test records logical chunk OIDs, creation times and relation
 filenodes in one combined snapshot around each conversion. It verifies that
@@ -178,12 +181,12 @@ The time-dimension UPDATE case is expected to be rejected by upstream
 TimescaleDB. The test checks that the row was unchanged after rejection; it is
 not a pg_trickle rejection or capture defect.
 
-The installed package in the prior hosted Tier B evidence identifies as
-pg_trickle 0.111.0. The current candidate's runtime sources are unchanged from
-that qualified source; the new assertions are E2E tests, measurement output
-and compatibility selection. This does not replace final v0.112.0
-exact-package qualification. The chained TimescaleDB patch upgrade is
-qualified as described above; pg_trickle upgrade ordering remains unqualified.
+The prior hosted Tier B reports identify their package as pg_trickle 0.111.0,
+but are bound to the pre-reconciliation runtime/test source and base. Current
+`main` integrates #1882 and other runtime changes, so those old reports are not
+source-equivalent evidence for the reconciled candidate. Current ARM64 and
+AMD64 qualification is recorded below and in the linked raw report directories.
+This development package is not the exact v0.112.0 release package.
 
 TimescaleDB TRIM, RETAIN and automatic delete-with-source remain disabled.
 Successful split, merge, compression or conversion qualification does not
@@ -193,13 +196,13 @@ The logical restore witness backs up the entire database while a compressed
 hypertable has pending CDC, disables pg_trickle workers in the target database,
 creates TimescaleDB there first, and uses `timescaledb_pre_restore()` /
 `timescaledb_post_restore()` with a single `pg_restore` worker. A logical
-restore changes relation identities and is
-treated as a cloned capture instance: an operator adopts it, recreates stream
-tables from the persisted exported definitions, rebuilds capture triggers,
-and establishes a new exact baseline. The test verifies compressed data,
-persisted `time_bucket()` SQL, both consumer results, and resumed differential
-refresh. It does not claim that pending CDC frontiers remain usable across
-logical restore.
+restore changes relation identities and is treated as a cloned capture
+instance: an operator adopts it, reads each definition back from restored
+pg_trickle catalog metadata, recreates the stream tables from those restored
+exports, rebuilds capture triggers, and establishes a new exact baseline. The
+test verifies the restored `time_bucket()` definition, compressed data, both
+consumer results, and resumed differential refresh. It does not claim that
+pending CDC frontiers remain usable across logical restore.
 
 ## Bounded rollover smoke baseline
 
@@ -314,10 +317,62 @@ physical filenode changes, so the recovery cause remains unresolved and
 conservative recovery is retained. Exact ranges,
 no-data and post-compression samples, raw JSON, image IDs and payload hashes
 are in the [paired evidence report](../../tests/release/evidence/v0.112.0-pr1871-paired-arm64/README.md).
+This repeated paired comparison was produced from source `f51ef328` before
+current-main reconciliation. It remains historical diagnostic evidence; the
+installed package and runtime source differ from the reconciled candidate
+below, so it is not a current-candidate result.
 The three-version chunk/consumer workload staircase has one sample per
 configuration, and each refresh shows 13 calls in the filtered nested-query
 set. It does not isolate either workload axis, count all metadata, establish a
 scaling law, or explain the full refresh regression.
+
+### Reconciled current-candidate qualification
+
+Current-candidate Tier B qualification was executed from runtime and test
+source `866a4b157bcf13f202c5686910ee4e5d00b81bfb`, based on reconciled main
+`3d3fcb517db87c24a5d4a54f1da6a51d56de2b5a`. The candidate package identifies
+as pg_trickle 0.111.0. Full ARM64 provenance, installed-extension digest,
+image IDs, selected case counts, native-query results and logs are retained in
+the [ARM64 qualification record](../../tests/release/evidence/v0.112.0-pr1871-reconciled-arm64/README.md).
+The hosted Linux AMD64 matrix is [Tier B run 52138461431](https://github.com/trickle-labs/pg-trickle/actions/runs/52138461431). Its qualification reports bind runtime and test source to commit `866a4b15` and a test-source tree SHA-256 of `dc16af38bb79049b71c44fa70e096915a170ae32e3c762c1b09a0a442ace0042`. All four reports verified the same 159-file candidate package payload, SHA-256 `44357d0db917f54259de49b1213c9f6c390c46dd7d05b7e9837f99cba80caee5`, and installed `pg_trickle.so` SHA-256 `7aa39fe9d77dd6ff233645d1ffceb6f8737b7be10229d5d8560798762d910d66`.
+
+Each version selected and passed all required cases with zero failures,
+skips, retries or exclusions. Native PostgreSQL 18.7 passed all six controls
+with the same zero counts. Actual versions, package payload hashes, installed
+extension hashes and image identities are in the platform-specific reports.
+
+| Configuration | Required / passed | Failed / skipped / retries / excluded | Pinned base-image digest | Built image ID |
+|---|---:|---|---|---|
+| Linux AMD64, PostgreSQL 18.7 / TimescaleDB 2.31.2 | 26 / 26 | 0 / 0 / 0 / 0 | `sha256:e3777b7d120cd448606f32b3e1fd020d9931c32f7a63f3d3dff51cb560b61d6e` (platform `sha256:3f6847035899cdb831e764da170032efb5646445a0996677db961d247613c5fb`) | `sha256:d6572e267bd94538bcc58689e4f570871cf241db2722800c52c32245e6b4ba72` |
+| Linux AMD64, PostgreSQL 18.7 / TimescaleDB 2.32.1 | 26 / 26 | 0 / 0 / 0 / 0 | `sha256:8168160432bbbbf89aa6147bb8cf3a6bdb292dad939b22927a60327bb6b067b2` (platform `sha256:5f5256bd9c4a4abb5f2f2b4a2b0048d6c6428bef5e39b34e9bafb92515001375`) | `sha256:e97d28e0940a6b956785f50587715f6ab9738054caef16f02b2c553b311058ce` |
+| Linux AMD64, PostgreSQL 18.7 / TimescaleDB 2.32.3 | 26 / 26 | 0 / 0 / 0 / 0 | `sha256:cc6bd9c12357c7434219f0be607d7731fe19a68e529d1d97ac58077505ab1067` (platform `sha256:4f582ce219161eb27749a0429a742ab8d7a80a3c7a0996ac93e090277ad8f35d`) | `sha256:bc112ec5c4c0eb1d1145690d8e989933de908541c72cab097dca743f8858777d` |
+| Linux AMD64, PostgreSQL 18.7 / no TimescaleDB | 6 / 6 | 0 / 0 / 0 / 0 | `sha256:ece55f7868da684e400f82f1030a050718adbdd65c23aa500c486f6e2950dc0f` (platform `sha256:a197bcc7150b0a7e35796ef0c110693cba6edd41e92b564cc50b976f17532423`) | `sha256:68d93cf199aa9d180569ddd1dcee49939dba81ee3fc46910351d8bbe97846bfa` |
+
+ARM64 ran in Linux ARM64 containers from a macOS 27.2.1 ARM64 host, and
+AMD64 ran on hosted Linux. Both use zero retries and retain first-attempt
+reports. Earlier ARM64 startup/port-observation attempts had reported failures
+but their temporary raw logs were unavailable; those logs have not been
+recreated. The current complete ARM64 matrix passed every required case and
+is the qualifying evidence for this candidate.
+
+The built-in current-candidate smoke is one sample per platform/version and
+is characterization, not a paired architecture comparison or performance
+budget:
+
+| Runner | TimescaleDB | Ordinary-refresh median / p95 ms | Total refresh ms | Rollover reinitializations | Post-compression reinitializations |
+|---|---:|---:|---:|---:|---:|
+| ARM64 | 2.31.2 | 52.47 / 79.22 | 887.38 | 0 | 2 |
+| ARM64 | 2.32.1 | 51.09 / 62.46 | 833.84 | 0 | 2 |
+| ARM64 | 2.32.3 | 51.60 / 66.01 | 838.45 | 0 | 2 |
+| AMD64 | 2.31.2 | 106.10 / 205.45 | 1788.08 | 0 | 2 |
+| AMD64 | 2.32.1 | 58.34 / 116.40 | 1028.72 | 0 | 2 |
+| AMD64 | 2.32.3 | 88.17 / 110.65 | 1418.88 | 0 | 2 |
+
+The older three-run paired comparison shows material overhead relative to its
+historical baseline but does not attribute the cost to a specific check. Both
+platforms retain two conservative post-compression reinitializations per
+version; the cause is unresolved. Independent-axis scaling and causal
+performance analysis remain follow-up PR 3D work.
 
 ## Time-series SQL qualification (#1665)
 
