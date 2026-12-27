@@ -1043,12 +1043,36 @@ fn build_project_snapshot_sql(
     inline_from_fn: &dyn Fn(&OpTree) -> Option<String>,
 ) -> String {
     let child_columns = child.output_columns();
-    let (from_clause, where_sql, expr_ctx) =
+    let (mut from_clause, where_sql, expr_ctx) =
         prepare_snapshot_source(child, snap_fn, inline_from_fn);
+    let positional = (matches!(child, OpTree::Aggregate { .. })
+        && crate::dvm::diff::has_duplicate_column_names(&child_columns))
+    .then(|| {
+        let names = crate::dvm::diff::unique_positional_column_names(&child_columns);
+        let list = names
+            .iter()
+            .map(|name| quote_ident(name))
+            .collect::<Vec<_>>();
+        from_clause.push_str(&format!("({})", list.join(", ")));
+        list
+    });
     let selects: Vec<String> = expressions
         .iter()
         .zip(aliases.iter())
-        .map(|(expr, alias)| {
+        .enumerate()
+        .map(|(index, (expr, alias))| {
+            if let Some(columns) = &positional
+                && let Some(pos) = super::project::aggregate_projection_position(
+                    expressions,
+                    aliases,
+                    index,
+                    child,
+                    &child_columns,
+                )
+                && let Some(column) = columns.get(pos)
+            {
+                return format!("{column} AS {}", quote_ident(alias));
+            }
             let expr = crate::dvm::operators::project::rewrite_aggregate_projection_expr(
                 expr,
                 &child_columns,

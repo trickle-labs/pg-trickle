@@ -39,6 +39,15 @@ async fn test_full_join_same_key_siblings_gain_and_lose_matches() {
             "left_counts",
             "SELECT a.k, count(*) AS copies FROM a LEFT JOIN b ON a.k=b.k GROUP BY a.k",
         ),
+        (
+            "nested_counts",
+            "SELECT s.ak, s.k FROM (SELECT a.k AS ak, count(*) AS k FROM a GROUP BY a.k) s",
+        ),
+        (
+            "joined_counts",
+            "SELECT s.ak, s.k FROM (SELECT count(*) AS k, a.k AS ak FROM a GROUP BY a.k) s
+             JOIN b ON b.k=s.ak",
+        ),
     ];
     for (name, query) in queries {
         db.create_st(name, query, "24h", "DIFFERENTIAL").await;
