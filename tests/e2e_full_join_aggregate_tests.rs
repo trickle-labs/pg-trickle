@@ -94,6 +94,13 @@ async fn test_full_join_same_key_siblings_gain_and_lose_matches() {
             "SELECT s.ak, s.k FROM (SELECT k AS ak, count(*) AS k FROM a GROUP BY a.k) s",
         ),
         (
+            "rescanned_pairs",
+            "SELECT s.a_id, max(s.b_id) AS m FROM (
+                SELECT a.id AS a_id, b.id AS b_id FROM a JOIN b ON a.k=b.k
+                GROUP BY b.id, a.id
+             ) s GROUP BY s.a_id",
+        ),
+        (
             "rescanned_counts",
             "SELECT s.ak, max(s.k) AS m FROM (SELECT a.k AS ak, count(*) AS k FROM a GROUP BY a.k) s
              GROUP BY s.ak",

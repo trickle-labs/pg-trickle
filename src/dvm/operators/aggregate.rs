@@ -830,10 +830,19 @@ fn child_to_from_sql(
             // correctly in the rescan CTE.
             let inner = child_to_from_sql(child, registry, project_scan_columns)?;
             let child_columns = child.output_columns();
-            let has_duplicate_child_columns = child_columns
-                .iter()
-                .enumerate()
-                .any(|(index, column)| child_columns[..index].contains(column));
+            let has_duplicate_child_columns =
+                crate::dvm::diff::has_duplicate_column_names(&child_columns);
+            // Both l.id and r.id are now columns of one grouped subquery.
+            if has_duplicate_child_columns && matches!(child.as_ref(), OpTree::Aggregate { .. }) {
+                let projected = super::join_common::build_project_snapshot_sql(
+                    expressions,
+                    aliases,
+                    child,
+                    &|_| inner.clone(),
+                    &|_| None,
+                );
+                return Some(format!("{projected} __pgt_proj"));
+            }
             let is_positional_passthrough = has_duplicate_child_columns
                 && child_columns.len() == expressions.len()
                 && expressions

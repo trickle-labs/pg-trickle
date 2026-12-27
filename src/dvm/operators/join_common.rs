@@ -1035,7 +1035,7 @@ fn build_filter_snapshot_sql(
     }
 }
 
-fn build_project_snapshot_sql(
+pub(super) fn build_project_snapshot_sql(
     expressions: &[Expr],
     aliases: &[String],
     child: &OpTree,
