@@ -55,6 +55,17 @@ Tier B includes all three TimescaleDB configurations and the native PostgreSQL
 control. The E2E image builder for ordinary PostgreSQL is independent and does
 not include TimescaleDB.
 
+Tier B also runs the direct 2.31.2 → 2.32.3 operational witness on both
+architectures. That job builds the target image from the same verified
+candidate package, stages the published v0.110.0 package with its pinned
+archive digest, then executes TimescaleDB-first and pg_trickle-first update
+orders against one reused PostgreSQL data directory per order. The retained
+`upgrade-orders/` artifact includes the complete command log, package and image
+identities, before/after source and consumer identities, pending CDC counts,
+refresh history, and exact-result assertions. This selected edge uses a
+columnstore chunk and distinct consumer frontiers. It does not qualify other
+upgrade edges or the final v0.112.0 release package.
+
 ## CI tiers
 
 [`timescaledb-compatibility.yml`](../../.github/workflows/timescaledb-compatibility.yml)
@@ -119,7 +130,8 @@ runner.
 | `convert_to_rowstore` with unchanged chunk identity | Conditional | Conditional | Conditional | May return `NO_DATA`; a slow consumer still consumes pending CDC differentially. |
 | `convert_to_columnstore` changing chunk storage identity | Protected recovery | Protected recovery | Protected recovery | Each affected consumer reinitializes; stable refreshes stop reinitializing. |
 | Full logical backup restore with compressed chunks and persisted time-series SQL | Protected recovery | Protected recovery | Protected recovery | Use TimescaleDB pre/post-restore hooks without parallel `pg_restore`; adopt the cloned capture instance, recreate stream tables from exported definitions, rebuild triggers, then reinitialize before differential work. |
-| TimescaleDB patch upgrade on reused PostgreSQL 18.7 data directory (rowstore) | Conditional | Conditional | Conditional | The 2.31.2 → 2.32.1 → 2.32.3 chain was executed with pending CDC and differential catch-up; pg_trickle upgrade ordering and compressed-data upgrades are unqualified. |
+| TimescaleDB patch upgrade on reused PostgreSQL 18.7 data directory (rowstore) | Conditional | Conditional | Conditional | The 2.31.2 → 2.32.1 → 2.32.3 chain was executed with pending CDC and differential catch-up; direct-edge and extension-order evidence is recorded separately. |
+| Direct 2.31.2 → 2.32.3 with columnstore and both extension orders | Start | Not selected | Target | The Tier B upgrade-order witness uses the same verified candidate package at each image and records the result separately from the rowstore chain. |
 
 The upstream Docker upgrade guide describes switching the image while reusing
 its data directory, then running `ALTER EXTENSION timescaledb UPDATE` in each
@@ -147,9 +159,10 @@ direct TimescaleDB update-script assets:
 
 The earlier file inventory was not upgrade evidence. The executed sequence
 qualifies only the documented chained patch path on rowstore data with the
-current-candidate 0.111.0 pg_trickle package. It does not qualify a direct
-2.31.2 → 2.32.3 switch, compressed chunks, pg_trickle update order, or
-downgrade. No downgrade edge is claimed.
+current-candidate 0.111.0 pg_trickle package. The separate direct-edge and
+extension-order witness is allocated to Tier B and must pass on the current
+candidate before those operational capabilities are claimed. No downgrade
+edge is claimed.
 
 The columnstore test records logical chunk OIDs, creation times and relation
 filenodes in one combined snapshot around each conversion. It verifies that
@@ -231,12 +244,11 @@ consumer frontiers across package replacement; its exact multiset checks
 prevent a stale frontier from certifying a missed write.
 
 This witness covers one pg_trickle update with TimescaleDB already installed.
-The reverse pg_trickle-then-TimescaleDB order, both combined upgrade sequences
-through their intermediate states, direct TimescaleDB 2.31.2 → 2.32.3, and
-compressed-data TimescaleDB updates remain unqualified. The executed
-2.31.2 → 2.32.1 → 2.32.3 rowstore chain above remains the only combined
-TimescaleDB version path demonstrated. Do not infer upgrade-order support from
-the availability of update scripts.
+The separate Tier B runner constructs the 2.31.2 state with compressed data,
+pending CDC and independent consumers, then exercises both extension
+orders through 2.32.3. Its outcome is recorded in the immutable per-architecture
+workflow artifact; do not infer upgrade-order support from the availability of
+update scripts or from the rowstore chain alone.
 
 ## Bounded rollover smoke baseline
 

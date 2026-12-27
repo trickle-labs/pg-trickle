@@ -11,10 +11,12 @@ on:
       - 'scripts/release_qualification_plan.py'
       - 'scripts/release_install_attestation.py'
       - 'scripts/run_release_timescaledb_suite.py'
+      - 'scripts/run_timescaledb_upgrade_orders.py'
       - 'scripts/test_candidate_provenance.py'
       - 'scripts/test_release_qualification_parallel.py'
       - 'scripts/test_v0_109_0_release_gate.py'
       - 'scripts/test_timescaledb_compatibility.py'
+      - 'scripts/test_timescaledb_upgrade_orders.py'
       - 'scripts/timescaledb_compatibility.py'
       - 'scripts/v0_109_0_release_gate.py'
       - 'tests/Dockerfile.e2e'
@@ -203,6 +205,22 @@ jobs:
             python3 scripts/run_release_timescaledb_suite.py \
               --configuration-id "${{ matrix.configuration_id }}" \
               --report-dir "$RUNNER_TEMP/timescaledb-evidence"
+      - name: Execute direct and ordered extension upgrade witnesses
+        if: matrix.configuration_id == 'timescaledb-pg18.7-2.31.2'
+        env:
+          CANDIDATE_COMMIT: ${{ needs.select.outputs.candidate_commit }}
+          DOCKER_PLATFORM: linux/${{ matrix.arch }}
+        run: |
+          PGS_E2E_BASE_IMAGE=pg_trickle_e2e:latest DOCKER_PLATFORM="$DOCKER_PLATFORM" \
+            tests/build_e2e_timescaledb_image.sh timescaledb-pg18.7-2.32.3
+          PGT_EXTENSION_DIR="$RUNNER_TEMP/extracted/pg_trickle-pg18" \
+            PGT_RELEASE_CANDIDATE_COMMIT="$CANDIDATE_COMMIT" \
+            PGT_EXPECTED_RUN_ID="$GITHUB_RUN_ID" \
+            PGT_EXPECTED_RUN_ATTEMPT="$GITHUB_RUN_ATTEMPT" \
+            DOCKER_PLATFORM="$DOCKER_PLATFORM" \
+            python3 scripts/run_timescaledb_upgrade_orders.py \
+              --candidate-package-dir "$RUNNER_TEMP/extracted/pg_trickle-pg18" \
+              --output-dir "$RUNNER_TEMP/timescaledb-evidence/upgrade-orders"
       - name: Retain reports and first-attempt logs
         if: always()
         uses: actions/upload-artifact@v7
