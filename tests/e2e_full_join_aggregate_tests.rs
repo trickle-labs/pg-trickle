@@ -12,6 +12,43 @@ mod e2e;
 use e2e::E2eDb;
 
 #[tokio::test]
+async fn test_aggregate_legacy_count_identity_rebuilds_before_replay() {
+    let mut db = E2eDb::new().await.with_extension().await;
+    e2e::disable_scheduler(&db).await;
+    db.alter_db_set_and_reconnect("pg_trickle.refresh_strategy", "'differential'")
+        .await;
+    db.execute("CREATE TABLE facts (id int PRIMARY KEY, k int)")
+        .await;
+    db.execute("INSERT INTO facts VALUES (1,2)").await;
+    let query = "SELECT s.ak,s.k FROM (SELECT count(*) AS k, k AS ak FROM facts GROUP BY k) s";
+    db.create_st("totals", query, "24h", "DIFFERENTIAL").await;
+    // Old builds populated the correct visible row but encoded the count as its ID.
+    sqlx::raw_sql(
+        "BEGIN;
+        SET LOCAL pg_trickle.internal_refresh = 'true';
+        UPDATE totals SET __pgt_row_id=pgtrickle.encode_row_id_v3('GROUP_KEY',ROW(k));
+        COMMIT",
+    )
+    .execute(&db.pool)
+    .await
+    .unwrap();
+    e2e::oracle::assert_st_query_exact(&db, "totals", query, "before upgrade").await;
+    db.execute("INSERT INTO facts VALUES (2,2)").await;
+    db.refresh_st("totals").await;
+    let repair = e2e::timescaledb::refresh_evidence(&db, "totals").await;
+    assert!(
+        repair.full_fallback && repair.action == "FULL",
+        "{repair:?}"
+    );
+    e2e::oracle::assert_st_query_exact(&db, "totals", query, "legacy identity").await;
+
+    db.execute("INSERT INTO facts VALUES (3,2)").await;
+    db.refresh_st("totals").await;
+    e2e::timescaledb::assert_differential_refresh(&db, "totals", "DIFFERENTIAL").await;
+    e2e::oracle::assert_st_query_exact(&db, "totals", query, "after repair").await;
+}
+
+#[tokio::test]
 async fn test_full_join_same_key_siblings_gain_and_lose_matches() {
     let mut db = E2eDb::new().await.with_extension().await;
     e2e::disable_scheduler(&db).await;

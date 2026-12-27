@@ -12048,6 +12048,18 @@
       "observed_light_s": 10.749,
       "observed_full_s": 12.364
     },
+    "e2e_full_join_aggregate_tests::test_aggregate_legacy_count_identity_rebuilds_before_replay": {
+      "allocation": "full_only",
+      "features": "pg18",
+      "harness": "custom E2E container (shared_preload_libraries + logical WAL + bgworker)",
+      "risk_surface": "Stored identities after a count alias previously shadowed the grouping key",
+      "assertion": "Repair legacy identity with pending writes and resume differential refresh",
+      "isolation": "parallel",
+      "dual_reason": null,
+      "cfg_note": null,
+      "observed_light_s": null,
+      "observed_full_s": null
+    },
     "e2e_full_join_aggregate_tests::test_full_join_same_key_siblings_gain_and_lose_matches": {
       "allocation": "full_only",
       "features": "pg18",
