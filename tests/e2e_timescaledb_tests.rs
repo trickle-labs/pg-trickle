@@ -1538,13 +1538,6 @@ async fn test_timescaledb_logical_restore_adopts_and_reinitializes_time_bucket_c
     db.execute("INSERT INTO rr.h VALUES (4, '2026-03-06', 40)")
         .await;
     assert!(e2e::timescaledb::pending_buffer_rows(&db, "rr.h").await > 0);
-    let rollup_ddl: String = db
-        .query_scalar("SELECT pgtrickle.export_definition('rr.rollup')")
-        .await;
-    let rows_ddl: String = db
-        .query_scalar("SELECT pgtrickle.export_definition('rr.rows')")
-        .await;
-    assert!(rollup_ddl.contains("time_bucket"));
     let source_oid_before = db.table_oid("rr.h").await as i64;
     let container_id = db.container_id().to_owned();
     let source_database: String = db.query_scalar("SELECT current_database()").await;
@@ -1708,11 +1701,25 @@ async fn test_timescaledb_logical_restore_adopts_and_reinitializes_time_bucket_c
         .execute(&restored_pool)
         .await
         .expect("explicitly adopt restored capture instance");
+    let restored_rollup_ddl: String =
+        sqlx::query_scalar("SELECT pgtrickle.export_definition('rr.rollup')")
+            .fetch_one(&restored_pool)
+            .await
+            .expect("read the restored rollup definition from pg_trickle metadata");
+    assert!(
+        restored_rollup_ddl.contains("time_bucket"),
+        "restored catalog must retain the persisted time_bucket query"
+    );
+    let restored_rows_ddl: String =
+        sqlx::query_scalar("SELECT pgtrickle.export_definition('rr.rows')")
+            .fetch_one(&restored_pool)
+            .await
+            .expect("read the restored row definition from pg_trickle metadata");
     sqlx::query("SELECT pgtrickle.bulk_drop_stream_tables(ARRAY['rr.rollup', 'rr.rows'])")
         .execute(&restored_pool)
         .await
         .expect("remove stale stream-table relation identities");
-    for ddl in [rollup_ddl, rows_ddl] {
+    for ddl in [restored_rollup_ddl, restored_rows_ddl] {
         sqlx::raw_sql(sqlx::AssertSqlSafe(ddl))
             .execute(&restored_pool)
             .await
