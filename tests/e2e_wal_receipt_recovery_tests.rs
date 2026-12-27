@@ -1273,6 +1273,118 @@ async fn test_wal_receipts_acknowledge_transaction_larger_than_poll_limit() {
     wait_for_exact(&db.pool, &fixture.stream, &fixture.journal).await;
 }
 
+// Boot the verified copy on the same disposable container's published port.
+async fn restore_basebackup(db: &mut E2eDb) {
+    let backup = tokio::process::Command::new("docker")
+        .args([
+            "exec",
+            "-u",
+            "postgres",
+            db.container_id(),
+            "sh",
+            "-ec",
+            r#"pg_basebackup -D /tmp/restore -c fast -X stream
+               pg_verifybackup /tmp/restore
+               printf "\ndata_directory = '/tmp/restore'\n" >> "$PGDATA/postgresql.conf""#,
+        ])
+        .output()
+        .await
+        .unwrap();
+    assert!(backup.status.success(), "base backup failed: {backup:?}");
+    db.execute("CREATE TABLE after_backup(id int)").await;
+    db.pool.close().await;
+    let restart = tokio::process::Command::new("docker")
+        .args(["restart", db.container_id()])
+        .output()
+        .await
+        .unwrap();
+    assert!(restart.status.success(), "restart failed: {restart:?}");
+    db.pool = db.reconnect_after_restart().await;
+    assert!(
+        db.query_scalar::<bool>(
+            "SELECT current_setting('data_directory') = '/tmp/restore'
+                AND to_regclass('after_backup') IS NULL AND NOT pg_is_in_recovery()
+                AND current_setting('pg_trickle.enabled') = 'off'"
+        )
+        .await
+    );
+}
+
+#[tokio::test]
+async fn test_wal_basebackup_missing_slot_suspends_stream() {
+    let mut fixture = setup_wal_fixture("backup").await;
+    let db = &mut fixture.db;
+    db.alter_system_set_and_wait("pg_trickle.enabled", "off", "off")
+        .await;
+    let slot_exists = format!(
+        "SELECT EXISTS(SELECT FROM pg_replication_slots WHERE slot_name='{}')",
+        fixture.slot
+    );
+    assert!(db.query_scalar::<bool>(&slot_exists).await);
+    restore_basebackup(db).await;
+    assert!(!db.query_scalar::<bool>(&slot_exists).await);
+    let report: serde_json::Value = db
+        .query_scalar("SELECT pgtrickle.validate_recovery()::jsonb")
+        .await;
+    assert_eq!(report["status"], "REINITIALIZATION_REQUIRED", "{report}");
+    assert!(
+        db.query_scalar::<bool>(
+            "SELECT status='SUSPENDED' AND needs_reinit AND refresh_reason='CDC_SLOT_MISSING'
+             FROM pgtrickle.pgt_stream_tables WHERE pgt_name='wal_backup_stream'"
+        )
+        .await,
+        "{report}"
+    );
+}
+
+#[tokio::test]
+async fn test_trigger_basebackup_preserves_sealed_history_and_pending_changes() {
+    let mut db = E2eDb::new_dedicated().await.with_extension().await;
+    db.alter_system_set_and_wait("pg_trickle.enabled", "off", "off")
+        .await;
+    db.execute_seq(&[
+        "CREATE TABLE readings(id int, d date, v int, PRIMARY KEY(id,d)) PARTITION BY RANGE(d)",
+        "CREATE TABLE expired PARTITION OF readings FOR VALUES FROM ('2025-01-01') TO ('2026-01-01')",
+        "CREATE TABLE live PARTITION OF readings FOR VALUES FROM ('2026-01-01') TO ('2027-01-01')",
+        "INSERT INTO readings VALUES (1,'2025-03-01',10),(2,'2025-03-01',20),(3,'2026-03-01',40)",
+        "CREATE TABLE journal AS SELECT * FROM readings",
+        "SELECT pgtrickle.create_stream_table_with_retention('daily',
+            'SELECT d,sum(v) AS total,count(*) AS n FROM readings GROUP BY d',
+            'RETAIN','d','2026-01-01','1h')",
+        "DROP TABLE expired",
+        "UPDATE readings SET v=41 WHERE id=3",
+        "UPDATE journal SET v=41 WHERE id=3",
+    ]).await;
+    let sealed = "SELECT pgtrickle.get_stream_table_partition_retention('daily')->'sealed_ranges'";
+    let before: serde_json::Value = db.query_scalar(sealed).await;
+    assert_eq!(
+        before,
+        serde_json::json!([{"lower":"2025-01-01","upper":"2026-01-01"}])
+    );
+    restore_basebackup(&mut db).await;
+    let report: serde_json::Value = db
+        .query_scalar("SELECT pgtrickle.validate_recovery()::jsonb")
+        .await;
+    assert_eq!(report["status"], "SAFE", "{report}");
+    assert_eq!(db.query_scalar::<serde_json::Value>(sealed).await, before);
+    assert!(
+        db.query_scalar::<bool>(
+            "SELECT to_regclass('expired') IS NULL AND total=40 AND (SELECT v FROM readings)=41
+             FROM daily WHERE d='2026-03-01'"
+        )
+        .await
+    );
+    db.refresh_st("daily").await;
+    e2e::timescaledb::assert_differential_refresh(&db, "daily", "DIFFERENTIAL").await;
+    e2e::oracle::assert_st_query_exact(
+        &db,
+        "daily",
+        "SELECT d,sum(v) AS total,count(*) AS n FROM journal GROUP BY d",
+        "sealed and outstanding rows after physical restore",
+    )
+    .await;
+}
+
 #[tokio::test]
 async fn test_wal_recovery_identity_rejects_fresh_volume() {
     let retained = E2eDb::new_dedicated().await;

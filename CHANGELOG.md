@@ -167,6 +167,8 @@ follows [Semantic Versioning](https://semver.org/) (see
 
 ### Changed
 
+- **Keep TimescaleDB refreshes current through chunk changes.** For stream tables over hypertables (tables split into time-based chunks), pg_trickle checks that new chunk rows were captured before marking a refresh complete. Healthy chunk rollover stays incremental; populated attachment, removal, or uncertain capture triggers a protected rebuild from current source data. Broader compression lifecycle, conversion, and restore coverage remains under qualification.
+
 - **Filter NULLs in TimescaleDB histograms.** A NULL reading can change bins when the scan order changes. Stream definitions now require `histogram(v, 0, 100, 4) FILTER (WHERE v IS NOT NULL)` or the same filter with your column and bounds. Review and rebuild affected definitions before trusting stored counts. See the [time-series SQL checks](docs/integrations/timescaledb-compatibility.md#time-series-sql-qualification-1665).
 
 ### Fixed
@@ -9237,7 +9239,7 @@ The active matrix and mandatory published-package controls are described in the
 [upgrade guide](docs/UPGRADING.md). Historical migration files and release
 notes do not imply support for direct upgrades from older versions.
 
-[Unreleased]: https://github.com/trickle-labs/pg-trickle/compare/v0.110.0...main
+[Unreleased]: https://github.com/trickle-labs/pg-trickle/compare/v0.111.0...feat/timescaledb-logical-topology
 [0.111.0]: https://github.com/trickle-labs/pg-trickle/compare/v0.110.0...23719abd376c4877346dacbae39587e046813286
 [0.110.0]: https://github.com/trickle-labs/pg-trickle/compare/v0.109.0...v0.110.0
 [0.109.0]: https://github.com/trickle-labs/pg-trickle/compare/v0.108.3...v0.109.0

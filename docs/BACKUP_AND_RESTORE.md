@@ -9,8 +9,8 @@ checks pass.
 This page walks through the recommended workflows, the gotchas, and
 how the [Snapshots](SNAPSHOTS.md) API fits in.
 
-> **TL;DR.** Physical backups preserve runtime state, but validate the restored
-> capture owner and frontier before accepting writes. Logical restores start
+> **TL;DR.** Check the restored capture owner, slots and frontiers before
+> accepting writes. `pg_basebackup` omits replication slots. Logical restores start
 > quarantined when their database identity changes; explicitly adopt the
 > database and protected-rebuild affected stream tables. Snapshots are
 > provenance-checked derived data, not a backup replacement.
@@ -21,7 +21,7 @@ how the [Snapshots](SNAPSHOTS.md) API fits in.
 
 | Tool | Best for | Notes |
 |---|---|---|
-| **pgBackRest / WAL-G / pg_basebackup** | Production backup & PITR | Full-fidelity; no special pg_trickle steps |
+| **pgBackRest / WAL-G / pg_basebackup** | Production backup & PITR | Validate capture state and any required WAL slots before resuming |
 | **`pg_dump` / `pg_restore`** | Source-data copies and schema migration | Stream-table refresh remains disabled after restore; recreate stream tables |
 | **Stream-table [snapshots](SNAPSHOTS.md)** | Replica bootstrap, archival of derived state, fast rollback of one stream table | Not a substitute for a real backup |
 
@@ -29,25 +29,30 @@ how the [Snapshots](SNAPSHOTS.md) API fits in.
 
 ## Physical backups (pgBackRest, pg_basebackup, WAL-G)
 
-Physical backups copy the data directory at the file-system level.
-Everything is captured: source tables, stream-table storage, the
-`pgtrickle.*` catalog, the `pgtrickle_changes.*` change buffers,
-and (in WAL CDC mode) the replication slots' on-disk state.
+Physical backups preserve logged source data, stream-table storage, the
+`pgtrickle.*` catalog and logged change buffers. Check which files your
+backup tool includes. The [PostgreSQL 18 base backup protocol](https://www.postgresql.org/docs/18/protocol-replication.html)
+copies `pg_replslot` as an empty directory. Even a `pg_basebackup` copy
+that passes `pg_verifybackup` will need recovery for streams using WAL CDC.
 
 **Restore procedure:**
 
 1. Restore the data directory exactly as you would for any
    PostgreSQL database.
-2. Start PostgreSQL.
-3. Before resuming application writes, validate the capture owner and all
-   source frontiers:
+2. Keep application traffic stopped. Start PostgreSQL with
+   [`pg_trickle.enabled = off`](CONFIGURATION.md#pg_trickleenabled) effective
+   for each database scheduler. Check for database overrides. A session-local
+   `SET` in the validation client does not pause automatic refreshes.
+3. In each restored database using pg_trickle, check capture ownership,
+   required slots and source frontiers.
 
    ```sql
    SELECT pgtrickle.capture_instance_status();
    SELECT pgtrickle.validate_recovery();
    ```
 
-4. Resume the scheduler only after the report is `SAFE`. A promoted or
+4. Read the top-level `status` in the JSON report. Resume the scheduler
+   and application writes only after the report is `SAFE`. A promoted or
    point-in-time-restored cluster may require protected reinitialization when
    the recoverable WAL position is behind a persisted frontier.
 
@@ -150,6 +155,15 @@ the intended source tables.
 
 ### Supported logical-restore recreation workflow
 
+**Check for sealed history before dropping anything.** On the source,
+inspect `sealed_ranges` from
+[`pgtrickle.get_stream_table_partition_retention(name)`](SQL_REFERENCE.md#pgtrickleget_stream_table_partition_retention)
+for each stream with a `RETAIN` policy. If any ranges are sealed, stop here.
+Dropping and recreating the stream discards aggregates for removed partitions.
+The surviving source rows cannot reconstruct them. Use a tested physical
+backup or recover the complete raw history first. See
+[partition retention](tutorials/PARTITIONED_TABLES.md).
+
 Run this with application writes and scheduling stopped. Export each definition
 before the dump; `export_definition()` includes the configured create and alter
 options:
@@ -247,9 +261,6 @@ The durable `window_strategy` plan remains available for diagnostics. Every
 v0.89 window plan is runtime-disabled, and restored stream-table refresh stays
 blocked until identity, CDC infrastructure, and frontier validation succeed.
 
-If you do not need the audit history, you can shrink the dump with
-`pg_dump --exclude-table='pgtrickle.pgt_refresh_history'`.
-
 ---
 
 ## Stream-table snapshots vs. backups
@@ -305,7 +316,7 @@ See [CloudNativePG integration](integrations/cloudnativepg.md).
       DML.
 - [ ] Off-site copy of backups (managed service, S3 with
       cross-region replication, etc.).
-- [ ] Monitoring on `pg_trickle.pgt_refresh_history` for restore
+- [ ] Monitoring on `pgtrickle.pgt_refresh_history` for restore
       drift.
 
 ---
