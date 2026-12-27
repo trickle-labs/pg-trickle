@@ -1662,6 +1662,29 @@ async fn test_refresh_nonfinite_aggregate_keeps_later_writer_for_next_cut() {
 
 #[tokio::test]
 async fn test_refresh_seeded_shared_consumers_survive_restart() {
+    run_shared_consumers(WriterDecision::NoPreparedWriter).await;
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum WriterDecision {
+    NoPreparedWriter,
+    CommitBeforeRestart,
+    CommitAfterRestart,
+    RollbackAfterRestart,
+}
+
+#[tokio::test]
+async fn test_refresh_prepared_writer_fences_shared_consumers_across_restart() {
+    for decision in [
+        WriterDecision::CommitBeforeRestart,
+        WriterDecision::CommitAfterRestart,
+        WriterDecision::RollbackAfterRestart,
+    ] {
+        run_shared_consumers(decision).await;
+    }
+}
+
+async fn run_shared_consumers(decision: WriterDecision) {
     const FAST: &str = "SELECT id, bucket, amount FROM facts";
     const SLOW: &str = "SELECT d.label, f.amount FROM facts f JOIN dims d ON d.bucket=f.bucket";
     const TOTALS: &str =
@@ -1776,11 +1799,19 @@ async fn test_refresh_seeded_shared_consumers_survive_restart() {
         .unwrap();
     db.execute(&format!("CREATE TABLE cut_one AS {FAST}")).await;
 
-    for (cut, source, expected) in [(1, "cut_one", (2, 2)), (2, "facts", (2, 0))] {
+    eprintln!("earlier writer: {decision:?}");
+    let committed = matches!(
+        decision,
+        WriterDecision::CommitBeforeRestart | WriterDecision::CommitAfterRestart
+    );
+    let second_cut = if committed { (3, 1) } else { (2, 0) };
+    let slow_final = if committed { (5, 3) } else { (4, 2) };
+    for (cut, source, expected) in [(1, "cut_one", (2, 2)), (2, "facts", second_cut)] {
         let before = progress(&db, fast).await;
         let child_before = progress(&db, totals).await;
         assert_eq!(pending(&db, "fast", &key, &buffer).await, expected);
         let end = last_image(&db, &buffer).await;
+        let mut prepared_lsn = None;
         if cut == 1 {
             set_chaos(&db, "fast", "input_boundary").await;
             let (mut barrier, blocker) = hold_barrier(&db, fast, "input_boundary").await;
@@ -1794,6 +1825,28 @@ async fn test_refresh_seeded_shared_consumers_survive_restart() {
             )
             .await;
             assert_eq!(witness.pid, pid);
+            if decision != WriterDecision::NoPreparedWriter {
+                // Capture an earlier position than rows 6 and 7, but commit later.
+                let mut conn = db.pool.acquire().await.unwrap();
+                sqlx::raw_sql(
+                    "BEGIN; SET LOCAL lock_timeout = '3s';
+                               UPDATE facts SET bucket=1, amount=NULL WHERE id=4",
+                )
+                .execute(&mut *conn)
+                .await
+                .unwrap();
+                let first: String = sqlx::query_scalar(AssertSqlSafe(format!(
+                    "SELECT min(lsn)::text FROM {buffer} WHERE id=4 AND action IN ('I','D')"
+                )))
+                .fetch_one(&mut *conn)
+                .await
+                .unwrap();
+                sqlx::query("PREPARE TRANSACTION 'early_writer'")
+                    .execute(&mut *conn)
+                    .await
+                    .unwrap();
+                prepared_lsn = Some(first);
+            }
             tokio::time::timeout(Duration::from_secs(5), db.execute(&writer))
                 .await
                 .expect("writer must commit during refresh");
@@ -1831,8 +1884,17 @@ async fn test_refresh_seeded_shared_consumers_survive_restart() {
         .await;
         assert_eq!(pending(&db, "totals", &upstream, &changes).await, (0, 0));
         assert_committed_checkpoint(&db, slow, "slow", "slow_initial", &slow_initial).await;
-        assert_eq!(pending(&db, "slow", &key, &buffer).await, (4, 2));
+        assert_eq!(
+            pending(&db, "slow", &key, &buffer).await,
+            if cut == 1 { (4, 2) } else { slow_final }
+        );
         if cut == 1 {
+            if let Some(lsn) = &prepared_lsn {
+                assert_prepared_holdback(&db, fast, &key, &buffer, lsn).await;
+                if decision == WriterDecision::CommitBeforeRestart {
+                    db.execute("COMMIT PREPARED 'early_writer'").await;
+                }
+            }
             let saved = progress(&db, fast).await;
             let saved_totals = progress(&db, totals).await;
             db.pool.close().await;
@@ -1853,13 +1915,52 @@ async fn test_refresh_seeded_shared_consumers_survive_restart() {
             )
             .await;
             assert_committed_checkpoint(&db, slow, "slow", "slow_initial", &slow_initial).await;
-            assert_eq!(pending(&db, "slow", &key, &buffer).await, (4, 2));
+            if let Some(lsn) = &prepared_lsn
+                && decision != WriterDecision::CommitBeforeRestart
+            {
+                assert_prepared_holdback(&db, fast, &key, &buffer, lsn).await;
+                if decision == WriterDecision::CommitAfterRestart {
+                    db.execute("COMMIT PREPARED 'early_writer'").await;
+                } else {
+                    db.execute("ROLLBACK PREPARED 'early_writer'").await;
+                }
+            }
+            assert_eq!(pending(&db, "slow", &key, &buffer).await, slow_final);
         }
     }
     let end = last_image(&db, &buffer).await;
     db.refresh_st("slow").await;
     check(&db, "slow", &slow_initial, &key, &end, SLOW).await;
     assert_eq!(pending(&db, "slow", &key, &buffer).await, (0, 0));
+}
+
+async fn assert_prepared_holdback(db: &E2eDb, fast: i64, key: &str, buffer: &str, first: &str) {
+    let before = progress(db, fast).await;
+    tokio::time::timeout(Duration::from_secs(10), db.refresh_st("fast"))
+        .await
+        .expect("manual projection must return while the writer remains prepared");
+    let held: bool = sqlx::query_scalar(AssertSqlSafe(format!(
+        "SELECT (s.frontier->'sources'->$1->>'lsn')::pg_lsn < $2::pg_lsn
+            AND (SELECT count(*) FROM {buffer} WHERE id IN (6,7) AND action='I'
+                 AND lsn > $2::pg_lsn) = 2
+            AND EXISTS (SELECT FROM pg_prepared_xacts WHERE gid='early_writer'
+                        AND database=current_database())
+            AND EXISTS (SELECT FROM pgtrickle.pgt_refresh_history h WHERE h.pgt_id=s.pgt_id
+                AND refresh_id > $3 AND status='COMPLETED' AND initiated_by='MANUAL'
+                AND action='NO_DATA' AND NOT was_full_fallback
+                AND merge_strategy_used IS DISTINCT FROM 'FULL'
+                AND delta_row_count=0 AND rows_inserted=0 AND rows_updated=0 AND rows_deleted=0)
+         FROM pgtrickle.pgt_stream_tables s WHERE pgt_id=$4"
+    )))
+    .bind(key)
+    .bind(first)
+    .bind(before.last_success_id)
+    .bind(fast)
+    .fetch_one(&db.pool)
+    .await
+    .unwrap();
+    assert!(held, "expected empty window before prepared image {first}");
+    oracle::assert_st_query_exact(db, "fast", "SELECT * FROM cut_one", "prepared writer").await;
 }
 
 #[tokio::test]

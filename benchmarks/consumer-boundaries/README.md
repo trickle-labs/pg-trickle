@@ -27,6 +27,43 @@ amount to 14. Replay the other row with seed 20261227.
    now stationary input. Each manual refresh must cover its pending capture
    positions and report differential execution without full fallback.
 
+### Out-of-order commits and crash recovery
+
+Run both schedules with the same seed. Use a fresh build for the checkout.
+
+```sh
+just build-e2e-image && PGT_BOUNDARY_SEED=20261226 scripts/run_e2e_tests.sh --test e2e_refresh_atomicity_tests --retries 0 --no-fail-fast --test-threads 1 -E 'test(=test_refresh_prepared_writer_fences_shared_consumers_across_restart) | test(=test_refresh_seeded_shared_consumers_survive_restart)'
+```
+
+The prepared-writer test updates row 4 to bucket 1 with a NULL amount
+while the projection is paused in step 3. The capture position precedes
+both new inserts. A manual refresh while the transaction is prepared must
+record `NO_DATA`, stay below that position and still match the first cut.
+The test commits just before the crash, commits after restart, then rolls
+back after restart, each in a fresh cluster. If the decision survives as
+pending, the same holdback must be observable again after restart. Commit
+adds one delete and one insert to each source consumer's pending work.
+Rollback leaves both counts unchanged.
+
+### Longer checks
+
+After the same image build, replay a trace or test physical recovery.
+The trace runner accepts decimal or `0x` hexadecimal seeds. A nonempty
+malformed seed fails before a trace starts. Use Bash integer arithmetic
+for consecutive seeds to avoid scientific notation.
+
+```sh
+PGS_PROP_SEED=2026122701 PGS_PROP_CYCLES=128 PGS_PROP_INITIAL_ROWS=64 scripts/run_e2e_tests.sh --test e2e_property_dag_tests --test e2e_property_snapshot_tests --test e2e_property_zset_tests --retries 0 --no-fail-fast --test-threads 2 -E 'test(/^test_prop_/)'
+PGS_PROP_CASES=4 PGS_PROP_CYCLES=128 scripts/run_e2e_tests.sh --test e2e_wal_receipt_recovery_tests --retries 0 --no-fail-fast --test-threads 1 -E 'test(=test_lifecycle_seeded_restore_lag_and_crash_preserve_committed_journal)'
+scripts/run_e2e_tests.sh --test e2e_wal_receipt_recovery_tests --retries 0 --no-fail-fast --test-threads 1 -E 'test(/_basebackup_/)'
+```
+
+The property traces check convergence. The WAL test records mutations
+under `artifacts/lifecycle-histories` by default. The last command boots
+two verified `pg_basebackup` copies. One checks suspension on a missing
+logical slot. The other compares sealed and live groups with a journal
+copied before partition removal. See the [restore guide](../../docs/BACKUP_AND_RESTORE.md).
+
 ## Measuring cost
 
 ```sh
