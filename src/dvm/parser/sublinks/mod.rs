@@ -3372,7 +3372,7 @@ unsafe fn parse_select_stmt_inner(
         // expression name (l_suppkey), losing the alias. Detect renames
         // BEFORE moving group_by into the Aggregate.
         // SAFETY: Parse-tree pointer from PostgreSQL's raw_parser; valid within current memory context.
-        let (target_exprs, target_aliases, unwrapped_casts) =
+        let (mut target_exprs, target_aliases, unwrapped_casts) =
             unsafe { parse_target_list_with_unwrapped_casts(&target_list)? };
         for group_expr in &mut group_by {
             let sql = group_expr.to_sql();
@@ -3438,6 +3438,29 @@ unsafe fn parse_select_stmt_inner(
             ))
         };
 
+        // USING exposes one key even though the delta carries both physical columns.
+        for key in &mut group_by {
+            if let Expr::ColumnRef {
+                table_alias: None,
+                column_name,
+            } = key
+                && tree
+                    .output_columns()
+                    .iter()
+                    .filter(|c| *c == column_name)
+                    .nth(1)
+                    .is_some()
+            {
+                let merged = join_using_column(&tree, column_name)?;
+                for target in &mut target_exprs {
+                    if matches!(target, Expr::ColumnRef { table_alias: None, column_name: name } if name == column_name)
+                    {
+                        *target = merged.clone();
+                    }
+                }
+                *key = merged;
+            }
+        }
         let target_projection = aggregate_target_projection(
             &target_exprs,
             &target_aliases,
@@ -3601,20 +3624,24 @@ fn aggregate_target_projection(
                     column_name: alias.clone(),
                 };
             }
+            let sql = expr.to_sql();
             if let Some(index) = group_by
                 .iter()
-                .position(|group_expr| match (expr, group_expr) {
-                    (
-                        Expr::ColumnRef {
-                            table_alias: a,
-                            column_name: x,
-                        },
-                        Expr::ColumnRef {
-                            table_alias: b,
-                            column_name: y,
-                        },
-                    ) => x == y && (a == b || a.is_none() || b.is_none()),
-                    _ => group_expr.to_sql() == expr.to_sql(),
+                .position(|key| key.to_sql() == sql)
+                .or_else(|| {
+                    let Expr::ColumnRef {
+                        table_alias,
+                        column_name,
+                    } = expr
+                    else {
+                        return None;
+                    };
+                    let mut candidates = group_by.iter().enumerate().filter(|(_, key)| {
+                        matches!(key, Expr::ColumnRef { table_alias: source, column_name: name }
+                        if name == column_name && (source.is_none() || table_alias.is_none()))
+                    });
+                    let (index, _) = candidates.next()?;
+                    candidates.next().is_none().then_some(index)
                 })
             {
                 // SELECT order can differ from GROUP BY order for l.k and r.k.

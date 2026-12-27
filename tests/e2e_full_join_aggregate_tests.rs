@@ -39,6 +39,11 @@ async fn test_full_join_same_key_siblings_gain_and_lose_matches() {
             "left_counts",
             "SELECT a.k, count(*) AS copies FROM a LEFT JOIN b ON a.k=b.k GROUP BY a.k",
         ),
+        (
+            "using_counts",
+            "SELECT k AS merged, b.k AS right_key, count(*) AS k
+             FROM a LEFT JOIN b USING (k) GROUP BY k, b.k",
+        ),
         // A new sibling changes the count, but must keep the same group identity
         // when the aggregate is named after the source key.
         (
