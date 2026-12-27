@@ -99,6 +99,49 @@ roles. The ordinary PostgreSQL control covers heap tables, declarative
 partitions, statement CDC, native partition retention, and spoofed TimescaleDB
 metadata without installing TimescaleDB.
 
+## Lifecycle capability and safe recovery
+
+The executable `timescaledb-safety-and-sql` case set runs lifecycle cases on
+PostgreSQL 18.7 with TimescaleDB 2.31.2, 2.32.1 and 2.32.3. The split/merge
+and policy/conversion witnesses use the installed APIs and exact-package
+runner.
+
+| Operation | 2.31.2 | 2.32.1 | 2.32.3 | Qualified behavior |
+|---|---|---|---|---|
+| Automatic chunk rollover and first write | Differential | Differential | Differential | Captured rollover avoids reinitialization. |
+| Populated attach and reattach | Protected recovery | Protected recovery | Protected recovery | Membership alone does not certify prior capture. |
+| `drop_chunks`, detach and retention-policy removal | Protected recovery | Protected recovery | Protected recovery | Zero-DML membership changes cannot certify stale results. |
+| `split_chunk` and `merge_chunks` | Protected recovery | Protected recovery | Protected recovery | Each consumer promotes its own replacement baseline; later DML is differential. |
+| Columnstore policy job | Protected recovery | Protected recovery | Protected recovery | Wait for successful job status and all eligible chunks before reconciling; one recovery per consumer. |
+| `convert_to_rowstore` with unchanged chunk identity | Conditional | Conditional | Conditional | May return `NO_DATA`; a slow consumer still consumes pending CDC differentially. |
+| `convert_to_columnstore` changing chunk storage identity | Protected recovery | Protected recovery | Protected recovery | Each affected consumer reinitializes; stable refreshes stop reinitializing. |
+| Full logical backup restore with compressed chunks and persisted time-series SQL | Protected recovery | Protected recovery | Protected recovery | Use TimescaleDB pre/post-restore hooks without parallel `pg_restore`; adopt the cloned capture instance, recreate stream tables from exported definitions, rebuild triggers, then reinitialize before differential work. |
+| TimescaleDB/pg_trickle upgrade ordering | Unqualified | Unqualified | Unqualified | No lifecycle witness establishes supported TimescaleDB or pg_trickle upgrade edges. |
+
+The columnstore test records logical chunk OIDs, creation times and relation
+filenodes around each conversion. Compression status alone is physical
+metadata and does not establish CDC continuity. When the complete observed
+identity changes, both consumers use protected recovery. Ordinary DML after
+the recovered baseline resumes differential refresh. The witness also checks
+the policy job's source owner, successful `job_stats` result, converted
+chunks, exact multiset results and independent pending CDC.
+
+TimescaleDB TRIM, RETAIN and automatic delete-with-source remain disabled.
+Successful split, merge, compression or conversion qualification does not
+establish historical retention safety.
+
+The logical restore witness backs up the entire database while a compressed
+hypertable has pending CDC, disables pg_trickle workers in the target database,
+creates TimescaleDB there first, and uses `timescaledb_pre_restore()` /
+`timescaledb_post_restore()` with a single `pg_restore` worker. A logical
+restore changes relation identities and is
+treated as a cloned capture instance: an operator adopts it, recreates stream
+tables from the persisted exported definitions, rebuilds capture triggers,
+and establishes a new exact baseline. The test verifies compressed data,
+persisted `time_bucket()` SQL, both consumer results, and resumed differential
+refresh. It does not claim that pending CDC frontiers remain usable across
+logical restore.
+
 ## Bounded rollover smoke baseline
 
 The smoke uses the same bounded workload on each TimescaleDB version: 500
@@ -124,6 +167,41 @@ the two expected initial stream-table builds.
 These are characterization samples from one host, not a performance claim or
 release budget. They show no maintenance FULL refresh or unnecessary
 reinitialization in this bounded rollover workload.
+
+## PR 2 overhead reproduction
+
+The PR 2 report recorded a paired baseline/candidate run at 5,500 rows, 11
+chunks and two consumers. Its reported baseline was 14,353 rows/s, 499.46 ms
+total refresh, 28.84 ms median, 56.28 ms p95, and 111.42 ms topology/frontier
+observation. The PR 2 candidate reported 13,151 rows/s, 990.01 ms total,
+60.43 ms median, 72.42 ms p95, and 249.44 ms observation; it had zero ordinary
+rollover reinitializations and two post-compression reinitializations.
+
+A later single reproduction on current main `b2b49a29` used the same bounded
+workload on PostgreSQL 18.7 / TimescaleDB 2.32.3, Linux arm64. Its verified
+package payload was
+`e6259dca46fc2d22b35d66783f26b272542e892488068c6499842adcc1303f2d`; the
+TimescaleDB image index and arm64 manifest were
+`sha256:cc6bd9c12357c7434219f0be607d7731fe19a68e529d1d97ac58077505ab1067`
+and `sha256:6707b596c7c1f8cd3bb8fad1871ba8234967b26fce9754ba1827bb05c03f403d`.
+It measured 15,247 rows/s, 972.59 ms total refresh, 57.94 ms median,
+90.66 ms p95 and 119.99 ms topology/frontier observation. It observed zero
+ordinary rollover reinitializations, two post-compression reinitializations,
+and buffer rows 1 / 2,009 / 1. Initial refreshes were two FULLs; maintenance
+had zero FULLs and fourteen merge strategies.
+
+The unrounded refresh samples and run provenance are retained in
+[`tests/release/evidence/v0.112.0-timescaledb-pr3-pre-candidate/`](../../tests/release/evidence/v0.112.0-timescaledb-pr3-pre-candidate/).
+
+This current-main run is not a paired remeasurement against the historical
+baseline, and it does not attribute cost to any individual safety check.
+The current-main median and total remain materially above the reported
+baseline; p95 and ingest throughput do not show the same direction. No
+performance budget is inferred. Repeated paired measurements across chunk and
+consumer counts, lock-wait attribution, and architecture comparison remain
+unqualified. The two post-compression recoveries remain conservative because
+the measured run does not prove that the transition preserved capture
+continuity.
 
 The re-executed v0.111.0 runtime measurements, image IDs, package and source
 identities, exact commands and cases, raw execution logs, and first-attempt

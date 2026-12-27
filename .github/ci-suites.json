@@ -27455,6 +27455,42 @@
       "observed_light_s": null,
       "observed_full_s": null
     },
+    "e2e_timescaledb_tests::test_timescaledb_split_merge_replacement_reinitializes_each_consumer": {
+      "allocation": "scheduled_only",
+      "features": "pg18",
+      "harness": "real TimescaleDB 2.31.2, 2.32.1, and 2.32.3 (PG 18.7) E2E images / release qualification",
+      "risk_surface": "Logical chunk split and merge replacement with independently lagging consumers",
+      "assertion": "Protected per-consumer recovery, slow-consumer CDC preservation, and exact native-query multiset equivalence",
+      "isolation": "per_test_db",
+      "dual_reason": null,
+      "cfg_note": "#[ignore]",
+      "observed_light_s": null,
+      "observed_full_s": null
+    },
+    "e2e_timescaledb_tests::test_timescaledb_columnstore_policy_and_conversion_distinguishes_continuity": {
+      "allocation": "scheduled_only",
+      "features": "pg18",
+      "harness": "real TimescaleDB 2.31.2, 2.32.1, and 2.32.3 (PG 18.7) E2E images / release qualification",
+      "risk_surface": "Columnstore policy jobs and repeated rowstore/columnstore transitions with independently lagging consumers",
+      "assertion": "Owner and job completion, observed logical/storage identity, protected recovery disposition, pending CDC preservation, and exact native-query multiset equivalence",
+      "isolation": "per_test_db",
+      "dual_reason": null,
+      "cfg_note": "#[ignore]",
+      "observed_light_s": null,
+      "observed_full_s": null
+    },
+    "e2e_timescaledb_tests::test_timescaledb_logical_restore_adopts_and_reinitializes_time_bucket_consumers": {
+      "allocation": "scheduled_only",
+      "features": "pg18",
+      "harness": "real TimescaleDB 2.31.2, 2.32.1, and 2.32.3 (PG 18.7) E2E images / release qualification",
+      "risk_surface": "Logical database restore of compressed hypertables, persisted time-series SQL, stale relation identities, and pending CDC",
+      "assertion": "Supported TimescaleDB restore hooks, explicit capture adoption, exact native-query bags, and post-restore differential maintenance",
+      "isolation": "dedicated_instance",
+      "dual_reason": null,
+      "cfg_note": "#[ignore]",
+      "observed_light_s": null,
+      "observed_full_s": null
+    },
     "e2e_timescaledb_tests::test_timescaledb_chunk_rollover_ingest_refresh_smoke": {
       "allocation": "scheduled_only",
       "features": "pg18",
