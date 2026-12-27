@@ -5521,6 +5521,15 @@ fn execute_differential_refresh_inner(
     // invalidated the lock-free inverse views, then clean them up after the
     // final DVM read so they cannot pin source table DDL across transactions.
     delta_stage.verify_and_cleanup_bounded_views()?;
+    for table in delta_stage.source_tables().values() {
+        super::forget_scratch_cache_entries(table);
+    }
+    if materializes_delta {
+        super::forget_scratch_cache_entries(&delta_table);
+    }
+    if let Some((_, accumulator, ..)) = &vector_runtime {
+        super::forget_scratch_cache_entries(accumulator);
+    }
     Ok((effective_count, 0))
 }
 
