@@ -1195,26 +1195,18 @@ fn insert_groups(
     }
     let result = (|| {
         let descriptor = unsafe {
-            // SAFETY: table_open returned a live relation.
-            (*relation).rd_att
+            // SAFETY: table_open owns rd_att until table_close below. Borrow it
+            // without changing its reference count.
+            pgrx::PgTupleDesc::from_pg_unchecked((*relation).rd_att)
         };
-        let columns = unsafe {
-            // SAFETY: rd_att is the live relation descriptor.
-            (*descriptor).natts as usize
-        };
-        if columns != expected_oids.len() {
+        if descriptor.len() != expected_oids.len() {
             return Err(PgTrickleError::TypeMismatch(
                 "vector accumulator column count changed".to_string(),
             ));
         }
-        for (index, expected_oid) in expected_oids.iter().enumerate() {
-            let actual_oid = unsafe {
-                // SAFETY: index is within the validated descriptor length.
-                (*pg_sys::TupleDescAttr(descriptor, index as _))
-                    .atttypid
-                    .to_u32()
-            };
-            if actual_oid != *expected_oid {
+        for (index, (attr, expected_oid)) in descriptor.iter().zip(expected_oids).enumerate() {
+            let actual_oid = attr.atttypid.to_u32();
+            if actual_oid != expected_oid {
                 return Err(PgTrickleError::TypeMismatch(format!(
                     "vector accumulator column {} changed from OID {expected_oid} to OID {actual_oid}",
                     index + 1
@@ -1223,7 +1215,10 @@ fn insert_groups(
         }
         let slot = unsafe {
             // SAFETY: descriptor belongs to the open accumulator relation.
-            pg_sys::MakeSingleTupleTableSlot(descriptor, &pg_sys::TTSOpsHeapTuple as *const _)
+            pg_sys::MakeSingleTupleTableSlot(
+                descriptor.as_ptr(),
+                &pg_sys::TTSOpsHeapTuple as *const _,
+            )
         };
         if slot.is_null() {
             return Err(PgTrickleError::InternalError(
@@ -1235,7 +1230,7 @@ fn insert_groups(
                 let (values, nulls) = group_datums(group);
                 let tuple = unsafe {
                     // SAFETY: values and nulls match the validated descriptor.
-                    pg_sys::heap_form_tuple(descriptor, values.as_ptr(), nulls.as_ptr())
+                    pg_sys::heap_form_tuple(descriptor.as_ptr(), values.as_ptr(), nulls.as_ptr())
                 };
                 if tuple.is_null() {
                     return Err(PgTrickleError::InternalError(
