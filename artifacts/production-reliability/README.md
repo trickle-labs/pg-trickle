@@ -64,9 +64,14 @@ evidence strength.
 1. **Published quickstart image failure (highest observed user risk).** The
    exact GHCR `latest` digest returns `ERROR` for the documented background
    aggregate refresh and leaves eight stale rows. This is strong evidence for
-   that image, but its source commit is unknown and the same query passes on
-   source-built images. Next experiment: map the digest to its build revision,
-   then replay the saved SQL against that revision. No release image changed.
+   that image. The v0.110.0 release record identifies `e8ca5818536b8e9de1c01625ba126c7cdf77432d`
+   as its qualified runtime candidate, and a rebuild from that source also
+   fails the new scheduler regression. Its rebuilt library hash differs from
+   the published image's hash (`bb518c…` vs `7655a1…`), so this does not prove
+   the digest's source revision. The exact published digest fails the same
+   regression. Next experiment: obtain its build attestation or exact release
+   build package and bind the image digest to a source revision. No release
+   image changed.
 2. **Incremental result divergence (highest potential integrity impact).** No
    wrong result was observed. The seeded replay adds a strong repeatable
    control across lagging consumers; the negative control detects two missing
@@ -138,7 +143,7 @@ overrides. The seed JSON records candidate `e038088564406e909d20f39f486872f068e2
 The installed image was `pg_trickle_e2e:latest`, ID
 `sha256:bb8df19be2acd1f40eede51b6bb99d739e35e1e1fe32adbdb4c11c8d8882464b`,
 `linux/amd64`, PostgreSQL 18.7, extension 0.111.0, and library SHA-256
-`edf637c3e9ebb3ce4ee9366597b0c9aed357d71ec994fb86292d2cb6987cc605`. The
+`75b819d9454b7f9866601e0c54677516008ddae7bf7b25991f34d127875190da`. The
 integrated-base TimescaleDB topology run above used an explicit arm64 platform.
 
 The TimescaleDB topology recovery case was rerun on the final merged candidate
@@ -179,7 +184,7 @@ digests, and the first raw failure lines are in
 | Local `just lint` with Python 3.12.14 on `PATH` | Exit 0; five unused-parameter warnings came from PostgreSQL headers through pgrx's C shim, so the local zero-warning criterion is not claimed |
 | Hosted `Lint (fmt + clippy)` on the evidence commit | Passed; workflow runs `cargo clippy --all-targets --features pg18 -- -D warnings` |
 | `just test-unit` | 2,871 passed |
-| `python3 -m unittest discover -s scripts -p 'test_*.py'` | 653 passed, 1 skipped, 0 failed (654 total) after the shell fix |
+| `python3 -m unittest discover -s scripts -p 'test_*.py'` | 656 passed, 1 skipped, 0 failed (657 total) on the merged candidate |
 | `python3 scripts/ci_pr_suite.py --list` | Passed; seeded replay and scheduler regression are full-only, manual quickstart regression is light-only in PostgreSQL 18 coverage |
 | Seeded differential replay | 1 passed, 18 other cases filtered |
 | Quickstart grouped-join/window regression on stock PostgreSQL 18.6 | 1 passed, 10 other cases filtered |
@@ -193,8 +198,8 @@ digests, and the first raw failure lines are in
 | Independent pre-removal retention reference | 1 passed with `e2e-unsafe-test-hooks` enabled |
 
 The complete script suite and unit suite were rerun after the quickstart
-regression was added. The host-execution script suite passed 653 tests with one
-skip (654 total); `just test-unit` passed all 2,871 tests. Their first sandboxed
+regression and main reconciliation. The host-execution script suite passed 656
+tests with one skip (657 total); `just test-unit` passed all 2,871 tests. Their first sandboxed
 attempts were restricted by the environment: the script suite hit denied `ps`
 and `/dev/fd` operations (five failures and one error), and five
 `metrics_server` unit tests could not bind local sockets (2,866 passed). Both
