@@ -28,6 +28,7 @@ pub(crate) struct ManualRefreshResult {
     pub(crate) rows_inserted: i64,
     pub(crate) rows_updated: i64,
     pub(crate) rows_deleted: i64,
+    pub(crate) trim_reconciliation: Option<serde_json::Value>,
 }
 
 /// Whether the requested manual operation needs a whole-query FULL refresh.
@@ -382,12 +383,16 @@ pub(crate) fn execute_manual_refresh(
     // missed. A retention catch-up runs inside the prepared detach protocol:
     // the snapshot is intentionally updated only after that cut completes.
     let mut checked = st.clone();
+    let mut trim_reconciliation = None;
     if !refresh::is_retention_catchup() {
         match crate::catalog::reconcile_source_descendants(st.pgt_id)? {
-            crate::catalog::DescendantReconcileOutcome::NoActionNeeded => {}
-            crate::catalog::DescendantReconcileOutcome::RequiresReinitialize => {
+            crate::catalog::DescendantReconcileOutcome::NoActionNeeded(evidence) => {
+                trim_reconciliation = evidence;
+            }
+            crate::catalog::DescendantReconcileOutcome::RequiresReinitialize(evidence) => {
                 StreamTableMeta::mark_for_reinitialize(st.pgt_id)?;
                 checked.needs_reinit = true;
+                trim_reconciliation = evidence;
             }
             crate::catalog::DescendantReconcileOutcome::Suspended(reason) => {
                 return Err(PgTrickleError::InvalidArgument(reason));
@@ -645,6 +650,7 @@ pub(crate) fn execute_manual_refresh(
         rows_inserted,
         rows_updated: rows_updated_for_result,
         rows_deleted,
+        trim_reconciliation,
     })
 }
 

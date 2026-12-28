@@ -5,14 +5,53 @@ use super::{
     DATE_OID, RetentionBound, RetentionBucket, RetentionPartition, RetentionRangeError,
     TIMESTAMP_OID, TIMESTAMPTZ_OID, bound_value, typed_range_is_expired,
 };
-use serde::Deserialize;
-use std::collections::HashSet;
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, HashSet};
 
 #[cfg(not(test))]
 pub(crate) mod backend;
 
 const HOUR: i64 = 3_600_000_000;
 const DAY: i64 = 24 * HOUR;
+
+fn bound_type(bound: RetentionBound) -> u32 {
+    match bound {
+        RetentionBound::Date(_) => DATE_OID,
+        RetentionBound::Timestamp(_) => TIMESTAMP_OID,
+        RetentionBound::Timestamptz(_) => TIMESTAMPTZ_OID,
+    }
+}
+
+fn aligned(value: i64, width: i64) -> bool {
+    value.rem_euclid(width) == 0
+}
+
+fn validate_bound(type_oid: u32, bound: RetentionBound) -> Result<(), Rejection> {
+    match bound {
+        RetentionBound::Date(_) if type_oid != DATE_OID => {
+            Err(Rejection::InvalidRange(RetentionRangeError::TypeMismatch))
+        }
+        RetentionBound::Date(value) if value == i32::MIN || value == i32::MAX => {
+            Err(Rejection::InvalidRange(RetentionRangeError::InfiniteBound))
+        }
+        RetentionBound::Date(value) if (-2_451_545..2_145_031_949).contains(&value) => Ok(()),
+        RetentionBound::Date(_) => Err(Rejection::UnsupportedEndpoint),
+        RetentionBound::Timestamp(_) if type_oid != TIMESTAMP_OID => {
+            Err(Rejection::InvalidRange(RetentionRangeError::TypeMismatch))
+        }
+        RetentionBound::Timestamptz(_) if type_oid != TIMESTAMPTZ_OID => {
+            Err(Rejection::InvalidRange(RetentionRangeError::TypeMismatch))
+        }
+        RetentionBound::Timestamp(value) | RetentionBound::Timestamptz(value)
+            if value == i64::MIN || value == i64::MAX =>
+        {
+            Err(Rejection::InvalidRange(RetentionRangeError::InfiniteBound))
+        }
+        RetentionBound::Timestamp(value) | RetentionBound::Timestamptz(value) => {
+            endpoint(type_oid, Some(value)).map(|_| ())
+        }
+    }
+}
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Rejection {
@@ -40,8 +79,48 @@ pub struct Group {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Dimension {
     source: u32,
+    hypertable_id: i64,
+    dimension_id: i64,
     attnum: i16,
     type_oid: u32,
+}
+
+/// Per-consumer logical membership captured with its committed result state.
+/// Physical filenodes are intentionally absent because compression may change them.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TopologyBaseline {
+    pub version: u8,
+    pub source_oid: u32,
+    pub hypertable_id: i64,
+    pub dimension_id: i64,
+    pub dimension_attnum: i16,
+    pub type_oid: u32,
+    pub query_hash: i64,
+    pub cutoff: RetentionBound,
+    pub members: Vec<LogicalRange>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LogicalRange {
+    pub oid: u32,
+    pub creation_time: String,
+    pub lower: RetentionBound,
+    pub upper: RetentionBound,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TopologyDelta {
+    pub added: Vec<u32>,
+    pub removed: Vec<LogicalRange>,
+    pub changed: Vec<u32>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RemovedGroupProof {
+    pub removed: Vec<LogicalRange>,
+    pub covered_ranges: Vec<(RetentionBound, RetentionBound)>,
 }
 
 /// One observation of the extension-owned metadata. SQL errors must propagate.
@@ -54,6 +133,8 @@ pub struct Observation {
 #[derive(Deserialize)]
 struct Axis {
     source: u32,
+    hypertable_id: Option<i64>,
+    dimension_id: Option<i64>,
     column_name: String,
     attnum: Option<i16>,
     type_oid: u32,
@@ -63,6 +144,7 @@ struct Axis {
 #[derive(Deserialize)]
 struct Chunk {
     oid: Option<u32>,
+    creation_time: Option<String>,
     consistent: Option<bool>,
     lower: Option<i64>,
     upper: Option<i64>,
@@ -87,7 +169,7 @@ fn endpoint(oid: u32, micros: Option<i64>) -> Result<RetentionBound, Rejection> 
 #[derive(Debug)]
 pub struct Layout {
     dimension: Dimension,
-    ranges: Vec<(u32, RetentionBound, RetentionBound)>,
+    ranges: Vec<(u32, String, RetentionBound, RetentionBound)>,
 }
 
 impl Observation {
@@ -104,6 +186,8 @@ impl Observation {
             .ok_or(Rejection::UnsupportedDimension)?;
         if axis.supported != Some(true)
             || axis.column_name.is_empty()
+            || axis.hypertable_id.is_none_or(|id| id <= 0)
+            || axis.dimension_id.is_none_or(|id| id <= 0)
             || !matches!(axis.type_oid, DATE_OID | TIMESTAMP_OID | TIMESTAMPTZ_OID)
         {
             return Err(Rejection::UnsupportedDimension);
@@ -123,16 +207,17 @@ impl Observation {
             }
             ranges.push((
                 oid,
+                chunk.creation_time.ok_or(Rejection::MissingRange)?,
                 endpoint(axis.type_oid, chunk.lower)?,
                 endpoint(axis.type_oid, chunk.upper)?,
             ));
         }
-        if !remaining.is_empty() || ranges.is_empty() {
+        if !remaining.is_empty() {
             return Err(Rejection::MissingRange);
         }
-        ranges.sort_unstable_by_key(|(_, lower, _)| bound_value(*lower));
+        ranges.sort_unstable_by_key(|(_, _, lower, _)| bound_value(*lower));
         let mut previous = None;
-        for &(_, lower, upper) in &ranges {
+        for &(_, _, lower, upper) in &ranges {
             if bound_value(lower) >= bound_value(upper) {
                 return Err(Rejection::InvalidRange(RetentionRangeError::InvalidRange));
             }
@@ -144,6 +229,8 @@ impl Observation {
         Ok(Layout {
             dimension: Dimension {
                 source,
+                hypertable_id: axis.hypertable_id.ok_or(Rejection::ContradictoryMetadata)?,
+                dimension_id: axis.dimension_id.ok_or(Rejection::ContradictoryMetadata)?,
                 attnum,
                 type_oid: axis.type_oid,
             },
@@ -169,6 +256,153 @@ impl Layout {
             dimension: self.dimension,
             width: 1,
         }
+    }
+
+    pub fn topology_baseline(&self, query_hash: i64, cutoff: RetentionBound) -> TopologyBaseline {
+        TopologyBaseline {
+            version: 1,
+            source_oid: self.dimension.source,
+            hypertable_id: self.dimension.hypertable_id,
+            dimension_id: self.dimension.dimension_id,
+            dimension_attnum: self.dimension.attnum,
+            type_oid: self.dimension.type_oid,
+            query_hash,
+            cutoff,
+            members: self
+                .ranges
+                .iter()
+                .map(|(oid, creation_time, lower, upper)| LogicalRange {
+                    oid: *oid,
+                    creation_time: creation_time.clone(),
+                    lower: *lower,
+                    upper: *upper,
+                })
+                .collect(),
+        }
+    }
+
+    /// Compare an authoritative current layout with one consumer's committed baseline.
+    pub fn compare(
+        &self,
+        baseline: &TopologyBaseline,
+        query_hash: i64,
+    ) -> Result<TopologyDelta, Rejection> {
+        if baseline.version != 1
+            || baseline.source_oid != self.dimension.source
+            || baseline.hypertable_id != self.dimension.hypertable_id
+            || baseline.dimension_id != self.dimension.dimension_id
+            || baseline.dimension_attnum != self.dimension.attnum
+            || baseline.type_oid != self.dimension.type_oid
+            || baseline.query_hash != query_hash
+        {
+            return Err(Rejection::ContradictoryMetadata);
+        }
+        validate_bound(self.dimension.type_oid, baseline.cutoff)?;
+        let mut previous = BTreeMap::new();
+        let mut previous_ranges = baseline.members.clone();
+        previous_ranges.sort_unstable_by_key(|member| bound_value(member.lower));
+        let mut previous_end = None;
+        for member in &baseline.members {
+            validate_bound(self.dimension.type_oid, member.lower)?;
+            validate_bound(self.dimension.type_oid, member.upper)?;
+            if member.oid == 0
+                || !member
+                    .creation_time
+                    .parse::<f64>()
+                    .is_ok_and(f64::is_finite)
+                || bound_value(member.lower) >= bound_value(member.upper)
+                || previous.insert(member.oid, member).is_some()
+            {
+                return Err(Rejection::ContradictoryMetadata);
+            }
+        }
+        for member in &previous_ranges {
+            if previous_end.is_some_and(|end| end > bound_value(member.lower)) {
+                return Err(Rejection::Overlap);
+            }
+            previous_end = Some(bound_value(member.upper));
+        }
+        let current: BTreeMap<_, _> = self
+            .ranges
+            .iter()
+            .map(|(oid, created, lower, upper)| (*oid, (created, lower, upper)))
+            .collect();
+        let mut delta = TopologyDelta {
+            added: Vec::new(),
+            removed: Vec::new(),
+            changed: Vec::new(),
+        };
+        for (oid, old) in &previous {
+            match current.get(oid) {
+                None => delta.removed.push((*old).clone()),
+                Some((created, lower, upper))
+                    if created.as_str() == old.creation_time.as_str()
+                        && **lower == old.lower
+                        && **upper == old.upper => {}
+                Some(_) => delta.changed.push(*oid),
+            }
+        }
+        for oid in current.keys() {
+            if !previous.contains_key(oid) {
+                delta.added.push(*oid);
+            }
+        }
+        Ok(delta)
+    }
+
+    /// Prove that removed logical ranges cover complete groups below the configured cut.
+    pub fn prove_removed_groups(
+        &self,
+        group: Group,
+        cutoff: RetentionBound,
+        delta: &TopologyDelta,
+    ) -> Result<RemovedGroupProof, Rejection> {
+        if group.dimension != self.dimension || bound_type(cutoff) != self.dimension.type_oid {
+            return Err(Rejection::ContradictoryMetadata);
+        }
+        validate_bound(self.dimension.type_oid, cutoff)?;
+        if !delta.added.is_empty() || !delta.changed.is_empty() {
+            return Err(Rejection::ContradictoryMetadata);
+        }
+        if !aligned(bound_value(cutoff), group.width) {
+            return Err(Rejection::PartialGroup);
+        }
+        let mut removed = delta.removed.clone();
+        removed.sort_unstable_by_key(|member| bound_value(member.lower));
+        let mut runs: Vec<(RetentionBound, RetentionBound)> = Vec::new();
+        for member in &removed {
+            validate_bound(self.dimension.type_oid, member.lower)?;
+            validate_bound(self.dimension.type_oid, member.upper)?;
+            if bound_value(member.lower) >= bound_value(member.upper)
+                || bound_value(member.upper) > bound_value(cutoff)
+            {
+                return Err(Rejection::PartialChunk);
+            }
+            if let Some((_, upper)) = runs.last_mut()
+                && bound_value(*upper) == bound_value(member.lower)
+            {
+                *upper = member.upper;
+            } else {
+                runs.push((member.lower, member.upper));
+            }
+        }
+        for (lower, upper) in &runs {
+            if !aligned(bound_value(*lower), group.width)
+                || !aligned(bound_value(*upper), group.width)
+            {
+                return Err(Rejection::PartialGroup);
+            }
+            if self.ranges.iter().any(|(_, _, live_lower, live_upper)| {
+                bound_value(*live_lower) < bound_value(*upper)
+                    && bound_value(*lower) < bound_value(*live_upper)
+            }) {
+                return Err(Rejection::PartialGroup);
+            }
+        }
+        Ok(RemovedGroupProof {
+            removed,
+            covered_ranges: runs,
+        })
     }
 
     /// Input must be the direct column and a non-null interval Const from
@@ -211,8 +445,7 @@ impl Layout {
         // is a separate condition on the union, not native date_trunc.
         let mut partitions = Vec::with_capacity(self.ranges.len());
         let mut end = None;
-        let aligned = |value: i64| value.rem_euclid(group.width) == 0;
-        for &(oid, lower, upper) in &self.ranges {
+        for &(oid, _, lower, upper) in &self.ranges {
             let expired = typed_range_is_expired(
                 self.dimension.type_oid,
                 RetentionBucket::Exact,
@@ -223,7 +456,10 @@ impl Layout {
             .map_err(Rejection::InvalidRange)?;
             if expired {
                 let start = bound_value(lower);
-                if end != Some(start) && (!aligned(start) || end.is_some_and(|v| !aligned(v))) {
+                if end != Some(start)
+                    && (!aligned(start, group.width)
+                        || end.is_some_and(|v| !aligned(v, group.width)))
+                {
                     return Err(Rejection::PartialGroup);
                 }
                 end = Some(bound_value(upper));
@@ -240,7 +476,7 @@ impl Layout {
         if end != Some(bound_value(cut)) {
             return Err(Rejection::NoCutBoundary);
         }
-        if !aligned(bound_value(cut)) {
+        if !aligned(bound_value(cut), group.width) {
             return Err(Rejection::PartialGroup);
         }
         Ok(AlignedPrefix(partitions))
@@ -285,7 +521,8 @@ WITH root AS (
     FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
     WHERE c.oid = $1
 ), axis AS (
-    SELECT r.oid::bigint AS source, d.column_name, a.attnum, d.column_type::oid::bigint AS type_oid,
+    SELECT r.oid::bigint AS source, h.id::bigint AS hypertable_id, d.id::bigint AS dimension_id,
+           d.column_name, a.attnum, d.column_type::oid::bigint AS type_oid,
            h.num_dimensions = 1 AND d.interval_length > 0 AND d.num_slices IS NULL
            AND d.partitioning_func IS NULL AND d.partitioning_func_schema IS NULL
            AND r.relkind = 'r' AND r.relpersistence = 'p'
@@ -297,6 +534,7 @@ WITH root AS (
         AND a.attnum > 0 AND NOT a.attisdropped
 ), bounds AS (
     SELECT c.oid::bigint AS oid,
+           extract(epoch FROM ch.chunk_creation_time)::text AS creation_time,
            i.inhparent = r.oid AND NOT i.inhdetachpending
            AND c.relkind = 'r' AND c.relpersistence = 'p'
            AND ch.range_start_integer IS NULL AND ch.range_end_integer IS NULL
@@ -325,19 +563,30 @@ mod tests {
     use RetentionBound::*;
 
     fn observe(oid: u32, pairs: &[(i64, i64)]) -> Observation {
+        let rows = pairs
+            .iter()
+            .enumerate()
+            .map(|(i, &(lo, hi))| (i as u32 + 2, lo, hi))
+            .collect::<Vec<_>>();
+        observe_rows(oid, &rows)
+    }
+
+    fn observe_rows(oid: u32, rows: &[(u32, i64, i64)]) -> Observation {
         Observation {
             dimensions: vec![Axis {
                 source: 1,
+                hypertable_id: Some(7),
+                dimension_id: Some(8),
                 column_name: "ts".into(),
                 attnum: Some(2),
                 type_oid: oid,
                 supported: Some(true),
             }],
-            chunks: pairs
+            chunks: rows
                 .iter()
-                .enumerate()
-                .map(|(i, &(lo, hi))| Chunk {
-                    oid: Some(i as u32 + 2),
+                .map(|&(id, lo, hi)| Chunk {
+                    oid: Some(id),
+                    creation_time: Some(format!("{id}.0")),
                     consistent: Some(true),
                     lower: Some(lo),
                     upper: Some(hi),
@@ -433,10 +682,7 @@ mod tests {
                 .unwrap_err(),
             Overlap
         );
-        assert_eq!(
-            observe(TIMESTAMP_OID, &[]).normalize(1, &[]).unwrap_err(),
-            MissingRange
-        );
+        assert!(observe(TIMESTAMP_OID, &[]).normalize(1, &[]).is_ok());
     }
 
     #[test]
@@ -470,5 +716,137 @@ mod tests {
                 Err(UnsupportedBucket)
             );
         }
+    }
+
+    #[test]
+    fn removed_ranges_need_complete_groups_and_matching_identity() {
+        let previous = observe_rows(
+            TIMESTAMPTZ_OID,
+            &[(2, 0, HOUR / 2), (3, HOUR / 2, HOUR), (4, HOUR, 2 * HOUR)],
+        )
+        .normalize(1, &[2, 3, 4])
+        .unwrap();
+        let baseline = previous.topology_baseline(91, Timestamptz(HOUR));
+        let current = observe_rows(TIMESTAMPTZ_OID, &[(4, HOUR, 2 * HOUR)])
+            .normalize(1, &[4])
+            .unwrap();
+        let group = current.bucket(true, 0, 0, HOUR).unwrap();
+        let delta = current.compare(&baseline, 91).unwrap();
+        assert_eq!(delta.removed.len(), 2);
+        assert_eq!(
+            current
+                .prove_removed_groups(group, Timestamptz(HOUR), &delta)
+                .unwrap()
+                .covered_ranges,
+            [(Timestamptz(0), Timestamptz(HOUR))]
+        );
+
+        let partial = observe_rows(
+            TIMESTAMPTZ_OID,
+            &[(2, 0, HOUR / 2), (3, HOUR / 2, HOUR), (4, HOUR, 2 * HOUR)],
+        )
+        .normalize(1, &[2, 3, 4])
+        .unwrap();
+        let partial_baseline = partial.topology_baseline(91, Timestamptz(HOUR));
+        let one_removed =
+            observe_rows(TIMESTAMPTZ_OID, &[(3, HOUR / 2, HOUR), (4, HOUR, 2 * HOUR)])
+                .normalize(1, &[3, 4])
+                .unwrap();
+        let partial_delta = one_removed.compare(&partial_baseline, 91).unwrap();
+        assert_eq!(
+            one_removed.prove_removed_groups(group, Timestamptz(HOUR), &partial_delta),
+            Err(PartialGroup)
+        );
+        assert_eq!(
+            one_removed.prove_removed_groups(group, Timestamptz(HOUR / 2), &partial_delta),
+            Err(PartialGroup)
+        );
+
+        let replacement = observe_rows(TIMESTAMPTZ_OID, &[(5, 0, HOUR), (4, HOUR, 2 * HOUR)])
+            .normalize(1, &[4, 5])
+            .unwrap();
+        let replacement_delta = replacement.compare(&baseline, 91).unwrap();
+        assert_eq!(replacement_delta.added, [5]);
+        assert_eq!(replacement_delta.removed.len(), 2);
+        assert_eq!(
+            replacement.prove_removed_groups(group, Timestamptz(HOUR), &replacement_delta),
+            Err(ContradictoryMetadata)
+        );
+
+        let mut reused = observe_rows(
+            TIMESTAMPTZ_OID,
+            &[(2, 0, HOUR / 2), (3, HOUR / 2, HOUR), (4, HOUR, 2 * HOUR)],
+        );
+        reused.chunks[0].creation_time = Some("different-generation".into());
+        let reused = reused.normalize(1, &[2, 3, 4]).unwrap();
+        let reused_delta = reused.compare(&baseline, 91).unwrap();
+        assert_eq!(reused_delta.changed, [2]);
+        assert_eq!(
+            reused.prove_removed_groups(group, Timestamptz(HOUR), &reused_delta),
+            Err(ContradictoryMetadata)
+        );
+
+        let unchanged = observe_rows(
+            TIMESTAMPTZ_OID,
+            &[(2, 0, HOUR / 2), (3, HOUR / 2, HOUR), (4, HOUR, 2 * HOUR)],
+        )
+        .normalize(1, &[2, 3, 4])
+        .unwrap();
+        assert_eq!(unchanged.compare(&baseline, 91).unwrap().removed.len(), 0);
+        assert_eq!(unchanged.compare(&baseline, 92), Err(ContradictoryMetadata));
+
+        let empty = observe_rows(TIMESTAMPTZ_OID, &[])
+            .normalize(1, &[])
+            .unwrap();
+        let mut malformed = baseline.clone();
+        malformed.members.clear();
+        malformed.cutoff = Timestamptz(i64::MAX);
+        assert_eq!(
+            empty.compare(&malformed, 91),
+            Err(InvalidRange(RetentionRangeError::InfiniteBound))
+        );
+
+        let mut malformed = baseline.clone();
+        malformed.members[0].creation_time = "not-a-finite-epoch".into();
+        assert_eq!(
+            unchanged.compare(&malformed, 91),
+            Err(ContradictoryMetadata)
+        );
+
+        let one_chunk = observe_rows(TIMESTAMPTZ_OID, &[(9, 0, HOUR)])
+            .normalize(1, &[9])
+            .unwrap();
+        let one_baseline = one_chunk.topology_baseline(91, Timestamptz(HOUR));
+        let no_chunks = observe_rows(TIMESTAMPTZ_OID, &[])
+            .normalize(1, &[])
+            .unwrap();
+        let no_chunks_delta = no_chunks.compare(&one_baseline, 91).unwrap();
+        assert_eq!(no_chunks_delta.removed.len(), 1);
+        assert_eq!(
+            no_chunks
+                .prove_removed_groups(group, Timestamptz(HOUR), &no_chunks_delta)
+                .unwrap()
+                .covered_ranges,
+            [(Timestamptz(0), Timestamptz(HOUR))]
+        );
+
+        let gaps = observe_rows(TIMESTAMPTZ_OID, &[(10, 0, HOUR), (11, 2 * HOUR, 3 * HOUR)])
+            .normalize(1, &[10, 11])
+            .unwrap();
+        let gaps_baseline = gaps.topology_baseline(91, Timestamptz(3 * HOUR));
+        let no_gaps = observe_rows(TIMESTAMPTZ_OID, &[])
+            .normalize(1, &[])
+            .unwrap();
+        let gaps_delta = no_gaps.compare(&gaps_baseline, 91).unwrap();
+        assert_eq!(
+            no_gaps
+                .prove_removed_groups(group, Timestamptz(3 * HOUR), &gaps_delta)
+                .unwrap()
+                .covered_ranges,
+            [
+                (Timestamptz(0), Timestamptz(HOUR)),
+                (Timestamptz(2 * HOUR), Timestamptz(3 * HOUR))
+            ]
+        );
     }
 }

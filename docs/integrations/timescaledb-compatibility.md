@@ -562,14 +562,12 @@ same logical members and aligned expired ranges as the analytical fixture.
 The adapter takes no topology, writer or consumer fence and cannot authorize a
 cut. The test hook exists only in builds with `e2e-unsafe-test-hooks`.
 
-The exact current TRIM contract remains source-driven. A qualifying source
-removal deletes output groups whose typed key is in the removed half-open
-range `[lower, upper)`, after pending source CDC is caught up under protection;
-downstream changes use the existing retention path. The API does not remove
-source data. If a removal cannot be proved, existing recovery rebuilds from
-the remaining live source. An omitted cutoff keeps the existing
-source-removal-driven behavior; a supplied cutoff admits only a wholly expired
-range. This contract does not preserve rows after source removal.
+TRIM is source-driven: pg_trickle accounts for source contributions after an
+independent source removal. It does not remove source data or schedule cleanup.
+Ordinary current-source refresh, explicit retention-aware TRIM and historical
+RETAIN remain separate contracts. A live-source FULL rebuild is exact only for
+current-source state; it cannot reconstruct rows already removed from the
+source and does not implement RETAIN.
 
 `set_stream_table_partition_retention` and
 `create_stream_table_with_retention` still reject every hypertable. The
@@ -577,24 +575,98 @@ validator reports the disabled capability explicitly, and negative tests
 check that rejected creation leaves no stream table or retention state.
 Hypertable RETAIN and automatic delete-with-source remain disabled.
 
-Stage B is blocked. PR #1871 supplies representative lifecycle, rowstore
-upgrade and restart witnesses, but its retention-job case runs without an
-active TRIM policy and demonstrates ordinary reinitialization. Its report
-leaves PR 3A lifecycle/concurrency, 3B restore/upgrade, 3C SQL/lifecycle
-composition and 3D performance/scaling open; no corresponding open PR was
-present at base `76ef6c2`. Compression-triggered consumer reinitialization is
-also unresolved. None of these results proves that a TimescaleDB membership
-change is blocked by locks used for native declarative partitions.
+#### PR 5b Stage B1: protected reconciliation infrastructure
 
-Before Stage B, the owning work must establish and test a lock order for
-stream consumers, source writes and TimescaleDB topology changes; re-read
-source identity, logical membership, typed ranges, query identity and cutoff
-under those locks; check capture continuity and independent consumer
-frontiers; and prove exact results and rollback behavior on installed
-TimescaleDB. Background policies, `drop_chunks()`, detach, reattachment,
-compression transitions, restore and upgrades remain outside any TRIM support
-claim until their specific operations are covered. RETAIN additionally needs
-PR 6's independent pre-removal history and sealing proof.
+The internal path compares an optional per-consumer topology baseline with
+current logical chunk membership after PR 2's source and topology locks are
+acquired. The baseline stores source, hypertable, dimension, grouping-query
+and typed range identity in the existing dependency JSON; it is not a new
+catalog column or a public retention setting. Missing or malformed baseline
+metadata cannot authorize an incremental removal. Baseline promotion after
+protected recovery is in the same result-state transaction.
+
+Protected reads require READ COMMITTED. The reused PR 2 order pins source
+roots in ACCESS SHARE, takes source-root and descendant SHARE UPDATE EXCLUSIVE
+topology locks parent-first, then takes FOR SHARE locks on capture functions.
+These locks remain held through refresh commit. Source DML remains available;
+topology changes that conflict with these locks wait or force reconciliation
+to recover. The reader rechecks trusted TimescaleDB identity, logical member
+OIDs, typed ranges, grouping identity and cutoff after the locks. A Stage A
+candidate remains an observation and is not reused as an execution token.
+
+This protocol is reused from PR 2 and inspected in the Stage B1 code path; the
+current installed-extension witness does not yet include deterministic
+`pg_locks` barriers for concurrent detach, attachment, replacement, capture
+function DDL or a competing consumer. The lock modes and ordering are therefore
+the implemented protocol, not a complete experimental concurrency qualification.
+
+The only currently selected internal strategy after logical removal is the
+existing protected FULL reinitialization from surviving live source data.
+The typed removed-range and complete-group proof is recorded, but it does not
+select incremental deletion because source-driven removal has no pre-removal
+CDC catch-up witness. Recovery is exact for the current live-source result;
+it does not preserve removed history. Each consumer keeps its own baseline and
+reinitializes independently. The proof is constructed in the shared
+`reconcile_source_descendants` path after topology and capture-function locks,
+so both manual refresh and scheduler-triggered reinitialization use the same
+check. An ordinary source refresh without retention metadata continues to use
+the existing topology and CDC recovery path without typed-range work.
+
+`test_timescaledb_protected_trim_reconciliation` is a test-hook-only installed
+extension witness allocated to the separate ASAN qualification lane. It
+observes a stale candidate, performs independent `drop_chunks()`, checks
+per-consumer recovery and a no-baseline fallback, compares exact results and
+then checks differential maintenance after a live-range insert. It does not
+test the scheduler route, explicit cutoff behavior against retained old rows,
+downstream streams, late historical writes, attachment or reattachment,
+compression, or concurrent topology operations. It proves the current
+live-source result for this witness only. A first attempted ARM64 image was
+rejected as evidence because its package came from the cached AMD64 builder; a
+platform-matched ARM64 package remains outstanding. Public hypertable TRIM,
+hypertable RETAIN and automatic delete-with-source remain disabled. Stage B1
+does not qualify admission or user-facing TRIM support.
+
+### Stage B2 activation gate
+
+Stage B2 must obtain current-candidate evidence for each applicable item below
+before admitting even a narrow hypertable TRIM configuration:
+
+| Gate | Required evidence |
+|---|---|
+| Exact TRIM contract | Document the existing source-driven behavior and qualify ordinary refresh, explicit TRIM maintenance and recovery separately. |
+| Source identity | Verify authentic extension-owned hypertable identity, source OID and trusted metadata under protection. |
+| Supported layout | Admit only the explicit one-dimensional DATE/TIMESTAMP/TIMESTAMPTZ subset with qualified raw-key or fixed-width bucket grouping. |
+| Previous baseline | Establish sufficient committed per-consumer topology and typed ranges; absent metadata cannot be promoted from current observations. |
+| Current membership | Read authoritative logical membership under the execution fence; distinguish additions, removals, changes, replacement and physical-only changes. |
+| Group alignment | Prove typed half-open removed ranges, cutoff semantics, complete groups and no overlap with surviving ranges. |
+| Execution protection | Record real TimescaleDB lock modes, ordering, lifetime, isolation and allowed/blocked operations for each admitted case. |
+| Revalidation | Show stale observations cannot authorize execution after membership, range, query or identity changes. |
+| Capture safety | Preserve capture-function identity, continuity, pending CDC and source-level invalidation guarantees. |
+| Consumer safety | Verify distinct consumer baselines/frontiers, slow-consumer buffers, downstream propagation and committed frontier movement. |
+| Exact result | Compare complete multisets for every selected incremental or protected-recovery path, including late data and empty results. |
+| Lifecycle operations | Use applicable PR 3A witnesses; explicitly reject any unqualified remove, detach, attach, replacement, conversion or policy operation. |
+| Operational recovery | Add retention-state restart, scheduler resumption, restore and upgrade witnesses to the general PR 3B evidence. |
+| SQL composition | Use PR 3C function and lifecycle witnesses for every admitted aggregate and grouping expression. |
+| Privileges | Exercise supported owner and restricted-role contexts, authorization and spoofed/missing metadata behavior. |
+| Negative controls | Keep unsupported layouts, RETAIN, automatic delete-with-source and failed creation/configuration rejected without partial state. |
+| Persistence | Qualify baseline/query identity through restart, restore and each supported upgrade order before storing public configuration. |
+| Native compatibility | Preserve native PostgreSQL RANGE TRIM/RETAIN, typed-bound, alignment, detach/attach and recovery behavior. |
+| Compatibility matrix | Run the exact candidate on PostgreSQL 18.7 with TimescaleDB 2.31.2, 2.32.1 and 2.32.3, native controls, AMD64 and ARM64. |
+| Documentation | Publish the exact supported subset, role requirements, recovery limits and explicitly excluded operations. |
+| Performance | Report range acquisition, comparison, lock wait/hold, consumer and recovery costs; preserve PR #1885 findings without inventing budgets. |
+| Review | Satisfy required independent review and record owner decisions for any remaining scope boundary. |
+| RETAIN boundary | Keep RETAIN disabled until PR 6 proves pre-removal catch-up, durable sealing, late-write handling and historical restoration. |
+
+PR #1886 (3A) merged at `ef518822`; its 29-case set passed on all three
+declared TimescaleDB versions and native controls on AMD64 and ARM64 for its
+recorded development candidate. This qualifies the relevant lifecycle and
+concurrency witnesses, not TRIM-specific alignment or activation. PR #1884
+(3B) remains draft; earlier 28-case evidence is bound to a pre-#1886 source,
+and its current integrated-base Tier B run is pending. PR 3C has no open PR and
+still owns broader SQL/lifecycle composition. PR #1885's bounded performance
+investigation remains the baseline; no Stage B1 cost budget is claimed.
+Compression, populated reattachment, restore and upgrade do not gain TRIM
+support from this infrastructure alone.
 
 The release matrix runs `test_timescaledb_retention_dimensions` and
 `test_timescaledb_retention_alignment`. They execute the same catalog SQL
@@ -606,31 +678,29 @@ chunks. These are samples without a budget. Separately run
 test binary and image for the SPI and analyzed-tree adapter. Never use that
 feature for exact-package evidence.
 
-Before a later activation PR can change `set_policy`, automatic admission or
-`prepare_retention_cut`:
+The separate RETAIN track needs atomic pre-removal catch-up and durable
+sealing, live/sealed overlap and late-write enforcement (including gaps),
+protection against bypass by policy jobs or direct DDL, crash and restore tests
+and an independent historical oracle. A live rebuild cannot recreate lost
+rows. Stage B1's current-source recovery is not evidence for those guarantees.
 
-1. Obtain fresh source and complete logical member identities from #1662.
-   Disregard formatted snapshot timestamps. Invoke `backend::inspect`
-   under `with_stream_owner` with the stored definition and path. Recheck
-   query identity, aggregate eligibility, storage and collations separately.
-2. Fence topology, writers and every consumer, then revalidate the entire
-   prefix immediately before acting. Preserve CDC continuity and independent
-   frontiers. Recover under protection or suspend on uncertainty. Never
-   substitute a single member into the native detach protocol.
-3. Extend the routing and grouping fixtures to compare actual TRIM with
-   the live-source multiset through rollover, moves, attach, zero-DML
-   removal, concurrent writes, rollback and recovery. Require PR 3 evidence
-   for split, merge, replacement, compression policies, recompression,
-   conversion, restore and upgrades.
-4. PR 6 needs atomic pre-removal catch-up and durable sealing, live/sealed
-   overlap and late-write enforcement (including gaps), protection against
-   bypass by policy jobs or direct DDL, crash and restore tests and an
-   independent historical oracle. A live rebuild cannot recreate lost rows.
+### PR 6 handoff from Stage B1
+
+PR 6 can reuse the trusted hypertable identity and typed logical-range reader,
+the parent-first topology lock order, capture-function integrity checks,
+per-consumer baseline representation, grouping-expression identity and
+complete-group alignment proof. It must independently establish a protected
+pre-removal catch-up for every consumer, prevent irreversible deletion before
+historical sealing, persist sealed historical coverage, reject late writes and
+reattachment that overlap sealed groups, verify retained results against an
+independent historical oracle, and preserve sealed state through restore and
+upgrade. None of those historical guarantees is established by Stage B1.
 
 ## Scope boundary
 
-This SQL qualification does not add hypertable lifecycle handling, TRIM or RETAIN support, new SQL APIs, a scheduler, a CDC
-engine, or a mandatory TimescaleDB dependency. Continuous aggregates, Toolkit
-state, and hypertable output storage remain outside this qualification.
+This SQL qualification and Stage B1 do not add public hypertable TRIM or
+RETAIN support, new public SQL APIs, a scheduler, a CDC engine, or a mandatory
+TimescaleDB dependency. Continuous aggregates, Toolkit state, and hypertable
+output storage remain outside this qualification.
 Historical v0.109.0 qualification records remain unchanged and are not evidence
 for v0.112.0.

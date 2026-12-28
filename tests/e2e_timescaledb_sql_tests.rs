@@ -1236,3 +1236,221 @@ async fn test_timescaledb_retention_backend() {
         assert!(result.contains(reason), "{query}: {result}");
     }
 }
+
+#[cfg(feature = "e2e-unsafe-test-hooks")]
+#[ignore = "requires a separate TimescaleDB test-hook build"]
+#[tokio::test]
+async fn test_timescaledb_protected_trim_reconciliation() {
+    let db = measurements().await;
+    let query = "SELECT public.time_bucket(interval '1 hour',ts) AS bucket,count(*) AS n \
+                 FROM public.readings GROUP BY 1";
+    for name in ["trim_fast", "trim_slow", "trim_without_baseline"] {
+        create(&db, name, query, "DIFFERENTIAL").await;
+    }
+    let pgt_ids: Vec<i64> = sqlx::query_scalar(
+        "SELECT pgt_id FROM pgtrickle.pgt_stream_tables WHERE pgt_name IN ('trim_fast','trim_slow','trim_without_baseline') ORDER BY pgt_name",
+    )
+    .fetch_all(&db.pool)
+    .await
+    .unwrap();
+    let cutoff = Bound::Timestamptz(8826 * DAY_US); // 2024-03-01 00:00:00+00
+    let fast_baseline: String =
+        sqlx::query_scalar("SELECT pgtrickle.hypertable_trim_baseline_test($1,$2)")
+            .bind(pgt_ids[0])
+            .bind(json!(cutoff))
+            .fetch_one(&db.pool)
+            .await
+            .unwrap();
+    assert!(fast_baseline.ends_with("members=2"), "{fast_baseline}");
+    assert!(
+        sqlx::query_scalar::<_, bool>(
+            "SELECT column_snapshot ? 'hypertable_trim_baseline' \
+             FROM pgtrickle.pgt_dependencies WHERE pgt_id=$1",
+        )
+        .bind(pgt_ids[0])
+        .fetch_one(&db.pool)
+        .await
+        .unwrap(),
+        "the test baseline must be durably present in the consumer dependency snapshot"
+    );
+
+    // Give the slow consumer a later committed result and a different logical
+    // membership baseline. The fast consumer must not inherit that evidence.
+    db.execute("INSERT INTO public.readings VALUES (900002,'2024-03-02 10:15:00+00',900002,42)")
+        .await;
+    db.refresh_st("trim_slow").await;
+    ts::assert_matches_query(&db, "trim_slow", query).await;
+    let slow_baseline: String =
+        sqlx::query_scalar("SELECT pgtrickle.hypertable_trim_baseline_test($1,$2)")
+            .bind(pgt_ids[1])
+            .bind(json!(cutoff))
+            .fetch_one(&db.pool)
+            .await
+            .unwrap();
+    assert!(slow_baseline.ends_with("members=3"), "{slow_baseline}");
+    assert!(
+        sqlx::query_scalar::<_, bool>(
+            "SELECT NOT EXISTS (SELECT FROM pgtrickle.pgt_dependencies d \
+         WHERE d.pgt_id = ANY($1::bigint[]) AND d.column_snapshot ? 'partition_retention')",
+        )
+        .bind(&pgt_ids)
+        .fetch_one(&db.pool)
+        .await
+        .unwrap()
+    );
+
+    // The source policy runs independently of pg_trickle. The old candidate
+    // remains only an observation; execution reads and proves current membership.
+    let candidate: String =
+        sqlx::query_scalar("SELECT pgtrickle.hypertable_retention_candidate_test($1,$2)")
+            .bind(pgt_ids[0])
+            .bind(json!(cutoff))
+            .fetch_one(&db.pool)
+            .await
+            .unwrap();
+    assert!(candidate.starts_with("candidate-only "), "{candidate}");
+    db.execute(
+        "SELECT drop_chunks('public.readings', older_than => TIMESTAMPTZ '2024-03-01 00:00:00+00')",
+    )
+    .await;
+
+    let fast_frontier_before: serde_json::Value =
+        sqlx::query_scalar("SELECT frontier FROM pgtrickle.pgt_stream_tables WHERE pgt_id=$1")
+            .bind(pgt_ids[0])
+            .fetch_one(&db.pool)
+            .await
+            .unwrap();
+    let slow_frontier_before: serde_json::Value =
+        sqlx::query_scalar("SELECT frontier FROM pgtrickle.pgt_stream_tables WHERE pgt_id=$1")
+            .bind(pgt_ids[1])
+            .fetch_one(&db.pool)
+            .await
+            .unwrap();
+    let fast_rows_before: Option<serde_json::Value> = sqlx::query_scalar(
+        "SELECT pg_catalog.jsonb_agg(pg_catalog.to_jsonb(t) ORDER BY t.bucket) FROM public.trim_fast t",
+    )
+    .fetch_one(&db.pool)
+    .await
+    .unwrap();
+    let mut rolled_back = db.pool.begin().await.unwrap();
+    let rollback_result: serde_json::Value =
+        sqlx::query_scalar("SELECT pgtrickle.hypertable_trim_reconcile_test($1)")
+            .bind(pgt_ids[0])
+            .fetch_one(&mut *rolled_back)
+            .await
+            .unwrap();
+    assert_eq!(
+        rollback_result["history_action"], "Reinitialize",
+        "{rollback_result}"
+    );
+    rolled_back.rollback().await.unwrap();
+    assert!(
+        !sqlx::query_scalar::<_, bool>(
+            "SELECT needs_reinit FROM pgtrickle.pgt_stream_tables WHERE pgt_id=$1",
+        )
+        .bind(pgt_ids[0])
+        .fetch_one(&db.pool)
+        .await
+        .unwrap(),
+        "rollback must not publish the transient reinitialization flag"
+    );
+    let frontier_after_rollback: serde_json::Value =
+        sqlx::query_scalar("SELECT frontier FROM pgtrickle.pgt_stream_tables WHERE pgt_id=$1")
+            .bind(pgt_ids[0])
+            .fetch_one(&db.pool)
+            .await
+            .unwrap();
+    assert_eq!(fast_frontier_before, frontier_after_rollback);
+    let fast_rows_after_rollback: Option<serde_json::Value> = sqlx::query_scalar(
+        "SELECT pg_catalog.jsonb_agg(pg_catalog.to_jsonb(t) ORDER BY t.bucket) FROM public.trim_fast t",
+    )
+    .fetch_one(&db.pool)
+    .await
+    .unwrap();
+    assert_eq!(fast_rows_before, fast_rows_after_rollback);
+
+    let fast: serde_json::Value =
+        sqlx::query_scalar("SELECT pgtrickle.hypertable_trim_reconcile_test($1)")
+            .bind(pgt_ids[0])
+            .fetch_one(&db.pool)
+            .await
+            .unwrap();
+    assert_eq!(fast["history_action"], "Reinitialize", "{fast}");
+    assert_eq!(
+        fast["trim_reconciliation"]["strategy"], "PROTECTED_REINITIALIZE",
+        "{fast}"
+    );
+    assert_eq!(
+        fast["trim_reconciliation"]["group_proof"]["status"], "incomplete",
+        "{fast}"
+    );
+    assert_eq!(fast["trim_reconciliation"]["baseline_members"], 2, "{fast}");
+    assert_eq!(fast["trim_reconciliation"]["current_members"], 2, "{fast}");
+    assert_eq!(
+        fast["trim_reconciliation"]["added"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1,
+        "{fast}"
+    );
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>(
+            "SELECT jsonb_array_length(column_snapshot->'hypertable_trim_baseline'->'members')::bigint \
+             FROM pgtrickle.pgt_dependencies WHERE pgt_id=$1",
+        )
+        .bind(pgt_ids[0])
+        .fetch_one(&db.pool)
+        .await
+        .unwrap(),
+        1
+    );
+    ts::assert_matches_query(&db, "trim_fast", query).await;
+
+    // Baselines are per consumer. Refreshing the fast consumer cannot certify
+    // the slow one's prior membership or advance its frontier.
+    let slow_frontier_after_fast: serde_json::Value =
+        sqlx::query_scalar("SELECT frontier FROM pgtrickle.pgt_stream_tables WHERE pgt_id=$1")
+            .bind(pgt_ids[1])
+            .fetch_one(&db.pool)
+            .await
+            .unwrap();
+    assert_eq!(slow_frontier_before, slow_frontier_after_fast);
+    let slow: serde_json::Value =
+        sqlx::query_scalar("SELECT pgtrickle.hypertable_trim_reconcile_test($1)")
+            .bind(pgt_ids[1])
+            .fetch_one(&db.pool)
+            .await
+            .unwrap();
+    assert_eq!(slow["history_action"], "Reinitialize", "{slow}");
+    assert_eq!(slow["trim_reconciliation"]["baseline_members"], 3, "{slow}");
+    assert_eq!(slow["trim_reconciliation"]["current_members"], 2, "{slow}");
+    assert_eq!(
+        slow["trim_reconciliation"]["group_proof"]["status"], "qualified",
+        "{slow}"
+    );
+    ts::assert_matches_query(&db, "trim_slow", query).await;
+
+    let legacy: serde_json::Value =
+        sqlx::query_scalar("SELECT pgtrickle.hypertable_trim_reconcile_test($1)")
+            .bind(pgt_ids[2])
+            .fetch_one(&db.pool)
+            .await
+            .unwrap();
+    assert_eq!(legacy["history_action"], "Reinitialize", "{legacy}");
+    assert!(legacy["trim_reconciliation"].is_null(), "{legacy}");
+    ts::assert_matches_query(&db, "trim_without_baseline", query).await;
+
+    db.execute("INSERT INTO public.readings VALUES (900001,'2024-03-01 10:15:00+00',900001,42)")
+        .await;
+    db.refresh_st("trim_fast").await;
+    let action: String = sqlx::query_scalar(
+        "SELECT action FROM pgtrickle.pgt_refresh_history WHERE pgt_id=$1 ORDER BY refresh_id DESC LIMIT 1",
+    )
+    .bind(pgt_ids[0])
+    .fetch_one(&db.pool)
+    .await
+    .unwrap();
+    assert_eq!(action, "DIFFERENTIAL");
+    ts::assert_matches_query(&db, "trim_fast", query).await;
+}

@@ -27432,6 +27432,18 @@
       "observed_light_s": null,
       "observed_full_s": null
     },
+    "e2e_timescaledb_sql_tests::test_timescaledb_protected_trim_reconciliation": {
+      "allocation": "asan_only",
+      "features": "pg18,e2e-unsafe-test-hooks",
+      "harness": "PG 18.7 with pinned TimescaleDB and test hooks",
+      "risk_surface": "Protected hypertable TRIM reconciliation",
+      "assertion": "Reconcile each consumer from its committed topology baseline after independent source removal, prove whole-group coverage, recover exactly and resume differential maintenance",
+      "isolation": "per_test_db",
+      "dual_reason": null,
+      "cfg_note": "#[cfg(feature = \"e2e-unsafe-test-hooks\")] #[ignore]",
+      "observed_light_s": null,
+      "observed_full_s": null
+    },
     "e2e_timescaledb_sql_tests::test_timescaledb_sql_rollups": {
       "allocation": "scheduled_only",
       "features": "pg18",
