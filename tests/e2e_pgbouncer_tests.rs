@@ -98,7 +98,7 @@ impl PgBouncerTestDb {
         let pg_hostname = format!("pgt_pg_{}", unique_suffix());
 
         // ── Start PostgreSQL with the pg_trickle extension ─────────────
-        let pg_container = GenericImage::new(img_name, img_tag)
+        let pg_image = GenericImage::new(img_name, img_tag)
             .with_exposed_port(5432_u16.tcp())
             .with_wait_for(WaitFor::message_on_stderr(
                 "database system is ready to accept connections",
@@ -106,13 +106,15 @@ impl PgBouncerTestDb {
             .with_env_var("POSTGRES_PASSWORD", "postgres")
             .with_env_var("POSTGRES_DB", "postgres")
             .with_network(&network.name)
-            .with_container_name(&pg_hostname)
-            .start()
-            .await
-            .expect(
-                "Failed to start PostgreSQL container. \
+            .with_container_name(&pg_hostname);
+        let pg_image = match std::env::var("PGS_E2E_PLATFORM") {
+            Ok(platform) if !platform.is_empty() => pg_image.with_platform(platform),
+            _ => pg_image,
+        };
+        let pg_container = pg_image.start().await.expect(
+            "Failed to start PostgreSQL container. \
                  Did you run `just build-e2e-image` first?",
-            );
+        );
 
         let pg_host_port = pg_container
             .get_host_port_ipv4(5432)
@@ -133,7 +135,7 @@ impl PgBouncerTestDb {
         // `DB_HOST` / `DB_USER` / `DB_PASSWORD` → upstream connection
         // `POOL_MODE = transaction`  → the mode we want to test
         // Default listen port is 5432.
-        let pgb_container = GenericImage::new("edoburu/pgbouncer", "latest")
+        let pgb_image = GenericImage::new("edoburu/pgbouncer", "latest")
             .with_exposed_port(5432_u16.tcp())
             .with_wait_for(WaitFor::message_on_stderr("process up"))
             .with_env_var("DB_HOST", &pg_hostname)
@@ -144,7 +146,12 @@ impl PgBouncerTestDb {
             .with_env_var("MAX_CLIENT_CONN", "100")
             .with_env_var("DEFAULT_POOL_SIZE", "20")
             .with_env_var("AUTH_TYPE", "plain")
-            .with_network(&network.name)
+            .with_network(&network.name);
+        let pgb_image = match std::env::var("PGS_E2E_PLATFORM") {
+            Ok(platform) if !platform.is_empty() => pgb_image.with_platform(platform),
+            _ => pgb_image,
+        };
+        let pgb_container = pgb_image
             .start()
             .await
             .expect("Failed to start PgBouncer container");

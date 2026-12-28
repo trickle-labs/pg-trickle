@@ -70,22 +70,28 @@ impl PgServer {
             .split_once(':')
             .map(|(image, tag)| (image.to_string(), tag.to_string()))
             .unwrap_or_else(|| (configured_image, "latest".into()));
-        let output = tokio::process::Command::new("docker")
-            .args([
-                "run",
-                "--detach",
-                "--name",
-                name,
-                "--network",
-                network,
-                "--publish",
-                "127.0.0.1::5432",
-                "--env",
-                "POSTGRES_PASSWORD=postgres",
-                "--env",
-                "POSTGRES_DB=postgres",
-                &format!("{image}:{tag}"),
-            ])
+        let mut command = tokio::process::Command::new("docker");
+        command.args([
+            "run",
+            "--detach",
+            "--name",
+            name,
+            "--network",
+            network,
+            "--publish",
+            "127.0.0.1::5432",
+            "--env",
+            "POSTGRES_PASSWORD=postgres",
+            "--env",
+            "POSTGRES_DB=postgres",
+        ]);
+        if let Ok(platform) = std::env::var("PGS_E2E_PLATFORM")
+            && !platform.is_empty()
+        {
+            command.args(["--platform", platform.as_str()]);
+        }
+        let output = command
+            .arg(format!("{image}:{tag}"))
             .output()
             .await
             .expect("start PostgreSQL container");
