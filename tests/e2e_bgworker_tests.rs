@@ -2707,10 +2707,6 @@ async fn test_scheduler_backfills_cost_model_and_scans_buffer_guard_while_locked
             "SELECT pgt_id FROM pgtrickle.pgt_stream_tables WHERE pgt_name = 'locked_full_1605_st'",
         )
         .await;
-    db.execute(&format!(
-        "DELETE FROM pgtrickle.pgt_cost_model_summary WHERE pgt_id = {locked_pgt_id}"
-    ))
-    .await;
 
     respawn_scheduler_for_test(&db, "R2 retry witness").await;
 
@@ -2727,6 +2723,24 @@ async fn test_scheduler_backfills_cost_model_and_scans_buffer_guard_while_locked
     .execute(&mut *catalog_lock_tx)
     .await
     .expect("lock pgt_stream_tables row");
+
+    // Clear the summary only after the catalog lock is held so any in-flight
+    // refresh or backfill has finished before the retry witness begins.
+    db.execute(&format!(
+        "DELETE FROM pgtrickle.pgt_cost_model_summary WHERE pgt_id = {locked_pgt_id}"
+    ))
+    .await;
+    let summary_absent_after_lock: bool = db
+        .query_scalar(&format!(
+            "SELECT NOT EXISTS ( \
+                 SELECT 1 FROM pgtrickle.pgt_cost_model_summary WHERE pgt_id = {locked_pgt_id} \
+             )"
+        ))
+        .await;
+    assert!(
+        summary_absent_after_lock,
+        "R2 retry witness must start without a cost-model summary while the catalog row is locked"
+    );
 
     db.execute("INSERT INTO public.unrelated_1605_src VALUES (5, 50)")
         .await;

@@ -578,6 +578,25 @@ async fn test_ec16_function_change_full_refresh_recovery() {
         "After full reinit with new function: 205+210+220+201 = 836"
     );
 
+    // A successful FULL has already incorporated the changed function body;
+    // the next CDC batch must not be skipped as a second EC-16 change.
+    db.execute("INSERT INTO ec16r_src VALUES (5, 2)").await;
+    db.refresh_st("ec16r_fn_st").await;
+    let refresh_result: String = db
+        .query_scalar(
+            "SELECT h.action || '|' || h.status FROM pgtrickle.pgt_refresh_history h
+             JOIN pgtrickle.pgt_stream_tables st USING (pgt_id)
+             WHERE st.pgt_name = 'ec16r_fn_st'
+             ORDER BY h.refresh_id DESC LIMIT 1",
+        )
+        .await;
+    assert_eq!(refresh_result, "DIFFERENTIAL|COMPLETED");
+    db.assert_st_matches_query(
+        "ec16r_fn_st",
+        "SELECT id, ec16r_calc(val) AS computed FROM ec16r_src",
+    )
+    .await;
+
     // needs_reinit should be cleared after the successful reinit
     let reinit: bool = db
         .query_scalar(

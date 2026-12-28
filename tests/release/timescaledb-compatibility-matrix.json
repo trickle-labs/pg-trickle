@@ -40,6 +40,8 @@
       "e2e_timescaledb_sql_tests::test_timescaledb_sql_smoke",
       "e2e_timescaledb_sql_tests::test_timescaledb_retention_dimensions",
       "e2e_timescaledb_sql_tests::test_timescaledb_retention_alignment",
+      "e2e_timescaledb_recovery_tests::test_timescaledb_scheduler_resumes_after_restart_with_pending_cdc",
+      "e2e_timescaledb_recovery_tests::test_timescaledb_pg_trickle_upgrade_from_v01100_preserves_pending_cdc",
       "e2e_timescaledb_composition_tests::test_timescaledb_composition_rollups_survive_lifecycle_and_restart",
       "e2e_timescaledb_composition_tests::test_timescaledb_composition_full_gapfill_tracks_late_data_and_removal",
       "e2e_timescaledb_composition_tests::test_timescaledb_composition_typed_bucket_boundaries_remain_differential",

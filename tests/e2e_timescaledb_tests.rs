@@ -2872,7 +2872,7 @@ async fn test_timescaledb_heap_conversion_rename_move_and_rebuild_preserve_captu
 #[ignore = "requires pg_trickle_e2e image with TimescaleDB and Docker access"]
 #[tokio::test]
 async fn test_timescaledb_logical_restore_adopts_and_reinitializes_time_bucket_consumers() {
-    let db = E2eDb::new_dedicated().await.with_extension().await;
+    let mut db = E2eDb::new_dedicated().await.with_extension().await;
     let expected_ts_version = setup_timescaledb(&db).await;
     db.execute_seq(&[
         "CREATE SCHEMA rr",
@@ -2910,8 +2910,39 @@ async fn test_timescaledb_logical_restore_adopts_and_reinitializes_time_bucket_c
     }
     db.execute("INSERT INTO rr.h VALUES (4, '2026-03-06', 40)")
         .await;
+    db.refresh_st("rr.rollup").await;
+    assert_eq!(
+        latest_refresh_action_and_status(&db, "rr.rollup").await.0,
+        "DIFFERENTIAL",
+        "the faster consumer must advance before the backup snapshot"
+    );
     assert!(e2e::timescaledb::pending_buffer_rows(&db, "rr.h").await > 0);
     let source_oid_before = db.table_oid("rr.h").await as i64;
+    let change_buffer = db.change_buffer_table(source_oid_before).await;
+    let pending_buffer_rows_before: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "SELECT count(*) FROM {change_buffer}"
+    )))
+    .fetch_one(&db.pool)
+    .await
+    .expect("record pending CDC included in the backup snapshot");
+    assert!(pending_buffer_rows_before > 0);
+    let consumer_frontiers_before: (Option<String>, Option<String>) = sqlx::query_as(
+        "SELECT
+             max(frontier::text) FILTER (WHERE pgt_name = 'rollup'),
+             max(frontier::text) FILTER (WHERE pgt_name = 'rows')
+         FROM pgtrickle.pgt_stream_tables WHERE pgt_schema = 'rr'",
+    )
+    .fetch_one(&db.pool)
+    .await
+    .expect("record independent consumer frontiers at backup time");
+    assert!(
+        consumer_frontiers_before.0.is_some() && consumer_frontiers_before.1.is_some(),
+        "both consumers must have durable frontiers at backup time"
+    );
+    assert_ne!(
+        consumer_frontiers_before.0, consumer_frontiers_before.1,
+        "the backup must contain deliberately different consumer frontiers"
+    );
     let container_id = db.container_id().to_owned();
     let source_database: String = db.query_scalar("SELECT current_database()").await;
 
@@ -2953,6 +2984,34 @@ async fn test_timescaledb_logical_restore_adopts_and_reinitializes_time_bucket_c
         create_db.status.success(),
         "CREATE DATABASE failed: {}",
         String::from_utf8_lossy(&create_db.stderr)
+    );
+    db.execute("ALTER SYSTEM SET shared_preload_libraries = 'timescaledb'")
+        .await;
+    db.execute("SELECT pg_reload_conf()").await;
+    let quiesce_workers = tokio::process::Command::new("docker")
+        .args(["restart", container_id.as_str()])
+        .output()
+        .await
+        .expect("restart PostgreSQL without the pg_trickle launcher before restore");
+    assert!(
+        quiesce_workers.status.success(),
+        "restart without pg_trickle failed: {}",
+        String::from_utf8_lossy(&quiesce_workers.stderr)
+    );
+    db.pool = db.reconnect_after_restart().await;
+    let restore_preload: String = db.query_scalar("SHOW shared_preload_libraries").await;
+    assert!(
+        !restore_preload
+            .split(',')
+            .any(|library| library.trim() == "pg_trickle"),
+        "pg_trickle must not be preloaded during logical restore: {restore_preload}"
+    );
+    let restore_workers: i64 = db
+        .query_scalar("SELECT count(*) FROM pg_stat_activity WHERE backend_type LIKE 'pg_trickle%'")
+        .await;
+    assert_eq!(
+        restore_workers, 0,
+        "pg_trickle workers must be absent before restore"
     );
     let disable_pgtrickle = Command::new("docker")
         .args([
@@ -3034,6 +3093,34 @@ async fn test_timescaledb_logical_restore_adopts_and_reinitializes_time_bucket_c
         "TimescaleDB post-restore failed: {}",
         String::from_utf8_lossy(&finish_restore.stderr)
     );
+    let restore_workers_after: i64 = db
+        .query_scalar("SELECT count(*) FROM pg_stat_activity WHERE backend_type LIKE 'pg_trickle%'")
+        .await;
+    assert_eq!(
+        restore_workers_after, 0,
+        "pg_trickle workers must remain absent until pg_restore and TimescaleDB post-restore finish"
+    );
+    db.execute("ALTER SYSTEM RESET shared_preload_libraries")
+        .await;
+    db.execute("SELECT pg_reload_conf()").await;
+    let resume_workers = tokio::process::Command::new("docker")
+        .args(["restart", container_id.as_str()])
+        .output()
+        .await
+        .expect("restart PostgreSQL with pg_trickle after restore completes");
+    assert!(
+        resume_workers.status.success(),
+        "restart with pg_trickle after restore failed: {}",
+        String::from_utf8_lossy(&resume_workers.stderr)
+    );
+    db.pool = db.reconnect_after_restart().await;
+    let resumed_preload: String = db.query_scalar("SHOW shared_preload_libraries").await;
+    assert!(
+        resumed_preload
+            .split(',')
+            .any(|library| library.trim() == "pg_trickle"),
+        "pg_trickle must be preloaded before recovery: {resumed_preload}"
+    );
 
     let restored_options = db
         .pool
@@ -3061,6 +3148,40 @@ async fn test_timescaledb_logical_restore_adopts_and_reinitializes_time_bucket_c
     .expect("inspect restored logical chunks and storage state");
     assert_ne!(source_oid_before, source_oid_after);
     assert!(compressed_chunks > 0, "compressed data must restore");
+    let restored_stream_relids: (i64, i64, Option<String>, Option<String>) = sqlx::query_as(
+        "SELECT max(pgt_relid::bigint) FILTER (WHERE pgt_name = 'rollup'),
+                max(pgt_relid::bigint) FILTER (WHERE pgt_name = 'rows'),
+                max(frontier::text) FILTER (WHERE pgt_name = 'rollup'),
+                max(frontier::text) FILTER (WHERE pgt_name = 'rows')
+         FROM pgtrickle.pgt_stream_tables WHERE pgt_schema = 'rr'",
+    )
+    .fetch_one(&restored_pool)
+    .await
+    .expect("inspect restored stream relations and historical frontiers");
+    let live_stream_relids: (i64, i64) = sqlx::query_as(
+        "SELECT max('rr.rollup'::regclass::oid::bigint),
+                max('rr.rows'::regclass::oid::bigint)",
+    )
+    .fetch_one(&restored_pool)
+    .await
+    .expect("resolve current restored stream relation identities");
+    assert_ne!(restored_stream_relids.0, live_stream_relids.0);
+    assert_ne!(restored_stream_relids.1, live_stream_relids.1);
+    assert_eq!(
+        (restored_stream_relids.2, restored_stream_relids.3),
+        consumer_frontiers_before,
+        "the logical backup must preserve both historical consumer frontiers"
+    );
+    let pending_buffer_rows_after_restore: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "SELECT count(*) FROM {change_buffer}"
+    )))
+    .fetch_one(&restored_pool)
+    .await
+    .expect("inspect restored shared CDC buffer before certifying any frontier");
+    assert_eq!(
+        pending_buffer_rows_after_restore,
+        pending_buffer_rows_before
+    );
     let recovery_report: String = sqlx::query_scalar("SELECT pgtrickle.validate_recovery()")
         .fetch_one(&restored_pool)
         .await
@@ -3074,6 +3195,15 @@ async fn test_timescaledb_logical_restore_adopts_and_reinitializes_time_bucket_c
         .execute(&restored_pool)
         .await
         .expect("explicitly adopt restored capture instance");
+    let invalidated_frontiers: (i64, i64) = sqlx::query_as(
+        "SELECT count(*) FILTER (WHERE frontier IS NULL),
+                count(*) FILTER (WHERE status = 'SUSPENDED' AND needs_reinit)
+         FROM pgtrickle.pgt_stream_tables WHERE pgt_schema = 'rr'",
+    )
+    .fetch_one(&restored_pool)
+    .await
+    .expect("verify cloned frontiers were invalidated before protected recovery");
+    assert_eq!(invalidated_frontiers, (2, 2));
     let restored_rollup_ddl: String =
         sqlx::query_scalar("SELECT pgtrickle.export_definition('rr.rollup')")
             .fetch_one(&restored_pool)
