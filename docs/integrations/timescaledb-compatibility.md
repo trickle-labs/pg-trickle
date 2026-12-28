@@ -159,13 +159,16 @@ consumers use protected recovery, and ordinary DML after the recovered
 baseline resumes differential refresh.
 
 The dedicated autonomous-policy witness creates retention and columnstore
-jobs with one-second schedules, records each job ID and schedule, checks that
-the job owner matches the hypertable owner, and waits up to 45 seconds for a
-successful `job_stats` execution and the expected source or storage change.
-It does not call `run_job`. Both policy fixtures use the default `postgres`
-owner; non-superuser job ownership and privileges remain unqualified. The
-separate retention continuation witness below still calls
-`CALL run_job(job_id)` and is evidence for manual native job invocation only.
+jobs with one-second schedules, checks that the job owner matches the
+hypertable owner, and waits up to 45 seconds for a successful `job_stats`
+execution and the expected source or storage change. The exact-package runner
+retains job IDs, procedures, schedules, start times and statuses, owner and
+session-role context, source and storage changes, consumer recovery, and later
+differential execution in `autonomous-policy-evidence.json`. It does not call
+`run_job`. Both policy fixtures use the default `postgres` owner;
+non-superuser job ownership and privileges remain unqualified. The separate
+retention continuation witness below still calls `CALL run_job(job_id)` and is
+evidence for manual native job invocation only.
 
 ## PR 3A lifecycle operation contract
 

@@ -2018,18 +2018,23 @@ async fn test_timescaledb_autonomous_retention_and_columnstore_policies_recover_
     let retention_job: i32 = db
         .query_scalar("SELECT add_retention_policy('ap.retention_h', drop_after => INTERVAL '1 year', schedule_interval => INTERVAL '1 second')")
         .await;
-    let (retention_owner, retention_source_owner, retention_schedule): (String, String, bool) =
-        sqlx::query_as(
-            "SELECT j.owner::text, pg_get_userbyid(c.relowner)::text,
-                    j.schedule_interval = INTERVAL '1 second'
+    let (
+        retention_owner,
+        retention_source_owner,
+        retention_proc_name,
+        retention_schedule_text,
+        retention_schedule,
+    ): (String, String, String, String, bool) = sqlx::query_as(
+        "SELECT j.owner::text, pg_get_userbyid(c.relowner)::text, j.proc_name::text,
+                j.schedule_interval::text, j.schedule_interval = INTERVAL '1 second'
              FROM timescaledb_information.jobs j
              JOIN pg_catalog.pg_class c ON c.oid = 'ap.retention_h'::regclass
              WHERE j.job_id = $1 AND j.hypertable_schema = 'ap' AND j.hypertable_name = 'retention_h'",
-        )
-        .bind(retention_job)
-        .fetch_one(&db.pool)
-        .await
-        .unwrap_or_else(|error| panic!("inspect autonomous retention policy: {error}"));
+    )
+    .bind(retention_job)
+    .fetch_one(&db.pool)
+    .await
+    .unwrap_or_else(|error| panic!("inspect autonomous retention policy: {error}"));
     assert_eq!(retention_owner, retention_source_owner);
     assert!(retention_schedule, "retention schedule must be one second");
     assert!(
@@ -2064,11 +2069,15 @@ async fn test_timescaledb_autonomous_retention_and_columnstore_policies_recover_
             .map(str::to_ascii_lowercase),
         Some("success".to_owned())
     );
-    assert_eq!(
-        db.query_scalar::<i64>("SELECT count(*) FROM ap.retention_h")
-            .await,
-        1
-    );
+    let remaining_chunks: i64 = db
+        .query_scalar(
+            "SELECT count(*) FROM timescaledb_information.chunks
+             WHERE hypertable_schema = 'ap' AND hypertable_name = 'retention_h'",
+        )
+        .await;
+    assert_eq!(remaining_chunks, 1);
+    let remaining_source_rows: i64 = db.query_scalar("SELECT count(*) FROM ap.retention_h").await;
+    assert_eq!(remaining_source_rows, 1);
     assert_eq!(
         db.query_scalar::<i64>("SELECT count(*) FROM ap.retention_h WHERE id = 3")
             .await,
@@ -2124,10 +2133,15 @@ async fn test_timescaledb_autonomous_retention_and_columnstore_policies_recover_
                AND proc_name LIKE '%compress%'",
         )
         .await;
-    let (columnstore_owner, columnstore_source_owner, columnstore_schedule):
-        (String, String, bool) = sqlx::query_as(
-        "SELECT j.owner::text, pg_get_userbyid(c.relowner)::text,
-                j.schedule_interval = INTERVAL '1 second'
+    let (
+        columnstore_owner,
+        columnstore_source_owner,
+        columnstore_proc_name,
+        columnstore_schedule_text,
+        columnstore_schedule,
+    ): (String, String, String, String, bool) = sqlx::query_as(
+        "SELECT j.owner::text, pg_get_userbyid(c.relowner)::text, j.proc_name::text,
+                j.schedule_interval::text, j.schedule_interval = INTERVAL '1 second'
          FROM timescaledb_information.jobs j
          JOIN pg_catalog.pg_class c ON c.oid = 'ap.columnstore_h'::regclass
          WHERE j.job_id = $1 AND j.hypertable_schema = 'ap' AND j.hypertable_name = 'columnstore_h'",
@@ -2175,16 +2189,41 @@ async fn test_timescaledb_autonomous_retention_and_columnstore_policies_recover_
             )
         }
     );
+    let columnstore_job_stats: (Option<String>, Option<String>) = sqlx::query_as(
+        "SELECT last_run_started_at::text, last_run_status::text
+         FROM timescaledb_information.job_stats WHERE job_id = $1",
+    )
+    .bind(columnstore_job)
+    .fetch_one(&db.pool)
+    .await
+    .unwrap_or_else(|error| panic!("inspect autonomous columnstore job result: {error}"));
+    assert!(columnstore_job_stats.0.is_some());
+    assert_eq!(
+        columnstore_job_stats
+            .1
+            .as_deref()
+            .map(str::to_ascii_lowercase),
+        Some("success".to_owned())
+    );
     let members_after = logical_chunk_membership_snapshot(&db, "ap", "columnstore_h").await;
     let storage_after = physical_chunk_storage_snapshot(&db, "ap", "columnstore_h").await;
-    assert_eq!(
-        members_before, members_after,
+    let logical_members_preserved = members_before == members_after;
+    let physical_storage_changed = storage_before != storage_after;
+    assert!(
+        logical_members_preserved,
         "columnstore conversion preserves logical members and ranges"
     );
-    assert_ne!(
-        storage_before, storage_after,
+    assert!(
+        physical_storage_changed,
         "columnstore policy must change physical storage state"
     );
+    let compressed_chunk_count: i64 = db
+        .query_scalar(
+            "SELECT count(*) FROM timescaledb_information.chunks
+             WHERE hypertable_schema = 'ap' AND hypertable_name = 'columnstore_h' AND is_compressed",
+        )
+        .await;
+    assert!(compressed_chunk_count > 0);
     let dependency_sources: Vec<i64> = sqlx::query_scalar(
         "SELECT d.source_relid::oid::bigint
          FROM pgtrickle.pgt_dependencies d
@@ -2250,6 +2289,68 @@ async fn test_timescaledb_autonomous_retention_and_columnstore_policies_recover_
         !ts_version.is_empty(),
         "the actual TimescaleDB version must be retained"
     );
+    let session_privileges: (String, bool) = sqlx::query_as(
+        "SELECT current_user::text, r.rolsuper
+         FROM pg_catalog.pg_roles r WHERE r.rolname = current_user",
+    )
+    .fetch_one(&db.pool)
+    .await
+    .unwrap_or_else(|error| panic!("inspect autonomous policy test role: {error}"));
+    let policy_evidence = serde_json::json!({
+        "timescaledb_version": ts_version,
+        "scheduler_invocation": "autonomous",
+        "manual_run_job_called": false,
+        "session": {
+            "user": session_privileges.0,
+            "is_superuser": session_privileges.1,
+        },
+        "retention": {
+            "job_id": retention_job,
+            "procedure": retention_proc_name,
+            "schedule_interval": retention_schedule_text,
+            "job_owner": retention_owner,
+            "hypertable_owner": retention_source_owner,
+            "job_owner_matches_hypertable_owner": retention_owner == retention_source_owner,
+            "last_run_started_at": retention_job_stats.0,
+            "last_run_status": retention_job_stats.1,
+            "source_chunks_remaining": remaining_chunks,
+            "source_rows_remaining": remaining_source_rows,
+            "consumers_at_different_frontiers": fast_frontier != slow_frontier,
+            "fast_frontier_before_policy": fast_frontier,
+            "slow_frontier_before_policy": slow_frontier,
+            "consumer_actions": ["REINITIALIZE", "REINITIALIZE"],
+            "pending_cdc_preserved_for_slow_consumer": true,
+            "post_recovery_dml_action": "DIFFERENTIAL",
+        },
+        "columnstore": {
+            "job_id": columnstore_job,
+            "procedure": columnstore_proc_name,
+            "schedule_interval": columnstore_schedule_text,
+            "job_owner": columnstore_owner,
+            "hypertable_owner": columnstore_source_owner,
+            "job_owner_matches_hypertable_owner": columnstore_owner == columnstore_source_owner,
+            "last_run_started_at": columnstore_job_stats.0,
+            "last_run_status": columnstore_job_stats.1,
+            "compressed_chunk_count": compressed_chunk_count,
+            "logical_members_preserved": logical_members_preserved,
+            "physical_storage_changed": physical_storage_changed,
+            "consumer_reinitializations": {"fast": fast_reinits, "slow": slow_reinits},
+            "post_recovery_dml_action": "DIFFERENTIAL",
+        },
+    });
+    if let Ok(path) = std::env::var("PGT_TIMESCALEDB_POLICY_EVIDENCE_PATH") {
+        use std::io::Write;
+        let mut output = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+            .unwrap_or_else(|error| panic!("create autonomous policy evidence {path}: {error}"));
+        serde_json::to_writer_pretty(&mut output, &policy_evidence)
+            .expect("serialize autonomous policy evidence");
+        output
+            .write_all(b"\n")
+            .expect("finish autonomous policy evidence");
+    }
 }
 
 #[ignore = "requires pg_trickle_e2e_timescaledb image with timescaledb installed"]
