@@ -4552,7 +4552,10 @@ fn dollar_quote_tag(content: &str, default_empty: bool, base_tag: &str) -> Strin
 }
 
 /// Format a stream table's configuration as an executable PostgreSQL DDL script.
-pub(super) fn format_export_definition(st: &StreamTableMeta) -> String {
+pub(super) fn format_export_definition(
+    st: &StreamTableMeta,
+    requested_refresh_mode: &str,
+) -> String {
     let qualified = format!(
         "{}.{}",
         quote_ident(&st.pgt_schema),
@@ -4585,7 +4588,7 @@ pub(super) fn format_export_definition(st: &StreamTableMeta) -> String {
 
     ddl.push_str(&format!(
         ",\n  refresh_mode => '{}'",
-        st.refresh_mode.as_str()
+        requested_refresh_mode
     ));
     ddl.push_str(&format!(
         ",\n  orchestration_mode => '{}'",
@@ -4670,7 +4673,13 @@ pub(super) fn format_export_definition(st: &StreamTableMeta) -> String {
 pub(super) fn export_definition(st_name: &str) -> Result<String, PgTrickleError> {
     let (schema, table) = parse_qualified_name(st_name)?;
     let st = StreamTableMeta::get_by_name(&schema, &table)?;
-    Ok(format_export_definition(&st))
+    let requested_refresh_mode = Spi::get_one_with_args::<String>(
+        "SELECT requested_refresh_mode FROM pgtrickle.pgt_stream_tables WHERE pgt_id = $1",
+        &[st.pgt_id.into()],
+    )
+    .map_err(|e| PgTrickleError::SpiError(e.to_string()))?
+    .ok_or_else(|| PgTrickleError::NotFound(format!("Stream table {st_name} not found")))?;
+    Ok(format_export_definition(&st, &requested_refresh_mode))
 }
 
 /// Quote an identifier for safe use in SQL.
@@ -5202,7 +5211,7 @@ mod tests {
     #[test]
     fn test_format_export_definition_topk_and_valid_drop() {
         let meta = sample_export_meta();
-        let ddl = format_export_definition(&meta);
+        let ddl = format_export_definition(&meta, "FULL");
 
         assert!(!ddl.contains("DROP STREAM TABLE"));
         assert!(ddl.contains("diamond_consistency => 'none'"));
@@ -5226,7 +5235,7 @@ mod tests {
         meta.topk_order_by = Some("score DESC".to_string());
         meta.topk_offset = Some(1);
 
-        let ddl = format_export_definition(&meta);
+        let ddl = format_export_definition(&meta, "FULL");
         assert!(ddl.contains(
             "$pgt$SELECT id FROM public.audit_src ORDER BY score DESC LIMIT 2 OFFSET 1$pgt$::text"
         ));
@@ -5241,7 +5250,7 @@ mod tests {
         meta.topk_limit = None;
         meta.topk_order_by = None;
 
-        let ddl = format_export_definition(&meta);
+        let ddl = format_export_definition(&meta, "FULL");
         assert!(ddl.starts_with(
             "DO $pgt_drop$ BEGIN PERFORM pgtrickle.drop_stream_table('\"MySchema\".\"a''b$$c\"'); EXCEPTION WHEN undefined_table THEN NULL; END $pgt_drop$;\n"
         ));
@@ -5259,11 +5268,17 @@ mod tests {
         meta.fuse_ceiling = Some(1000);
         meta.fuse_sensitivity = Some(3);
 
-        let ddl = format_export_definition(&meta);
+        let ddl = format_export_definition(&meta, "FULL");
         assert!(ddl.contains("diamond_consistency => 'atomic'"));
         assert!(ddl.contains(
             "SELECT pgtrickle.alter_stream_table('public.audit_top', tier => 'warm', fuse => 'on', fuse_ceiling => 1000, fuse_sensitivity => 3);"
         ));
+    }
+
+    #[test]
+    fn test_format_export_definition_preserves_auto_mode() {
+        let ddl = format_export_definition(&sample_export_meta(), "AUTO");
+        assert!(ddl.contains("refresh_mode => 'AUTO'"));
     }
 
     fn col(name: &str, oid: u32) -> ColumnDef {

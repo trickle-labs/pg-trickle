@@ -27,18 +27,42 @@ maintenance.
 This selection covers each aggregate family against ordinary DML and at least
 one protected lifecycle transition. The two removal cases distinguish aligned
 and non-aligned group cuts. Restart is composed with a slow consumer and
-committed pending CDC. PR 3B owns the broader restore and upgrade matrix; PR 3C
-adds persisted time-series SQL and result/strategy checks to those witnesses
-when the shared fixtures and current candidate are available.
+committed pending CDC. PR 3B is merged; this report adds SQL composition to its
+shared restart, restore, and upgrade fixtures instead of introducing a second
+operational harness.
 
-The native PostgreSQL control remains the existing matrix control suite. The
-new TimescaleDB cases are selected only for the three TimescaleDB rows.
+## Bounded operational composition
+
+The matrix combines distinct failure mechanisms instead of repeating every SQL
+function across every operation. The six composition tests run for each of the
+three TimescaleDB versions. The logical-restore test and two PR 3B restart and
+pg_trickle-upgrade tests are also selected in the shared 37-case TimescaleDB
+set. A native PostgreSQL MIN/MAX/HAVING regression is selected with the six
+existing native controls, for seven native cases per architecture.
+
+| Risk mechanism | Representative persisted SQL | Required evidence |
+|---|---|---|
+| PostgreSQL restart and scheduler resumption | Grouped `time_bucket()` COUNT/SUM/MIN/MAX; affected-group `first()`/`last()` and filtered `histogram()`; downstream rollup | Pending committed CDC, distinct fast/slow frontiers, quiesce/resume, observed first scheduled refresh, exact results, protected recovery if needed, then ordinary and late writes |
+| Logical backup and restore | Grouped rollup with native dimension join, MIN/MAX, bookends and filtered histogram; row stream; AUTO gapfill with `locf()`/`interpolate()`; downstream consumer | Supported TimescaleDB hooks, compressed and rowstore inputs, changed relation identities, preserved-but-untrusted historical frontiers, capture adoption/rebuild, persisted function owner and search path, protected reconstruction, exact results and later maintenance |
+| TimescaleDB extension upgrades | Grouped bucket aggregates, affected-group aggregates, compressed input, FULL-only gapfill, and downstream consumer | Direct `2.31.2→2.32.1`, direct `2.31.2→2.32.3`, and chained `2.31.2→2.32.1→2.32.3`; actual extension versions, capture identities, protected recovery, exact results, function ownership and post-upgrade strategy |
+| pg_trickle upgrade ordering | The same persisted SQL set, starting from the existing v0.110.0 upgrade witness | Both supported extension orders for all three TimescaleDB paths; exact metadata/query identity, pending CDC, independent consumers, recovery and subsequent maintenance. The published v0.106.1 direct-upgrade floor remains unchanged and is covered by the repository's existing release-upgrade gate. |
+| Native aggregate behavior | Ordinary grouped MIN/MAX with a group hidden by `HAVING`, then made visible and changed again | Native exact multiset control; a paired PR 3B-base reproduction proves the original stale-extrema defect |
+
+Full-only gapfill is selected in restore and upgrade paths, while the separate
+late-data/removal composition test checks its boundaries and downstream output.
+All exact-result checks compare bidirectionally with `EXCEPT ALL` at a stable
+refresh boundary. Differential capability requires an explicit differential
+action and strategy; an accepted `APPEND_ONLY` strategy remains differential.
+Protected `REINITIALIZE/FULL` recovery is reported separately and cannot stand
+in for ordinary differential maintenance.
+
+The native PostgreSQL matrix includes the focused MIN/MAX/HAVING control.
 Unsupported upstream operations remain explicitly unavailable or rejected in
 the shared compatibility matrix rather than being simulated as supported.
 
 ## Observed SQL and lifecycle dispositions
 
-The per-version `lifecycle_capabilities` records in the raw reports give the
+Historical per-version `lifecycle_capabilities` records in the raw reports give the
 same disposition for each of TimescaleDB 2.31.2, 2.32.1, and 2.32.3:
 
 | Disposition | Executed witnesses |
@@ -57,10 +81,34 @@ ordinary rollover. Attach/removal/split/merge and uncertain storage changes
 use protected `REINITIALIZE` with effective FULL, then differential execution
 resumes after the promoted baseline. `time_bucket_gapfill()`, `locf()`, and
 `interpolate()` use FULL when explicitly requested or selected by AUTO, and
-explicit DIFFERENTIAL is rejected. The 35-case reports retain the per-refresh
+explicit DIFFERENTIAL is rejected. The historical 35-case reports retain the per-refresh
 action, effective mode, strategy, exact query result, and frontier evidence.
 
-## Exact current-main development-package qualification
+## Stage B1 handoff
+
+The existing lifecycle suite supplies ordinary compatibility evidence for
+bucket-aligned removal with complete groups, non-aligned removal, late
+historical writes, and populated source detach/reattach. The restart and
+recovery witnesses supply independent consumer frontiers, pending CDC, and
+exact downstream results. The reconciled restore and upgrade witnesses add
+persisted query and TimescaleDB function identity across operational recovery.
+These results become exact-candidate handoff evidence only after the pending
+AMD64 and ARM64 matrices pass.
+
+The shared restore path and TimescaleDB hooks are reusable recovery test
+infrastructure. None of these results proves that Stage B1 retention-enabled
+state survives restart or restore, and none is a Stage B1 retention-specific
+baseline or action-boundary witness. PR #1889 retains ownership of those
+retention proofs. Public hypertable retention remains disabled; Stage B2 owns
+public admission and activation.
+
+## Historical pre-PR 3B development-package qualification
+
+The following `8281a6c` matrix and its original cross-architecture `222/222`
+result are preserved as completed historical evidence. They used base
+`9421b2fd8fff5572fc5ff7aad6a98848343842f9` and predate merged PR 3B
+`2e377eebfa3f510d3ffde0b08761b8f6b8f101f1`; they do not qualify the reconciled
+PR #1891 candidate.
 
 Integrated candidate `8281a6c4906fbc68a7415896a5296bf1f01d5038` is based on
 current `main` at `9421b2fd8fff5572fc5ff7aad6a98848343842f9`. Its exact Linux
@@ -167,42 +215,62 @@ repository's Python 3.10 type syntax; `just lint` passed with Python 3.12.
 These environment-limited first attempts are documented and do not replace
 the passing host reruns.
 
-| PostgreSQL | TimescaleDB | Current-main ARM64 | Current-main AMD64 |
+| PostgreSQL | TimescaleDB | Historical ARM64 | Historical AMD64 |
 |---|---|---|---|
 | 18.7 | 2.31.2 | Tier B 35/35; zero failures/skips/retries/exclusions | Tier B 35/35; zero failures/skips/retries/exclusions |
 | 18.7 | 2.32.1 | Tier B 35/35; zero failures/skips/retries/exclusions | Tier B 35/35; zero failures/skips/retries/exclusions |
 | 18.7 | 2.32.3 | Tier B 35/35; zero failures/skips/retries/exclusions | Tier B 35/35; zero failures/skips/retries/exclusions |
 | 18.7 | absent | Tier B 6/6; zero failures/skips/retries/exclusions | Tier B 6/6; zero failures/skips/retries/exclusions |
 
-Current-main ARM64 and AMD64 each executed 111/111 required cases. Their
-combined current-main result is 222/222. The earlier pre-merge 130b candidate
-is not used to infer either architecture's current-main result.
+The historical ARM64 and AMD64 candidates each executed 111/111 required cases;
+their combined historical result is 222/222. Neither result qualifies the
+reconciled PR #1891 candidate.
 
 Development-package results and final frozen v0.112.0 release-package results
 must remain separate. Record source revision, package payload and installed
 library hashes, upstream image digest, architecture, exact command, raw report,
 case counts, and every first-attempt failure with each run.
 
+## Reconciled PR 3B/3C candidate
+
+PR #1884 merged into main at `2e377eebfa3f510d3ffde0b08761b8f6b8f101f1`.
+PR #1891 merged that base in `4ede80479001b58b49e6e128c723908773cb7b83`.
+The conflict resolution retained all six PR 3C composition cases, added the
+two PR 3B scheduler and pg_trickle-upgrade cases to the TimescaleDB selection,
+and preserved the protected-recovery function-identity correction and shared
+APPEND_ONLY-aware assertions. The upgrade workflow now builds the supported
+2.32.1 image before the 2.32.3 target for the chained path.
+
+Focused local ARM64 evidence on the dirty worktree candidate is recorded in
+the [PR #1891 composition evidence directory](../../tests/release/evidence/v0.112.0-pr1891-composition/README.md): all six composition cases plus
+three shared oracle tests passed against TimescaleDB 2.32.3 (9/9); the expanded
+logical-restore and scheduler-resumption witnesses each passed (1/1); and the
+native MIN/MAX/HAVING control passed (1/1). The same native control fails on
+the exact PR 3B base runtime with an extra `(80,80)` row and missing `(55,80)`
+extrema, retained alongside the corrected pass. These local images are not
+candidate-provenance attestations.
+
+The reconciled Tier B expected inventory is 37 cases for each of TimescaleDB
+2.31.2, 2.32.1, and 2.32.3, plus seven native PostgreSQL controls: 118 cases
+per architecture and 236 total. A separate installed-extension upgrade-order
+set has six scenarios per architecture: three direct/chained TimescaleDB
+paths, each in both extension upgrade orders. The exact hosted development
+package matrix and upgrade-order evidence remain pending until the final
+committed candidate is selected. The old 222/222 result above is not reused.
+
+The repository supports direct pg_trickle upgrades from v0.106.1. The shared
+upgrade-order runner starts its operational SQL-composition fixture at the
+existing v0.110.0 baseline and does not expand or change that floor; the
+v0.106.1 path remains under the existing release-upgrade qualification gate.
+
 ## Coordination and retention boundary
 
-PR 3B (#1884, current head `c00102f252f461d1e434a9ce3993b07d2e385a64`, open
-and ready for review) owns general restart, backup/restore, and upgrade
-mechanics. Its `test_timescaledb_logical_restore_adopts_and_reinitializes_time_bucket_consumers`
-preserves a persisted rollup through capture adoption and protected baseline
-promotion. Its
-`test_timescaledb_pg_trickle_upgrade_from_v01100_preserves_pending_cdc` uses a
-grouped `time_bucket` consumer, different consumer frontiers, pending CDC,
-compressed data, exact equality, and later differential refresh. PR 3C adds
-restart composition for the aggregate families above, and the existing logical
-restore time-bucket witness is included in both current-main matrices. The
-broader PR 3B restore and upgrade composition remains unqualified by this PR
-until PR 3B lands and both suites are reconciled and rerun on the exact 3C
-candidate.
-
-Stage B1 (#1889) owns protected source-driven TRIM reconciliation. The relevant
-handoff from this matrix is the bucket-aligned and non-aligned removal pair,
-late historical data, current-live-source exactness, multiple consumers, and
-downstream propagation. In the aligned witness, autonomous TimescaleDB
+Stage B1 (#1889) owns protected source-driven TRIM reconciliation, its
+per-consumer retention baseline, and action-boundary protection. The handoff
+from this matrix is classified as ordinary lifecycle/SQL compatibility:
+bucket-aligned and non-aligned source removal, late historical data,
+current-live-source exactness, multiple consumers, and downstream propagation.
+In the aligned witness, autonomous TimescaleDB
 retention removes an expired one-day chunk containing a complete hourly group;
 two consumers at different frontiers recover independently, pending CDC stays
 available to the lagging consumer, a downstream consumer matches the native
@@ -211,23 +279,26 @@ TimescaleDB removes one of two half-hour chunks contributing to an hourly
 bucket; protected recovery returns the one remaining row exactly, and a late
 historical insert recreates the range and refreshes differentially. Populated
 attach/detach/reattach and downstream checks are in the storage-transition
-witness. These cases passed on all three qualified TimescaleDB versions on
-both architectures. This is ordinary source-lifecycle evidence. It does not
-qualify public TRIM execution or activation. Stage B2 remains separately
-gated; hypertable RETAIN, historical reconstruction, automatic
-delete-with-source, and managed source removal stay disabled.
+witness. These cases do not prove that retention-enabled state survives
+restart or restore, and they do not qualify a Stage B1 retention-specific
+baseline or action boundary. They are not an actual Stage B1 TRIM witness.
+Stage B2 owns public admission and activation; hypertable RETAIN, historical
+reconstruction, automatic delete-with-source, and managed source removal stay
+disabled.
 
 ## Remaining qualification gates
 
-- Reconcile PR 3A lifecycle dispositions, PR 3B recovery/upgrade fixtures, and
-  relevant parallel work against current main while preserving their required
-  cases.
-- Reconcile and execute broader PR 3B restore/upgrade composition on the final
-  3C candidate after PR #1884 lands.
-- Re-run affected qualification after PR 3B and relevant parallel PRs merge;
-  the current cross-architecture verdict binds to `8281a6c` and its 0.111.0
-  development packages, not the frozen v0.112.0 release package.
-- Execute final-candidate restart/restore/upgrade composition after PR 3B is
-  merged and its fixtures are reconciled.
-- Obtain independent review and mandatory merge-queue qualification. Exact
-  v0.112.0 release-package qualification remains a later release gate.
+- Complete the exact-candidate AMD64 and ARM64 Tier B matrix and all six
+  TimescaleDB/pg_trickle upgrade-order scenarios; retain package provenance,
+  image and installed-library hashes, exact commands, function identities,
+  strategies, frontiers, and first-attempt failures.
+- Reconcile relevant native-topology work in PR #1890. If it merges before
+  #1891, update the base and rerun affected native, TimescaleDB, and downstream
+  qualification. If #1891 merges first, hand its exact regression and test
+  changes to #1890.
+- Send Stage B1 (#1889) the ordinary lifecycle evidence classification and
+  explicit limits above. Keep its retention baseline and action-boundary proof
+  under #1889's ownership.
+- Obtain independent review and mandatory merge-group qualification. The
+  frozen exact v0.112.0 release-package gate remains separate from this
+  development-package PR.

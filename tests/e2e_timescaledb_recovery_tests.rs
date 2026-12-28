@@ -336,11 +336,25 @@ async fn test_timescaledb_scheduler_resumes_after_restart_with_pending_cdc() {
     ])
     .await;
 
-    let query = "SELECT id, ts, v FROM ts_sched.h";
-    db.create_st("ts_sched.fast", query, "1s", "DIFFERENTIAL")
+    let rollup_query = "SELECT time_bucket(interval '1 day', ts) AS bucket,
+        count(*) AS samples, sum(v) AS total, min(v) AS lo, max(v) AS hi
+        FROM ts_sched.h GROUP BY 1";
+    let rows_query = "SELECT id, ts, v FROM ts_sched.h";
+    let downstream_query = "SELECT bucket, total FROM ts_sched.fast";
+    db.create_st("ts_sched.fast", rollup_query, "1s", "DIFFERENTIAL")
         .await;
-    db.create_st("ts_sched.slow", query, "1h", "DIFFERENTIAL")
+    db.create_st("ts_sched.slow", rows_query, "1h", "DIFFERENTIAL")
         .await;
+    db.create_st(
+        "ts_sched.downstream",
+        downstream_query,
+        "1h",
+        "DIFFERENTIAL",
+    )
+    .await;
+    e2e::timescaledb::assert_matches_query(&db, "ts_sched.fast", rollup_query).await;
+    e2e::timescaledb::assert_matches_query(&db, "ts_sched.slow", rows_query).await;
+    e2e::timescaledb::assert_matches_query(&db, "ts_sched.downstream", downstream_query).await;
     assert!(
         db.wait_for_scheduler(std::time::Duration::from_secs(30))
             .await,
@@ -354,10 +368,18 @@ async fn test_timescaledb_scheduler_resumes_after_restart_with_pending_cdc() {
     db.execute("INSERT INTO ts_sched.h VALUES (3, '2026-02-10', 30)")
         .await;
     db.refresh_st("ts_sched.fast").await;
-    assert_eq!(
-        refresh_action(&db, "ts_sched.fast").await,
-        ("DIFFERENTIAL".to_owned(), "COMPLETED".to_owned())
-    );
+    e2e::timescaledb::assert_refresh(
+        &db,
+        "ts_sched.fast",
+        "DIFFERENTIAL",
+        "DIFFERENTIAL",
+        "DIFFERENTIAL",
+        None,
+    )
+    .await;
+    e2e::timescaledb::assert_matches_query(&db, "ts_sched.fast", rollup_query).await;
+    db.execute("SELECT pgtrickle.pause_scheduler(ARRAY['ts_sched.fast'])")
+        .await;
     let fast_frontier_before = stream_state(&db, "ts_sched.fast").await.2;
     let slow_frontier_before = stream_state(&db, "ts_sched.slow").await.2;
     assert!(
@@ -435,6 +457,35 @@ async fn test_timescaledb_scheduler_resumes_after_restart_with_pending_cdc() {
         .await,
         "scheduled refresh must resume without a manual refresh after restart"
     );
+    let scheduled: (String, String, Option<String>, bool, String, Option<String>) = sqlx::query_as(
+        "SELECT h.action, h.status, h.merge_strategy_used, h.was_full_fallback,
+                s.requested_refresh_mode, s.effective_refresh_mode
+         FROM pgtrickle.pgt_refresh_history h
+         JOIN pgtrickle.pgt_stream_tables s USING (pgt_id)
+         WHERE s.pgt_schema = 'ts_sched' AND s.pgt_name = 'fast'
+           AND h.refresh_id > $1 AND h.initiated_by = 'SCHEDULER'
+           AND h.action = 'DIFFERENTIAL' AND h.status = 'COMPLETED'
+         ORDER BY h.refresh_id DESC LIMIT 1",
+    )
+    .bind(fast_refresh_id)
+    .fetch_one(&db.pool)
+    .await
+    .expect("read the post-restart scheduler refresh evidence");
+    assert_eq!(scheduled.0, "DIFFERENTIAL");
+    assert_eq!(scheduled.1, "COMPLETED");
+    assert!(
+        scheduled
+            .2
+            .as_deref()
+            .is_some_and(|strategy| strategy != "FULL")
+            && !scheduled.3,
+        "scheduler refresh must apply differentially without a FULL fallback: {scheduled:?}"
+    );
+    assert_eq!(scheduled.4, "DIFFERENTIAL");
+    assert!(
+        matches!(scheduled.5.as_deref(), Some("DIFFERENTIAL" | "APPEND_ONLY")),
+        "scheduler selected an unexpected effective mode: {scheduled:?}"
+    );
     let fast_frontier_after = stream_state(&db, "ts_sched.fast").await.2;
     assert!(
         fast_frontier_after.is_some(),
@@ -449,16 +500,80 @@ async fn test_timescaledb_scheduler_resumes_after_restart_with_pending_cdc() {
         e2e::timescaledb::pending_buffer_rows(&db, "ts_sched.h").await > 0,
         "the slow consumer must retain committed CDC after the fast scheduled refresh"
     );
-    db.assert_st_matches_query("ts_sched.fast", query).await;
+    e2e::timescaledb::assert_refresh(
+        &db,
+        "ts_sched.fast",
+        "DIFFERENTIAL",
+        "DIFFERENTIAL",
+        "DIFFERENTIAL",
+        None,
+    )
+    .await;
+    e2e::timescaledb::assert_matches_query(&db, "ts_sched.fast", rollup_query).await;
+    db.refresh_st("ts_sched.downstream").await;
+    e2e::timescaledb::assert_refresh(
+        &db,
+        "ts_sched.downstream",
+        "DIFFERENTIAL",
+        "DIFFERENTIAL",
+        "DIFFERENTIAL",
+        None,
+    )
+    .await;
+    e2e::timescaledb::assert_matches_query(&db, "ts_sched.downstream", downstream_query).await;
 
     db.refresh_st("ts_sched.slow").await;
-    assert_eq!(
-        refresh_action(&db, "ts_sched.slow").await,
-        ("DIFFERENTIAL".to_owned(), "COMPLETED".to_owned())
-    );
-    for stream in ["ts_sched.fast", "ts_sched.slow"] {
-        db.assert_st_matches_query(stream, query).await;
+    e2e::timescaledb::assert_refresh(
+        &db,
+        "ts_sched.slow",
+        "DIFFERENTIAL",
+        "DIFFERENTIAL",
+        "DIFFERENTIAL",
+        None,
+    )
+    .await;
+    for (stream, query) in [
+        ("ts_sched.fast", rollup_query),
+        ("ts_sched.slow", rows_query),
+        ("ts_sched.downstream", downstream_query),
+    ] {
+        e2e::timescaledb::assert_matches_query(&db, stream, query).await;
     }
+
+    // Late data and an update after restart must still use supported
+    // differential maintenance and propagate to the downstream consumer.
+    db.execute_seq(&[
+        "INSERT INTO ts_sched.h VALUES (5, '2026-01-06', 50)",
+        "UPDATE ts_sched.h SET v = 41 WHERE id = 4",
+    ])
+    .await;
+    for (stream, query) in [
+        ("ts_sched.fast", rollup_query),
+        ("ts_sched.slow", rows_query),
+    ] {
+        db.refresh_st(stream).await;
+        e2e::timescaledb::assert_refresh(
+            &db,
+            stream,
+            "DIFFERENTIAL",
+            "DIFFERENTIAL",
+            "DIFFERENTIAL",
+            None,
+        )
+        .await;
+        e2e::timescaledb::assert_matches_query(&db, stream, query).await;
+    }
+    db.refresh_st("ts_sched.downstream").await;
+    e2e::timescaledb::assert_refresh(
+        &db,
+        "ts_sched.downstream",
+        "DIFFERENTIAL",
+        "DIFFERENTIAL",
+        "DIFFERENTIAL",
+        None,
+    )
+    .await;
+    e2e::timescaledb::assert_matches_query(&db, "ts_sched.downstream", downstream_query).await;
 }
 
 #[ignore = "requires verified v0.110.0 package, candidate package, TimescaleDB image, and Docker access"]

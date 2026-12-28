@@ -213,6 +213,8 @@ jobs:
           DOCKER_PLATFORM: linux/${{ matrix.arch }}
         run: |
           PGS_E2E_BASE_IMAGE=pg_trickle_e2e:latest DOCKER_PLATFORM="$DOCKER_PLATFORM" \
+            tests/build_e2e_timescaledb_image.sh timescaledb-pg18.7-2.32.1
+          PGS_E2E_BASE_IMAGE=pg_trickle_e2e:latest DOCKER_PLATFORM="$DOCKER_PLATFORM" \
             tests/build_e2e_timescaledb_image.sh timescaledb-pg18.7-2.32.3
           PGT_EXTENSION_DIR="$RUNNER_TEMP/extracted/pg_trickle-pg18" \
             PGT_RELEASE_CANDIDATE_COMMIT="$CANDIDATE_COMMIT" \

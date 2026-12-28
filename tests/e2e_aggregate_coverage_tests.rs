@@ -606,8 +606,11 @@ async fn test_agg_having_visible_group_seeds_min_max_from_rescan() {
     let db = E2eDb::new().await.with_extension().await;
     db.execute("CREATE TABLE agg_having_extrema (id INT PRIMARY KEY, grp TEXT, val INT NOT NULL)")
         .await;
-    db.execute("INSERT INTO agg_having_extrema VALUES (1, 'a', 55)")
-        .await;
+    db.execute(
+        "INSERT INTO agg_having_extrema VALUES
+         (1, 'a', 55), (3, 'b', 120), (4, 'b', 130), (5, 'c', 25)",
+    )
+    .await;
 
     let query = "SELECT grp, COUNT(*) AS n, SUM(val) AS total, MIN(val) AS lo, MAX(val) AS hi \
                  FROM agg_having_extrema GROUP BY grp HAVING SUM(val) >= 100";
@@ -617,6 +620,113 @@ async fn test_agg_having_visible_group_seeds_min_max_from_rescan() {
         .await;
 
     db.execute("INSERT INTO agg_having_extrema VALUES (2, 'a', 80)")
+        .await;
+    refresh_differential(&db, "agg_having_extrema_st").await;
+    db.assert_st_matches_query("agg_having_extrema_st", query)
+        .await;
+    let extrema: (i32, i32, i32, i32) = sqlx::query_as(
+        "SELECT a.lo, a.hi, b.lo, b.hi
+         FROM agg_having_extrema_st a JOIN agg_having_extrema_st b ON a.grp = 'a' AND b.grp = 'b'",
+    )
+    .fetch_one(&db.pool)
+    .await
+    .expect("read visible extrema groups after the hidden group crosses HAVING");
+    assert_eq!(extrema, (55, 80, 120, 130));
+
+    db.execute("INSERT INTO agg_having_extrema VALUES (6, 'a', 100)")
+        .await;
+    refresh_differential(&db, "agg_having_extrema_st").await;
+    db.assert_st_matches_query("agg_having_extrema_st", query)
+        .await;
+    db.execute("DELETE FROM agg_having_extrema WHERE id=6")
+        .await;
+    refresh_differential(&db, "agg_having_extrema_st").await;
+    db.assert_st_matches_query("agg_having_extrema_st", query)
+        .await;
+    let extrema: (i32, i32) =
+        sqlx::query_as("SELECT lo, hi FROM agg_having_extrema_st WHERE grp = 'a'")
+            .fetch_one(&db.pool)
+            .await
+            .expect("read active group a extrema after a maximum delete");
+    assert_eq!(extrema, (55, 80));
+    db.execute("UPDATE agg_having_extrema SET val=70 WHERE id=1")
+        .await;
+    refresh_differential(&db, "agg_having_extrema_st").await;
+    db.assert_st_matches_query("agg_having_extrema_st", query)
+        .await;
+    let extrema: (i32, i32) =
+        sqlx::query_as("SELECT lo, hi FROM agg_having_extrema_st WHERE grp = 'a'")
+            .fetch_one(&db.pool)
+            .await
+            .expect("read active group a extrema after a minimum update");
+    assert_eq!(extrema, (70, 80));
+    db.execute("UPDATE agg_having_extrema SET val=20 WHERE id=2")
+        .await;
+    refresh_differential(&db, "agg_having_extrema_st").await;
+    db.assert_st_matches_query("agg_having_extrema_st", query)
+        .await;
+    let group_a: Option<(i32, i32)> =
+        sqlx::query_as("SELECT lo, hi FROM agg_having_extrema_st WHERE grp = 'a'")
+            .fetch_optional(&db.pool)
+            .await
+            .expect("check group a after it falls below HAVING");
+    assert_eq!(group_a, None, "a group below HAVING must leave the result");
+    db.execute("UPDATE agg_having_extrema SET val=30 WHERE id=2")
+        .await;
+    refresh_differential(&db, "agg_having_extrema_st").await;
+    db.assert_st_matches_query("agg_having_extrema_st", query)
+        .await;
+    let extrema: (i32, i32) =
+        sqlx::query_as("SELECT lo, hi FROM agg_having_extrema_st WHERE grp = 'a'")
+            .fetch_one(&db.pool)
+            .await
+            .expect("read group a extrema after it becomes visible again");
+    assert_eq!(extrema, (30, 70));
+    db.execute("DELETE FROM agg_having_extrema WHERE id=1")
+        .await;
+    refresh_differential(&db, "agg_having_extrema_st").await;
+    db.assert_st_matches_query("agg_having_extrema_st", query)
+        .await;
+    let group_a: Option<(i32, i32)> =
+        sqlx::query_as("SELECT lo, hi FROM agg_having_extrema_st WHERE grp = 'a'")
+            .fetch_optional(&db.pool)
+            .await
+            .expect("check group a after deleting its minimum");
+    assert_eq!(
+        group_a, None,
+        "deleting an extremum can hide the group again"
+    );
+
+    // The independent hidden group must use its own affected-group rescan;
+    // later extremum changes cannot alter the still-visible group b.
+    db.execute("INSERT INTO agg_having_extrema VALUES (6, 'c', 75)")
+        .await;
+    refresh_differential(&db, "agg_having_extrema_st").await;
+    db.assert_st_matches_query("agg_having_extrema_st", query)
+        .await;
+    db.execute("UPDATE agg_having_extrema SET val=80 WHERE id=6")
+        .await;
+    refresh_differential(&db, "agg_having_extrema_st").await;
+    db.assert_st_matches_query("agg_having_extrema_st", query)
+        .await;
+    let extrema: (i32, i32) =
+        sqlx::query_as("SELECT lo, hi FROM agg_having_extrema_st WHERE grp = 'c'")
+            .fetch_one(&db.pool)
+            .await
+            .expect("read independent group c extrema after a minimum update");
+    assert_eq!(extrema, (25, 80));
+    db.execute("DELETE FROM agg_having_extrema WHERE id=6")
+        .await;
+    refresh_differential(&db, "agg_having_extrema_st").await;
+    db.assert_st_matches_query("agg_having_extrema_st", query)
+        .await;
+    let group_c: Option<(i32, i32)> =
+        sqlx::query_as("SELECT lo, hi FROM agg_having_extrema_st WHERE grp = 'c'")
+            .fetch_optional(&db.pool)
+            .await
+            .expect("check independent group c after it falls below HAVING");
+    assert_eq!(group_c, None, "the independent group must leave HAVING");
+    db.execute("DELETE FROM agg_having_extrema WHERE id=5")
         .await;
     refresh_differential(&db, "agg_having_extrema_st").await;
     db.assert_st_matches_query("agg_having_extrema_st", query)

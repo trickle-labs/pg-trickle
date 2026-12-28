@@ -50,6 +50,7 @@
       "e2e_timescaledb_composition_tests::test_timescaledb_composition_autonomous_retention_recovers_rollups"
     ],
     "native-postgresql-controls": [
+      "e2e_aggregate_coverage_tests::test_agg_having_visible_group_seeds_min_max_from_rescan",
       "e2e_hypertable_tests::test_hypertable_spoofed_metadata_ignored_and_ordinary_row_cdc_has_zero_guard",
       "e2e_hypertable_tests::test_inheritance_immediate_suspends_and_native_partition_control_passes",
       "e2e_partition_tests::test_partition_range_differential_refresh",

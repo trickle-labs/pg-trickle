@@ -268,41 +268,43 @@ preserved in the [PR 3A evidence directory](../../tests/release/evidence/v0.112.
 
 ### PR 3C SQL/lifecycle composition
 
-Integrated candidate `8281a6c4906fbc68a7415896a5296bf1f01d5038` includes PR 3C
-and current `main` at `9421b2fd8fff5572fc5ff7aad6a98848343842f9`. Its Linux
-ARM64 development package passed the 35-case Tier B selection for each
-declared TimescaleDB version and all six native PostgreSQL controls: 111/111
-required cases, zero failures, skipped cases, retries, or exclusions. All 20
-lifecycle capability dispositions qualified on each TimescaleDB version.
-The six new SQL/lifecycle composition witnesses ran in every TimescaleDB
-configuration. Package provenance, installed-library hashes, task-owned image
-IDs, and raw reports are in the
-[current-main ARM64 evidence directory](../../tests/release/evidence/v0.112.0-pr3c-current-main-arm64/README.md).
+The historical `8281a6c4906fbc68a7415896a5296bf1f01d5038` qualification is
+preserved in the [PR 3C composition report](timescaledb-sql-lifecycle-composition.md).
+It passed 222/222 on the pre-PR 3B base, but does not qualify the reconciled
+candidate.
 
-The first hosted AMD64 Tier B attempt, run
-[52322365389](https://github.com/trickle-labs/pg-trickle/actions/runs/52322365389),
-used candidate `80c0be512fc9e23bd0649fa94301cd3d57d045df` based on that same
-current main. It passed 35/35 on 2.31.2, 34/35 on 2.32.1, 35/35 on 2.32.3,
-and 6/6 native controls. Its one failure was an assertion that required the
-effective mode to equal DIFFERENTIAL after insert-only DML, although the
-runtime used its valid APPEND_ONLY differential fast path. The test-only
-correction at `8281a6c` accepts either effective mode while retaining the
-differential action, non-FULL strategy, no-fallback/no-reinitialization, and
-exact-result checks. No runtime behavior changed. That full failed first
-attempt remains in the [AMD64 evidence directory](../../tests/release/evidence/v0.112.0-pr3c-current-main-amd64/README.md).
+PR #1884 merged at `2e377eebfa3f510d3ffde0b08761b8f6b8f101f1`; PR #1891
+reconciles that revision in merge commit `4ede80479001b58b49e6e128c723908773cb7b83`.
+The integrated expected inventory is 37 cases for each TimescaleDB version
+(2.31.2, 2.32.1, 2.32.3) and seven native PostgreSQL controls: 118 per
+architecture, 236 total. The three direct/chained TimescaleDB paths in both
+pg_trickle extension orders add six upgrade-order scenarios per architecture.
+The exact-candidate AMD64 and ARM64 reports remain pending; no old 222/222
+result is carried forward.
 
-The corrected full hosted AMD64 Tier B run
-[#52325681169](https://github.com/trickle-labs/pg-trickle/actions/runs/52325681169)
-passed 35/35 on each declared TimescaleDB version and 6/6 native PostgreSQL
-controls: 111/111 cases, zero failures, skips, retries, or exclusions. All 20
-lifecycle capability dispositions qualified for each TimescaleDB version.
-Together with ARM64, the current-main development-package matrix passed
-222/222 cases. Package provenance, installed-library hashes, image IDs, and
-raw reports are in the [current-main AMD64 evidence directory](../../tests/release/evidence/v0.112.0-pr3c-current-main-amd64/README.md).
-PR 3B restore/upgrade composition remains outstanding, as do Stage B2
-activation and the frozen v0.112.0 release package. Public hypertable TRIM,
-RETAIN, automatic delete-with-source, and managed source removal remain
-disabled.
+The reconciled branch expands the shared restore fixture with grouped
+time_bucket, dimension joins, bookends, filtered histogram, AUTO gapfill,
+downstream dependencies, compressed data, capture adoption, protected baseline
+promotion, persisted function identity/search path, and subsequent maintenance.
+The upgrade runner checks direct 2.31.2→2.32.1 and 2.31.2→2.32.3 paths plus the
+2.31.2→2.32.1→2.32.3 chain in both extension orders. The runner now checks
+that persisted time_bucket, first, last, and histogram resolve to TimescaleDB
+after each extension boundary, alongside extension versions, capture state,
+frontiers, exact results, and actual strategies.
+
+Focused local ARM64 runs passed all six composition cases plus three shared
+oracle tests (9/9), the expanded logical-restore witness (1/1), scheduler
+resumption with pending CDC (1/1), and the native MIN/MAX/HAVING control (1/1).
+The PR 3B base runtime fails the same native regression by returning `(80,80)`
+instead of the native `(55,80)` for a group made visible after `HAVING`; both
+raw reports and image/library hashes are retained in the
+[local composition evidence directory](../../tests/release/evidence/v0.112.0-pr1891-composition/README.md).
+These task-owned local images are not provenance-verified candidate packages.
+
+The first AMD64 assertion failure remains historical evidence in the older
+report directories. It concerned the valid `APPEND_ONLY` differential path;
+the canonical helper retains that disposition. Public hypertable TRIM, RETAIN,
+automatic delete-with-source, and managed source removal remain disabled.
 
 TimescaleDB TRIM, RETAIN and automatic delete-with-source remain disabled.
 Successful split, merge, compression or conversion qualification does not
@@ -548,8 +550,11 @@ performance analysis remain follow-up PR 3D work.
 ## Time-series SQL qualification (#1665)
 
 The PR 3A evidence selected 29 cases on each TimescaleDB image. PR 3C adds six
-compositional cases, expanding the current required set to 35 cases per
-TimescaleDB image, including SQL/lifecycle, restart and scaling witnesses. The
+compositional cases and merged PR 3B adds two recovery/upgrade cases, making
+the reconciled required set 37 cases per TimescaleDB image. The native suite
+has seven selected controls, including the MIN/MAX/HAVING regression. The
+selection includes SQL/lifecycle and restart witnesses; the six standalone
+direct/chained extension upgrade-order scenarios are reported separately. The
 [`e2e_timescaledb_sql_tests`](../../tests/e2e_timescaledb_sql_tests.rs) suite
 contains seven SQL cases and two retention proof cases. The stock control does
 not install TimescaleDB. These are acceptance conditions for the current

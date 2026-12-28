@@ -21,16 +21,35 @@ from scripts import timescaledb_compatibility as compatibility
 
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE_CONFIG_ID = "timescaledb-pg18.7-2.31.2"
+MIDDLE_CONFIG_ID = "timescaledb-pg18.7-2.32.1"
 TARGET_CONFIG_ID = "timescaledb-pg18.7-2.32.3"
 UPGRADE_ORDERS = {
     "timescaledb-first": ("timescaledb", "pg_trickle"),
     "pg-trickle-first": ("pg_trickle", "timescaledb"),
 }
+UPGRADE_PATHS = {
+    "direct-2.31.2-to-2.32.1": ("2.32.1",),
+    "direct-2.31.2-to-2.32.3": ("2.32.3",),
+    "chained-2.31.2-through-2.32.1-to-2.32.3": ("2.32.1", "2.32.3"),
+}
 AGGREGATE_QUERY = (
-    "SELECT time_bucket('1 day', ts) AS bucket, sum(v) AS total "
-    "FROM upgrade_qual.h GROUP BY 1"
+    "SELECT time_bucket('1 day', h.ts) AS bucket, d.label, count(*) AS samples, "
+    "sum(h.v) AS total, min(h.v) AS lo, max(h.v) AS hi, "
+    "first(h.v, h.ts) AS opening, last(h.v, h.ts) AS closing, "
+    "histogram(h.v, 0, 100, 4) FILTER (WHERE h.v IS NOT NULL) AS bins "
+    "FROM upgrade_qual.h h JOIN upgrade_qual.devices d ON d.device = h.device "
+    "GROUP BY 1, 2 HAVING count(*) >= 2"
 )
-ROWS_QUERY = "SELECT id, ts, v FROM upgrade_qual.h"
+ROWS_QUERY = "SELECT id, ts, device, v FROM upgrade_qual.h"
+GAPFILL_QUERY = (
+    "SELECT time_bucket_gapfill(interval '1 hour', ts, 'UTC'::text, "
+    "timestamptz '2026-03-05 00:00+00', timestamptz '2026-03-05 04:00+00') AS bucket, "
+    "device, locf(avg(v)::float8, 42::float8, true) AS carried, "
+    "interpolate(avg(v)::float8) AS interpolated "
+    "FROM upgrade_qual.h WHERE ts >= timestamptz '2026-03-05 00:00+00' "
+    "AND ts < timestamptz '2026-03-05 04:00+00' GROUP BY 1, 2"
+)
+DOWNSTREAM_QUERY = "SELECT bucket, label, total FROM upgrade_qual.fast"
 
 
 class QualificationRun:
@@ -170,12 +189,18 @@ class QualificationRun:
             raise ValueError("TimescaleDB changed while installing the historical pg_trickle package")
 
         self.sql("CREATE SCHEMA upgrade_qual")
+        self.sql("CREATE SCHEMA upgrade_gap")
+        self.sql("CREATE SCHEMA upgrade_down")
         self.sql(
             "CREATE TABLE upgrade_qual.h (id bigint NOT NULL, ts timestamptz NOT NULL, "
-            "v integer NOT NULL, PRIMARY KEY (id, ts)); "
+            "device integer NOT NULL, v integer, PRIMARY KEY (id, ts)); "
+            "CREATE TABLE upgrade_qual.devices (device integer PRIMARY KEY, label text NOT NULL); "
+            "INSERT INTO upgrade_qual.devices VALUES (1, 'north'), (2, 'south'); "
             "SELECT create_hypertable('upgrade_qual.h', by_range('ts', interval '30 days')); "
             "INSERT INTO upgrade_qual.h VALUES "
-            "(1, '2026-01-05', 10), (2, '2026-02-10', 20), (3, '2026-03-05', 30); "
+            "(1, '2026-01-05 00:00+00', 1, 10), (2, '2026-01-05 01:00+00', 1, 20), "
+            "(3, '2026-02-10 00:00+00', 2, 30), (4, '2026-02-10 01:00+00', 2, 40), "
+            "(5, '2026-03-05 00:00+00', 1, 50), (6, '2026-03-05 02:00+00', 1, NULL); "
             "ALTER TABLE upgrade_qual.h SET "
             "(timescaledb.enable_columnstore, timescaledb.orderby = 'ts, id')"
         )
@@ -196,15 +221,25 @@ class QualificationRun:
             "SELECT pgtrickle.create_stream_table('upgrade_qual.slow', "
             f"$q${ROWS_QUERY}$q$, '1h', 'DIFFERENTIAL')"
         )
+        self.sql(
+            "SELECT pgtrickle.create_stream_table('upgrade_gap.full', "
+            f"$q${GAPFILL_QUERY}$q$, '1h', 'AUTO')"
+        )
+        self.sql(
+            "SELECT pgtrickle.create_stream_table('upgrade_down.consumer', "
+            f"$q${DOWNSTREAM_QUERY}$q$, '1h', 'DIFFERENTIAL')"
+        )
         self.assert_exact()
+        self.assert_persisted_function_identity()
         if self.sql("SELECT count(*) FROM timescaledb_information.chunks "
                     "WHERE hypertable_schema = 'upgrade_qual' AND hypertable_name = 'h' "
                     "AND is_compressed") != "1":
             raise ValueError("expected one preexisting compressed/columnstore chunk")
 
-        self.sql("INSERT INTO upgrade_qual.h VALUES (4, '2026-03-06', 40)")
+        self.sql("INSERT INTO upgrade_qual.h VALUES (7, '2026-03-05 02:30+00', 1, 70)")
         self.refresh("upgrade_qual.fast", expected="DIFFERENTIAL")
-        self.sql("INSERT INTO upgrade_qual.h VALUES (5, '2026-03-07', 50)")
+        self.refresh("upgrade_down.consumer", expected="DIFFERENTIAL")
+        self.sql("INSERT INTO upgrade_qual.h VALUES (8, '2026-03-05 03:30+00', 1, 80)")
         state = self.state()
         if state["frontier_count"] != 2 or state["pending_buffer_rows"] < 1:
             raise ValueError(f"fixture did not establish independent pending consumers: {state}")
@@ -285,7 +320,7 @@ class QualificationRun:
     def refresh(self, name: str, *, expected: str) -> str:
         self.sql(f"SELECT pgtrickle.refresh_stream_table('{name}')")
         action = self.sql(
-            "SELECT h.action || '|' || h.status || '|' || h.merge_strategy_used || '|' || "
+            "SELECT h.action || '|' || h.status || '|' || coalesce(h.merge_strategy_used, 'NULL') || '|' || "
             "h.was_full_fallback::text || '|' || coalesce(h.refresh_reason, 'NULL') || '|' || "
             "st.requested_refresh_mode || '|' || st.effective_refresh_mode || '|' || st.refresh_mode "
             "FROM pgtrickle.pgt_refresh_history h "
@@ -293,7 +328,6 @@ class QualificationRun:
             f"WHERE st.pgt_schema || '.' || st.pgt_name = '{name}' "
             "ORDER BY h.refresh_id DESC LIMIT 1"
         )
-        expected_reinitialize = "REINITIALIZE|COMPLETED|FULL|false|SCHEMA_CHANGED|DIFFERENTIAL|FULL|DIFFERENTIAL"
         fields = action.split("|")
         valid_differential = (
             len(fields) == 8
@@ -302,7 +336,22 @@ class QualificationRun:
             and fields[3:] == ["false", "NULL", "DIFFERENTIAL", "DIFFERENTIAL", "DIFFERENTIAL"]
         )
         if expected == "REINITIALIZE":
-            valid = action == expected_reinitialize
+            valid = (
+                len(fields) == 8
+                and fields[:4] == ["REINITIALIZE", "COMPLETED", "FULL", "false"]
+                and fields[4] != "NULL"
+                and fields[5] in {"DIFFERENTIAL", "AUTO"}
+                and fields[6] == "FULL"
+                and fields[7] in {"DIFFERENTIAL", "AUTO", "FULL"}
+            )
+        elif expected == "FULL":
+            valid = (
+                len(fields) == 8
+                and fields[:4] == ["FULL", "COMPLETED", "FULL", "false"]
+                and fields[5] == "AUTO"
+                and fields[6] == "FULL"
+                and fields[7] in {"AUTO", "FULL"}
+            )
         elif expected == "DIFFERENTIAL":
             valid = valid_differential
         else:
@@ -314,8 +363,10 @@ class QualificationRun:
 
     def assert_exact(self, name: str | None = None) -> None:
         comparisons = {
-            "upgrade_qual.fast": (AGGREGATE_QUERY, "bucket, total"),
-            "upgrade_qual.slow": (ROWS_QUERY, "id, ts, v"),
+            "upgrade_qual.fast": (AGGREGATE_QUERY, "bucket, label, samples, total, lo, hi, opening, closing, bins"),
+            "upgrade_qual.slow": (ROWS_QUERY, "id, ts, device, v"),
+            "upgrade_gap.full": (GAPFILL_QUERY, "bucket, device, carried, interpolated"),
+            "upgrade_down.consumer": (DOWNSTREAM_QUERY, "bucket, label, total"),
         }
         selected = {name: comparisons[name]} if name else comparisons
         for stream, (query, columns) in selected.items():
@@ -329,10 +380,67 @@ class QualificationRun:
             if exact != "t":
                 raise ValueError(f"native-query multiset mismatch for {stream}: {exact}")
 
-    def upgrade_timescaledb(self) -> None:
-        self.sql("ALTER EXTENSION timescaledb UPDATE TO '2.32.3'")
-        if self.sql("SELECT extversion FROM pg_extension WHERE extname = 'timescaledb'") != "2.32.3":
-            raise ValueError("TimescaleDB extension catalog did not reach 2.32.3")
+    def gap_state(self) -> dict[str, Any]:
+        return {
+            "status": self.sql(
+                "SELECT status FROM pgtrickle.pgt_stream_tables "
+                "WHERE pgt_schema = 'upgrade_gap' AND pgt_name = 'full'"
+            ),
+            "needs_reinit": self.sql(
+                "SELECT needs_reinit::text FROM pgtrickle.pgt_stream_tables "
+                "WHERE pgt_schema = 'upgrade_gap' AND pgt_name = 'full'"
+            ),
+            "frontier": self.sql(
+                "SELECT frontier::text FROM pgtrickle.pgt_stream_tables "
+                "WHERE pgt_schema = 'upgrade_gap' AND pgt_name = 'full'"
+            ),
+        }
+
+    def upgrade_timescaledb(self, target_version: str) -> str:
+        self.sql(f"ALTER EXTENSION timescaledb UPDATE TO '{target_version}'")
+        observed = self.sql("SELECT extversion FROM pg_extension WHERE extname = 'timescaledb'")
+        if observed != target_version:
+            raise ValueError(f"TimescaleDB extension catalog reached {observed}, expected {target_version}")
+        return self.assert_persisted_function_identity()
+
+    def assert_persisted_function_identity(self) -> str:
+        query = self.sql(
+            "SELECT defining_query FROM pgtrickle.pgt_stream_tables "
+            "WHERE pgt_schema = 'upgrade_qual' AND pgt_name = 'fast'"
+        )
+        search_path = self.sql(
+            "SELECT defining_search_path FROM pgtrickle.pgt_stream_tables "
+            "WHERE pgt_schema = 'upgrade_qual' AND pgt_name = 'fast'"
+        )
+        escaped_search_path = search_path.replace("'", "''")
+        self.sql(
+            "DROP VIEW IF EXISTS upgrade_qual.function_identity_check; "
+            "BEGIN; "
+            f"SELECT set_config('search_path', '{escaped_search_path}', true); "
+            f"CREATE VIEW upgrade_qual.function_identity_check AS {query}; "
+            "COMMIT"
+        )
+        identity = self.sql(
+            "SELECT count(DISTINCT p.proname)::text || '|' || "
+            "coalesce(bool_and(e.extname = 'timescaledb')::text, 'false') "
+            "FROM pg_rewrite r "
+            "JOIN pg_depend dep ON dep.classid = 'pg_rewrite'::regclass AND dep.objid = r.oid "
+            "AND dep.refclassid = 'pg_proc'::regclass "
+            "JOIN pg_proc p ON p.oid = dep.refobjid "
+            "LEFT JOIN pg_depend extdep ON extdep.classid = 'pg_proc'::regclass "
+            "AND extdep.objid = p.oid AND extdep.refclassid = 'pg_extension'::regclass "
+            "AND extdep.deptype = 'e' "
+            "LEFT JOIN pg_extension e ON e.oid = extdep.refobjid "
+            "WHERE r.ev_class = 'upgrade_qual.function_identity_check'::regclass "
+            "AND p.proname IN ('time_bucket', 'first', 'last', 'histogram')"
+        )
+        self.sql("DROP VIEW upgrade_qual.function_identity_check")
+        if identity != "4|true":
+            raise ValueError(
+                "persisted time-series SQL must resolve time_bucket, first, last, and histogram "
+                f"to TimescaleDB; observed {identity}"
+            )
+        return identity
 
     def upgrade_pg_trickle(self, candidate_version: str) -> None:
         self.sql(f"ALTER EXTENSION pg_trickle UPDATE TO '{candidate_version}'")
@@ -345,16 +453,27 @@ class QualificationRun:
     def catch_up_and_verify(self) -> dict[str, Any]:
         # Hold scheduled dispatch while the capture gate is reopened so each
         # consumer's protected recovery remains an explicit witness.
-        self.sql("SELECT pgtrickle.pause_scheduler(ARRAY['upgrade_qual.fast', 'upgrade_qual.slow'])")
+        self.sql(
+            "SELECT pgtrickle.pause_scheduler(ARRAY["
+            "'upgrade_qual.fast', 'upgrade_qual.slow', "
+            "'upgrade_gap.full', 'upgrade_down.consumer'])"
+        )
         self.sql("SELECT pgtrickle.resume_all()")
         before = self.state()
+        gap_before = self.gap_state()
         if (
             before["consumer_reinit_state"] != "fast|true;slow|false"
             or before["frontier_count"] != 2
             or before["frontier_nonnull_count"] != 2
             or before["pending_buffer_rows"] < 1
+            or gap_before["status"] != "ACTIVE"
+            or gap_before["needs_reinit"] != "true"
+            or not gap_before["frontier"]
         ):
-            raise ValueError(f"upgrade did not retain pending consumers for protected recovery: {before}")
+            raise ValueError(
+                f"upgrade did not retain pending consumers for protected recovery: "
+                f"{before}; FULL-only gapfill state: {gap_before}"
+            )
         actions = {"upgrade_qual.fast": self.refresh("upgrade_qual.fast", expected="REINITIALIZE")}
         after_fast_reinit = self.state()
         slow_before = next((row for row in before["consumer_state"].split(";") if row.startswith("slow|")), None)
@@ -371,25 +490,74 @@ class QualificationRun:
         # Keep this frontier and its CDC until execution-boundary reconciliation
         # establishes the slow consumer's protected baseline as well.
         actions["upgrade_qual.slow"] = self.refresh("upgrade_qual.slow", expected="REINITIALIZE")
+        after_slow_reinit = self.state()
+        gap_after_slow = self.gap_state()
+        if (
+            after_slow_reinit["pending_buffer_rows"] < 1
+            or gap_after_slow != gap_before
+        ):
+            raise ValueError(
+                "the earlier consumers must not clean shared CDC or advance the FULL-only "
+                f"consumer: {after_slow_reinit}; {gap_after_slow}"
+            )
+        actions["upgrade_gap.full"] = self.refresh("upgrade_gap.full", expected="REINITIALIZE")
+        actions["upgrade_down.consumer"] = self.refresh_propagated("upgrade_down.consumer")
         after = self.state()
+        gap_after = self.gap_state()
         if (
             after["consumer_reinit_state"] != "fast|false;slow|false"
             or after["pending_buffer_rows"] != 0
             or after["frontier_nonnull_count"] != 2
+            or gap_after["status"] != "ACTIVE"
+            or gap_after["needs_reinit"] != "false"
+            or not gap_after["frontier"]
         ):
-            raise ValueError(f"consumer catch-up did not drain only satisfied CDC: {after}")
-        self.sql("INSERT INTO upgrade_qual.h VALUES (6, '2026-03-07 12:00:00+00', 60)")
+            raise ValueError(f"consumer catch-up did not safely promote all frontiers: {after}; {gap_after}")
+        self.sql("INSERT INTO upgrade_qual.h VALUES (9, '2026-03-05 03:45:00+00', 1, 90)")
         later = {
             "upgrade_qual.fast": self.refresh("upgrade_qual.fast", expected="DIFFERENTIAL"),
             "upgrade_qual.slow": self.refresh("upgrade_qual.slow", expected="DIFFERENTIAL"),
+            "upgrade_gap.full": self.refresh("upgrade_gap.full", expected="FULL"),
+            "upgrade_down.consumer": self.refresh_propagated("upgrade_down.consumer"),
         }
         return {
             "before_catch_up": before,
+            "gapfill_before_catch_up": gap_before,
             "after_fast_reinit": after_fast_reinit,
+            "after_slow_reinit": after_slow_reinit,
+            "gapfill_after_slow_reinit": gap_after_slow,
             "after_catch_up": after,
+            "gapfill_after_catch_up": gap_after,
             "refreshes": actions,
             "later_refreshes": later,
         }
+
+    def refresh_propagated(self, name: str) -> str:
+        self.sql(f"SELECT pgtrickle.refresh_stream_table('{name}')")
+        action = self.sql(
+            "SELECT h.action || '|' || h.status || '|' || coalesce(h.merge_strategy_used, 'NULL') || '|' || "
+            "h.was_full_fallback::text || '|' || coalesce(h.refresh_reason, 'NULL') || '|' || "
+            "st.requested_refresh_mode || '|' || st.effective_refresh_mode "
+            "FROM pgtrickle.pgt_refresh_history h "
+            "JOIN pgtrickle.pgt_stream_tables st USING (pgt_id) "
+            f"WHERE st.pgt_schema || '.' || st.pgt_name = '{name}' "
+            "ORDER BY h.refresh_id DESC LIMIT 1"
+        )
+        fields = action.split("|")
+        if (
+            len(fields) != 7
+            or fields[1] != "COMPLETED"
+            or fields[3] != "false"
+            or fields[5] != "DIFFERENTIAL"
+            or fields[6] not in {"DIFFERENTIAL", "FULL", "NO_DATA"}
+            or fields[0] not in {"DIFFERENTIAL", "REINITIALIZE", "FULL", "NO_DATA"}
+            or (fields[0] == "DIFFERENTIAL" and fields[2] == "FULL")
+            or (fields[0] in {"FULL", "REINITIALIZE"} and fields[2] != "FULL")
+            or (fields[0] == "NO_DATA" and fields[2] not in {"NULL", "NO_DATA"})
+        ):
+            raise ValueError(f"unexpected downstream refresh evidence for {name}: {action}")
+        self.assert_exact(name)
+        return action
 
 
 def _candidate_version(package_dir: Path) -> str:
@@ -460,9 +628,11 @@ def _validate_capture_inventory(
 
 def run_order(
     *,
+    timescaledb_path: str,
     order: str,
     platform_name: str,
     source_image: str,
+    middle_image: str,
     target_image: str,
     historical_package_dir: Path,
     candidate_package_dir: Path,
@@ -470,13 +640,17 @@ def run_order(
     run_id: str,
     run_attempt: str,
 ) -> dict[str, Any]:
-    suffix = re.sub(r"[^a-zA-Z0-9-]", "-", f"{run_id}-{run_attempt}-{platform_name.rsplit('/', 1)[-1]}-{order}")[:55]
+    suffix = re.sub(
+        r"[^a-zA-Z0-9-]", "-",
+        f"{run_id}-{run_attempt}-{platform_name.rsplit('/', 1)[-1]}-{timescaledb_path}-{order}",
+    )[:55]
     qualification = QualificationRun(
-        output_dir / f"{order}.log", platform_name, source_image, target_image
+        output_dir / f"{timescaledb_path}-{order}.log", platform_name, source_image, target_image
     )
     qualification.container = f"pgt-upgrade-{suffix}"
     qualification.volume = f"pgt-upgrade-{suffix}"
     report: dict[str, Any] = {
+        "timescaledb_path": timescaledb_path,
         "order": order,
         "operation_order": list(UPGRADE_ORDERS[order]),
         "platform": platform_name,
@@ -517,37 +691,46 @@ def run_order(
         candidate_version = _candidate_version(candidate_package_dir)
         expected_after_timescaledb = dict(before)
         expected_after_timescaledb["consumer_reinit_state"] = "fast|true;slow|false"
+
+        def upgrade_timescaledb_path() -> list[dict[str, Any]]:
+            observations = []
+            for version in UPGRADE_PATHS[timescaledb_path]:
+                image = middle_image if version == "2.32.1" else target_image
+                qualification.start_image(image)
+                function_identity = qualification.upgrade_timescaledb(version)
+                observed = qualification.state()
+                if observed != expected_after_timescaledb:
+                    raise ValueError(
+                        f"TimescaleDB update to {version} did not preserve pending state and "
+                        f"mark only the rollup for protected recovery: {before} -> {observed}"
+                    )
+                observations.append({
+                    "timescaledb_version": version,
+                    "state": observed,
+                    "persisted_function_identity": function_identity,
+                })
+            return observations
+
         if order == "timescaledb-first":
-            qualification.start_image(target_image)
-            qualification.upgrade_timescaledb()
-            after_timescaledb = qualification.state()
-            if after_timescaledb != expected_after_timescaledb:
-                raise ValueError(
-                    "TimescaleDB update did not preserve pending state and mark only the "
-                    f"time_bucket rollup for reinitialization: {before} -> {after_timescaledb}"
-                )
+            timescaledb_steps = upgrade_timescaledb_path()
             qualification.upgrade_pg_trickle(candidate_version)
+            pg_trickle_function_identity = qualification.assert_persisted_function_identity()
         else:
             qualification.switch_pg_trickle_package(candidate_package_dir)
             qualification.upgrade_pg_trickle(candidate_version)
+            pg_trickle_function_identity = qualification.assert_persisted_function_identity()
             after_pg_trickle = qualification.state()
             if after_pg_trickle != before:
                 raise ValueError(f"pg_trickle update changed pending consumer state: {before} -> {after_pg_trickle}")
-            qualification.start_image(target_image)
-            qualification.upgrade_timescaledb()
-            after_timescaledb = qualification.state()
-            if after_timescaledb != expected_after_timescaledb:
-                raise ValueError(
-                    "TimescaleDB update did not preserve pending state and mark only the "
-                    f"time_bucket rollup for reinitialization: {before} -> {after_timescaledb}"
-                )
+            timescaledb_steps = upgrade_timescaledb_path()
 
         after_upgrades = qualification.state()
         if after_upgrades != expected_after_timescaledb:
             raise ValueError(f"extension ordering changed pending consumer state: {expected_after_timescaledb} -> {after_upgrades}")
         if qualification.sql("SELECT extversion FROM pg_extension WHERE extname = 'pg_trickle'") != candidate_version:
             raise ValueError("final pg_trickle extension version mismatch")
-        if qualification.sql("SELECT extversion FROM pg_extension WHERE extname = 'timescaledb'") != "2.32.3":
+        final_timescaledb_version = UPGRADE_PATHS[timescaledb_path][-1]
+        if qualification.sql("SELECT extversion FROM pg_extension WHERE extname = 'timescaledb'") != final_timescaledb_version:
             raise ValueError("final TimescaleDB extension version mismatch")
         refresh_evidence = qualification.catch_up_and_verify()
         report.update({
@@ -555,7 +738,9 @@ def run_order(
             "candidate_pg_trickle_version": candidate_version,
             "initial_pg_trickle_version": "0.110.0",
             "initial_timescaledb_version": "2.31.2",
-            "final_timescaledb_version": "2.32.3",
+            "timescaledb_steps": timescaledb_steps,
+            "persisted_function_identity_after_pg_trickle_upgrade": pg_trickle_function_identity,
+            "final_timescaledb_version": final_timescaledb_version,
             "initial_state": before,
             "state_after_upgrades": after_upgrades,
             "refresh_evidence": refresh_evidence,
@@ -576,9 +761,15 @@ def run_order(
 def qualify(args: argparse.Namespace) -> int:
     matrix = compatibility.load_matrix(args.matrix)
     source_config = compatibility.configuration(matrix, SOURCE_CONFIG_ID)
+    middle_config = compatibility.configuration(matrix, MIDDLE_CONFIG_ID)
     target_config = compatibility.configuration(matrix, TARGET_CONFIG_ID)
-    if source_config["kind"] != "timescaledb" or target_config["timescaledb_version"] != "2.32.3":
-        raise ValueError("upgrade-order qualification requires the pinned 2.31.2 to 2.32.3 pair")
+    if (
+        source_config["kind"] != "timescaledb"
+        or source_config["timescaledb_version"] != "2.31.2"
+        or middle_config["timescaledb_version"] != "2.32.1"
+        or target_config["timescaledb_version"] != "2.32.3"
+    ):
+        raise ValueError("upgrade-order qualification requires the pinned 2.31.2, 2.32.1, and 2.32.3 images")
     platform_name = os.environ.get("DOCKER_PLATFORM")
     if platform_name not in source_config["supported_architectures"]:
         raise ValueError(f"unsupported upgrade-order test platform: {platform_name!r}")
@@ -592,10 +783,17 @@ def qualify(args: argparse.Namespace) -> int:
     target_package = release_suite.verify_candidate_image(
         target_config, target_config["e2e_image"], candidate_package_dir, platform_name
     )
+    middle_package = release_suite.verify_candidate_image(
+        middle_config, middle_config["e2e_image"], candidate_package_dir, platform_name
+    )
     source_image = release_suite.image_identity(source_config, source_config["e2e_image"], platform_name)
+    middle_image = release_suite.image_identity(middle_config, middle_config["e2e_image"], platform_name)
     target_image = release_suite.image_identity(target_config, target_config["e2e_image"], platform_name)
-    if source_package["candidate_commit"] != expected_commit or target_package["candidate_commit"] != expected_commit:
-        raise ValueError("source/target upgrade images do not use the exact candidate package")
+    if any(
+        package["candidate_commit"] != expected_commit
+        for package in (source_package, middle_package, target_package)
+    ):
+        raise ValueError("source, intermediate, or target upgrade image does not use the exact candidate package")
 
     output_dir = args.output_dir
     output_dir.mkdir(parents=True, exist_ok=True)
@@ -610,18 +808,21 @@ def qualify(args: argparse.Namespace) -> int:
     results = []
     failure: str | None = None
     try:
-        for order in UPGRADE_ORDERS:
-            results.append(run_order(
-                order=order,
-                platform_name=platform_name,
-                source_image=source_config["e2e_image"],
-                target_image=target_config["e2e_image"],
-                historical_package_dir=historical_package_dir,
-                candidate_package_dir=candidate_package_dir,
-                output_dir=output_dir,
-                run_id=run_id,
-                run_attempt=run_attempt,
-            ))
+        for timescaledb_path in UPGRADE_PATHS:
+            for order in UPGRADE_ORDERS:
+                results.append(run_order(
+                    timescaledb_path=timescaledb_path,
+                    order=order,
+                    platform_name=platform_name,
+                    source_image=source_config["e2e_image"],
+                    middle_image=middle_config["e2e_image"],
+                    target_image=target_config["e2e_image"],
+                    historical_package_dir=historical_package_dir,
+                    candidate_package_dir=candidate_package_dir,
+                    output_dir=output_dir,
+                    run_id=run_id,
+                    run_attempt=run_attempt,
+                ))
     except (OSError, RuntimeError, ValueError, KeyError) as error:
         failure = str(error)
     report = {
@@ -630,11 +831,14 @@ def qualify(args: argparse.Namespace) -> int:
         "candidate_commit": expected_commit,
         "platform": platform_name,
         "postgres_version": source_config["postgres_version"],
-        "timescaledb_upgrade": "2.31.2 -> 2.32.3 (direct image and extension update)",
+        "timescaledb_upgrade_paths": {
+            path: list(versions) for path, versions in UPGRADE_PATHS.items()
+        },
         "historical_pg_trickle_package": historical_package,
         "candidate_package_payload_sha256": source_package["package_payload_sha256"],
         "candidate_package": source_package,
         "source_image": source_image,
+        "middle_image": middle_image,
         "target_image": target_image,
         "orders": results,
         "failure": failure,

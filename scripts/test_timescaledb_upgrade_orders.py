@@ -19,6 +19,31 @@ class TimescaleDBUpgradeOrderTests(unittest.TestCase):
             },
         )
 
+    def test_timescaledb_upgrade_paths_cover_direct_and_chained_edges(self) -> None:
+        self.assertEqual(
+            upgrade_orders.UPGRADE_PATHS,
+            {
+                "direct-2.31.2-to-2.32.1": ("2.32.1",),
+                "direct-2.31.2-to-2.32.3": ("2.32.3",),
+                "chained-2.31.2-through-2.32.1-to-2.32.3": ("2.32.1", "2.32.3"),
+            },
+        )
+
+    def test_persisted_timeseries_functions_resolve_to_timescaledb(self) -> None:
+        qualification = object.__new__(upgrade_orders.QualificationRun)
+        qualification.sql = Mock(side_effect=[
+            "SELECT time_bucket(...)",
+            "upgrade_qual, public",
+            "",
+            "4|true",
+            "",
+        ])
+
+        self.assertEqual(qualification.assert_persisted_function_identity(), "4|true")
+        create_view = qualification.sql.call_args_list[2].args[0]
+        self.assertIn("CREATE VIEW upgrade_qual.function_identity_check", create_view)
+        self.assertIn("set_config('search_path', 'upgrade_qual, public', true)", create_view)
+
     def test_candidate_version_comes_from_packaged_control_file(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             control = Path(directory) / "usr/share/postgresql/18/extension/pg_trickle.control"
@@ -99,14 +124,20 @@ class TimescaleDBUpgradeOrderTests(unittest.TestCase):
             qualification = object.__new__(upgrade_orders.QualificationRun)
 
             def sql(statement: str) -> str:
-                if "extname = 'timescaledb'" in statement:
+                if "SELECT extversion FROM pg_extension WHERE extname = 'timescaledb'" in statement:
                     return "2.31.2"
-                if "extname = 'pg_trickle'" in statement:
+                if "SELECT extversion FROM pg_extension WHERE extname = 'pg_trickle'" in statement:
                     return "0.110.0"
                 if "SELECT format('%I.%I'" in statement:
                     return "chunk_schema.chunk_name"
                 if "AND is_compressed" in statement:
                     return "1"
+                if "SELECT defining_query" in statement:
+                    return upgrade_orders.AGGREGATE_QUERY
+                if "SELECT defining_search_path" in statement:
+                    return "upgrade_qual, public"
+                if "count(DISTINCT p.proname)" in statement:
+                    return "4|true"
                 return ""
 
             qualification.sql = Mock(side_effect=sql)
@@ -172,7 +203,7 @@ class TimescaleDBUpgradeOrderTests(unittest.TestCase):
         qualification.assert_exact("upgrade_qual.fast")
 
         statement = qualification.sql.call_args.args[0]
-        self.assertIn("SELECT bucket, total FROM upgrade_qual.fast", statement)
+        self.assertIn("SELECT bucket, label, samples, total, lo, hi, opening, closing, bins FROM upgrade_qual.fast", statement)
         self.assertNotIn("SELECT * FROM upgrade_qual.fast", statement)
 
     def test_state_counts_all_non_sentinel_buffer_actions_as_pending(self) -> None:
@@ -210,7 +241,7 @@ class TimescaleDBUpgradeOrderTests(unittest.TestCase):
         qualification.refresh("upgrade_qual.fast", expected="DIFFERENTIAL")
 
         statement = qualification.sql.call_args_list[1].args[0]
-        self.assertIn("h.action || '|' || h.status || '|' || h.merge_strategy_used", statement)
+        self.assertIn("h.action || '|' || h.status || '|' || coalesce(h.merge_strategy_used, 'NULL')", statement)
         self.assertIn("st.requested_refresh_mode || '|' || st.effective_refresh_mode", statement)
         self.assertIn("ORDER BY h.refresh_id DESC", statement)
 
@@ -223,6 +254,16 @@ class TimescaleDBUpgradeOrderTests(unittest.TestCase):
         qualification.assert_exact = Mock()
 
         qualification.refresh("upgrade_qual.fast", expected="DIFFERENTIAL")
+
+    def test_refresh_requires_full_action_for_auto_gapfill(self) -> None:
+        qualification = object.__new__(upgrade_orders.QualificationRun)
+        qualification.sql = Mock(side_effect=[
+            "",
+            "FULL|COMPLETED|FULL|false|NULL|AUTO|FULL|FULL",
+        ])
+        qualification.assert_exact = Mock()
+
+        qualification.refresh("upgrade_gap.full", expected="FULL")
 
     def test_refresh_rejects_wrong_effective_strategy_or_mode(self) -> None:
         invalid_evidence = {
@@ -266,22 +307,28 @@ class TimescaleDBUpgradeOrderTests(unittest.TestCase):
             "frontier_nonnull_count": 2,
             "pending_buffer_rows": 0,
         }
+        gap_before = {"status": "ACTIVE", "needs_reinit": "true", "frontier": "gap-before"}
+        gap_after = {"status": "ACTIVE", "needs_reinit": "false", "frontier": "gap-after"}
         qualification = object.__new__(upgrade_orders.QualificationRun)
         qualification.sql = Mock()
-        qualification.state = Mock(side_effect=[before, after_fast_reinit, after_catch_up])
+        qualification.state = Mock(side_effect=[before, after_fast_reinit, after_fast_reinit, after_catch_up])
+        qualification.gap_state = Mock(side_effect=[gap_before, gap_before, gap_after])
         qualification.refresh = Mock(side_effect=[
             "REINITIALIZE|COMPLETED|FULL|false|SCHEMA_CHANGED|DIFFERENTIAL|FULL|DIFFERENTIAL",
             "REINITIALIZE|COMPLETED|FULL|false|SCHEMA_CHANGED|DIFFERENTIAL|FULL|DIFFERENTIAL",
+            "REINITIALIZE|COMPLETED|FULL|false|SCHEMA_CHANGED|AUTO|FULL|AUTO",
             "DIFFERENTIAL|COMPLETED|merge|false|NULL|DIFFERENTIAL|DIFFERENTIAL|DIFFERENTIAL",
             "DIFFERENTIAL|COMPLETED|merge|false|NULL|DIFFERENTIAL|DIFFERENTIAL|DIFFERENTIAL",
+            "FULL|COMPLETED|FULL|false|NULL|AUTO|FULL|AUTO",
         ])
+        qualification.refresh_propagated = Mock(return_value="DIFFERENTIAL|COMPLETED|merge|false|NULL|DIFFERENTIAL|DIFFERENTIAL")
 
         evidence = qualification.catch_up_and_verify()
 
         self.assertEqual(
             [call.args[0] for call in qualification.sql.call_args_list[:2]],
             [
-                "SELECT pgtrickle.pause_scheduler(ARRAY['upgrade_qual.fast', 'upgrade_qual.slow'])",
+                "SELECT pgtrickle.pause_scheduler(ARRAY['upgrade_qual.fast', 'upgrade_qual.slow', 'upgrade_gap.full', 'upgrade_down.consumer'])",
                 "SELECT pgtrickle.resume_all()",
             ],
         )
@@ -295,9 +342,11 @@ class TimescaleDBUpgradeOrderTests(unittest.TestCase):
             evidence["refreshes"]["upgrade_qual.slow"],
             "REINITIALIZE|COMPLETED|FULL|false|SCHEMA_CHANGED|DIFFERENTIAL|FULL|DIFFERENTIAL",
         )
+        self.assertEqual(evidence["refreshes"]["upgrade_gap.full"],
+                         "REINITIALIZE|COMPLETED|FULL|false|SCHEMA_CHANGED|AUTO|FULL|AUTO")
         self.assertEqual(
             [call.kwargs["expected"] for call in qualification.refresh.call_args_list],
-            ["REINITIALIZE", "REINITIALIZE", "DIFFERENTIAL", "DIFFERENTIAL"],
+            ["REINITIALIZE", "REINITIALIZE", "REINITIALIZE", "DIFFERENTIAL", "DIFFERENTIAL", "FULL"],
         )
 
     def test_catch_up_rejects_rollup_reinit_that_discards_slow_consumer_state(self) -> None:
@@ -318,6 +367,9 @@ class TimescaleDBUpgradeOrderTests(unittest.TestCase):
         qualification = object.__new__(upgrade_orders.QualificationRun)
         qualification.sql = Mock()
         qualification.state = Mock(side_effect=[before, unsafe_after_fast_reinit])
+        qualification.gap_state = Mock(
+            return_value={"status": "ACTIVE", "needs_reinit": "true", "frontier": "gap-before"}
+        )
         qualification.refresh = Mock(return_value="REINITIALIZE|COMPLETED")
 
         with self.assertRaisesRegex(ValueError, "did not preserve the slow consumer's CDC"):
@@ -349,18 +401,30 @@ class TimescaleDBUpgradeOrderTests(unittest.TestCase):
         }
         qualification = object.__new__(upgrade_orders.QualificationRun)
         qualification.sql = Mock()
-        qualification.state = Mock(side_effect=[before, after_fast_reinit, missing_frontier_after_catch_up])
+        qualification.state = Mock(side_effect=[
+            before,
+            after_fast_reinit,
+            after_fast_reinit,
+            missing_frontier_after_catch_up,
+        ])
+        qualification.gap_state = Mock(side_effect=[
+            {"status": "ACTIVE", "needs_reinit": "true", "frontier": "gap-before"},
+            {"status": "ACTIVE", "needs_reinit": "true", "frontier": "gap-before"},
+            {"status": "ACTIVE", "needs_reinit": "false", "frontier": "gap-after"},
+        ])
         qualification.refresh = Mock(side_effect=[
             "REINITIALIZE|COMPLETED|FULL|false|SCHEMA_CHANGED|DIFFERENTIAL|FULL|DIFFERENTIAL",
             "REINITIALIZE|COMPLETED|FULL|false|SCHEMA_CHANGED|DIFFERENTIAL|FULL|DIFFERENTIAL",
+            "REINITIALIZE|COMPLETED|FULL|false|SCHEMA_CHANGED|AUTO|FULL|AUTO",
         ])
+        qualification.refresh_propagated = Mock(return_value="DIFFERENTIAL|COMPLETED|merge|false|NULL|DIFFERENTIAL|DIFFERENTIAL")
 
-        with self.assertRaisesRegex(ValueError, "did not drain only satisfied CDC"):
+        with self.assertRaisesRegex(ValueError, "did not safely promote all frontiers"):
             qualification.catch_up_and_verify()
 
         self.assertEqual(
             [call.kwargs["expected"] for call in qualification.refresh.call_args_list],
-            ["REINITIALIZE", "REINITIALIZE"],
+            ["REINITIALIZE", "REINITIALIZE", "REINITIALIZE"],
         )
 
 

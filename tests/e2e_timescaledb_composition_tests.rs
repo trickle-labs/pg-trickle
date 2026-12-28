@@ -80,6 +80,18 @@ async fn refresh_propagated(db: &E2eDb, stream: &str, query: &str) {
     assert_exact(db, stream, query).await;
 }
 
+async fn assert_rollup_extrema(db: &E2eDb, hour: u8, expected: Option<(i32, i32)>) {
+    let bucket = format!("2024-03-02 {hour:02}:00+00");
+    let actual: Option<(i32, i32)> = sqlx::query_as(
+        "SELECT lo, hi FROM compose.roll_fast WHERE bucket = $1::timestamptz AND device = 1",
+    )
+    .bind(bucket)
+    .fetch_optional(&db.pool)
+    .await
+    .expect("read exact MIN/MAX state for the selected group");
+    assert_eq!(actual, expected, "unexpected MIN/MAX state for hour {hour}");
+}
+
 async fn refresh_rollup_graph(db: &E2eDb, roll_query: &str, downstream_query: &str) {
     refresh_exact(
         db,
@@ -436,8 +448,11 @@ async fn test_timescaledb_composition_rollups_survive_lifecycle_and_restart() {
         assert_exact(&db, stream, query).await;
     }
 
-    // The surviving row in the 10:00 bucket is hidden by HAVING; inserting a
-    // second row must restore that group with both old and new extrema.
+    // Protected source-removal recovery omitted the one-row groups at 10:00
+    // and 11:00. The first transition must seed its extrema from all source
+    // rows in that group while leaving the independent 11:00 group hidden.
+    assert_rollup_extrema(&db, 10, None).await;
+    assert_rollup_extrema(&db, 11, None).await;
     // Leave committed CDC pending for the slow consumer across restart.
     db.execute("INSERT INTO compose.readings VALUES (10,'2024-03-02 10:30+00',1,80)")
         .await;
@@ -450,6 +465,108 @@ async fn test_timescaledb_composition_rollups_survive_lifecycle_and_restart() {
         "DIFFERENTIAL",
     )
     .await;
+    assert_rollup_extrema(&db, 10, Some((55, 80))).await;
+    assert_rollup_extrema(&db, 11, None).await;
+    refresh_propagated(&db, "compose.roll_downstream", downstream_query).await;
+
+    db.execute("UPDATE compose.readings SET v=75 WHERE id=5")
+        .await;
+    refresh_exact(
+        &db,
+        "compose.roll_fast",
+        roll_query,
+        "DIFFERENTIAL",
+        "DIFFERENTIAL",
+        "DIFFERENTIAL",
+    )
+    .await;
+    assert_rollup_extrema(&db, 10, Some((75, 80))).await;
+    refresh_propagated(&db, "compose.roll_downstream", downstream_query).await;
+
+    db.execute("UPDATE compose.readings SET v=60 WHERE id=10")
+        .await;
+    refresh_exact(
+        &db,
+        "compose.roll_fast",
+        roll_query,
+        "DIFFERENTIAL",
+        "DIFFERENTIAL",
+        "DIFFERENTIAL",
+    )
+    .await;
+    assert_rollup_extrema(&db, 10, Some((60, 75))).await;
+    refresh_propagated(&db, "compose.roll_downstream", downstream_query).await;
+
+    db.execute("DELETE FROM compose.readings WHERE id=5").await;
+    refresh_exact(
+        &db,
+        "compose.roll_fast",
+        roll_query,
+        "DIFFERENTIAL",
+        "DIFFERENTIAL",
+        "DIFFERENTIAL",
+    )
+    .await;
+    assert_rollup_extrema(&db, 10, None).await;
+    refresh_propagated(&db, "compose.roll_downstream", downstream_query).await;
+
+    // The other previously hidden group becomes visible independently, then
+    // deletes and updates to its extrema continue to recompute only that group.
+    db.execute("INSERT INTO compose.readings VALUES (92,'2024-03-02 11:50+00',1,40)")
+        .await;
+    refresh_exact(
+        &db,
+        "compose.roll_fast",
+        roll_query,
+        "DIFFERENTIAL",
+        "DIFFERENTIAL",
+        "DIFFERENTIAL",
+    )
+    .await;
+    assert_rollup_extrema(&db, 11, Some((40, 90))).await;
+    assert_rollup_extrema(&db, 10, None).await;
+    refresh_propagated(&db, "compose.roll_downstream", downstream_query).await;
+
+    db.execute("DELETE FROM compose.readings WHERE id=90").await;
+    refresh_exact(
+        &db,
+        "compose.roll_fast",
+        roll_query,
+        "DIFFERENTIAL",
+        "DIFFERENTIAL",
+        "DIFFERENTIAL",
+    )
+    .await;
+    assert_rollup_extrema(&db, 11, None).await;
+    refresh_propagated(&db, "compose.roll_downstream", downstream_query).await;
+
+    db.execute("UPDATE compose.readings SET v=35 WHERE id=92")
+        .await;
+    refresh_exact(
+        &db,
+        "compose.roll_fast",
+        roll_query,
+        "DIFFERENTIAL",
+        "DIFFERENTIAL",
+        "DIFFERENTIAL",
+    )
+    .await;
+    assert_rollup_extrema(&db, 11, None).await;
+    refresh_propagated(&db, "compose.roll_downstream", downstream_query).await;
+
+    db.execute("DELETE FROM compose.readings WHERE id=92").await;
+    refresh_exact(
+        &db,
+        "compose.roll_fast",
+        roll_query,
+        "DIFFERENTIAL",
+        "DIFFERENTIAL",
+        "DIFFERENTIAL",
+    )
+    .await;
+    assert_rollup_extrema(&db, 11, None).await;
+    refresh_propagated(&db, "compose.roll_downstream", downstream_query).await;
+
     let fast_frontier = ts::refresh_evidence(&db, "compose.roll_fast")
         .await
         .consumer_frontier;
@@ -483,6 +600,18 @@ async fn test_timescaledb_composition_rollups_survive_lifecycle_and_restart() {
     );
     assert!(ts::pending_buffer_rows(&db, "compose.readings").await > 0);
     assert_exact(&db, "compose.roll_fast", roll_query).await;
+    db.execute("INSERT INTO compose.readings VALUES (93,'2024-03-02 10:55+00',1,30)")
+        .await;
+    refresh_exact(
+        &db,
+        "compose.roll_fast",
+        roll_query,
+        "DIFFERENTIAL",
+        "DIFFERENTIAL",
+        "DIFFERENTIAL",
+    )
+    .await;
+    assert_rollup_extrema(&db, 10, Some((30, 60))).await;
     refresh_exact(
         &db,
         "compose.roll_slow",
