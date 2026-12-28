@@ -4032,7 +4032,26 @@ async fn test_timescaledb_cdc_rebuild_fences_dml_before_function_replacement() {
         .await;
     for (st_name, defining_query) in [("rf.st", query), ("rf.st_agg", aggregate_query)] {
         db.refresh_st(st_name).await;
-        e2e::timescaledb::assert_differential_refresh(&db, st_name, "DIFFERENTIAL").await;
+        let evidence = e2e::timescaledb::refresh_evidence(&db, st_name).await;
+        assert_eq!(evidence.stream_status, "ACTIVE");
+        assert_eq!(evidence.requested_mode, "DIFFERENTIAL");
+        assert!(
+            matches!(
+                evidence.effective_mode.as_deref(),
+                Some("DIFFERENTIAL" | "APPEND_ONLY")
+            ),
+            "unexpected effective mode after insert-only DML: {evidence:?}"
+        );
+        assert_eq!(
+            (evidence.action.as_str(), evidence.status.as_str()),
+            ("DIFFERENTIAL", "COMPLETED")
+        );
+        assert!(
+            evidence.strategy.is_some() && evidence.strategy.as_deref() != Some("FULL"),
+            "missing or unexpected FULL differential strategy: {evidence:?}"
+        );
+        assert!(!evidence.full_fallback);
+        assert!(!evidence.needs_reinit);
         db.assert_st_matches_query(st_name, defining_query).await;
     }
 }
