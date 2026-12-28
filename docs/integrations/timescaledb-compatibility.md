@@ -436,8 +436,9 @@ performance analysis remain follow-up PR 3D work.
 
 ## Time-series SQL qualification (#1665)
 
-The PR 3A required-case manifest selects 29 cases on each TimescaleDB image,
-including SQL/lifecycle, restart and scaling witnesses. The
+The PR 3A evidence selected 29 cases on each TimescaleDB image. PR 3C adds six
+compositional cases, expanding the current required set to 35 cases per
+TimescaleDB image, including SQL/lifecycle, restart and scaling witnesses. The
 [`e2e_timescaledb_sql_tests`](../../tests/e2e_timescaledb_sql_tests.rs) suite
 contains seven SQL cases and two retention proof cases. The stock control does
 not install TimescaleDB. These are acceptance conditions for the current
@@ -471,6 +472,13 @@ the transition function. Use it even on a NOT NULL column. This check uses
 the resolved aggregate OID and extension membership. Existing definitions
 should be reviewed, changed and rebuilt before relying on their results.
 The same check runs for stored FULL queries and protected reinitialization.
+
+PR 3C's bounded SQL/lifecycle composition matrix and its current evidence
+status are tracked in the
+[composition report](timescaledb-sql-lifecycle-composition.md). The report
+keeps exact-candidate version/architecture qualification separate from
+exploratory development-package runs and records the MIN/MAX/HAVING recovery
+defect found during composition.
 
 All three images reject reversed bounds with SQLSTATE `22023` and equal
 bounds with `2201G`. Zero or negative bucket counts reach PostgreSQL's

@@ -235,6 +235,7 @@
     "e2e_pgvector_upgrade_tests",
     "e2e_property_diamond_tests",
     "e2e_soak_tests",
+    "e2e_timescaledb_composition_tests",
     "e2e_timescaledb_sql_tests",
     "e2e_timescaledb_tests",
     "e2e_timescaledb_recovery_tests",
@@ -2099,6 +2100,18 @@
       "dual_reason": null,
       "cfg_note": null,
       "observed_light_s": 0.873,
+      "observed_full_s": null
+    },
+    "e2e_aggregate_coverage_tests::test_agg_having_visible_group_seeds_min_max_from_rescan": {
+      "allocation": "light_only",
+      "features": "light-e2e",
+      "harness": "stock PG 18.6 with packaged extension",
+      "risk_surface": "differential aggregate affected-group recomputation",
+      "assertion": "HAVING-visible MIN/MAX group matches exact native results after differential refresh",
+      "isolation": "parallel",
+      "dual_reason": null,
+      "cfg_note": null,
+      "observed_light_s": null,
       "observed_full_s": null
     },
     "e2e_aggregate_coverage_tests::test_agg_mixed_dml_stress": {
@@ -34199,6 +34212,78 @@
       "cfg_note": null,
       "observed_light_s": null,
       "observed_full_s": 1.116
+    },
+    "e2e_timescaledb_composition_tests::test_timescaledb_composition_rollups_survive_lifecycle_and_restart": {
+      "allocation": "scheduled_only",
+      "features": "pg18",
+      "harness": "PostgreSQL 18.7 with pinned TimescaleDB compatibility image",
+      "risk_surface": "TimescaleDB SQL and lifecycle composition",
+      "assertion": "Exact native multiset oracle, actual refresh action and frontier evidence",
+      "isolation": "parallel",
+      "dual_reason": null,
+      "cfg_note": "Executed by the exact TimescaleDB compatibility matrix, not stock PostgreSQL PR E2E",
+      "observed_light_s": null,
+      "observed_full_s": null
+    },
+    "e2e_timescaledb_composition_tests::test_timescaledb_composition_full_gapfill_tracks_late_data_and_removal": {
+      "allocation": "scheduled_only",
+      "features": "pg18",
+      "harness": "PostgreSQL 18.7 with pinned TimescaleDB compatibility image",
+      "risk_surface": "TimescaleDB SQL and lifecycle composition",
+      "assertion": "Exact native multiset oracle, actual refresh action and frontier evidence",
+      "isolation": "parallel",
+      "dual_reason": null,
+      "cfg_note": "Executed by the exact TimescaleDB compatibility matrix, not stock PostgreSQL PR E2E",
+      "observed_light_s": null,
+      "observed_full_s": null
+    },
+    "e2e_timescaledb_composition_tests::test_timescaledb_composition_typed_bucket_boundaries_remain_differential": {
+      "allocation": "scheduled_only",
+      "features": "pg18",
+      "harness": "PostgreSQL 18.7 with pinned TimescaleDB compatibility image",
+      "risk_surface": "TimescaleDB SQL and lifecycle composition",
+      "assertion": "Exact native multiset oracle, actual refresh action and frontier evidence",
+      "isolation": "parallel",
+      "dual_reason": null,
+      "cfg_note": "Executed by the exact TimescaleDB compatibility matrix, not stock PostgreSQL PR E2E",
+      "observed_light_s": null,
+      "observed_full_s": null
+    },
+    "e2e_timescaledb_composition_tests::test_timescaledb_composition_storage_and_attachment_recover_aggregates": {
+      "allocation": "scheduled_only",
+      "features": "pg18",
+      "harness": "PostgreSQL 18.7 with pinned TimescaleDB compatibility image",
+      "risk_surface": "TimescaleDB SQL and lifecycle composition",
+      "assertion": "Exact native multiset oracle, actual refresh action and frontier evidence",
+      "isolation": "parallel",
+      "dual_reason": null,
+      "cfg_note": "Executed by the exact TimescaleDB compatibility matrix, not stock PostgreSQL PR E2E",
+      "observed_light_s": null,
+      "observed_full_s": null
+    },
+    "e2e_timescaledb_composition_tests::test_timescaledb_composition_non_aligned_removal_recovers_then_diffs": {
+      "allocation": "scheduled_only",
+      "features": "pg18",
+      "harness": "PostgreSQL 18.7 with pinned TimescaleDB compatibility image",
+      "risk_surface": "TimescaleDB SQL and lifecycle composition",
+      "assertion": "Exact native multiset oracle, actual refresh action and frontier evidence",
+      "isolation": "parallel",
+      "dual_reason": null,
+      "cfg_note": "Executed by the exact TimescaleDB compatibility matrix, not stock PostgreSQL PR E2E",
+      "observed_light_s": null,
+      "observed_full_s": null
+    },
+    "e2e_timescaledb_composition_tests::test_timescaledb_composition_autonomous_retention_recovers_rollups": {
+      "allocation": "scheduled_only",
+      "features": "pg18",
+      "harness": "PostgreSQL 18.7 with pinned TimescaleDB compatibility image",
+      "risk_surface": "TimescaleDB SQL and lifecycle composition",
+      "assertion": "Exact native multiset oracle, actual refresh action and frontier evidence",
+      "isolation": "parallel",
+      "dual_reason": null,
+      "cfg_note": "Executed by the exact TimescaleDB compatibility matrix, not stock PostgreSQL PR E2E",
+      "observed_light_s": null,
+      "observed_full_s": null
     }
   }
 }

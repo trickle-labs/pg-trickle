@@ -601,6 +601,28 @@ async fn test_agg_min_max_differential() {
     db.assert_st_matches_query("agg_mm_st", q).await;
 }
 
+#[tokio::test]
+async fn test_agg_having_visible_group_seeds_min_max_from_rescan() {
+    let db = E2eDb::new().await.with_extension().await;
+    db.execute("CREATE TABLE agg_having_extrema (id INT PRIMARY KEY, grp TEXT, val INT NOT NULL)")
+        .await;
+    db.execute("INSERT INTO agg_having_extrema VALUES (1, 'a', 55)")
+        .await;
+
+    let query = "SELECT grp, COUNT(*) AS n, SUM(val) AS total, MIN(val) AS lo, MAX(val) AS hi \
+                 FROM agg_having_extrema GROUP BY grp HAVING SUM(val) >= 100";
+    db.create_st("agg_having_extrema_st", query, "1m", "DIFFERENTIAL")
+        .await;
+    db.assert_st_matches_query("agg_having_extrema_st", query)
+        .await;
+
+    db.execute("INSERT INTO agg_having_extrema VALUES (2, 'a', 80)")
+        .await;
+    refresh_differential(&db, "agg_having_extrema_st").await;
+    db.assert_st_matches_query("agg_having_extrema_st", query)
+        .await;
+}
+
 // ── #1456: bounded, hashable rescans with nullable composite group keys ──
 
 #[tokio::test]
