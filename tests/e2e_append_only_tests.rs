@@ -45,7 +45,7 @@ async fn test_append_only_basic_insert_path() {
     // Insert more data and refresh — should use append-only INSERT path
     db.execute("INSERT INTO ao_src VALUES (3, 'c'), (4, 'd')")
         .await;
-    db.refresh_st_until_converged("ao_basic").await;
+    db.refresh_st_with_retry("ao_basic").await;
 
     let count: i64 = db.count("public.ao_basic").await;
     assert_eq!(count, 4, "after append-only refresh, should have 4 rows");
