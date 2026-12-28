@@ -3686,6 +3686,18 @@
       "observed_light_s": null,
       "observed_full_s": 4.557
     },
+    "e2e_bgworker_tests::test_scheduler_grouped_join_window_refreshes_differential": {
+      "allocation": "full_only",
+      "features": "pg18",
+      "harness": "custom E2E container (shared_preload_libraries + logical WAL + bgworker)",
+      "risk_surface": "scheduler / differential join-window refresh / CDC",
+      "assertion": "Scheduler refresh matches native query and records non-fallback DIFFERENTIAL history",
+      "isolation": "isolated",
+      "dual_reason": null,
+      "cfg_note": null,
+      "observed_light_s": null,
+      "observed_full_s": null
+    },
     "e2e_bootstrap_gating_tests::test_bootstrap_gate_status_affected_stream_tables": {
       "allocation": "full_only",
       "features": "pg18",
@@ -10430,6 +10442,18 @@
       "observed_light_s": 7.585,
       "observed_full_s": 14.583
     },
+    "e2e_dvm_corpus_tests::test_dvm_seeded_multi_consumer_savepoint_and_concurrent_writer": {
+      "allocation": "full_only",
+      "features": "pg18",
+      "harness": "custom E2E container (shared_preload_libraries + logical WAL + bgworker)",
+      "risk_surface": "differential DVM / CDC / refresh pacing / committed transaction visibility",
+      "assertion": "Seeded replay compares two paced consumers and downstream aggregate against native PostgreSQL at committed boundaries",
+      "isolation": "parallel",
+      "dual_reason": null,
+      "cfg_note": null,
+      "observed_light_s": null,
+      "observed_full_s": null
+    },
     "e2e_dvm_failpoint_tests::test_dvm_failpoint_preserves_last_committed_result_and_recovers": {
       "allocation": "full_only",
       "features": "pg18",
@@ -16511,6 +16535,18 @@
       "dual_reason": null,
       "cfg_note": null,
       "observed_light_s": 0.587,
+      "observed_full_s": null
+    },
+    "e2e_multi_window_tests::test_window_grouped_join_projection_matches_native": {
+      "allocation": "light_only",
+      "features": "light-e2e",
+      "harness": "stock PG 18.6 with packaged extension",
+      "risk_surface": "SQL API, catalog metadata, manual DVM refresh, join/window alias semantics",
+      "assertion": "Grouped join and window projection match native query after source changes",
+      "isolation": "parallel",
+      "dual_reason": null,
+      "cfg_note": null,
+      "observed_light_s": null,
       "observed_full_s": null
     },
     "e2e_multi_window_tests::test_window_ranking_functions_differential": {

@@ -9,6 +9,43 @@ mod e2e;
 
 use e2e::E2eDb;
 
+async fn refresh_window_st_differential(db: &E2eDb, name: &str, query: &str) {
+    let previous_id: i64 = db
+        .query_scalar(&format!(
+            "SELECT COALESCE(MAX(h.refresh_id), 0) \
+             FROM pgtrickle.pgt_refresh_history h \
+             JOIN pgtrickle.pgt_stream_tables st USING (pgt_id) \
+             WHERE st.pgt_name = '{name}'"
+        ))
+        .await;
+    db.try_execute_with_config(
+        &[
+            "SET pg_trickle.refresh_strategy = 'differential'",
+            "SET pg_trickle.differential_max_change_ratio = 0",
+        ],
+        &format!("SELECT pgtrickle.refresh_stream_table('{name}')"),
+    )
+    .await
+    .unwrap_or_else(|error| panic!("{name}: differential refresh failed: {error}"));
+
+    let differential_completed: bool = db
+        .query_scalar(&format!(
+            "SELECT h.refresh_id > {previous_id} AND h.action = 'DIFFERENTIAL' \
+             AND h.status = 'COMPLETED' AND NOT h.was_full_fallback \
+             AND COALESCE(UPPER(h.merge_strategy_used), '') NOT IN ('', 'FULL') \
+             FROM pgtrickle.pgt_refresh_history h \
+             JOIN pgtrickle.pgt_stream_tables st USING (pgt_id) \
+             WHERE st.pgt_name = '{name}' \
+             ORDER BY h.refresh_id DESC LIMIT 1"
+        ))
+        .await;
+    assert!(
+        differential_completed,
+        "{name}: refresh did not complete differentially without full fallback"
+    );
+    db.assert_st_matches_query(name, query).await;
+}
+
 // ═══════════════════════════════════════════════════════════════════════
 // Multiple window functions with different partitions
 // ═══════════════════════════════════════════════════════════════════════
@@ -203,6 +240,45 @@ async fn test_window_over_aggregate_differential() {
         .await;
     db.refresh_st("wa_st").await;
     db.assert_st_matches_query("wa_st", q).await;
+}
+
+#[tokio::test]
+async fn test_window_grouped_join_projection_matches_native() {
+    let db = E2eDb::new().await.with_extension().await;
+    db.execute("CREATE TABLE wa_products (id INT PRIMARY KEY, category TEXT, name TEXT)")
+        .await;
+    db.execute(
+        "CREATE TABLE wa_orders (id SERIAL PRIMARY KEY, product_id INT REFERENCES wa_products(id), quantity INT)",
+    )
+    .await;
+    db.execute(
+        "INSERT INTO wa_products VALUES \
+         (1, 'Hardware', 'Widget'), (2, 'Hardware', 'Gadget'), \
+         (3, 'Software', 'License')",
+    )
+    .await;
+    db.execute(
+        "INSERT INTO wa_orders (product_id, quantity) VALUES \
+         (1, 5), (2, 3), (3, 2)",
+    )
+    .await;
+
+    let q = "SELECT p.category, p.name AS product_name, \
+             SUM(o.quantity) AS total_sold, \
+             RANK() OVER (PARTITION BY category ORDER BY SUM(o.quantity) DESC) AS rnk \
+             FROM public.wa_orders o JOIN public.wa_products p ON p.id = o.product_id \
+             GROUP BY p.category, p.name";
+    db.create_st("wa_join_window_st", q, "1m", "DIFFERENTIAL")
+        .await;
+    db.assert_st_matches_query("wa_join_window_st", q).await;
+
+    db.execute("INSERT INTO wa_orders (product_id, quantity) VALUES (2, 8)")
+        .await;
+    refresh_window_st_differential(&db, "wa_join_window_st", q).await;
+
+    db.execute("UPDATE wa_products SET name = 'Gadget Pro' WHERE id = 2")
+        .await;
+    refresh_window_st_differential(&db, "wa_join_window_st", q).await;
 }
 
 #[tokio::test]
