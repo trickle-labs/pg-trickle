@@ -793,7 +793,15 @@ fn classify_alter_table(fcinfo: pg_sys::FunctionCallInfo) -> AlterTableHint {
                         std::ptr::null_mut(),
                     );
                     if parent_oid != pg_sys::InvalidOid {
-                        qualify_range_var_schema(cmd.def as *mut pg_sys::RangeVar, parent_oid);
+                        let parent = cmd.def as *mut pg_sys::RangeVar;
+                        if (*parent).schemaname.is_null() {
+                            // Keep the caller-resolved schema through the DDL-end hook.
+                            let previous_context =
+                                pg_sys::MemoryContextSwitchTo(pg_sys::TopTransactionContext);
+                            (*parent).schemaname =
+                                pg_sys::get_namespace_name(pg_sys::get_rel_namespace(parent_oid));
+                            pg_sys::MemoryContextSwitchTo(previous_context);
+                        }
                         inheritance_changes.push(InheritanceChange {
                             parent_oid,
                             detached: cmd.subtype == pg_sys::AlterTableType::AT_DropInherit,
@@ -821,7 +829,12 @@ fn classify_alter_table(fcinfo: pg_sys::FunctionCallInfo) -> AlterTableHint {
                 None,
                 std::ptr::null_mut(),
             );
-            qualify_range_var_schema(stmt.relation, table_oid);
+            if table_oid != pg_sys::InvalidOid && (*stmt.relation).schemaname.is_null() {
+                let previous_context = pg_sys::MemoryContextSwitchTo(pg_sys::TopTransactionContext);
+                (*stmt.relation).schemaname =
+                    pg_sys::get_namespace_name(pg_sys::get_rel_namespace(table_oid));
+                pg_sys::MemoryContextSwitchTo(previous_context);
+            }
             return AlterTableHint::InheritanceChange {
                 table_oid,
                 changes: inheritance_changes,
@@ -895,23 +908,6 @@ fn classify_alter_table(fcinfo: pg_sys::FunctionCallInfo) -> AlterTableHint {
             }
             _ => AlterTableHint::Other,
         }
-    }
-}
-
-/// Pin names resolved in ddl_command_start for the SECURITY DEFINER end hook.
-fn qualify_range_var_schema(range_var: *mut pg_sys::RangeVar, relation: pg_sys::Oid) {
-    // SAFETY: The event-trigger parse tree is mutable for the utility command,
-    // and TopTransactionContext outlives both event-trigger callbacks.
-    unsafe {
-        let Some(range_var) = range_var.as_mut() else {
-            return;
-        };
-        if !range_var.schemaname.is_null() {
-            return;
-        }
-        let previous_context = pg_sys::MemoryContextSwitchTo(pg_sys::TopTransactionContext);
-        range_var.schemaname = pg_sys::get_namespace_name(pg_sys::get_rel_namespace(relation));
-        pg_sys::MemoryContextSwitchTo(previous_context);
     }
 }
 
