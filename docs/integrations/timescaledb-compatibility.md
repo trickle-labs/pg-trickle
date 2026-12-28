@@ -693,18 +693,18 @@ declared TimescaleDB versions and native controls on AMD64 and ARM64 for its
 recorded development candidate. This qualifies the relevant lifecycle and
 concurrency witnesses, not TRIM-specific alignment or activation. PR #1884
 (3B) remains draft on the same base, current head
-`c6448fc2223a5d51aebab3ac4a49d1232d876427`. Its latest checks include the
-2.32.3 and native cases on both architectures, but a current-head integrated
-31-case Tier B result was not present at inspection. PR #1884 and Stage B1 both
-edit `.github/ci-suites.json` and this document; combine their case allocation
-and rerun it before either candidate is considered merge-qualified. Their
-runtime changes do not overlap. PR 3C has no open PR and still owns broader
-SQL/lifecycle composition. PR #1885's bounded performance investigation
-remains the baseline; this Stage B1 candidate did not measure typed-range
-acquisition, comparison, lock wait/hold, consumer coordination, or recovery
-costs, and no Stage B1 cost budget is claimed. Compression, populated
-reattachment, restore and upgrade do not gain TRIM support from this
-infrastructure alone.
+`7253f0ae91943e9400c8c167890cde112699dea7`. At the latest inspection, its
+2.32.3 AMD64/ARM64 cases and native AMD64 case passed; the native ARM64 case
+was still running. A full current-head 31-case Tier B result was not present.
+PR #1884 and Stage B1 both edit `.github/ci-suites.json` and this document;
+combine their case allocation and rerun it before either candidate is
+considered merge-qualified. Their runtime changes do not overlap. PR 3C has no
+open PR and still owns broader SQL/lifecycle composition. PR #1885's bounded
+performance investigation remains the baseline; this Stage B1 candidate did
+not measure typed-range acquisition, comparison, lock wait/hold, consumer
+coordination, or recovery costs, and no Stage B1 cost budget is claimed.
+Compression, populated reattachment, restore and upgrade do not gain TRIM
+support from this infrastructure alone.
 
 The release matrix runs `test_timescaledb_retention_dimensions` and
 `test_timescaledb_retention_alignment`. They execute the same catalog SQL
