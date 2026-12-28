@@ -89,7 +89,8 @@ passed against that integrated tree.
 The final task branch merged fetched main `ef518822b6313c31aec99a5aa39342c96e3cac5a`
 into task head `5fbba5dac9a9a7218ad51f60a5762fc9ddbdb101` as
 `e038088564406e909d20f39f486872f068e2169e`. This is the exact current PR
-candidate and it includes the updated main base.
+source candidate and it includes the updated main base. The evidence-only
+follow-up commit changes no source or test code.
 
 The integrated tree was built from PostgreSQL 18.7 with arm64 builder
 `pg_trickle_builder:boundary-6c31e74`
@@ -259,8 +260,8 @@ slow catch-up.
 
 These runs compare the start baseline with the task candidate before main
 advanced; they do not measure the TimescaleDB runtime changes from main that
-are now included in final PR head `e0380885`. No performance run was made on
-the final integrated candidate.
+are now included in the final merged source candidate. No performance run was
+made on the final integrated candidate.
 
 The per-run values vary materially: baseline refresh p95 was 40.987, 60.144,
 and 45.793 ms; candidate was 38.692, 55.946, and 42.091 ms. Since the extension
