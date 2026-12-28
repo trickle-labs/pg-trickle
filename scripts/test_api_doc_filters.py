@@ -17,6 +17,10 @@ PHASE0_TEST_FUNCTIONS = {
     "_phase0_bgw_release_pin",
     "_phase0_bgw_status",
 }
+TRIM_TEST_FUNCTIONS = {
+    "hypertable_trim_baseline_test",
+    "hypertable_trim_reconcile_test",
+}
 
 
 class ApiDocFilterTests(unittest.TestCase):
@@ -96,6 +100,23 @@ class ApiDocFilterTests(unittest.TestCase):
             pgrx_functions = gen_catalogs.extract_sql_functions_from_pgrx_sql(sql_path)
 
         self.assertEqual({"version"}, {f["fn_name"] for f in pgrx_functions})
+
+    def test_hypertable_trim_hooks_are_not_cataloged(self) -> None:
+        source_functions = gen_catalogs.extract_sql_functions(gen_catalogs.SRC_DIR)
+        source_names = {function["fn_name"] for function in source_functions}
+        self.assertTrue(TRIM_TEST_FUNCTIONS.isdisjoint(source_names))
+
+        sql = "\n".join(
+            f"CREATE FUNCTION pgtrickle.{name}() RETURNS jsonb LANGUAGE c;"
+            for name in TRIM_TEST_FUNCTIONS
+        )
+        sql += "\nCREATE FUNCTION pgtrickle.version() RETURNS text LANGUAGE c;\n"
+        with tempfile.TemporaryDirectory(dir=gen_catalogs.REPO_ROOT) as directory:
+            sql_path = Path(directory) / "pg_trickle.sql"
+            sql_path.write_text(sql, encoding="utf-8")
+            pgrx_functions = gen_catalogs.extract_sql_functions_from_pgrx_sql(sql_path)
+
+        self.assertEqual({"version"}, {function["fn_name"] for function in pgrx_functions})
 
 
 if __name__ == "__main__":
