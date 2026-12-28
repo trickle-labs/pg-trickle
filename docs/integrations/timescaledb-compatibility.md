@@ -155,11 +155,20 @@ package; exact v0.112.0 release-package qualification remains pending. See the
 [current TimescaleDB Docker upgrade procedure](https://docs.timescale.com/self-hosted/latest/upgrades/upgrade-docker/).
 
 The preceding Tier B report is bound to runtime source `c5002059`, before PR
-3A was integrated. After PR #1886 merged as `ef518822`, the consolidated
-release matrix selects 31 required TimescaleDB cases per version and 6 native
-controls. The merged-base Tier A and Tier B reruns are required before
-claiming the integrated matrix qualified; the earlier 28-case results remain
-valid evidence for the PR 3B source they actually tested.
+3A was integrated. On integrated candidate `c6448fc2223a5d51aebab3ac4a49d1232d876427`,
+Tier A run [52271149594](https://github.com/trickle-labs/pg-trickle/actions/runs/52271149594)
+passed all 31/31 TimescaleDB cases on 2.32.3 and 6/6 native controls on both
+AMD64 and ARM64. Tier B run
+[52271169222](https://github.com/trickle-labs/pg-trickle/actions/runs/52271169222)
+passed 31/31 cases on each of 2.31.2, 2.32.1 and 2.32.3, plus 6/6 native
+controls, on both architectures: 198 required cases total, with zero skips,
+exclusions or retries. Reports record PostgreSQL 18.7 and bind to the
+candidate package payloads (AMD64 SHA-256
+`98daace67c01399c4c926385fa82d80f6129e4894fa512b2922c19ee56dd5fa0`; ARM64
+`eb163add1403bb3fffc1ff4b4614923117c5ea40a9822a947834963d0e31e744`). The
+integrated Tier B upgrade-order witnesses retain both complete per-architecture
+command transcripts. These are development-package 0.111.0 results; exact
+v0.112.0 release-package qualification remains pending.
 
 Read-only inspection of the pinned Linux arm64 test-image layers found these
 direct TimescaleDB update-script assets:
@@ -236,7 +245,7 @@ on all three declared TimescaleDB versions:
 |---|---|---|
 | Scheduled zero-DML removal | A registered native retention job removes two old chunks; two consumers at different frontiers both recover, the slow consumer's CDC remains available, exact output matches, and later DML is differential. | Job invocation is explicit through `CALL run_job`; this is not an unattended scheduler-timing test. |
 | Time-bucket rollover | A first write creates a new chunk, then a late historical write creates another; the existing rollup refreshes differentially and matches the native query. | Covers the common rollup plus first-write and historical-chunk capture. |
-| Abrupt restart and independent frontiers | `split_chunk` invalidates two consumers independently; source transaction and savepoint rollback publish no CDC; committed CDC survives `docker kill --signal KILL` followed by container start; the slow consumer catches up and later DML is differential. | The scheduler case separately covers graceful restart and autonomous resumption. The new abrupt-restart assertion requires current-head Tier B evidence. |
+| Abrupt restart and independent frontiers | `split_chunk` invalidates two consumers independently; source transaction and savepoint rollback publish no CDC; committed CDC survives `docker kill --signal KILL` followed by container start; the slow consumer catches up and later DML is differential. | Integrated Tier B run [52271169222](https://github.com/trickle-labs/pg-trickle/actions/runs/52271169222) passed this case on both architectures for all three TimescaleDB versions. The scheduler case separately covers graceful restart and autonomous resumption. |
 | Chunk/consumer scaling | A dedicated PostgreSQL container starts with `pg_stat_statements` preloaded and measures stable-topology no-data and one-row differential refresh at 2/1, 10/2 and 30/4 logical chunk/consumer counts on each declared TimescaleDB version. | One sample per configuration; the combined workload points do not isolate chunk or consumer scaling, and filtered `pg_stat_statements` counts do not attribute lock waits. |
 
 The time-dimension UPDATE case is expected to be rejected by upstream
@@ -284,8 +293,8 @@ Two additional required cases extend the operational proof:
 
 | Witness | Verified behavior | Evidence boundary |
 |---|---|---|
-| Scheduler restart with pending CDC | With `ts_sched.fast` and `ts_sched.slow` at different frontiers, pause both scheduler nodes, commit more hypertable DML, and restart PostgreSQL. The due fast consumer refreshes with `initiated_by = 'SCHEDULER'`; the slow consumer retains its CDC and catches up later. Exact results match the native query. | Hosted Tier A and Tier B passed on PostgreSQL 18.7 / TimescaleDB 2.31.2, 2.32.1 and 2.32.3 on AMD64 and ARM64 in runs [52252310274](https://github.com/trickle-labs/pg-trickle/actions/runs/52252310274) and [52252337364](https://github.com/trickle-labs/pg-trickle/actions/runs/52252337364). |
-| pg_trickle package upgrade with TimescaleDB installed | Install the digest-verified published v0.110.0 package, create rowstore and columnstore chunks and two consumers, leave different frontiers plus pending CDC, switch to the candidate package, update the extension, rebuild capture triggers, catch up both consumers, then verify later differential DML. | Hosted Tier B passed for all three declared TimescaleDB versions on AMD64 and ARM64 in [run 52252337364](https://github.com/trickle-labs/pg-trickle/actions/runs/52252337364). The v0.110.0 package is digest-verified per architecture; candidate reports 0.111.0. Exact v0.112.0 package qualification remains pending. |
+| Scheduler restart with pending CDC | With `ts_sched.fast` and `ts_sched.slow` at different frontiers, pause both scheduler nodes, commit more hypertable DML, and restart PostgreSQL. The due fast consumer refreshes with `initiated_by = 'SCHEDULER'`; the slow consumer retains its CDC and catches up later. Exact results match the native query. | Integrated Tier A run [52271149594](https://github.com/trickle-labs/pg-trickle/actions/runs/52271149594) passed on 2.32.3; integrated Tier B run [52271169222](https://github.com/trickle-labs/pg-trickle/actions/runs/52271169222) passed on 2.31.2, 2.32.1 and 2.32.3, on AMD64 and ARM64. |
+| pg_trickle package upgrade with TimescaleDB installed | Install the digest-verified published v0.110.0 package, create rowstore and columnstore chunks and two consumers, leave different frontiers plus pending CDC, switch to the candidate package, update the extension, rebuild capture triggers, catch up both consumers, then verify later differential DML. | Integrated Tier B run [52271169222](https://github.com/trickle-labs/pg-trickle/actions/runs/52271169222) passed on all three declared TimescaleDB versions and both architectures. The candidate package is 0.111.0; exact v0.112.0 release-package qualification remains pending. |
 
 The compatibility runner fetches the published v0.110.0 package for the runner
 architecture, verifies its pinned archive digest, and records the package
