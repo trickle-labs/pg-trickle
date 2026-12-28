@@ -60,17 +60,20 @@ resumes after the promoted baseline. `time_bucket_gapfill()`, `locf()`, and
 explicit DIFFERENTIAL is rejected. The 35-case reports retain the per-refresh
 action, effective mode, strategy, exact query result, and frontier evidence.
 
-## Exact current-candidate development-package qualification
+## Exact current-main development-package qualification
 
-Candidate `130b51a30125ac336dcbbe4222def9adc63728b9` passed the complete
-Tier B selection on Linux ARM64 with PostgreSQL 18.7: 35/35 cases on each of
+Integrated candidate `9d17c47bb59aa36bd15618081583b9abff0d009e` merges the PR
+3C source/test candidate and evidence follow-up with current `main` at
+`9421b2fd8fff5572fc5ff7aad6a98848343842f9`. The exact Linux ARM64 package
+passed the complete Tier B matrix on PostgreSQL 18.7: 35/35 cases on each
 TimescaleDB 2.31.2, 2.32.1, and 2.32.3, plus 6/6 native PostgreSQL controls.
-Every report records zero failures, skips, retries, and exclusions. Each
-TimescaleDB run includes all six PR 3C composition cases and the applicable
-existing lifecycle, SQL-contract, recovery, compatibility, and oracle cases.
-The reports check exact native-query equality, recorded action/effective
-mode, consumer frontiers, protected recovery, autonomous policy execution,
-and subsequent differential maintenance where supported.
+All 111 required cases passed with zero failures, skipped required cases,
+retries, or exclusions. Each TimescaleDB run includes all six PR 3C
+composition cases and applicable existing lifecycle, SQL-contract, recovery,
+compatibility, and oracle cases. The raw reports check native-query equality,
+actual action/effective mode, consumer frontiers, protected recovery,
+autonomous policy execution, and later differential maintenance where
+supported.
 
 The ARM64 package payload SHA-256 is
 `1d7c0c1c925d43b971eafd08f08a1e4a67f08a3835041d9e6f52ba64e09569a7`; its
@@ -78,22 +81,17 @@ installed `pg_trickle.so` SHA-256 is
 `917e8838754b93c51452f089b58242a650a40b42bab70e109ae1d264b50fcfce`. The
 package is Linux ARM64, PostgreSQL 18.7, release profile, `pg18` feature, no
 instrumentation, and extension version 0.111.0. It is a development package,
-not the frozen v0.112.0 release package. Full manifests, image IDs, commands,
-case selections, SQL reports, installation attestations, and first-attempt
-dispositions are retained in the
-[cross-architecture candidate evidence directory](../../tests/release/evidence/v0.112.0-pr3c-arm64-candidate-130b51a/README.md).
+not the frozen v0.112.0 release package. Full manifests, task-owned image IDs,
+commands, exact case reports, SQL artifacts, and installation attestations
+are retained in the
+[current-main ARM64 evidence directory](../../tests/release/evidence/v0.112.0-pr3c-current-main-9d17c47-arm64/README.md).
 
-The hosted AMD64 package payload SHA-256 is
-`291d21128c7b824f1f20e2cd6701203ca692dd3df141244afba9552e6972e858`; its
-package archive SHA-256 is
-`88f5486058b15937919c4cf41659d50907586e27bbb5311415042718ffbb2443`; its
-installed `pg_trickle.so` SHA-256 is
-`e5b5b232a6a225d8e91aed5db5876a057aeaf3bd48297fcadeaa9a78727fdda8`.
-[#52308428091](https://github.com/trickle-labs/pg-trickle/actions/runs/52308428091)
-completed the exact-candidate AMD64 Tier B matrix with 35/35 cases on each
-TimescaleDB version and 6/6 native controls, all with zero failures, skips,
-retries, or exclusions. Its reports and image identities are retained with the
-[cross-architecture candidate evidence](../../tests/release/evidence/v0.112.0-pr3c-arm64-candidate-130b51a/README.md).
+The earlier PR source/test candidate `130b51a30125ac336dcbbe4222def9adc63728b9`
+also passed the complete 222-case Tier B matrix on AMD64 and ARM64. Those
+reports remain in the
+[initial cross-architecture evidence directory](../../tests/release/evidence/v0.112.0-pr3c-arm64-candidate-130b51a/README.md),
+but they predate the current-main merge. The current-main AMD64 rerun is
+pending and is not inferred from the earlier candidate's result.
 
 Exploratory runs found a MIN/MAX mismatch when a group hidden by HAVING became
 visible after protected source-removal recovery. The existing group was absent
@@ -139,22 +137,29 @@ image. All exploratory raw logs, including initial fixture failures and their
 corrections, are retained in
 [`v0.112.0-pr3c-exploratory`](../../tests/release/evidence/v0.112.0-pr3c-exploratory/README.md).
 
-The final dirty-source local checks passed: `just lint`; `just test-unit`
-(2,872/2,872); `just test-dvm` (100/100); `just test-integration` (155/155);
-and the script suite (657 passed, one skipped). The first sandboxed unit run
-failed five `metrics_server` tests because local socket binds returned
-`PermissionDenied`; the host rerun passed all 2,872. The passing rerun and the
-first failure are not a substitute for current-SHA hosted qualification.
+The exact integrated current-main checks passed `just fmt`, `just lint`,
+`just test-unit` (2,872/2,872), `just test-dvm` (100/100),
+`just test-integration` (155/155), and the script suite (657 passed, one
+existing skip). The first sandboxed unit run failed five socket tests because
+local socket binds returned `PermissionDenied`; the host rerun passed all
+2,872. The first sandboxed script run ended with five failures and one error
+because subprocess access to `ps` and `/dev/fd` was denied; the unchanged host
+rerun passed. The default Python 3.9 lint attempt could not parse the
+repository's Python 3.10 type syntax; `just lint` passed with Python 3.12.
+These environment-limited first attempts are documented and do not replace
+the passing host reruns.
 
-| PostgreSQL | TimescaleDB | AMD64 | ARM64 |
+| PostgreSQL | TimescaleDB | Current-main ARM64 | Earlier candidate AMD64 |
 |---|---|---|---|
-| 18.7 | 2.31.2 | Tier B 35/35; zero failures, skips, retries, exclusions | Tier B 35/35; zero failures, skips, retries, exclusions |
-| 18.7 | 2.32.1 | Tier B 35/35; zero failures, skips, retries, exclusions | Tier B 35/35; zero failures, skips, retries, exclusions |
-| 18.7 | 2.32.3 | Tier B 35/35; zero failures, skips, retries, exclusions | Tier B 35/35; zero failures, skips, retries, exclusions |
-| 18.7 | absent | Tier B 6/6; zero failures, skips, retries, exclusions | Tier B 6/6; zero failures, skips, retries, exclusions |
+| 18.7 | 2.31.2 | Tier B 35/35; zero required failures/skips/retries/exclusions | Tier B 35/35; zero failures/skips/retries/exclusions |
+| 18.7 | 2.32.1 | Tier B 35/35; zero required failures/skips/retries/exclusions | Tier B 35/35; zero failures/skips/retries/exclusions |
+| 18.7 | 2.32.3 | Tier B 35/35; zero required failures/skips/retries/exclusions | Tier B 35/35; zero failures/skips/retries/exclusions |
+| 18.7 | absent | Tier B 6/6; zero required failures/skips/retries/exclusions | Tier B 6/6; zero failures/skips/retries/exclusions |
 
-Across both architectures, the eight configurations executed 222/222 required
-case runs with zero failures, skips, retries, or exclusions.
+Current-main ARM64 executed 111/111 required cases. The earlier source/test
+candidate executed 222/222 across both architectures; a current-main AMD64
+rerun is still required before claiming a current-main cross-architecture
+result.
 
 Development-package results and final frozen v0.112.0 release-package results
 must remain separate. Record source revision, package payload and installed
@@ -199,9 +204,12 @@ delete-with-source, and managed source removal stay disabled.
   against current main and preserve their required cases.
 - Reconcile and execute PR 3B restore/upgrade composition on the final 3C
   candidate after PR #1884 lands.
+- Complete current-main AMD64 Tier B qualification; current-main ARM64 is
+  complete, while the earlier AMD64 result binds to source/test candidate
+  `130b51a`.
 - Re-run affected qualification after PR 3B and relevant parallel PRs merge;
-  the current Tier B verdicts bind to source/test candidate `130b51a` and its
-  two architecture-specific development packages.
+  the current ARM64 verdict binds to integrated candidate `9d17c47` and its
+  Linux ARM64 development package.
 - Execute the relevant DVM, integration, script, documentation, and installed
   extension layers on the final candidate. Re-run affected cases after any
   runtime, test, matrix, or base revision change.
