@@ -378,7 +378,7 @@ class QualificationRun:
             or after["frontier_nonnull_count"] != 2
         ):
             raise ValueError(f"consumer catch-up did not drain only satisfied CDC: {after}")
-        self.sql("INSERT INTO upgrade_qual.h VALUES (6, '2026-03-08', 60)")
+        self.sql("INSERT INTO upgrade_qual.h VALUES (6, '2026-03-07 12:00:00+00', 60)")
         later = {
             "upgrade_qual.fast": self.refresh("upgrade_qual.fast", expected="DIFFERENTIAL"),
             "upgrade_qual.slow": self.refresh("upgrade_qual.slow", expected="DIFFERENTIAL"),

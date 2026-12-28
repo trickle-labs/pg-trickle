@@ -629,7 +629,7 @@ async fn test_timescaledb_pg_trickle_upgrade_from_v01100_preserves_pending_cdc()
     assert_ne!(fast_frontier_after, fast_frontier_before);
     assert_ne!(slow_frontier_after, slow_frontier_before);
 
-    db.execute("INSERT INTO ts_upgrade.h VALUES (6, '2026-03-08', 60)")
+    db.execute("INSERT INTO ts_upgrade.h VALUES (6, '2026-03-07 12:00:00+00', 60)")
         .await;
     for (stream, defining_query) in [("ts_upgrade.fast", query), ("ts_upgrade.slow", rows_query)] {
         db.refresh_st(stream).await;
