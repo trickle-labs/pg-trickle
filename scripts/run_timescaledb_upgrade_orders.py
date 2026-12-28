@@ -77,17 +77,28 @@ class QualificationRun:
         ])
 
     def wait_ready(self) -> None:
+        postmaster_start_time = ""
+        stable_probes = 0
         for _ in range(120):
             self.run(["docker", "exec", self.container, "pg_isready", "-U", "postgres", "-d", "postgres"], check=False)
             if self.commands[-1]["exit_code"] == 0:
-                self.run([
+                current_start_time = self.run([
                     "docker", "exec", self.container, "psql", "-X", "-v", "ON_ERROR_STOP=1",
-                    "-U", "postgres", "-d", "postgres", "-Atqc", "SELECT 1",
+                    "-U", "postgres", "-d", "postgres", "-Atqc", "SELECT pg_postmaster_start_time()",
                 ], check=False)
-                if self.commands[-1]["exit_code"] == 0:
-                    self.log.write("PostgreSQL is ready.\n")
+                if self.commands[-1]["exit_code"] == 0 and current_start_time:
+                    stable_probes = stable_probes + 1 if current_start_time == postmaster_start_time else 1
+                    postmaster_start_time = current_start_time
+                else:
+                    postmaster_start_time = ""
+                    stable_probes = 0
+                if stable_probes >= 3:
+                    self.log.write(f"PostgreSQL is stable and ready (postmaster start {postmaster_start_time}).\n")
                     self.log.flush()
                     return
+            else:
+                postmaster_start_time = ""
+                stable_probes = 0
             time.sleep(1)
         self.run(["docker", "logs", self.container], check=False)
         raise RuntimeError(f"PostgreSQL did not become ready in container {self.container}")
@@ -188,7 +199,7 @@ class QualificationRun:
         self.assert_exact()
         if self.sql("SELECT count(*) FROM timescaledb_information.chunks "
                     "WHERE hypertable_schema = 'upgrade_qual' AND hypertable_name = 'h' "
-                    "AND compression_status = 'Compressed'") != "1":
+                    "AND is_compressed") != "1":
             raise ValueError("expected one preexisting compressed/columnstore chunk")
 
         self.sql("INSERT INTO upgrade_qual.h VALUES (4, '2026-03-06', 40)")
@@ -228,7 +239,7 @@ class QualificationRun:
             "SELECT string_agg(format('%s|%s|%s|%s|%s|%s|%s', "
             "format('%I.%I', chunk_schema, chunk_name)::regclass::oid, chunk_schema, chunk_name, "
             "pg_relation_filenode(format('%I.%I', chunk_schema, chunk_name)::regclass), "
-            "range_start, range_end, compression_status), ';' ORDER BY range_start) "
+            "range_start, range_end, is_compressed), ';' ORDER BY range_start) "
             "FROM timescaledb_information.chunks "
             "WHERE hypertable_schema = 'upgrade_qual' AND hypertable_name = 'h'"
         )
@@ -429,8 +440,8 @@ def run_order(
             raise ValueError(f"pre-upgrade independent pending frontier fixture is invalid: {before}")
         if not before["postgres_version"].startswith("18.7 "):
             raise ValueError(f"expected PostgreSQL 18.7 before upgrade, observed {before['postgres_version']}")
-        if "Compressed" not in qualification.sql(
-            "SELECT string_agg(compression_status, ',') "
+        if "t" not in qualification.sql(
+            "SELECT string_agg(is_compressed::text, ',') "
             "FROM timescaledb_information.chunks "
             "WHERE hypertable_schema = 'upgrade_qual' AND hypertable_name = 'h'"
         ):

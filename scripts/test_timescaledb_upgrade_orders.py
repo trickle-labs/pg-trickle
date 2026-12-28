@@ -105,7 +105,7 @@ class TimescaleDBUpgradeOrderTests(unittest.TestCase):
                     return "0.110.0"
                 if "SELECT format('%I.%I'" in statement:
                     return "chunk_schema.chunk_name"
-                if "compression_status = 'Compressed'" in statement:
+                if "AND is_compressed" in statement:
                     return "1"
                 return ""
 
@@ -139,24 +139,31 @@ class TimescaleDBUpgradeOrderTests(unittest.TestCase):
                 "rm -f /usr/share/postgresql/18/extension/pg_trickle*",
             ])
 
-    def test_wait_ready_rechecks_sql_after_postgres_is_ready(self) -> None:
+    def test_wait_ready_requires_three_probes_from_one_postmaster(self) -> None:
         qualification = object.__new__(upgrade_orders.QualificationRun)
         qualification.container = "upgrade-test"
         qualification.log = StringIO()
         qualification.commands = []
-        results = iter([0, 1, 0, 0])
+        results = iter([
+            (0, ""), (1, ""),
+            (0, ""), (0, "2026-12-28 01:00:00+00"),
+            (0, ""), (0, "2026-12-28 01:01:00+00"),
+            (0, ""), (0, "2026-12-28 01:01:00+00"),
+            (0, ""), (0, "2026-12-28 01:01:00+00"),
+        ])
 
         def run(argv: list[str], *, check: bool = True) -> str:
-            qualification.commands.append({"argv": argv, "exit_code": next(results)})
-            return ""
+            exit_code, output = next(results)
+            qualification.commands.append({"argv": argv, "exit_code": exit_code})
+            return output
 
         qualification.run = run
         with patch.object(upgrade_orders.time, "sleep") as sleep:
             qualification.wait_ready()
 
-        self.assertEqual(len(qualification.commands), 4)
-        self.assertEqual(qualification.commands[1]["argv"][-1], "SELECT 1")
-        sleep.assert_called_once_with(1)
+        self.assertEqual(len(qualification.commands), 10)
+        self.assertEqual(qualification.commands[1]["argv"][-1], "SELECT pg_postmaster_start_time()")
+        self.assertEqual(sleep.call_count, 4)
 
     def test_exact_oracle_compares_only_stream_table_output_columns(self) -> None:
         qualification = object.__new__(upgrade_orders.QualificationRun)
