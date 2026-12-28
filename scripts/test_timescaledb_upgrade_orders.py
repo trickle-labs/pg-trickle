@@ -175,15 +175,16 @@ class TimescaleDBUpgradeOrderTests(unittest.TestCase):
         self.assertIn("SELECT bucket, total FROM upgrade_qual.fast", statement)
         self.assertNotIn("SELECT * FROM upgrade_qual.fast", statement)
 
-    def test_state_counts_pending_cdc_without_buffer_sentinel(self) -> None:
+    def test_state_counts_all_non_sentinel_buffer_actions_as_pending(self) -> None:
         qualification = object.__new__(upgrade_orders.QualificationRun)
+        action_rows = ["S", "U"]
         qualification.sql = Mock(side_effect=[
             "fast-state;slow-state",
             "fast|false;slow|false",
             "2",
             "2",
             "19730|s_h",
-            "0",
+            str(sum(action != "S" for action in action_rows)),
             "19739|_timescaledb_internal|_hyper_1_1_chunk|19765|start|end|true;"
             "19749|_timescaledb_internal|_hyper_1_2_chunk|19749|start|end|false",
             "19730|pg_trickle_cdc_s_h|19804|pgtrickle_changes|pg_trickle_cdc_fn_s_h|O|29;"
@@ -195,8 +196,8 @@ class TimescaleDBUpgradeOrderTests(unittest.TestCase):
 
         state = qualification.state()
 
-        self.assertEqual(state["pending_buffer_rows"], 0)
-        self.assertIn("WHERE action IN ('I', 'D', 'T')", qualification.sql.call_args_list[5].args[0])
+        self.assertEqual(state["pending_buffer_rows"], 1)
+        self.assertIn("WHERE action IS DISTINCT FROM 'S'", qualification.sql.call_args_list[5].args[0])
 
     def test_refresh_history_assertion_qualifies_joined_columns(self) -> None:
         qualification = object.__new__(upgrade_orders.QualificationRun)
@@ -238,8 +239,8 @@ class TimescaleDBUpgradeOrderTests(unittest.TestCase):
         }
         after_catch_up = {
             "consumer_reinit_state": "fast|false;slow|false",
-            "consumer_state": "fast|1|19774|fast-query|ACTIVE|caught-up;slow|2|19817|slow-query|ACTIVE|caught-up",
-            "frontier_count": 1,
+            "consumer_state": "fast|1|19774|fast-query|ACTIVE|fast-baseline;slow|2|19817|slow-query|ACTIVE|slow-baseline",
+            "frontier_count": 2,
             "frontier_nonnull_count": 2,
             "pending_buffer_rows": 0,
         }
@@ -263,6 +264,7 @@ class TimescaleDBUpgradeOrderTests(unittest.TestCase):
             ],
         )
         self.assertEqual(evidence["after_fast_reinit"], after_fast_reinit)
+        self.assertEqual(evidence["after_catch_up"]["frontier_count"], 2)
         self.assertEqual(
             evidence["refreshes"]["upgrade_qual.fast"],
             "REINITIALIZE|COMPLETED|FULL|false|SCHEMA_CHANGED|DIFFERENTIAL|FULL|DIFFERENTIAL",

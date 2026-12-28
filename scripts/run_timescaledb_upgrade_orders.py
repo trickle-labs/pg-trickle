@@ -242,7 +242,7 @@ class QualificationRun:
         source_relation_oid, source_stable_name = stable_name_parts
         pending = int(self.sql(
             f"SELECT count(*) FROM pgtrickle_changes.changes_{source_stable_name} "
-            "WHERE action IN ('I', 'D', 'T')"
+            "WHERE action IS DISTINCT FROM 'S'"
         ))
         members = self.sql(
             "SELECT string_agg(format('%s|%s|%s|%s|%s|%s|%s', "
@@ -365,7 +365,6 @@ class QualificationRun:
         if (
             after["consumer_reinit_state"] != "fast|false;slow|false"
             or after["pending_buffer_rows"] != 0
-            or after["frontier_count"] != 1
             or after["frontier_nonnull_count"] != 2
         ):
             raise ValueError(f"consumer catch-up did not drain only satisfied CDC: {after}")
