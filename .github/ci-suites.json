@@ -12757,7 +12757,19 @@
       "observed_light_s": null,
       "observed_full_s": null
     },
-    "e2e_hypertable_tests::test_inheritance_rollback_concurrent_writes_multiple_consumers_pending_cdc": {
+    "e2e_hypertable_tests::test_inheritance_unqualified_names_use_invoker_search_path": {
+      "allocation": "light_only",
+      "features": "light-e2e",
+      "harness": "stock PG 18.6 with packaged extension",
+      "risk_surface": "native inheritance DDL relation identity across SECURITY DEFINER hooks",
+      "assertion": "Same-named parent and child relations follow the invoking session search_path",
+      "isolation": "parallel",
+      "dual_reason": null,
+      "cfg_note": null,
+      "observed_light_s": null,
+      "observed_full_s": null
+    },
+    "e2e_hypertable_tests::test_inheritance_multiple_consumers_frontiers_pending_cdc_recover": {
       "allocation": "light_only",
       "features": "light-e2e",
       "harness": "stock PG 18.6 with packaged extension",
