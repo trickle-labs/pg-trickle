@@ -5,6 +5,11 @@ records matched package comparisons, fixed-axis scaling, catalog-query
 attribution, compression transitions, and raw samples. There is no runtime
 source or SQL change in this workstream.
 
+After main advanced to `e7de56c` with merged PR #1883, the focused ARM64
+scaling and compression witnesses were rerun against the integrated candidate.
+See the [merged-base follow-up](merged-base-342cd9c/README.md) for its image
+identities, raw samples, and updated attribution.
+
 ## Baseline reconciliation and provenance
 
 | Role | Revision |
