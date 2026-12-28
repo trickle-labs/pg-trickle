@@ -214,6 +214,16 @@ class TimescaleDBUpgradeOrderTests(unittest.TestCase):
         self.assertIn("st.requested_refresh_mode || '|' || st.effective_refresh_mode", statement)
         self.assertIn("ORDER BY h.refresh_id DESC", statement)
 
+    def test_refresh_accepts_differential_merge_strategy(self) -> None:
+        qualification = object.__new__(upgrade_orders.QualificationRun)
+        qualification.sql = Mock(side_effect=[
+            "",
+            "DIFFERENTIAL|COMPLETED|merge|false|NULL|DIFFERENTIAL|DIFFERENTIAL|DIFFERENTIAL",
+        ])
+        qualification.assert_exact = Mock()
+
+        qualification.refresh("upgrade_qual.fast", expected="DIFFERENTIAL")
+
     def test_refresh_rejects_wrong_effective_strategy_or_mode(self) -> None:
         qualification = object.__new__(upgrade_orders.QualificationRun)
         qualification.sql = Mock(side_effect=["", "DIFFERENTIAL|COMPLETED|FULL|false|NULL|DIFFERENTIAL|FULL|DIFFERENTIAL"])

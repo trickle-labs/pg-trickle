@@ -293,11 +293,21 @@ class QualificationRun:
             f"WHERE st.pgt_schema || '.' || st.pgt_name = '{name}' "
             "ORDER BY h.refresh_id DESC LIMIT 1"
         )
-        expected_evidence = {
-            "REINITIALIZE": "REINITIALIZE|COMPLETED|FULL|false|SCHEMA_CHANGED|DIFFERENTIAL|FULL|DIFFERENTIAL",
-            "DIFFERENTIAL": "DIFFERENTIAL|COMPLETED|DIFFERENTIAL|false|NULL|DIFFERENTIAL|DIFFERENTIAL|DIFFERENTIAL",
-        }
-        if action != expected_evidence.get(expected):
+        expected_reinitialize = "REINITIALIZE|COMPLETED|FULL|false|SCHEMA_CHANGED|DIFFERENTIAL|FULL|DIFFERENTIAL"
+        fields = action.split("|")
+        valid_differential = (
+            len(fields) == 8
+            and fields[0:2] == ["DIFFERENTIAL", "COMPLETED"]
+            and fields[2] not in {"FULL", "TOP_K"}
+            and fields[3:] == ["false", "NULL", "DIFFERENTIAL", "DIFFERENTIAL", "DIFFERENTIAL"]
+        )
+        if expected == "REINITIALIZE":
+            valid = action == expected_reinitialize
+        elif expected == "DIFFERENTIAL":
+            valid = valid_differential
+        else:
+            valid = False
+        if not valid:
             raise ValueError(f"unexpected refresh evidence for {name}: {action}")
         self.assert_exact(name)
         return action
