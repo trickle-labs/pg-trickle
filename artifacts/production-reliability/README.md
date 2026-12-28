@@ -56,6 +56,18 @@ The saved seed, operation sequence, boundaries, image tag, candidate SHA, and
 negative-control result are in
 [`seed-50542026.json`](../dvm-fuzz/production-reliability/seed-50542026.json).
 
+## Clean installation and quickstart
+
+The README playground command was run as an isolated Compose project. The
+published `latest` image failed its background `top_products` refresh after the
+documented insert (`column d2.product_name does not exist`); its status stayed
+`ERROR`. The same seed and insert passed on the source-built candidate with its
+background scheduler enabled, and the maintained result matched native SQL
+with symmetric `EXCEPT ALL` (`0 missing`, `0 extra`). The trusted baseline image
+also passed the manual differential refresh and comparison. Details, image
+digests, and the first raw failure lines are in
+[`INSTALL_SMOKE.md`](INSTALL_SMOKE.md).
+
 ## Validation results
 
 | Check | Result |
@@ -65,14 +77,27 @@ negative-control result are in
 | Hosted `Lint (fmt + clippy)` on the evidence commit | Passed; workflow runs `cargo clippy --all-targets --features pg18 -- -D warnings` |
 | `just test-unit` | 2,871 passed |
 | `python3 -m unittest discover -s scripts -p 'test_*.py'` | 653 passed, 1 skipped, 0 failed (654 total) after the shell fix |
-| `python3 scripts/ci_pr_suite.py --list` | Passed; new E2E case allocated to the full PostgreSQL 18 suite |
+| `python3 scripts/ci_pr_suite.py --list` | Passed; seeded replay and scheduler regression are full-only, manual quickstart regression is light-only in PostgreSQL 18 coverage |
 | Seeded differential replay | 1 passed, 18 other cases filtered |
+| Quickstart grouped-join/window regression on stock PostgreSQL 18.6 | 1 passed, 10 other cases filtered |
+| Quickstart scheduler grouped-join/window regression on source-built PostgreSQL 18.7 | 1 passed, 20 other cases filtered; two scheduled DIFFERENTIAL refreshes, no full fallback |
+| Quickstart update on source-built PostgreSQL 18.7 image with scheduler | `top_products` ACTIVE; DIFFERENTIAL `+4 -0`; symmetric native comparison `0 missing`, `0 extra` |
 | Existing DVM corpus checks | 2 passed; semantic-boundary case exercised 34 scenarios |
 | Pending-change restart checks | 2 passed |
 | Upgrade with pending deltas | 2 passed with `--run-ignored only` |
 | Dump/restore target | 7 passed |
 | TimescaleDB chunk rollover and compressed-columnstore CDC | 2 passed on TimescaleDB 2.32.3 |
 | Independent pre-removal retention reference | 1 passed with `e2e-unsafe-test-hooks` enabled |
+
+The complete script suite and unit suite were rerun after the quickstart
+regression was added. The host-execution script suite passed 653 tests with one
+skip (654 total); `just test-unit` passed all 2,871 tests. Their first sandboxed
+attempts were restricted by the environment: the script suite hit denied `ps`
+and `/dev/fd` operations (five failures and one error), and five
+`metrics_server` unit tests could not bind local sockets (2,866 passed). Both
+reruns passed with host execution. The first light-E2E attempt also stopped
+before executing the test because default Python 3.9 cannot parse the schema
+generator's 3.10 union syntax; the successful run used Python 3.12.14.
 
 The script suite first exposed a real portability bug: macOS Bash 3.2 has no
 `BASHPID`. Under `set -u`, the shared field-regression error trap aborted and
