@@ -31,15 +31,10 @@ log() {
 # Skips lines where SECURITY DEFINER appears in a Rust // comment.
 check_rust_file() {
   local file="$1"
-  local linenos
   # Only find lines where SECURITY DEFINER is NOT in a // comment
   # (i.e., the SECURITY DEFINER appears before any // on that line,
   # or the line has no // at all)
-  mapfile -t linenos < <(grep -n "SECURITY DEFINER" "$file" \
-    | grep -v "^[0-9]*:[[:space:]]*//" \
-    | cut -d: -f1)
-
-  for linenum in "${linenos[@]}"; do
+  while IFS= read -r linenum; do
     CHECKED=$((CHECKED + 1))
     log "  Checking Rust $file:$linenum"
 
@@ -63,21 +58,17 @@ check_rust_file() {
         ERRORS=$((ERRORS + 1))
       fi
     fi
-  done
+  done < <(grep -n "SECURITY DEFINER" "$file" \
+    | grep -v "^[0-9]*:[[:space:]]*//" \
+    | cut -d: -f1)
 }
 
 # Check a SQL migration file for SECURITY DEFINER violations.
 # Skips lines where SECURITY DEFINER appears in a -- comment.
 check_sql_file() {
   local file="$1"
-  local linenos
   # Only find lines where SECURITY DEFINER is NOT in a -- comment
-  mapfile -t linenos < <(grep -n "SECURITY DEFINER" "$file" \
-    | grep -v "^[0-9]*:[[:space:]]*--" \
-    | grep -v "^[0-9]*:.*--.*SECURITY DEFINER" \
-    | cut -d: -f1)
-
-  for linenum in "${linenos[@]}"; do
+  while IFS= read -r linenum; do
     CHECKED=$((CHECKED + 1))
     log "  Checking SQL $file:$linenum"
 
@@ -98,7 +89,10 @@ check_sql_file() {
         ERRORS=$((ERRORS + 1))
       fi
     fi
-  done
+  done < <(grep -n "SECURITY DEFINER" "$file" \
+    | grep -v "^[0-9]*:[[:space:]]*--" \
+    | grep -v "^[0-9]*:.*--.*SECURITY DEFINER" \
+    | cut -d: -f1)
 }
 
 # ── 1. Rust sources ─────────────────────────────────────────────────────────
