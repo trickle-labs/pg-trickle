@@ -12,6 +12,21 @@ Run the corpus with just dvm-corpus, or replay one case with:
 
     just dvm-replay tests/corpus/dvm_regressions/cor939_two_leaf_snapshot.json
 
+The installed-extension reliability replay in
+`tests/e2e_dvm_corpus_tests.rs` uses seed `0x50542026` to create duplicate
+join rows and NULL values, then replays a savepoint rollback, group moves,
+join-side update, delete, NULL insert, and a writer held behind a deterministic
+commit barrier. Two consumers share the same defining query; the faster
+consumer is refreshed at each boundary, the slower consumer catches up later,
+and a downstream aggregate consumes the faster table. Exact comparisons use
+the existing symmetric `EXCEPT ALL` oracle and require differential history,
+CDC capture, and frontier progress. It also verifies that a missing row trips
+the oracle.
+
+Run this one seeded scenario with:
+
+    just dvm-reliability-replay
+
 ## PostgreSQL semantic boundaries (#1217)
 
 `e2e/dvm_fuzz/semantic.rs` extends the existing versioned scenario generator;

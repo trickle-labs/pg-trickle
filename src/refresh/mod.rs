@@ -1144,6 +1144,14 @@ pub fn finalize_success(
 
     let history_action =
         effective_action_for_mode(execution.requested_action, execution.effective_mode);
+    if matches!(
+        history_action,
+        RefreshAction::Full | RefreshAction::Reinitialize
+    ) {
+        // This FULL already materialized the current function bodies, so use
+        // them as EC-16's baseline before the next differential batch is read.
+        crate::refresh::merge::check_proc_hashes_changed(st);
+    }
     if history_action == RefreshAction::Reinitialize {
         // Both executors have established a protected FULL baseline, and
         // the catalog now reflects the populated storage and its frontier.
