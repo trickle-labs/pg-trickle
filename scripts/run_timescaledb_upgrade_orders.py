@@ -284,12 +284,19 @@ class QualificationRun:
     def refresh(self, name: str, *, expected: str) -> str:
         self.sql(f"SELECT pgtrickle.refresh_stream_table('{name}')")
         action = self.sql(
-            "SELECT h.action || '|' || h.status FROM pgtrickle.pgt_refresh_history h "
+            "SELECT h.action || '|' || h.status || '|' || h.merge_strategy_used || '|' || "
+            "h.was_full_fallback::text || '|' || coalesce(h.refresh_reason, 'NULL') || '|' || "
+            "st.requested_refresh_mode || '|' || st.effective_refresh_mode || '|' || st.refresh_mode "
+            "FROM pgtrickle.pgt_refresh_history h "
             "JOIN pgtrickle.pgt_stream_tables st USING (pgt_id) "
             f"WHERE st.pgt_schema || '.' || st.pgt_name = '{name}' "
             "ORDER BY h.refresh_id DESC LIMIT 1"
         )
-        if action != f"{expected}|COMPLETED":
+        expected_evidence = {
+            "REINITIALIZE": "REINITIALIZE|COMPLETED|FULL|false|SCHEMA_CHANGED|DIFFERENTIAL|FULL|DIFFERENTIAL",
+            "DIFFERENTIAL": "DIFFERENTIAL|COMPLETED|merge|false|NULL|DIFFERENTIAL|DIFFERENTIAL|DIFFERENTIAL",
+        }
+        if action != expected_evidence.get(expected):
             raise ValueError(f"unexpected refresh evidence for {name}: {action}")
         self.assert_exact(name)
         return action
@@ -347,7 +354,9 @@ class QualificationRun:
             or slow_after != slow_before
         ):
             raise ValueError(f"protected rollup recovery did not preserve the slow consumer's CDC: {after_fast_reinit}")
-        actions["upgrade_qual.slow"] = self.refresh("upgrade_qual.slow", expected="DIFFERENTIAL")
+        # Keep this frontier and its CDC until execution-boundary reconciliation
+        # establishes the slow consumer's protected baseline as well.
+        actions["upgrade_qual.slow"] = self.refresh("upgrade_qual.slow", expected="REINITIALIZE")
         after = self.state()
         if (
             after["consumer_reinit_state"] != "fast|false;slow|false"

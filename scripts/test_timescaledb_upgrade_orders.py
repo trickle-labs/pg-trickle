@@ -177,16 +177,28 @@ class TimescaleDBUpgradeOrderTests(unittest.TestCase):
 
     def test_refresh_history_assertion_qualifies_joined_columns(self) -> None:
         qualification = object.__new__(upgrade_orders.QualificationRun)
-        qualification.sql = Mock(side_effect=["", "DIFFERENTIAL|COMPLETED"])
+        qualification.sql = Mock(side_effect=[
+            "",
+            "DIFFERENTIAL|COMPLETED|merge|false|NULL|DIFFERENTIAL|DIFFERENTIAL|DIFFERENTIAL",
+        ])
         qualification.assert_exact = Mock()
 
         qualification.refresh("upgrade_qual.fast", expected="DIFFERENTIAL")
 
         statement = qualification.sql.call_args_list[1].args[0]
-        self.assertIn("h.action || '|' || h.status", statement)
+        self.assertIn("h.action || '|' || h.status || '|' || h.merge_strategy_used", statement)
+        self.assertIn("st.requested_refresh_mode || '|' || st.effective_refresh_mode", statement)
         self.assertIn("ORDER BY h.refresh_id DESC", statement)
 
-    def test_catch_up_reinitializes_rollup_before_slow_differential_refresh(self) -> None:
+    def test_refresh_rejects_wrong_effective_strategy_or_mode(self) -> None:
+        qualification = object.__new__(upgrade_orders.QualificationRun)
+        qualification.sql = Mock(side_effect=["", "DIFFERENTIAL|COMPLETED|FULL|false|NULL|DIFFERENTIAL|FULL|DIFFERENTIAL"])
+        qualification.assert_exact = Mock()
+
+        with self.assertRaisesRegex(ValueError, "unexpected refresh evidence"):
+            qualification.refresh("upgrade_qual.fast", expected="DIFFERENTIAL")
+
+    def test_catch_up_preserves_slow_frontier_until_protected_reinitialization(self) -> None:
         before = {
             "consumer_reinit_state": "fast|true;slow|false",
             "consumer_state": "fast|1|19774|fast-query|ACTIVE|fast-frontier;slow|2|19817|slow-query|ACTIVE|slow-frontier",
@@ -212,20 +224,26 @@ class TimescaleDBUpgradeOrderTests(unittest.TestCase):
         qualification.sql = Mock()
         qualification.state = Mock(side_effect=[before, after_fast_reinit, after_catch_up])
         qualification.refresh = Mock(side_effect=[
-            "REINITIALIZE|COMPLETED",
-            "DIFFERENTIAL|COMPLETED",
-            "DIFFERENTIAL|COMPLETED",
-            "DIFFERENTIAL|COMPLETED",
+            "REINITIALIZE|COMPLETED|FULL|false|SCHEMA_CHANGED|DIFFERENTIAL|FULL|DIFFERENTIAL",
+            "REINITIALIZE|COMPLETED|FULL|false|SCHEMA_CHANGED|DIFFERENTIAL|FULL|DIFFERENTIAL",
+            "DIFFERENTIAL|COMPLETED|merge|false|NULL|DIFFERENTIAL|DIFFERENTIAL|DIFFERENTIAL",
+            "DIFFERENTIAL|COMPLETED|merge|false|NULL|DIFFERENTIAL|DIFFERENTIAL|DIFFERENTIAL",
         ])
 
         evidence = qualification.catch_up_and_verify()
 
         self.assertEqual(evidence["after_fast_reinit"], after_fast_reinit)
-        self.assertEqual(evidence["refreshes"]["upgrade_qual.fast"], "REINITIALIZE|COMPLETED")
-        self.assertEqual(evidence["refreshes"]["upgrade_qual.slow"], "DIFFERENTIAL|COMPLETED")
+        self.assertEqual(
+            evidence["refreshes"]["upgrade_qual.fast"],
+            "REINITIALIZE|COMPLETED|FULL|false|SCHEMA_CHANGED|DIFFERENTIAL|FULL|DIFFERENTIAL",
+        )
+        self.assertEqual(
+            evidence["refreshes"]["upgrade_qual.slow"],
+            "REINITIALIZE|COMPLETED|FULL|false|SCHEMA_CHANGED|DIFFERENTIAL|FULL|DIFFERENTIAL",
+        )
         self.assertEqual(
             [call.kwargs["expected"] for call in qualification.refresh.call_args_list],
-            ["REINITIALIZE", "DIFFERENTIAL", "DIFFERENTIAL", "DIFFERENTIAL"],
+            ["REINITIALIZE", "REINITIALIZE", "DIFFERENTIAL", "DIFFERENTIAL"],
         )
 
     def test_catch_up_rejects_rollup_reinit_that_discards_slow_consumer_state(self) -> None:
@@ -279,8 +297,8 @@ class TimescaleDBUpgradeOrderTests(unittest.TestCase):
         qualification.sql = Mock()
         qualification.state = Mock(side_effect=[before, after_fast_reinit, missing_frontier_after_catch_up])
         qualification.refresh = Mock(side_effect=[
-            "REINITIALIZE|COMPLETED",
-            "DIFFERENTIAL|COMPLETED",
+            "REINITIALIZE|COMPLETED|FULL|false|SCHEMA_CHANGED|DIFFERENTIAL|FULL|DIFFERENTIAL",
+            "REINITIALIZE|COMPLETED|FULL|false|SCHEMA_CHANGED|DIFFERENTIAL|FULL|DIFFERENTIAL",
         ])
 
         with self.assertRaisesRegex(ValueError, "did not drain only satisfied CDC"):
@@ -288,7 +306,7 @@ class TimescaleDBUpgradeOrderTests(unittest.TestCase):
 
         self.assertEqual(
             [call.kwargs["expected"] for call in qualification.refresh.call_args_list],
-            ["REINITIALIZE", "DIFFERENTIAL"],
+            ["REINITIALIZE", "REINITIALIZE"],
         )
 
 
