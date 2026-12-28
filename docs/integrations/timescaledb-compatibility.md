@@ -271,21 +271,26 @@ Successful split, merge, compression or conversion qualification does not
 establish historical retention safety.
 
 The logical restore witness backs up the entire database while a compressed
-hypertable has pending CDC, disables pg_trickle workers in the target database,
-creates TimescaleDB there first, and uses `timescaledb_pre_restore()` /
-`timescaledb_post_restore()` with a single `pg_restore` worker. A logical
-restore changes source and stream-table relation identities and is treated as a
-cloned capture instance. The test records two different consumer frontiers and
-pending shared-buffer rows before backup; the archive restores those values,
-but they are historical clone state and do not certify continuity. After
-`recover_capture_instance()`, both restored consumers have NULL frontiers and
-are suspended with `needs_reinit`. An operator reads each definition back from
-the restored pg_trickle catalog, recreates the stream tables from those
-restored exports, rebuilds triggers, and establishes a new exact baseline.
-The test verifies the restored `time_bucket()` definition, changed relation
-identities, compressed data, both consumer results, and resumed differential
-refresh. It does not claim that pending CDC can be consumed as continuous
-history across a logical restore.
+hypertable has pending CDC. Before restore it removes pg_trickle from the
+destination's effective `shared_preload_libraries`, restarts PostgreSQL, and
+verifies no pg_trickle worker remains; the database-level `pg_trickle.enabled`
+setting is not treated as a startup-recovery fence. The witness creates
+TimescaleDB in the target first and uses `timescaledb_pre_restore()` /
+`timescaledb_post_restore()` with a single `pg_restore` worker while pg_trickle
+remains unloaded. Only after `timescaledb_post_restore()` does it restore the
+pg_trickle preload and restart PostgreSQL for identity validation and recovery.
+A logical restore changes source and stream-table relation identities and is
+treated as a cloned capture instance. The test records two different consumer
+frontiers and pending shared-buffer rows before backup; the archive restores
+those values, but they are historical clone state and do not certify
+continuity. After `recover_capture_instance()`, both restored consumers have
+NULL frontiers and are suspended with `needs_reinit`. An operator reads each
+definition back from the restored pg_trickle catalog, recreates the stream
+tables from those restored exports, rebuilds triggers, and establishes a new
+exact baseline. The test verifies the restored `time_bucket()` definition,
+changed relation identities, compressed data, both consumer results, and
+resumed differential refresh. It does not claim that pending CDC can be
+consumed as continuous history across a logical restore.
 
 ## PR 3B candidate recovery and upgrade witnesses
 

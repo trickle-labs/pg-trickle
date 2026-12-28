@@ -147,12 +147,22 @@ Install the same TimescaleDB version used by the source before restoring; the
 dump does not select the extension version for the target. Create the target
 database first, install TimescaleDB there, call `timescaledb_pre_restore()`,
 run one `pg_restore` process without `-j`, then call `timescaledb_post_restore()`.
-The repository's compressed-hypertable witness uses this sequence and a full
-custom archive.
+Before `pg_restore`, remove `pg_trickle` from the destination's effective
+`shared_preload_libraries`, restart PostgreSQL, and verify both that the setting
+omits pg_trickle and that no pg_trickle worker is running. A database-level
+`pg_trickle.enabled = off` setting only disables scheduled refreshes; it does
+not suppress startup recovery or maintenance and is not a restore safety fence.
+Keep the worker disabled through `timescaledb_post_restore()`. Then restore the
+destination's intended preload list, including pg_trickle, restart PostgreSQL,
+and perform identity validation and explicit recovery while application writes
+remain stopped. The repository's compressed-hypertable witness uses this
+sequence and a full custom archive.
 
 ```bash
 pg_dump --format=custom --file=timescaledb.dump "$SOURCE_DB"
 createdb mydb_restored
+# Before this step, remove pg_trickle from the destination's effective
+# shared_preload_libraries, restart PostgreSQL, and verify no pg_trickle worker.
 psql -X -v ON_ERROR_STOP=1 -d postgres \
   -c "ALTER DATABASE mydb_restored SET pg_trickle.enabled = off"
 psql -X -v ON_ERROR_STOP=1 -d mydb_restored \
@@ -161,6 +171,8 @@ psql -X -v ON_ERROR_STOP=1 -d mydb_restored \
 pg_restore --exit-on-error --dbname=mydb_restored timescaledb.dump
 psql -X -v ON_ERROR_STOP=1 -d mydb_restored \
   -c "SELECT timescaledb_post_restore()"
+# Restore the destination's intended shared_preload_libraries, including
+# pg_trickle, and restart PostgreSQL before running capture recovery below.
 ```
 
 Do not use `pg_restore --create` for this procedure: TimescaleDB must already

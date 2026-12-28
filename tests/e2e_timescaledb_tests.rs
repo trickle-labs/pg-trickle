@@ -2872,7 +2872,7 @@ async fn test_timescaledb_heap_conversion_rename_move_and_rebuild_preserve_captu
 #[ignore = "requires pg_trickle_e2e image with TimescaleDB and Docker access"]
 #[tokio::test]
 async fn test_timescaledb_logical_restore_adopts_and_reinitializes_time_bucket_consumers() {
-    let db = E2eDb::new_dedicated().await.with_extension().await;
+    let mut db = E2eDb::new_dedicated().await.with_extension().await;
     let expected_ts_version = setup_timescaledb(&db).await;
     db.execute_seq(&[
         "CREATE SCHEMA rr",
@@ -2985,6 +2985,34 @@ async fn test_timescaledb_logical_restore_adopts_and_reinitializes_time_bucket_c
         "CREATE DATABASE failed: {}",
         String::from_utf8_lossy(&create_db.stderr)
     );
+    db.execute("ALTER SYSTEM SET shared_preload_libraries = 'timescaledb'")
+        .await;
+    db.execute("SELECT pg_reload_conf()").await;
+    let quiesce_workers = tokio::process::Command::new("docker")
+        .args(["restart", container_id.as_str()])
+        .output()
+        .await
+        .expect("restart PostgreSQL without the pg_trickle launcher before restore");
+    assert!(
+        quiesce_workers.status.success(),
+        "restart without pg_trickle failed: {}",
+        String::from_utf8_lossy(&quiesce_workers.stderr)
+    );
+    db.pool = db.reconnect_after_restart().await;
+    let restore_preload: String = db.query_scalar("SHOW shared_preload_libraries").await;
+    assert!(
+        !restore_preload
+            .split(',')
+            .any(|library| library.trim() == "pg_trickle"),
+        "pg_trickle must not be preloaded during logical restore: {restore_preload}"
+    );
+    let restore_workers: i64 = db
+        .query_scalar("SELECT count(*) FROM pg_stat_activity WHERE backend_type LIKE 'pg_trickle%'")
+        .await;
+    assert_eq!(
+        restore_workers, 0,
+        "pg_trickle workers must be absent before restore"
+    );
     let disable_pgtrickle = Command::new("docker")
         .args([
             "exec",
@@ -3064,6 +3092,34 @@ async fn test_timescaledb_logical_restore_adopts_and_reinitializes_time_bucket_c
         finish_restore.status.success(),
         "TimescaleDB post-restore failed: {}",
         String::from_utf8_lossy(&finish_restore.stderr)
+    );
+    let restore_workers_after: i64 = db
+        .query_scalar("SELECT count(*) FROM pg_stat_activity WHERE backend_type LIKE 'pg_trickle%'")
+        .await;
+    assert_eq!(
+        restore_workers_after, 0,
+        "pg_trickle workers must remain absent until pg_restore and TimescaleDB post-restore finish"
+    );
+    db.execute("ALTER SYSTEM RESET shared_preload_libraries")
+        .await;
+    db.execute("SELECT pg_reload_conf()").await;
+    let resume_workers = tokio::process::Command::new("docker")
+        .args(["restart", container_id.as_str()])
+        .output()
+        .await
+        .expect("restart PostgreSQL with pg_trickle after restore completes");
+    assert!(
+        resume_workers.status.success(),
+        "restart with pg_trickle after restore failed: {}",
+        String::from_utf8_lossy(&resume_workers.stderr)
+    );
+    db.pool = db.reconnect_after_restart().await;
+    let resumed_preload: String = db.query_scalar("SHOW shared_preload_libraries").await;
+    assert!(
+        resumed_preload
+            .split(',')
+            .any(|library| library.trim() == "pg_trickle"),
+        "pg_trickle must be preloaded before recovery: {resumed_preload}"
     );
 
     let restored_options = db
