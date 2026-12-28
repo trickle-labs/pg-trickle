@@ -73,10 +73,13 @@ evidence strength.
    as its qualified runtime candidate, and a rebuild from that source also
    fails the new scheduler regression. Its rebuilt library hash differs from
    the published image's hash (`bb518c…` vs `7655a1…`), so this does not prove
-   the digest's source revision. The exact published digest fails the same
-   regression. Next experiment: obtain its build attestation or exact release
-   build package and bind the image digest to a source revision. No release
-   image changed.
+   the digest's source revision. History from that release candidate to current
+   main contains fixes for grouped delta aliases (`75edb67f`) and preserving
+   grouped window inputs through aliases and rescans (`d053ad64`); the current
+   source passes the same regression. Those changes match the failure area but
+   still do not bind the image to source. Next experiment: obtain its build
+   attestation or exact release build package and bind the image digest to a
+   source revision. No release image changed.
 2. **Incremental result divergence (highest potential integrity impact).** No
    wrong result was observed. The seeded replay adds a strong repeatable
    control across lagging consumers; the negative control detects two missing
@@ -179,7 +182,9 @@ background scheduler enabled, and the maintained result matched native SQL
 with symmetric `EXCEPT ALL` (`0 missing`, `0 extra`). The trusted baseline image
 also passed the manual differential refresh and comparison. Details, image
 digests, and the first raw failure lines are in
-[`INSTALL_SMOKE.md`](INSTALL_SMOKE.md).
+[`INSTALL_SMOKE.md`](INSTALL_SMOKE.md). The immutable published-image scheduler
+failure's relevant output and replay metadata are in
+[`published-scheduler-failure.log`](quickstart/published-scheduler-failure.log).
 
 ## Validation results
 
@@ -189,6 +194,7 @@ digests, and the first raw failure lines are in
 | Local `just lint` with Python 3.12.14 on `PATH` | Exit 0; five unused-parameter warnings came from PostgreSQL headers through pgrx's C shim, so the local zero-warning criterion is not claimed |
 | Hosted `Lint (fmt + clippy)` on the evidence commit | Passed; workflow runs `cargo clippy --all-targets --features pg18 -- -D warnings` |
 | `just test-unit` | 2,871 passed |
+| `just test-dvm` | Exit 0; 100 synthetic-buffer component tests passed and all 11 execution-backed DVM targets completed |
 | `python3 -m unittest discover -s scripts -p 'test_*.py'` | 656 passed, 1 skipped, 0 failed (657 total) on the merged candidate |
 | `python3 scripts/ci_pr_suite.py --list` | Passed; seeded replay and scheduler regression are full-only, manual quickstart regression is light-only in PostgreSQL 18 coverage |
 | Seeded differential replay | 1 passed, 18 other cases filtered |
