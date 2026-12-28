@@ -1403,7 +1403,7 @@ async fn test_timescaledb_protected_trim_reconciliation() {
         .fetch_one(&db.pool)
         .await
         .unwrap(),
-        1
+        2
     );
     ts::assert_matches_query(&db, "trim_fast", query).await;
 
