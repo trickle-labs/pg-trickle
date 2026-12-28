@@ -66,6 +66,7 @@ pub enum Rejection {
     NoCutBoundary,
     UnsupportedBucket,
     PartialGroup,
+    ExpiredRangeRemains,
 }
 
 /// The two-argument overload has a UTC Monday origin (2000-01-03).
@@ -366,6 +367,13 @@ impl Layout {
         }
         if !aligned(bound_value(cutoff), group.width) {
             return Err(Rejection::PartialGroup);
+        }
+        if self
+            .ranges
+            .iter()
+            .any(|(_, _, lower, _)| bound_value(*lower) < bound_value(cutoff))
+        {
+            return Err(Rejection::ExpiredRangeRemains);
         }
         let mut removed = delta.removed.clone();
         removed.sort_unstable_by_key(|member| bound_value(member.lower));
@@ -755,7 +763,7 @@ mod tests {
         let partial_delta = one_removed.compare(&partial_baseline, 91).unwrap();
         assert_eq!(
             one_removed.prove_removed_groups(group, Timestamptz(HOUR), &partial_delta),
-            Err(PartialGroup)
+            Err(ExpiredRangeRemains)
         );
         assert_eq!(
             one_removed.prove_removed_groups(group, Timestamptz(HOUR / 2), &partial_delta),
@@ -847,6 +855,43 @@ mod tests {
                 (Timestamptz(0), Timestamptz(HOUR)),
                 (Timestamptz(2 * HOUR), Timestamptz(3 * HOUR))
             ]
+        );
+    }
+
+    #[test]
+    fn surviving_expired_ranges_cannot_be_certified_after_partial_removal() {
+        let previous = observe_rows(
+            TIMESTAMPTZ_OID,
+            &[(2, 0, HOUR), (3, HOUR, 2 * HOUR), (4, 2 * HOUR, 3 * HOUR)],
+        )
+        .normalize(1, &[2, 3, 4])
+        .unwrap();
+        let baseline = previous.topology_baseline(91, Timestamptz(2 * HOUR));
+        let current = observe_rows(
+            TIMESTAMPTZ_OID,
+            &[(3, HOUR, 2 * HOUR), (4, 2 * HOUR, 3 * HOUR)],
+        )
+        .normalize(1, &[3, 4])
+        .unwrap();
+        let group = current.bucket(true, 0, 0, HOUR).unwrap();
+        let delta = current.compare(&baseline, 91).unwrap();
+
+        assert_eq!(delta.removed.len(), 1);
+        assert_eq!(
+            current.prove_removed_groups(group, Timestamptz(2 * HOUR), &delta),
+            Err(ExpiredRangeRemains)
+        );
+        assert_eq!(
+            current.prove_removed_groups(
+                group,
+                Timestamptz(2 * HOUR),
+                &TopologyDelta {
+                    added: Vec::new(),
+                    removed: Vec::new(),
+                    changed: Vec::new(),
+                },
+            ),
+            Err(ExpiredRangeRemains)
         );
     }
 }

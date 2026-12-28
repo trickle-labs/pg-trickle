@@ -1754,4 +1754,92 @@ async fn test_timescaledb_protected_trim_reconciliation() {
         "SELECT bucket,n FROM public.trim_expected_after_lock_last",
     )
     .await;
+
+    ts::create_hypertable(
+        &db,
+        "CREATE TABLE public.partial_readings(ts timestamptz NOT NULL, v int NOT NULL)",
+        "partial_readings",
+        "ts",
+        "1 day",
+    )
+    .await;
+    db.execute(
+        "INSERT INTO public.partial_readings VALUES \
+         ('2024-03-01 12:00:00+00',1),('2024-03-02 12:00:00+00',2),('2024-03-03 12:00:00+00',3)",
+    )
+    .await;
+    let partial_query = "SELECT public.time_bucket(interval '1 hour',ts) AS bucket,count(*) AS n \
+                         FROM public.partial_readings GROUP BY 1";
+    create(&db, "trim_partial", partial_query, "DIFFERENTIAL").await;
+    let partial_id: i64 = sqlx::query_scalar(
+        "SELECT pgt_id FROM pgtrickle.pgt_stream_tables WHERE pgt_name='trim_partial'",
+    )
+    .fetch_one(&db.pool)
+    .await
+    .unwrap();
+    let partial_cutoff = json!(Bound::Timestamptz(8828 * DAY_US)); // 2024-03-03 00:00 UTC.
+    let partial_baseline: String =
+        sqlx::query_scalar("SELECT pgtrickle.hypertable_trim_baseline_test($1,$2)")
+            .bind(partial_id)
+            .bind(partial_cutoff)
+            .fetch_one(&db.pool)
+            .await
+            .unwrap();
+    assert!(
+        partial_baseline.ends_with("members=3"),
+        "{partial_baseline}"
+    );
+    db.execute(
+        "CREATE TABLE public.trim_partial_expected AS \
+         SELECT public.time_bucket(interval '1 hour',ts) AS bucket,count(*) AS n \
+         FROM public.partial_readings WHERE ts >= TIMESTAMPTZ '2024-03-03 00:00:00+00' GROUP BY 1",
+    )
+    .await;
+    db.execute(
+        "SELECT drop_chunks('public.partial_readings', older_than => TIMESTAMPTZ '2024-03-02 00:00:00+00')",
+    )
+    .await;
+    let partial_result: serde_json::Value =
+        sqlx::query_scalar("SELECT pgtrickle.hypertable_trim_reconcile_test($1)")
+            .bind(partial_id)
+            .fetch_one(&db.pool)
+            .await
+            .unwrap();
+    assert_eq!(
+        partial_result["history_action"], "Reinitialize",
+        "{partial_result}"
+    );
+    assert_eq!(
+        partial_result["trim_reconciliation"]["group_proof"]["status"], "incomplete",
+        "{partial_result}"
+    );
+    assert_eq!(
+        partial_result["trim_reconciliation"]["group_proof"]["reason"], "ExpiredRangeRemains",
+        "{partial_result}"
+    );
+    let matches_cutoff_reference: bool = sqlx::query_scalar(
+        "SELECT NOT EXISTS (SELECT bucket,n FROM public.trim_partial EXCEPT ALL SELECT bucket,n FROM public.trim_partial_expected) \
+         AND NOT EXISTS (SELECT bucket,n FROM public.trim_partial_expected EXCEPT ALL SELECT bucket,n FROM public.trim_partial)",
+    )
+    .fetch_one(&db.pool)
+    .await
+    .unwrap();
+    assert!(
+        !matches_cutoff_reference,
+        "live-source reconstruction must not be certified when an expired range survives: {partial_result}"
+    );
+    assert_eq!(
+        db.query_scalar::<i64>("SELECT count(*) FROM public.trim_partial_expected")
+            .await,
+        1,
+        "the independent cutoff oracle contains only the March 3 group"
+    );
+    assert_eq!(
+        db.query_scalar::<i64>(
+            "SELECT count(*) FROM public.trim_partial WHERE bucket < TIMESTAMPTZ '2024-03-03 00:00:00+00'",
+        )
+        .await,
+        1,
+        "protected reconstruction retains the surviving March 2 source group"
+    );
 }
