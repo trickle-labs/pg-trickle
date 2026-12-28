@@ -564,6 +564,120 @@ async fn test_inheritance_immediate_suspends_and_native_partition_control_passes
     db.assert_st_matches_query("nat_st", query).await;
 }
 
+#[tokio::test]
+async fn test_inheritance_ddl_waits_before_taking_child_access_exclusive_lock() {
+    let db = E2eDb::new().await.with_extension().await;
+    db.execute_seq(&[
+        "CREATE TABLE public.inh_lock_src (id INT PRIMARY KEY)",
+        "CREATE TABLE public.inh_lock_child () INHERITS (public.inh_lock_src)",
+        "INSERT INTO public.inh_lock_child VALUES (1)",
+        "SELECT pgtrickle.create_stream_table('inh_lock_st', 'SELECT id FROM public.inh_lock_src', 'calculated', 'IMMEDIATE')",
+    ])
+    .await;
+
+    // Match refresh lock order: the ST row is protected before source relations.
+    let mut holder = db.pool.begin().await.unwrap();
+    let _: i64 = sqlx::query_scalar(
+        "SELECT pgt_id FROM pgtrickle.pgt_stream_tables WHERE pgt_name = 'inh_lock_st' FOR UPDATE",
+    )
+    .fetch_one(&mut *holder)
+    .await
+    .unwrap();
+    sqlx::query("LOCK TABLE ONLY public.inh_lock_src IN SHARE MODE")
+        .execute(&mut *holder)
+        .await
+        .unwrap();
+    let holder_pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(&mut *holder)
+        .await
+        .unwrap();
+
+    let mut ddl = db.pool.acquire().await.unwrap();
+    sqlx::query("SELECT set_config('application_name', 'inheritance_ddl_lock_order', false)")
+        .execute(&mut *ddl)
+        .await
+        .unwrap();
+    let ddl_pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(&mut *ddl)
+        .await
+        .unwrap();
+    let ddl_task = tokio::spawn(async move {
+        let result =
+            sqlx::query("ALTER TABLE public.inh_lock_child NO INHERIT public.inh_lock_src")
+                .execute(&mut *ddl)
+                .await;
+        (ddl, result)
+    });
+
+    let waiting = db
+        .wait_for_condition(
+            "inheritance DDL reaches its protected lock boundary",
+            &format!(
+                "SELECT EXISTS (
+                     SELECT 1 FROM pg_catalog.pg_stat_activity a
+                      WHERE a.pid = {ddl_pid}
+                        AND a.wait_event_type = 'Lock'
+                        AND {holder_pid} = ANY(pg_catalog.pg_blocking_pids(a.pid))
+                 )"
+            ),
+            std::time::Duration::from_secs(10),
+            std::time::Duration::from_millis(5),
+        )
+        .await;
+    if !waiting {
+        holder.rollback().await.unwrap();
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(10), ddl_task).await;
+        panic!("inheritance DDL did not reach the expected protected lock boundary");
+    }
+
+    let child_access_exclusive: bool = db
+        .query_scalar(&format!(
+            "SELECT EXISTS (
+                 SELECT 1 FROM pg_catalog.pg_locks
+                  WHERE pid = {ddl_pid}
+                    AND locktype = 'relation'
+                    AND relation = 'public.inh_lock_child'::regclass
+                    AND mode = 'AccessExclusiveLock'
+                    AND granted
+             )"
+        ))
+        .await;
+    if child_access_exclusive {
+        holder.commit().await.unwrap();
+        let (_, ddl_result) = tokio::time::timeout(std::time::Duration::from_secs(10), ddl_task)
+            .await
+            .expect("DDL should finish after releasing the blocker")
+            .expect("DDL task should finish");
+        assert!(
+            ddl_result.is_ok(),
+            "DDL failed after releasing blocker: {ddl_result:?}"
+        );
+        panic!("DDL held child AccessExclusiveLock while waiting on a refresh-held lock");
+    }
+
+    // The DDL must wait before acquiring the child lock, so a refresh holding the
+    // source lock can still complete its parent-to-child lock sequence.
+    sqlx::query("LOCK TABLE public.inh_lock_child IN SHARE MODE")
+        .execute(&mut *holder)
+        .await
+        .unwrap();
+    holder.commit().await.unwrap();
+    let (_, ddl_result) = tokio::time::timeout(std::time::Duration::from_secs(10), ddl_task)
+        .await
+        .expect("DDL should complete once the refresh lock holder commits")
+        .expect("DDL task should finish");
+    ddl_result.expect("NO INHERIT should complete without a lock-order deadlock");
+
+    let (status, needs_reinit): (String, bool) = sqlx::query_as(
+        "SELECT status, needs_reinit FROM pgtrickle.pgt_stream_tables WHERE pgt_name = 'inh_lock_st'",
+    )
+    .fetch_one(&db.pool)
+    .await
+    .unwrap();
+    assert_eq!(status, "SUSPENDED");
+    assert!(needs_reinit);
+}
+
 #[cfg(not(feature = "light-e2e"))]
 #[tokio::test]
 async fn test_inheritance_scheduler_zero_dml_catches_detach() {

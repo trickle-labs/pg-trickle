@@ -121,18 +121,21 @@ pub extern "C-unwind" fn pg_trickle_on_ddl_start_wrapper(
         }
         #[cfg(test)]
         let _ = (table_oid, changes);
-        return pg_sys::Datum::null();
     }
     if !matches!(
         hint,
-        AlterTableHint::DetachPartition | AlterTableHint::DetachPartitionConcurrent
+        AlterTableHint::InheritanceChange { .. }
+            | AlterTableHint::DetachPartition
+            | AlterTableHint::DetachPartitionConcurrent
     ) && dropped.is_none()
     {
         return pg_sys::Datum::null();
     }
     // SAFETY: classify_alter_table verified that the live event contains an
     // AlterTableStmt; PostgreSQL owns its RangeVar for the duration of this call.
-    let parent = if dropped.is_none() {
+    let parent = if let AlterTableHint::InheritanceChange { table_oid, .. } = &hint {
+        *table_oid
+    } else if dropped.is_none() {
         unsafe {
             let event = &*((*fcinfo).context as *const pg_sys::EventTriggerData);
             let stmt = &*(event.parsetree as *const pg_sys::AlterTableStmt);
@@ -226,6 +229,30 @@ pub extern "C-unwind" fn pg_trickle_on_ddl_start_wrapper(
     let suspend = || -> Result<(), PgTrickleError> {
         Spi::run("SET LOCAL search_path = pg_catalog, pgtrickle, pg_temp")
             .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
+        if let AlterTableHint::InheritanceChange { changes, .. } = &hint {
+            let mut sources = Vec::new();
+            for change in changes {
+                sources.push(change.parent_oid);
+                sources.extend(tracked_partition_ancestors(change.parent_oid)?);
+            }
+            sources.sort_unstable_by_key(|source| source.to_u32());
+            sources.dedup();
+
+            let mut ids = Vec::new();
+            for &source in &sources {
+                ids.extend(find_downstream_pgt_ids(source)?);
+            }
+            ids.extend(find_transitive_downstream_sts(&ids)?);
+            ids.sort_unstable();
+            ids.dedup();
+            for id in ids {
+                crate::api::alter::lock_alter_target(id)?;
+            }
+            // Refreshes lock consumers before source relations. Fence the
+            // topology before PostgreSQL takes the altered child's AX lock.
+            crate::cdc::lock_source_topology(&sources)?;
+            return Ok(());
+        }
         #[cfg(not(test))]
         if let Some(targets) = &dropped {
             for &target in targets {
@@ -396,7 +423,7 @@ pub extern "C-unwind" fn pg_trickle_on_ddl_start_wrapper(
     };
     if let Err(error) = result {
         pgrx::error!(
-            "pg_trickle: cannot suspend consumers before concurrent detach: {}",
+            "pg_trickle: cannot fence source topology before DDL: {}",
             error
         );
     }
