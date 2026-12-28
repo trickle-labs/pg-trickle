@@ -1613,6 +1613,18 @@ async fn test_timescaledb_protected_trim_reconciliation() {
         .await;
     db.execute("CREATE TABLE public.trim_expected_after_lock_final AS SELECT public.time_bucket(interval '1 hour',ts) AS bucket,count(*) AS n FROM public.readings WHERE ts >= TIMESTAMPTZ '2024-03-03 00:00:00+00' GROUP BY 1").await;
     db.execute("CREATE TABLE public.trim_expected_after_lock_last AS SELECT public.time_bucket(interval '1 hour',ts) AS bucket,count(*) AS n FROM public.readings WHERE ts >= TIMESTAMPTZ '2024-03-04 00:00:00+00' GROUP BY 1").await;
+    assert_eq!(
+        db.query_scalar::<i64>("SELECT count(*) FROM public.trim_expected_after_lock_final")
+            .await,
+        1,
+        "the March 3 cutoff reference must retain the new in-range group"
+    );
+    assert_eq!(
+        db.query_scalar::<i64>("SELECT count(*) FROM public.trim_expected_after_lock_last")
+            .await,
+        0,
+        "the March 4 cutoff reference must expire that group"
+    );
     db.execute(
         "SELECT drop_chunks('public.readings', older_than => TIMESTAMPTZ '2024-03-03 00:00:00+00')",
     )
@@ -1630,6 +1642,13 @@ async fn test_timescaledb_protected_trim_reconciliation() {
             .await
             .unwrap();
     assert_eq!(protected["history_action"], "Reinitialize", "{protected}");
+    let protected_matches_march3_reference: bool = sqlx::query_scalar(
+        "SELECT NOT EXISTS (SELECT bucket,n FROM public.trim_fast EXCEPT ALL SELECT bucket,n FROM public.trim_expected_after_lock_final) AND NOT EXISTS (SELECT bucket,n FROM public.trim_expected_after_lock_final EXCEPT ALL SELECT bucket,n FROM public.trim_fast)",
+    )
+    .fetch_one(&mut *protected_tx)
+    .await
+    .unwrap();
+    assert!(protected_matches_march3_reference, "{protected}");
 
     let pool = db.pool.clone();
     let (drop_pid_tx, drop_pid_rx) = tokio::sync::oneshot::channel();
@@ -1658,19 +1677,46 @@ async fn test_timescaledb_protected_trim_reconciliation() {
         waiting_for_protected_refresh,
         "drop_chunks must wait for protected transaction {protected_pid}"
     );
-    let waiting_lock_modes: Vec<String> = sqlx::query_scalar(
-        "SELECT mode FROM pg_catalog.pg_locks WHERE pid=$1 AND NOT granted ORDER BY mode",
+    let waiting_relation_locks: Vec<(i32, String, String)> = sqlx::query_as(
+        "SELECT l.relation::int, pg_catalog.format('%I.%I', n.nspname, c.relname), l.mode \
+         FROM pg_catalog.pg_locks l \
+         JOIN pg_catalog.pg_class c ON c.oid=l.relation \
+         JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace \
+         WHERE l.pid=$1 AND NOT l.granted ORDER BY l.relation, l.mode",
     )
     .bind(drop_pid)
     .fetch_all(&db.pool)
     .await
     .unwrap();
     assert!(
-        !waiting_lock_modes.is_empty(),
-        "the blocked source operation must expose its requested lock mode"
+        waiting_relation_locks
+            .iter()
+            .any(|(_, _, mode)| mode == "AccessExclusiveLock"),
+        "drop_chunks must expose its pending AccessExclusive relation lock: {waiting_relation_locks:?}"
+    );
+    let exclusive_relation_oid = waiting_relation_locks
+        .iter()
+        .find(|(_, _, mode)| mode == "AccessExclusiveLock")
+        .unwrap()
+        .0;
+    let is_hypertable_member: bool = sqlx::query_scalar(
+        "WITH RECURSIVE logical_members(relid) AS ( \
+             SELECT 'public.readings'::regclass::oid \
+             UNION ALL \
+             SELECT i.inhrelid FROM pg_catalog.pg_inherits i \
+             JOIN logical_members m ON m.relid=i.inhparent \
+         ) SELECT EXISTS (SELECT FROM logical_members WHERE relid=$1)",
+    )
+    .bind(exclusive_relation_oid)
+    .fetch_one(&db.pool)
+    .await
+    .unwrap();
+    assert!(
+        is_hypertable_member,
+        "drop_chunks pending AccessExclusive lock must target the hypertable or a logical chunk: {waiting_relation_locks:?}"
     );
     println!(
-        "drop_chunks waited on protected pid {protected_pid} with lock modes {waiting_lock_modes:?}"
+        "drop_chunks waited on protected pid {protected_pid} with relation locks {waiting_relation_locks:?}"
     );
 
     protected_tx.commit().await.unwrap();
