@@ -35,6 +35,57 @@ class TimescaleCompatibilityMatrixTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "at least one native PostgreSQL control"):
             compatibility.validate_matrix(changed)
 
+    def test_lifecycle_matrix_requires_exact_selected_witnesses_and_dispositions(self) -> None:
+        changed = copy.deepcopy(self.matrix)
+        config = compatibility.configuration(changed, "timescaledb-pg18.7-2.32.3")
+        del config["lifecycle_dispositions"]["automatic_chunk_creation"]
+        with self.assertRaisesRegex(ValueError, "cover the operation contract exactly"):
+            compatibility.validate_matrix(changed)
+
+        changed = copy.deepcopy(self.matrix)
+        config = compatibility.configuration(changed, "timescaledb-pg18.7-2.32.3")
+        config["lifecycle_dispositions"]["automatic_chunk_creation"] = "maybe-supported"
+        with self.assertRaisesRegex(ValueError, "unknown lifecycle disposition"):
+            compatibility.validate_matrix(changed)
+
+        changed = copy.deepcopy(self.matrix)
+        changed["lifecycle_operation_contract"]["automatic_chunk_creation"]["witness_cases"].append(
+            "e2e_example_tests::test_unselected_case"
+        )
+        with self.assertRaisesRegex(ValueError, "witnesses are not selected"):
+            compatibility.validate_matrix(changed)
+
+    def test_lifecycle_dispositions_are_emitted_only_after_all_witnesses_pass(self) -> None:
+        config = compatibility.configuration(self.matrix, "timescaledb-pg18.7-2.32.3")
+        operation = "automatic_chunk_creation"
+        witness_cases = self.matrix["lifecycle_operation_contract"][operation]["witness_cases"]
+        observed = [{"id": case, "status": "passed"} for case in witness_cases]
+        result = compatibility.lifecycle_capability_results(
+            self.matrix, config, observed, suite_passed=True
+        )[operation]
+        self.assertEqual(result["disposition"], "supported-differential")
+        self.assertTrue(result["qualified"])
+
+        observed[0]["status"] = "failed"
+        result = compatibility.lifecycle_capability_results(
+            self.matrix, config, observed, suite_passed=True
+        )[operation]
+        self.assertEqual(result["disposition"], "unqualified")
+        self.assertEqual(result["expected_disposition"], "supported-differential")
+
+        observed[0]["status"] = "passed"
+        result = compatibility.lifecycle_capability_results(
+            self.matrix, config, observed, suite_passed=False
+        )[operation]
+        self.assertEqual(result["disposition"], "unqualified")
+
+    def test_native_configuration_has_no_timescaledb_lifecycle_dispositions(self) -> None:
+        config = compatibility.configuration(self.matrix, "postgres-pg18.7-no-timescaledb")
+        self.assertEqual(
+            compatibility.lifecycle_capability_results(self.matrix, config, [], suite_passed=True),
+            {},
+        )
+
     def test_unknown_configuration_and_unsupported_version_pair_fail_closed(self) -> None:
         with self.assertRaisesRegex(ValueError, "unknown TimescaleDB"):
             compatibility.configuration(self.matrix, "timescaledb-pg18.7-2.99.0")
@@ -60,7 +111,7 @@ class TimescaleCompatibilityMatrixTests(unittest.TestCase):
             compatibility.validate_matrix(changed)
         config = compatibility.configuration(self.matrix, "timescaledb-pg18.7-2.32.3")
         cases = compatibility.required_cases(self.matrix, config)
-        self.assertEqual(len(cases), 26)
+        self.assertEqual(len(cases), 29)
         self.assertEqual(sum(case.startswith("e2e_timescaledb_sql_tests::") for case in cases), 9)
 
     def test_tier_a_is_bounded_and_tier_b_contains_complete_matrix(self) -> None:

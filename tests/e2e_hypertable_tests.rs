@@ -622,7 +622,8 @@ async fn test_blocked_wal_source_health_and_fallback_recovery() {
         db.wait_for_condition(
             "both consumers converge after WAL fallback",
             "SELECT EXISTS(SELECT 1 FROM public.wal_rev_st1 WHERE id = 2 AND val = 200) \
-               AND EXISTS(SELECT 1 FROM public.wal_rev_st1 WHERE id = 1 AND val = 150)",
+               AND EXISTS(SELECT 1 FROM public.wal_rev_st1 WHERE id = 1 AND val = 150) \
+               AND EXISTS(SELECT 1 FROM public.wal_rev_st2 WHERE n = 2 AND s = 350)",
             std::time::Duration::from_secs(60),
             std::time::Duration::from_millis(200),
         )

@@ -64,6 +64,52 @@ async fn refresh_history_action_count(db: &E2eDb, st_name: &str, action: &str) -
     .unwrap()
 }
 
+async fn logical_chunk_membership_snapshot(db: &E2eDb, schema: &str, hypertable: &str) -> String {
+    sqlx::query_scalar(
+        "SELECT string_agg(format('%s:%s:%s:%s', chunk_name, chunk_creation_time, range_start, range_end), ',' ORDER BY range_start)
+         FROM (
+             SELECT range_start,
+                    chunk_name,
+                    chunk_creation_time,
+                    range_end
+             FROM timescaledb_information.chunks
+             WHERE hypertable_schema = $1 AND hypertable_name = $2
+         ) chunks",
+    )
+    .bind(schema)
+    .bind(hypertable)
+    .fetch_one(&db.pool)
+    .await
+        .unwrap_or_else(|error| panic!("failed to read logical chunk membership snapshot: {error}"))
+}
+
+async fn physical_chunk_storage_snapshot(db: &E2eDb, schema: &str, hypertable: &str) -> String {
+    sqlx::query_scalar(
+        "SELECT string_agg(format('%s:%s:%s:%s:%s:%s', chunk_name, chunk_oid, storage_identity, is_compressed, compressed_relid, compressed_filenode), ',' ORDER BY range_start)
+         FROM (
+             SELECT range_start,
+                    chunk_name,
+                    format('%I.%I', chunk_schema, chunk_name)::regclass::oid::bigint AS chunk_oid,
+                    pg_relation_filenode(format('%I.%I', chunk_schema, chunk_name)::regclass)::bigint AS storage_identity,
+                    is_compressed,
+                    COALESCE(backing.relid::oid::bigint, 0) AS compressed_relid,
+                    COALESCE(pg_relation_filenode(backing.relid)::bigint, 0) AS compressed_filenode
+             FROM timescaledb_information.chunks c
+             LEFT JOIN _timescaledb_catalog.chunk logical_chunk
+               ON logical_chunk.relid = format('%I.%I', c.chunk_schema, c.chunk_name)::regclass
+             LEFT JOIN _timescaledb_catalog.compression_chunk_size ccs
+               ON ccs.chunk_id = logical_chunk.id
+             LEFT JOIN _timescaledb_catalog.chunk backing ON backing.id = ccs.compressed_chunk_id
+             WHERE c.hypertable_schema = $1 AND c.hypertable_name = $2
+         ) chunks",
+    )
+    .bind(schema)
+    .bind(hypertable)
+    .fetch_one(&db.pool)
+    .await
+    .unwrap_or_else(|error| panic!("failed to read physical chunk storage snapshot: {error}"))
+}
+
 async fn chunk_logical_membership_snapshot(db: &E2eDb, schema: &str, hypertable: &str) -> String {
     sqlx::query_scalar(
         "SELECT COALESCE(jsonb_agg(jsonb_build_object(
@@ -1191,6 +1237,160 @@ async fn test_timescaledb_chunk_rollover_differential_vs_uncertain_recovery() {
 
 #[ignore = "requires pg_trickle_e2e_timescaledb image with timescaledb installed"]
 #[tokio::test]
+async fn test_timescaledb_concurrent_chunk_creation_and_refresh_preserve_frontiers() {
+    let db = E2eDb::new_dedicated().await.with_extension().await;
+    setup_timescaledb(&db).await;
+    db.execute_seq(&[
+        "CREATE SCHEMA cc",
+        "CREATE TABLE cc.h (id INT NOT NULL, d DATE NOT NULL, v INT NOT NULL, PRIMARY KEY (id, d))",
+        "SELECT create_hypertable('cc.h', by_range('d', interval '1 month'))",
+        "INSERT INTO cc.h VALUES (1, '2026-01-10', 10), (2, '2026-02-10', 20)",
+    ])
+    .await;
+    let query = "SELECT id, d, v FROM cc.h";
+    db.create_st("cc.fast", query, "1h", "DIFFERENTIAL").await;
+    db.create_st("cc.slow", query, "1h", "DIFFERENTIAL").await;
+    db.execute("INSERT INTO cc.h VALUES (3, '2026-03-10', 30)")
+        .await;
+    db.refresh_st("cc.fast").await;
+    let fast_frontier = st_state(&db, "cc.fast").await.3;
+    let slow_frontier = st_state(&db, "cc.slow").await.3;
+    assert_ne!(fast_frontier, slow_frontier);
+    assert!(e2e::timescaledb::pending_buffer_rows(&db, "cc.h").await > 0);
+    let fast_reinits = refresh_history_action_count(&db, "cc.fast", "REINITIALIZE").await;
+    let slow_reinits = refresh_history_action_count(&db, "cc.slow", "REINITIALIZE").await;
+
+    // Queue a new-chunk writer before refresh behind a root lock. This makes
+    // the lock order observable and guarantees refresh sees committed DML.
+    let mut barrier = db.pool.begin().await.unwrap();
+    sqlx::query("LOCK TABLE cc.h IN ACCESS EXCLUSIVE MODE")
+        .execute(&mut *barrier)
+        .await
+        .unwrap();
+    let blocker_pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(&mut *barrier)
+        .await
+        .unwrap();
+    let writer_name = "pg_trickle_timescaledb_rollover_writer";
+    let mut writer_conn = db.pool.acquire().await.unwrap();
+    let writer_pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(&mut *writer_conn)
+        .await
+        .unwrap();
+    sqlx::query("SELECT set_config('application_name', $1, false)")
+        .bind(writer_name)
+        .execute(&mut *writer_conn)
+        .await
+        .unwrap();
+    let writer = tokio::spawn(async move {
+        sqlx::query("INSERT INTO cc.h VALUES (4, '2026-04-10', 40), (5, '2026-06-10', 50)")
+            .execute(&mut *writer_conn)
+            .await
+    });
+    assert!(
+        db.wait_for_condition(
+            "rollover writer waits for the root lock",
+            &format!(
+                "SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_locks \
+                 WHERE pid = {writer_pid} AND relation = 'cc.h'::regclass \
+                   AND locktype = 'relation' AND mode = 'RowExclusiveLock' AND NOT granted)"
+            ),
+            std::time::Duration::from_secs(10),
+            std::time::Duration::from_millis(20),
+        )
+        .await,
+        "writer must reach the root RowExclusiveLock barrier"
+    );
+
+    let mut refresh_conn = db.pool.acquire().await.unwrap();
+    let refresh_pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(&mut *refresh_conn)
+        .await
+        .unwrap();
+    let refresh = tokio::spawn(async move {
+        sqlx::query("SELECT pgtrickle.refresh_stream_table('cc.fast')")
+            .execute(&mut *refresh_conn)
+            .await
+    });
+    let refresh_waiting_on_root = db
+        .wait_for_condition(
+            "refresh waits for the hypertable root lock",
+            &format!(
+                "SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_locks \
+                 WHERE pid = {refresh_pid} AND relation = 'cc.h'::regclass \
+                   AND locktype = 'relation' AND mode = 'AccessShareLock' AND NOT granted)"
+            ),
+            std::time::Duration::from_secs(10),
+            std::time::Duration::from_millis(20),
+        )
+        .await;
+    let lock_modes: Vec<(i32, String, bool)> = sqlx::query_as(
+        "SELECT pid, mode, granted FROM pg_catalog.pg_locks
+         WHERE relation = 'cc.h'::regclass AND locktype = 'relation'
+           AND pid = ANY($1::int[])
+         ORDER BY pid, mode",
+    )
+    .bind(vec![blocker_pid, writer_pid, refresh_pid])
+    .fetch_all(&db.pool)
+    .await
+    .unwrap();
+    assert!(
+        refresh_waiting_on_root
+            && lock_modes
+                .iter()
+                .any(|(pid, mode, granted)| *pid == blocker_pid
+                    && mode == "AccessExclusiveLock"
+                    && *granted)
+            && lock_modes
+                .iter()
+                .any(|(pid, mode, granted)| *pid == writer_pid
+                    && mode == "RowExclusiveLock"
+                    && !*granted)
+            && lock_modes
+                .iter()
+                .any(|(pid, mode, granted)| *pid == refresh_pid
+                    && mode == "AccessShareLock"
+                    && !*granted),
+        "expected AccessExclusive blocker, queued writer RowExclusive, then refresh AccessShare, observed {lock_modes:?}"
+    );
+
+    barrier.commit().await.unwrap();
+    writer.await.unwrap().unwrap();
+    refresh.await.unwrap().unwrap();
+    assert_eq!(
+        latest_refresh_action_and_status(&db, "cc.fast").await.0,
+        "DIFFERENTIAL",
+        "ordinary captured rollover must not reinitialize"
+    );
+    assert_eq!(
+        refresh_history_action_count(&db, "cc.fast", "REINITIALIZE").await,
+        fast_reinits
+    );
+    db.assert_st_matches_query("cc.fast", query).await;
+    db.refresh_st("cc.slow").await;
+    assert_eq!(
+        latest_refresh_action_and_status(&db, "cc.slow").await.0,
+        "DIFFERENTIAL",
+        "the slow consumer must retain both committed chunk inserts"
+    );
+    assert_eq!(
+        refresh_history_action_count(&db, "cc.slow", "REINITIALIZE").await,
+        slow_reinits
+    );
+    db.assert_st_matches_query("cc.slow", query).await;
+    assert_eq!(
+        db.query_scalar::<i64>(
+            "SELECT count(*) FROM timescaledb_information.chunks \
+             WHERE hypertable_schema = 'cc' AND hypertable_name = 'h'",
+        )
+        .await,
+        5,
+        "one transaction must create both new logical chunks"
+    );
+}
+
+#[ignore = "requires pg_trickle_e2e_timescaledb image with timescaledb installed"]
+#[tokio::test]
 async fn test_timescaledb_populated_attach_without_source_dml_reinitializes() {
     let db = E2eDb::new().await.with_extension().await;
     setup_timescaledb(&db).await;
@@ -1328,6 +1528,143 @@ async fn test_timescaledb_populated_attach_without_source_dml_reinitializes() {
     );
     db.assert_st_matches_query("pa.st", query).await;
     db.assert_st_matches_query("pa.st_slow", query).await;
+
+    // Writes made while detached are not CDC for the hypertable. Reattachment
+    // must establish a protected baseline for both consumers and preserve the
+    // fast consumer's pending source change for its slower peer.
+    db.execute("INSERT INTO pa.h VALUES (5, '2026-04-10', 50)")
+        .await;
+    db.refresh_st("pa.st").await;
+    assert_eq!(
+        latest_refresh_action_and_status(&db, "pa.st").await.0,
+        "DIFFERENTIAL"
+    );
+    assert!(e2e::timescaledb::pending_buffer_rows(&db, "pa.h").await > 0);
+    db.execute("INSERT INTO pa.attached VALUES (6, '2027-01-12', 60)")
+        .await;
+    assert_eq!(
+        db.query_scalar::<i64>("SELECT count(*) FROM pa.h WHERE id = 6")
+            .await,
+        0,
+        "detached writes must not contaminate the original hypertable"
+    );
+
+    {
+        let mut attach_tx = db.pool.begin().await.unwrap();
+        sqlx::query("CALL attach_chunk('pa.h'::regclass, 'pa.attached'::regclass, jsonb_build_object('d', jsonb_build_array(DATE '2027-01-01', DATE '2027-02-01')))")
+            .execute(&mut *attach_tx)
+            .await
+            .unwrap();
+        attach_tx.rollback().await.unwrap();
+    }
+    assert_eq!(
+        db.query_scalar::<i64>("SELECT count(*) FROM timescaledb_information.chunks WHERE hypertable_schema = 'pa' AND hypertable_name = 'h' AND chunk_name = 'attached'")
+            .await,
+        0,
+        "rolled-back attachment must not publish logical membership"
+    );
+
+    let mut attach_barrier = db.pool.begin().await.unwrap();
+    sqlx::query("LOCK TABLE pa.h IN ACCESS EXCLUSIVE MODE")
+        .execute(&mut *attach_barrier)
+        .await
+        .unwrap();
+    let blocker_pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(&mut *attach_barrier)
+        .await
+        .unwrap();
+    let mut attach_conn = db.pool.acquire().await.unwrap();
+    let attach_pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(&mut *attach_conn)
+        .await
+        .unwrap();
+    let attach_task = tokio::spawn(async move {
+        sqlx::query("CALL attach_chunk('pa.h'::regclass, 'pa.attached'::regclass, jsonb_build_object('d', jsonb_build_array(DATE '2027-01-01', DATE '2027-02-01')))")
+            .execute(&mut *attach_conn)
+            .await
+    });
+    assert!(
+        db.wait_for_condition(
+            "populated attachment queues behind the hypertable root lock",
+            &format!(
+                "SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_locks \
+                 WHERE pid = {attach_pid} AND relation = 'pa.h'::regclass \
+                   AND locktype = 'relation' AND NOT granted)"
+            ),
+            std::time::Duration::from_secs(10),
+            std::time::Duration::from_millis(20),
+        )
+        .await,
+        "attach_chunk must wait at an observable hypertable root lock"
+    );
+    let mut refresh_conn = db.pool.acquire().await.unwrap();
+    let refresh_pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(&mut *refresh_conn)
+        .await
+        .unwrap();
+    let refresh_task = tokio::spawn(async move {
+        sqlx::query("SELECT pgtrickle.refresh_stream_table('pa.st')")
+            .execute(&mut *refresh_conn)
+            .await
+    });
+    let refresh_queued = db
+        .wait_for_condition(
+            "refresh queues behind populated attachment",
+            &format!(
+                "SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_locks \
+                 WHERE pid = {refresh_pid} AND relation = 'pa.h'::regclass \
+                   AND locktype = 'relation' AND mode = 'AccessShareLock' AND NOT granted)"
+            ),
+            std::time::Duration::from_secs(10),
+            std::time::Duration::from_millis(20),
+        )
+        .await;
+    let attach_refresh_locks: Vec<(i32, String, bool)> = sqlx::query_as(
+        "SELECT pid, mode, granted FROM pg_catalog.pg_locks \
+         WHERE relation = 'pa.h'::regclass AND locktype = 'relation' \
+           AND pid = ANY($1::int[]) ORDER BY pid, mode",
+    )
+    .bind(vec![blocker_pid, attach_pid, refresh_pid])
+    .fetch_all(&db.pool)
+    .await
+    .unwrap();
+    assert!(
+        refresh_queued
+            && attach_refresh_locks
+                .iter()
+                .any(|(pid, mode, granted)| *pid == attach_pid
+                    && mode == "ShareUpdateExclusiveLock"
+                    && !granted)
+            && attach_refresh_locks
+                .iter()
+                .any(|(pid, mode, granted)| *pid == refresh_pid
+                    && mode == "AccessShareLock"
+                    && !granted),
+        "attach must queue on the root ShareUpdateExclusiveLock before refresh's AccessShareLock; observed {attach_refresh_locks:?}"
+    );
+    attach_barrier.commit().await.unwrap();
+    attach_task.await.unwrap().unwrap();
+    refresh_task.await.unwrap().unwrap();
+    assert_eq!(
+        latest_refresh_action_and_status(&db, "pa.st").await.0,
+        "REINITIALIZE",
+        "refresh queued behind a populated attachment must observe its membership change"
+    );
+    for st in ["pa.st", "pa.st_slow"] {
+        if st == "pa.st_slow" {
+            db.refresh_st(st).await;
+        }
+        let (action, status, _) = latest_refresh_action_and_status(&db, st).await;
+        assert_eq!(
+            (action.as_str(), status.as_str()),
+            ("REINITIALIZE", "COMPLETED"),
+            "reattachment after detached writes requires protected recovery for {st}"
+        );
+        db.assert_st_matches_query(st, query).await;
+        if st == "pa.st" {
+            assert!(e2e::timescaledb::pending_buffer_rows(&db, "pa.h").await > 0);
+        }
+    }
 }
 
 #[ignore = "requires pg_trickle_e2e_timescaledb image with timescaledb installed"]
@@ -1335,6 +1672,30 @@ async fn test_timescaledb_populated_attach_without_source_dml_reinitializes() {
 async fn test_timescaledb_split_merge_replacement_reinitializes_each_consumer() {
     let db = E2eDb::new().await.with_extension().await;
     setup_timescaledb(&db).await;
+    let public_replacement_api_count: i64 = db
+        .query_scalar(
+            "SELECT count(*) FROM pg_catalog.pg_proc p \
+             JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace \
+             WHERE p.proname = 'replace_chunk' \
+               AND n.nspname NOT IN ('pg_catalog', 'information_schema')",
+        )
+        .await;
+    assert_eq!(
+        public_replacement_api_count, 0,
+        "the pinned TimescaleDB version must not be recorded as supporting a nonexistent replace_chunk API"
+    );
+    let concurrent_merge_api_count: i64 = db
+        .query_scalar(
+            "SELECT count(*) FROM pg_catalog.pg_proc p \
+             JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace \
+             WHERE p.proname = 'merge_chunks_concurrently' AND p.prokind = 'p' \
+               AND n.nspname NOT IN ('pg_catalog', 'information_schema')",
+        )
+        .await;
+    assert!(
+        concurrent_merge_api_count > 0,
+        "the pinned TimescaleDB version must expose the concurrent multi-chunk merge procedure"
+    );
     db.execute_seq(&[
         "CREATE SCHEMA rw",
         "CREATE TABLE rw.h (id INT NOT NULL, ts TIMESTAMPTZ NOT NULL, v INT NOT NULL, PRIMARY KEY (id, ts))",
@@ -1355,10 +1716,32 @@ async fn test_timescaledb_split_merge_replacement_reinitializes_each_consumer() 
         "DIFFERENTIAL"
     );
     assert!(e2e::timescaledb::pending_buffer_rows(&db, "rw.h").await > 0);
+    let split_reinits_before = [
+        refresh_history_action_count(&db, "rw.fast", "REINITIALIZE").await,
+        refresh_history_action_count(&db, "rw.slow", "REINITIALIZE").await,
+    ];
 
     let chunks_before: i64 = db
         .query_scalar("SELECT count(*) FROM timescaledb_information.chunks WHERE hypertable_schema = 'rw' AND hypertable_name = 'h'")
         .await;
+    let saved_oids_before_split: String = db
+        .query_scalar(
+            "SELECT (column_snapshot -> 'partition_descendant_oids')::text \
+             FROM pgtrickle.pgt_dependencies WHERE source_relid = 'rw.h'::regclass",
+        )
+        .await;
+    let live_oids_before_split: String = db
+        .query_scalar(
+            "SELECT COALESCE(jsonb_agg(inhrelid::bigint ORDER BY inhrelid)::text, '[]') \
+             FROM pg_catalog.pg_inherits WHERE inhparent = 'rw.h'::regclass",
+        )
+        .await;
+    let membership_before_split = logical_chunk_membership_snapshot(&db, "rw", "h").await;
+    assert_eq!(
+        saved_oids_before_split, live_oids_before_split,
+        "saved and live TimescaleDB descendants must agree before split"
+    );
+    let storage_before_split = physical_chunk_storage_snapshot(&db, "rw", "h").await;
     db.execute(
         "DO $$ DECLARE c regclass; BEGIN
              SELECT format('%I.%I', chunk_schema, chunk_name)::regclass INTO c
@@ -1374,11 +1757,34 @@ async fn test_timescaledb_split_merge_replacement_reinitializes_each_consumer() 
         .query_scalar("SELECT count(*) FROM timescaledb_information.chunks WHERE hypertable_schema = 'rw' AND hypertable_name = 'h'")
         .await;
     assert_eq!(chunks_after_split, chunks_before + 1);
+    let membership_after_split = logical_chunk_membership_snapshot(&db, "rw", "h").await;
+    let live_oids_after_split: String = db
+        .query_scalar(
+            "SELECT COALESCE(jsonb_agg(inhrelid::bigint ORDER BY inhrelid)::text, '[]') \
+             FROM pg_catalog.pg_inherits WHERE inhparent = 'rw.h'::regclass",
+        )
+        .await;
+    assert_ne!(saved_oids_before_split, live_oids_after_split);
+    let storage_after_split = physical_chunk_storage_snapshot(&db, "rw", "h").await;
+    assert_ne!(membership_before_split, membership_after_split);
+    assert_ne!(storage_before_split, storage_after_split);
 
-    for (st, action) in [("rw.fast", "REINITIALIZE"), ("rw.slow", "REINITIALIZE")] {
+    for (index, st) in ["rw.fast", "rw.slow"].into_iter().enumerate() {
         db.refresh_st(st).await;
         let (observed, status, _) = latest_refresh_action_and_status(&db, st).await;
-        assert_eq!((observed.as_str(), status.as_str()), (action, "COMPLETED"));
+        assert!(
+            matches!(observed.as_str(), "REINITIALIZE" | "NO_DATA") && status == "COMPLETED",
+            "split recovery must complete, observed {observed}/{status}; saved descendants {saved_oids_before_split}, live descendants {live_oids_after_split}, membership {membership_before_split} -> {membership_after_split}"
+        );
+        assert_eq!(
+            refresh_history_action_count(&db, st, "REINITIALIZE").await,
+            split_reinits_before[index] + 1,
+            "each consumer must have one recorded protected baseline after split, even if a scheduled refresh precedes this manual call"
+        );
+        assert!(
+            !st_state(&db, st).await.1,
+            "split recovery must clear needs_reinit for {st}"
+        );
         db.assert_st_matches_query(st, query).await;
         if st == "rw.fast" {
             assert!(
@@ -1403,6 +1809,8 @@ async fn test_timescaledb_split_merge_replacement_reinitializes_each_consumer() 
         .query_scalar("SELECT count(*) FROM timescaledb_information.chunks WHERE hypertable_schema = 'rw' AND hypertable_name = 'h'")
         .await;
     assert_eq!(chunks_after_merge, chunks_before);
+    let membership_after_merge = logical_chunk_membership_snapshot(&db, "rw", "h").await;
+    assert_ne!(membership_after_split, membership_after_merge);
     for st in ["rw.fast", "rw.slow"] {
         db.refresh_st(st).await;
         let (action, status, _) = latest_refresh_action_and_status(&db, st).await;
@@ -1435,6 +1843,86 @@ async fn test_timescaledb_split_merge_replacement_reinitializes_each_consumer() 
         assert_eq!(
             refresh_history_action_count(&db, st, "REINITIALIZE").await,
             before
+        );
+        db.assert_st_matches_query(st, query).await;
+    }
+
+    db.execute("INSERT INTO rw.h VALUES (5, '2026-05-10', 50), (6, '2026-06-10', 60)")
+        .await;
+    db.refresh_st("rw.fast").await;
+    assert_eq!(
+        latest_refresh_action_and_status(&db, "rw.fast").await.0,
+        "DIFFERENTIAL"
+    );
+    assert_ne!(
+        st_state(&db, "rw.fast").await.3,
+        st_state(&db, "rw.slow").await.3
+    );
+    let concurrent_merge_chunks: Vec<String> = sqlx::query_scalar(
+        "SELECT format('%I.%I', chunk_schema, chunk_name) \
+         FROM timescaledb_information.chunks \
+         WHERE hypertable_schema = 'rw' AND hypertable_name = 'h' \
+           AND range_start >= DATE '2026-04-01' AND range_start < DATE '2026-07-01' \
+         ORDER BY range_start",
+    )
+    .fetch_all(&db.pool)
+    .await
+    .unwrap();
+    assert_eq!(concurrent_merge_chunks.len(), 2);
+    let membership_before_concurrent_merge =
+        logical_chunk_membership_snapshot(&db, "rw", "h").await;
+    let storage_before_concurrent_merge = physical_chunk_storage_snapshot(&db, "rw", "h").await;
+    db.execute(&format!(
+        "CALL merge_chunks_concurrently(ARRAY['{}'::regclass, '{}'::regclass])",
+        concurrent_merge_chunks[0], concurrent_merge_chunks[1]
+    ))
+    .await;
+    let membership_after_concurrent_merge = logical_chunk_membership_snapshot(&db, "rw", "h").await;
+    let storage_after_concurrent_merge = physical_chunk_storage_snapshot(&db, "rw", "h").await;
+    assert_ne!(
+        membership_before_concurrent_merge,
+        membership_after_concurrent_merge
+    );
+    assert_ne!(
+        storage_before_concurrent_merge,
+        storage_after_concurrent_merge
+    );
+    let concurrent_reinits_before = [
+        refresh_history_action_count(&db, "rw.fast", "REINITIALIZE").await,
+        refresh_history_action_count(&db, "rw.slow", "REINITIALIZE").await,
+    ];
+    for (index, st) in ["rw.fast", "rw.slow"].into_iter().enumerate() {
+        db.refresh_st(st).await;
+        let (action, status, _) = latest_refresh_action_and_status(&db, st).await;
+        assert_eq!(
+            (action.as_str(), status.as_str()),
+            ("REINITIALIZE", "COMPLETED")
+        );
+        assert_eq!(
+            refresh_history_action_count(&db, st, "REINITIALIZE").await,
+            concurrent_reinits_before[index] + 1,
+        );
+        db.assert_st_matches_query(st, query).await;
+        if st == "rw.fast" {
+            assert!(e2e::timescaledb::pending_buffer_rows(&db, "rw.h").await > 0);
+        }
+    }
+    for st in ["rw.fast", "rw.slow"] {
+        let reinitializations = refresh_history_action_count(&db, st, "REINITIALIZE").await;
+        db.refresh_st(st).await;
+        assert_eq!(latest_refresh_action_and_status(&db, st).await.0, "NO_DATA");
+        assert_eq!(
+            refresh_history_action_count(&db, st, "REINITIALIZE").await,
+            reinitializations,
+        );
+    }
+    db.execute("INSERT INTO rw.h VALUES (7, '2026-07-10', 70)")
+        .await;
+    for st in ["rw.fast", "rw.slow"] {
+        db.refresh_st(st).await;
+        assert_eq!(
+            latest_refresh_action_and_status(&db, st).await.0,
+            "DIFFERENTIAL"
         );
         db.assert_st_matches_query(st, query).await;
     }
@@ -1737,6 +2225,648 @@ async fn test_timescaledb_columnstore_policy_and_conversion_distinguishes_contin
         "a stable storage baseline must resume differential maintenance"
     );
     e2e::timescaledb::assert_cdc_mode(&db, "cl.h", e2e::timescaledb::CdcMode::Row).await;
+}
+
+#[ignore = "requires pg_trickle_e2e_timescaledb image with timescaledb installed"]
+#[tokio::test]
+async fn test_timescaledb_autonomous_retention_and_columnstore_policies_recover_consumers() {
+    let db = E2eDb::new_dedicated_instance().await.with_extension().await;
+    let ts_version = setup_timescaledb(&db).await;
+    let recompression_policy_api_count: i64 = db
+        .query_scalar(
+            "SELECT count(*) FROM pg_catalog.pg_proc p \
+             JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace \
+             WHERE p.proname = 'add_recompression_policy' \
+               AND n.nspname NOT IN ('pg_catalog', 'information_schema')",
+        )
+        .await;
+    assert_eq!(
+        recompression_policy_api_count, 0,
+        "TimescaleDB {ts_version} unexpectedly exposes a separate recompression policy API; qualify it before declaring a disposition"
+    );
+    db.execute_seq(&[
+        "CREATE SCHEMA ap",
+        "CREATE TABLE ap.retention_h (id INT NOT NULL, d DATE NOT NULL, v INT NOT NULL, PRIMARY KEY (id, d))",
+        "SELECT create_hypertable('ap.retention_h', by_range('d', interval '1 month'))",
+        "INSERT INTO ap.retention_h VALUES (1, '2000-01-10', 10), (2, '2000-02-10', 20), (3, '2099-01-10', 30)",
+    ])
+    .await;
+    let retention_query = "SELECT id, d, v FROM ap.retention_h";
+    db.create_st("ap.ret_fast", retention_query, "1h", "DIFFERENTIAL")
+        .await;
+    db.create_st("ap.ret_slow", retention_query, "1h", "DIFFERENTIAL")
+        .await;
+    db.execute("UPDATE ap.retention_h SET v = v + 1 WHERE id = 3")
+        .await;
+    db.refresh_st("ap.ret_fast").await;
+    assert_eq!(
+        latest_refresh_action_and_status(&db, "ap.ret_fast").await.0,
+        "DIFFERENTIAL"
+    );
+    let fast_frontier = st_state(&db, "ap.ret_fast").await.3;
+    let slow_frontier = st_state(&db, "ap.ret_slow").await.3;
+    assert_ne!(fast_frontier, slow_frontier);
+    assert!(e2e::timescaledb::pending_buffer_rows(&db, "ap.retention_h").await > 0);
+
+    let retention_job: i32 = db
+        .query_scalar("SELECT add_retention_policy('ap.retention_h', drop_after => INTERVAL '1 year', schedule_interval => INTERVAL '1 second')")
+        .await;
+    let (
+        retention_owner,
+        retention_source_owner,
+        retention_proc_name,
+        retention_schedule_text,
+        retention_schedule,
+    ): (String, String, String, String, bool) = sqlx::query_as(
+        "SELECT j.owner::text, pg_get_userbyid(c.relowner)::text, j.proc_name::text,
+                j.schedule_interval::text, j.schedule_interval = INTERVAL '1 second'
+             FROM timescaledb_information.jobs j
+             JOIN pg_catalog.pg_class c ON c.oid = 'ap.retention_h'::regclass
+             WHERE j.job_id = $1 AND j.hypertable_schema = 'ap' AND j.hypertable_name = 'retention_h'",
+    )
+    .bind(retention_job)
+    .fetch_one(&db.pool)
+    .await
+    .unwrap_or_else(|error| panic!("inspect autonomous retention policy: {error}"));
+    assert_eq!(retention_owner, retention_source_owner);
+    assert!(retention_schedule, "retention schedule must be one second");
+    assert!(
+        db.wait_for_condition(
+            "autonomous retention job execution and source removal",
+            &format!(
+                "SELECT COALESCE((SELECT last_run_started_at IS NOT NULL \
+                    AND lower(last_run_status) = 'success' \
+                    FROM timescaledb_information.job_stats WHERE job_id = {retention_job}), false) \
+                 AND (SELECT count(*) FROM timescaledb_information.chunks \
+                      WHERE hypertable_schema = 'ap' AND hypertable_name = 'retention_h') = 1"
+            ),
+            std::time::Duration::from_secs(45),
+            std::time::Duration::from_millis(100),
+        )
+        .await,
+        "the TimescaleDB scheduler must execute retention without CALL run_job"
+    );
+    let retention_job_stats: (Option<String>, Option<String>) = sqlx::query_as(
+        "SELECT last_run_started_at::text, last_run_status::text
+         FROM timescaledb_information.job_stats WHERE job_id = $1",
+    )
+    .bind(retention_job)
+    .fetch_one(&db.pool)
+    .await
+    .unwrap();
+    assert!(retention_job_stats.0.is_some());
+    assert_eq!(
+        retention_job_stats
+            .1
+            .as_deref()
+            .map(str::to_ascii_lowercase),
+        Some("success".to_owned())
+    );
+    let remaining_chunks: i64 = db
+        .query_scalar(
+            "SELECT count(*) FROM timescaledb_information.chunks
+             WHERE hypertable_schema = 'ap' AND hypertable_name = 'retention_h'",
+        )
+        .await;
+    assert_eq!(remaining_chunks, 1);
+    let remaining_source_rows: i64 = db.query_scalar("SELECT count(*) FROM ap.retention_h").await;
+    assert_eq!(remaining_source_rows, 1);
+    assert_eq!(
+        db.query_scalar::<i64>("SELECT count(*) FROM ap.retention_h WHERE id = 3")
+            .await,
+        1
+    );
+
+    for st in ["ap.ret_fast", "ap.ret_slow"] {
+        db.refresh_st(st).await;
+        let (action, status, _) = latest_refresh_action_and_status(&db, st).await;
+        assert_eq!(
+            (action.as_str(), status.as_str()),
+            ("REINITIALIZE", "COMPLETED"),
+            "autonomous source removal requires protected recovery for {st}"
+        );
+        assert!(!st_state(&db, st).await.1);
+        db.assert_st_matches_query(st, retention_query).await;
+        if st == "ap.ret_fast" {
+            assert!(e2e::timescaledb::pending_buffer_rows(&db, "ap.retention_h").await > 0);
+        }
+    }
+    db.execute("UPDATE ap.retention_h SET v = v + 1 WHERE id = 3")
+        .await;
+    for st in ["ap.ret_fast", "ap.ret_slow"] {
+        db.refresh_st(st).await;
+        assert_eq!(
+            latest_refresh_action_and_status(&db, st).await.0,
+            "DIFFERENTIAL",
+            "healthy differential maintenance must resume after retention recovery"
+        );
+        db.assert_st_matches_query(st, retention_query).await;
+    }
+
+    db.execute_seq(&[
+        "CREATE TABLE ap.columnstore_h (id INT NOT NULL, d DATE NOT NULL, v INT NOT NULL, PRIMARY KEY (id, d))",
+        "SELECT create_hypertable('ap.columnstore_h', by_range('d', interval '1 month'))",
+        "ALTER TABLE ap.columnstore_h SET (timescaledb.enable_columnstore, timescaledb.orderby = 'd, id')",
+        "INSERT INTO ap.columnstore_h VALUES (1, '2000-01-10', 10), (2, '2099-01-10', 20)",
+    ])
+    .await;
+    let columnstore_query = "SELECT id, d, v FROM ap.columnstore_h";
+    db.create_st("ap.col_fast", columnstore_query, "1h", "DIFFERENTIAL")
+        .await;
+    db.create_st("ap.col_slow", columnstore_query, "1h", "DIFFERENTIAL")
+        .await;
+    let members_before = logical_chunk_membership_snapshot(&db, "ap", "columnstore_h").await;
+    let storage_before = physical_chunk_storage_snapshot(&db, "ap", "columnstore_h").await;
+    db.execute("CALL add_columnstore_policy('ap.columnstore_h', after => INTERVAL '1 day', schedule_interval => INTERVAL '1 second')")
+        .await;
+    let columnstore_job: i32 = db
+        .query_scalar(
+            "SELECT job_id FROM timescaledb_information.jobs
+             WHERE hypertable_schema = 'ap' AND hypertable_name = 'columnstore_h'
+               AND proc_name LIKE '%compress%'",
+        )
+        .await;
+    let (
+        columnstore_owner,
+        columnstore_source_owner,
+        columnstore_proc_name,
+        columnstore_schedule_text,
+        columnstore_schedule,
+    ): (String, String, String, String, bool) = sqlx::query_as(
+        "SELECT j.owner::text, pg_get_userbyid(c.relowner)::text, j.proc_name::text,
+                j.schedule_interval::text, j.schedule_interval = INTERVAL '1 second'
+         FROM timescaledb_information.jobs j
+         JOIN pg_catalog.pg_class c ON c.oid = 'ap.columnstore_h'::regclass
+         WHERE j.job_id = $1 AND j.hypertable_schema = 'ap' AND j.hypertable_name = 'columnstore_h'",
+    )
+    .bind(columnstore_job)
+    .fetch_one(&db.pool)
+    .await
+    .unwrap_or_else(|error| panic!("inspect autonomous columnstore policy: {error}"));
+    assert_eq!(columnstore_owner, columnstore_source_owner);
+    assert!(
+        columnstore_schedule,
+        "columnstore schedule must be one second"
+    );
+    assert!(
+        db.wait_for_condition(
+            "autonomous columnstore policy execution",
+            &format!(
+                "SELECT COALESCE((SELECT last_run_started_at IS NOT NULL \
+                    AND lower(last_run_status) = 'success' \
+                    FROM timescaledb_information.job_stats WHERE job_id = {columnstore_job}), false) \
+                 AND EXISTS (SELECT 1 FROM timescaledb_information.chunks \
+                      WHERE hypertable_schema = 'ap' AND hypertable_name = 'columnstore_h' \
+                        AND range_start < DATE '2020-01-01' AND is_compressed)"
+            ),
+            std::time::Duration::from_secs(45),
+            std::time::Duration::from_millis(100),
+        )
+        .await,
+        "{}",
+        {
+            let job_stats: Option<String> = db
+                .query_scalar_opt(&format!(
+                    "SELECT row_to_json(s)::text FROM timescaledb_information.job_stats s WHERE job_id = {columnstore_job}"
+                ))
+                .await;
+            let chunks: String = db
+                .query_scalar(
+                    "SELECT COALESCE(string_agg(format('%s:%s:%s', chunk_name, range_start, is_compressed), ',' ORDER BY range_start), '') \
+                     FROM timescaledb_information.chunks \
+                     WHERE hypertable_schema = 'ap' AND hypertable_name = 'columnstore_h'",
+                )
+                .await;
+            format!(
+                "the TimescaleDB scheduler must execute columnstore conversion without CALL run_job; version={ts_version}, job={columnstore_job}, stats={job_stats:?}, chunks={chunks}"
+            )
+        }
+    );
+    let columnstore_job_stats: (Option<String>, Option<String>) = sqlx::query_as(
+        "SELECT last_run_started_at::text, last_run_status::text
+         FROM timescaledb_information.job_stats WHERE job_id = $1",
+    )
+    .bind(columnstore_job)
+    .fetch_one(&db.pool)
+    .await
+    .unwrap_or_else(|error| panic!("inspect autonomous columnstore job result: {error}"));
+    assert!(columnstore_job_stats.0.is_some());
+    assert_eq!(
+        columnstore_job_stats
+            .1
+            .as_deref()
+            .map(str::to_ascii_lowercase),
+        Some("success".to_owned())
+    );
+    let members_after = logical_chunk_membership_snapshot(&db, "ap", "columnstore_h").await;
+    let storage_after = physical_chunk_storage_snapshot(&db, "ap", "columnstore_h").await;
+    let logical_members_preserved = members_before == members_after;
+    let physical_storage_changed = storage_before != storage_after;
+    assert!(
+        logical_members_preserved,
+        "columnstore conversion preserves logical members and ranges"
+    );
+    assert!(
+        physical_storage_changed,
+        "columnstore policy must change physical storage state"
+    );
+    let compressed_chunk_count: i64 = db
+        .query_scalar(
+            "SELECT count(*) FROM timescaledb_information.chunks
+             WHERE hypertable_schema = 'ap' AND hypertable_name = 'columnstore_h' AND is_compressed",
+        )
+        .await;
+    assert!(compressed_chunk_count > 0);
+    let dependency_sources: Vec<i64> = sqlx::query_scalar(
+        "SELECT d.source_relid::oid::bigint
+         FROM pgtrickle.pgt_dependencies d
+         JOIN pgtrickle.pgt_stream_tables st USING (pgt_id)
+         WHERE st.pgt_name = 'col_fast' AND d.source_type = 'TABLE'
+         ORDER BY d.source_relid",
+    )
+    .fetch_all(&db.pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        dependency_sources,
+        vec![db.table_oid("ap.columnstore_h").await as i64],
+        "compressed backing relations must not become independent logical sources"
+    );
+
+    for st in ["ap.col_fast", "ap.col_slow"] {
+        db.refresh_st(st).await;
+        let (action, status, _) = latest_refresh_action_and_status(&db, st).await;
+        assert_eq!(
+            (action.as_str(), status.as_str()),
+            ("REINITIALIZE", "COMPLETED"),
+            "autonomous storage conversion requires conservative recovery for {st}"
+        );
+        db.assert_st_matches_query(st, columnstore_query).await;
+        if st == "ap.col_fast" {
+            assert!(e2e::timescaledb::pending_buffer_rows(&db, "ap.columnstore_h").await > 0);
+        }
+    }
+    let (fast_reinits, slow_reinits) = (
+        refresh_history_action_count(&db, "ap.col_fast", "REINITIALIZE").await,
+        refresh_history_action_count(&db, "ap.col_slow", "REINITIALIZE").await,
+    );
+    db.refresh_st("ap.col_fast").await;
+    assert_eq!(
+        latest_refresh_action_and_status(&db, "ap.col_fast").await.0,
+        "NO_DATA"
+    );
+    assert_eq!(
+        refresh_history_action_count(&db, "ap.col_fast", "REINITIALIZE").await,
+        fast_reinits
+    );
+    db.execute("UPDATE ap.columnstore_h SET v = v + 5 WHERE id = 1")
+        .await;
+    for st in ["ap.col_fast", "ap.col_slow"] {
+        db.refresh_st(st).await;
+        assert_eq!(
+            latest_refresh_action_and_status(&db, st).await.0,
+            "DIFFERENTIAL",
+            "compressed-data DML must resume differential maintenance for {st}"
+        );
+        db.assert_st_matches_query(st, columnstore_query).await;
+    }
+    assert_eq!(
+        refresh_history_action_count(&db, "ap.col_fast", "REINITIALIZE").await,
+        fast_reinits
+    );
+    assert_eq!(
+        refresh_history_action_count(&db, "ap.col_slow", "REINITIALIZE").await,
+        slow_reinits
+    );
+    assert!(
+        !ts_version.is_empty(),
+        "the actual TimescaleDB version must be retained"
+    );
+    let session_privileges: (String, bool) = sqlx::query_as(
+        "SELECT current_user::text, r.rolsuper
+         FROM pg_catalog.pg_roles r WHERE r.rolname = current_user",
+    )
+    .fetch_one(&db.pool)
+    .await
+    .unwrap_or_else(|error| panic!("inspect autonomous policy test role: {error}"));
+    let policy_evidence = serde_json::json!({
+        "timescaledb_version": ts_version,
+        "scheduler_invocation": "autonomous",
+        "manual_run_job_called": false,
+        "session": {
+            "user": session_privileges.0,
+            "is_superuser": session_privileges.1,
+        },
+        "retention": {
+            "job_id": retention_job,
+            "procedure": retention_proc_name,
+            "schedule_interval": retention_schedule_text,
+            "job_owner": retention_owner,
+            "hypertable_owner": retention_source_owner,
+            "job_owner_matches_hypertable_owner": retention_owner == retention_source_owner,
+            "last_run_started_at": retention_job_stats.0,
+            "last_run_status": retention_job_stats.1,
+            "source_chunks_remaining": remaining_chunks,
+            "source_rows_remaining": remaining_source_rows,
+            "consumers_at_different_frontiers": fast_frontier != slow_frontier,
+            "fast_frontier_before_policy": fast_frontier,
+            "slow_frontier_before_policy": slow_frontier,
+            "consumer_actions": ["REINITIALIZE", "REINITIALIZE"],
+            "pending_cdc_preserved_for_slow_consumer": true,
+            "post_recovery_dml_action": "DIFFERENTIAL",
+        },
+        "columnstore": {
+            "job_id": columnstore_job,
+            "procedure": columnstore_proc_name,
+            "schedule_interval": columnstore_schedule_text,
+            "job_owner": columnstore_owner,
+            "hypertable_owner": columnstore_source_owner,
+            "job_owner_matches_hypertable_owner": columnstore_owner == columnstore_source_owner,
+            "last_run_started_at": columnstore_job_stats.0,
+            "last_run_status": columnstore_job_stats.1,
+            "compressed_chunk_count": compressed_chunk_count,
+            "logical_members_preserved": logical_members_preserved,
+            "physical_storage_changed": physical_storage_changed,
+            "consumer_reinitializations": {"fast": fast_reinits, "slow": slow_reinits},
+            "post_recovery_dml_action": "DIFFERENTIAL",
+        },
+    });
+    if let Ok(path) = std::env::var("PGT_TIMESCALEDB_POLICY_EVIDENCE_PATH") {
+        use std::io::Write;
+        let mut output = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+            .unwrap_or_else(|error| panic!("create autonomous policy evidence {path}: {error}"));
+        serde_json::to_writer_pretty(&mut output, &policy_evidence)
+            .expect("serialize autonomous policy evidence");
+        output
+            .write_all(b"\n")
+            .expect("finish autonomous policy evidence");
+    }
+}
+
+#[ignore = "requires pg_trickle_e2e_timescaledb image with timescaledb installed"]
+#[tokio::test]
+async fn test_timescaledb_heap_conversion_rename_move_and_rebuild_preserve_capture() {
+    let db = E2eDb::new_dedicated().await.with_extension().await;
+    setup_timescaledb(&db).await;
+    db.execute_seq(&[
+        "CREATE SCHEMA cv",
+        "CREATE TABLE cv.empty_h (id INT NOT NULL, d DATE NOT NULL, v INT NOT NULL, PRIMARY KEY (id, d))",
+    ])
+    .await;
+    let empty_query = "SELECT id, d, v FROM cv.empty_h";
+    let empty_oid = db.table_oid("cv.empty_h").await as i64;
+    db.create_st("cv.empty_st", empty_query, "1h", "DIFFERENTIAL")
+        .await;
+    db.execute("SELECT create_hypertable('cv.empty_h', by_range('d', interval '1 month'), migrate_data => true)")
+        .await;
+    assert_eq!(db.table_oid("cv.empty_h").await as i64, empty_oid);
+    db.execute("SELECT pgtrickle.rebuild_cdc_triggers()").await;
+    e2e::timescaledb::assert_cdc_mode(&db, "cv.empty_h", e2e::timescaledb::CdcMode::Row).await;
+    db.execute("INSERT INTO cv.empty_h VALUES (1, '2026-01-10', 10)")
+        .await;
+    db.refresh_st("cv.empty_st").await;
+    assert_eq!(
+        latest_refresh_action_and_status(&db, "cv.empty_st").await.0,
+        "REINITIALIZE",
+        "empty heap conversion must establish a protected hypertable baseline"
+    );
+    db.assert_st_matches_query("cv.empty_st", empty_query).await;
+    db.execute("INSERT INTO cv.empty_h VALUES (2, '2026-02-10', 20)")
+        .await;
+    db.refresh_st("cv.empty_st").await;
+    assert_eq!(
+        latest_refresh_action_and_status(&db, "cv.empty_st").await.0,
+        "DIFFERENTIAL"
+    );
+    db.assert_st_matches_query("cv.empty_st", empty_query).await;
+
+    db.execute_seq(&[
+        "CREATE TABLE cv.pop_h (id INT NOT NULL, d DATE NOT NULL, v INT NOT NULL, PRIMARY KEY (id, d))",
+        "INSERT INTO cv.pop_h VALUES (1, '2026-01-10', 10), (2, '2026-02-10', 20)",
+    ])
+    .await;
+    let populated_query = "SELECT id, d, v FROM cv.pop_h";
+    let populated_oid = db.table_oid("cv.pop_h").await as i64;
+    db.create_st("cv.pop_fast", populated_query, "1h", "DIFFERENTIAL")
+        .await;
+    db.create_st("cv.pop_slow", populated_query, "1h", "DIFFERENTIAL")
+        .await;
+    db.execute("INSERT INTO cv.pop_h VALUES (3, '2026-03-10', 30)")
+        .await;
+    db.refresh_st("cv.pop_fast").await;
+    let fast_frontier = st_state(&db, "cv.pop_fast").await.3;
+    let slow_frontier = st_state(&db, "cv.pop_slow").await.3;
+    assert_ne!(fast_frontier, slow_frontier);
+    assert!(e2e::timescaledb::pending_buffer_rows(&db, "cv.pop_h").await > 0);
+    db.execute("SELECT create_hypertable('cv.pop_h', by_range('d', interval '1 month'), migrate_data => true)")
+        .await;
+    assert_eq!(db.table_oid("cv.pop_h").await as i64, populated_oid);
+    db.execute("SELECT pgtrickle.rebuild_cdc_triggers()").await;
+    e2e::timescaledb::assert_cdc_mode(&db, "cv.pop_h", e2e::timescaledb::CdcMode::Row).await;
+    for st in ["cv.pop_fast", "cv.pop_slow"] {
+        let (status, needs_reinit, _, _) = st_state(&db, st).await;
+        assert!(
+            matches!(status.as_str(), "ACTIVE" | "SUSPENDED"),
+            "unexpected state after populated heap conversion for {st}: {status}"
+        );
+        if status == "SUSPENDED" {
+            assert!(
+                needs_reinit,
+                "suspended {st} must retain its recovery marker"
+            );
+            db.execute(&format!("SELECT pgtrickle.resume_stream_table('{st}')"))
+                .await;
+        }
+        db.refresh_st(st).await;
+        let (action, status, _) = latest_refresh_action_and_status(&db, st).await;
+        assert_eq!(
+            (action.as_str(), status.as_str()),
+            ("REINITIALIZE", "COMPLETED"),
+            "populated heap conversion with pending CDC requires protected recovery for {st}"
+        );
+        db.assert_st_matches_query(st, populated_query).await;
+        if st == "cv.pop_fast" {
+            assert!(e2e::timescaledb::pending_buffer_rows(&db, "cv.pop_h").await > 0);
+        }
+    }
+
+    let buffer = db.change_buffer_table(populated_oid).await;
+    let pending_barriers: String = db
+        .query_scalar(&format!(
+            "SELECT COALESCE(string_agg(b.lsn::text, ',' ORDER BY b.lsn), '<none>') \
+             FROM {buffer} b WHERE b.action = 'T' AND b.capture_relid = {populated_oid}::oid \
+               AND b.lsn > COALESCE((SELECT \
+                     (st.frontier->'sources'->'{populated_oid}'->>'lsn')::pg_catalog.pg_lsn \
+                   FROM pgtrickle.pgt_stream_tables st \
+                   WHERE st.pgt_schema = 'cv' AND st.pgt_name = 'pop_fast'), \
+                   '0/0'::pg_catalog.pg_lsn)"
+        ))
+        .await;
+    if pending_barriers != "<none>" {
+        db.refresh_st("cv.pop_fast").await;
+        assert_eq!(
+            latest_refresh_action_and_status(&db, "cv.pop_fast").await.0,
+            "REINITIALIZE",
+            "a shared conversion continuity marker must recover the faster consumer"
+        );
+        let (status, needs_reinit, effective_mode, _) = st_state(&db, "cv.pop_fast").await;
+        assert_eq!(status, "ACTIVE");
+        assert!(!needs_reinit);
+        assert_eq!(effective_mode, "FULL");
+        db.assert_st_matches_query("cv.pop_fast", populated_query)
+            .await;
+    }
+    let post_conversion_reinits =
+        refresh_history_action_count(&db, "cv.pop_fast", "REINITIALIZE").await;
+    db.execute("INSERT INTO cv.pop_h VALUES (4, '2026-04-10', 40)")
+        .await;
+    let inserted_row_captured: bool = db
+        .query_scalar(&format!(
+            "SELECT EXISTS (SELECT 1 FROM {buffer} WHERE action = 'I' \
+             AND __pgt_row_id = pgtrickle.encode_row_id_v3( \
+                 'SCAN_KEY', ROW(4::integer, '2026-04-10'::date)))"
+        ))
+        .await;
+    assert!(
+        inserted_row_captured,
+        "post-conversion row must be captured"
+    );
+    db.refresh_st("cv.pop_fast").await;
+    let (post_conversion_action, post_conversion_status, _) =
+        latest_refresh_action_and_status(&db, "cv.pop_fast").await;
+    assert_eq!(
+        (
+            post_conversion_action.as_str(),
+            post_conversion_status.as_str()
+        ),
+        ("DIFFERENTIAL", "COMPLETED"),
+        "ordinary DML after protected conversion recovery must resume differentially"
+    );
+    assert_eq!(
+        refresh_history_action_count(&db, "cv.pop_fast", "REINITIALIZE").await,
+        post_conversion_reinits,
+        "ordinary DML after conversion must not cause another protected baseline"
+    );
+    assert!(e2e::timescaledb::pending_buffer_rows(&db, "cv.pop_h").await > 0);
+
+    db.execute_seq(&[
+        "CREATE SCHEMA cv_moved",
+        "ALTER TABLE cv.pop_h RENAME TO pop_renamed",
+        "ALTER TABLE cv.pop_renamed SET SCHEMA cv_moved",
+    ])
+    .await;
+    assert_eq!(
+        db.table_oid("cv_moved.pop_renamed").await as i64,
+        populated_oid
+    );
+    let dependency_oid: i64 = sqlx::query_scalar(
+        "SELECT source_relid::oid::bigint FROM pgtrickle.pgt_dependencies \
+         WHERE source_relid = $1::oid AND source_type = 'TABLE' LIMIT 1",
+    )
+    .bind(populated_oid)
+    .fetch_one(&db.pool)
+    .await
+    .expect("rename and schema move must preserve source OID dependency");
+    assert_eq!(dependency_oid, populated_oid);
+    e2e::timescaledb::assert_cdc_mode(&db, "cv_moved.pop_renamed", e2e::timescaledb::CdcMode::Row)
+        .await;
+    for st in ["cv.pop_fast", "cv.pop_slow"] {
+        let (status, _, _, _) = st_state(&db, st).await;
+        let refresh_reason: String = sqlx::query_scalar(
+            "SELECT refresh_reason FROM pgtrickle.pgt_stream_tables WHERE pgt_name = $1",
+        )
+        .bind(st.rsplit('.').next().unwrap())
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            (status.as_str(), refresh_reason.as_str()),
+            ("SUSPENDED", "SOURCE_SCHEMA_MOVED"),
+            "rename/schema move must suspend {st} while its stored query names the old relation"
+        );
+        let stale_refresh = db
+            .try_execute(&format!("SELECT pgtrickle.refresh_stream_table('{st}')"))
+            .await;
+        assert!(
+            stale_refresh.is_err(),
+            "refresh of {st} must fail closed while its stored query references the old relation"
+        );
+        db.execute(&format!(
+            "SELECT pgtrickle.alter_stream_table('{st}', query => $$SELECT id, d, v FROM cv_moved.pop_renamed$$)"
+        ))
+        .await;
+        assert_eq!(
+            db.table_oid("cv_moved.pop_renamed").await as i64,
+            populated_oid,
+            "ALTER QUERY must not replace the renamed hypertable source relation"
+        );
+        let (status_after_query_update, needs_reinit, _, frontier) = st_state(&db, st).await;
+        if status_after_query_update == "SUSPENDED" {
+            db.execute(&format!("SELECT pgtrickle.resume_stream_table('{st}')"))
+                .await;
+        }
+        assert!(
+            status_after_query_update == "ACTIVE" && !needs_reinit && frontier.is_some(),
+            "query repair after rename must promote a protected baseline for {st}"
+        );
+        db.assert_st_matches_query(st, "SELECT id, d, v FROM cv_moved.pop_renamed")
+            .await;
+        if st == "cv.pop_fast" {
+            assert!(
+                e2e::timescaledb::pending_buffer_rows(&db, "cv_moved.pop_renamed").await > 0,
+                "recovering one consumer after rename must preserve CDC for the slower consumer"
+            );
+        }
+    }
+
+    db.execute("INSERT INTO cv_moved.pop_renamed VALUES (5, '2026-05-10', 50)")
+        .await;
+    db.refresh_st("cv.pop_fast").await;
+    assert_eq!(
+        latest_refresh_action_and_status(&db, "cv.pop_fast").await.0,
+        "DIFFERENTIAL"
+    );
+    assert!(e2e::timescaledb::pending_buffer_rows(&db, "cv_moved.pop_renamed").await > 0);
+    db.execute("SELECT pgtrickle.rebuild_cdc_triggers()").await;
+    e2e::timescaledb::assert_cdc_mode(&db, "cv_moved.pop_renamed", e2e::timescaledb::CdcMode::Row)
+        .await;
+    for st in ["cv.pop_fast", "cv.pop_slow"] {
+        db.refresh_st(st).await;
+        let (action, status, _) = latest_refresh_action_and_status(&db, st).await;
+        let expected_action = if st == "cv.pop_fast" {
+            "NO_DATA"
+        } else {
+            "DIFFERENTIAL"
+        };
+        assert_eq!(
+            (action.as_str(), status.as_str()),
+            (expected_action, "COMPLETED"),
+            "trigger rebuild must preserve each consumer's committed CDC frontier for {st}"
+        );
+        if st == "cv.pop_fast" {
+            assert!(
+                e2e::timescaledb::pending_buffer_rows(&db, "cv_moved.pop_renamed").await > 0,
+                "fast consumer refresh must not consume the slower consumer's pending row"
+            );
+        }
+        assert!(!st_state(&db, st).await.1);
+        db.assert_st_matches_query(st, "SELECT id, d, v FROM cv_moved.pop_renamed")
+            .await;
+    }
+    db.execute("UPDATE cv_moved.pop_renamed SET v = v + 1 WHERE id IN (1, 2)")
+        .await;
+    for st in ["cv.pop_fast", "cv.pop_slow"] {
+        db.refresh_st(st).await;
+        assert_eq!(
+            latest_refresh_action_and_status(&db, st).await.0,
+            "DIFFERENTIAL"
+        );
+        db.assert_st_matches_query(st, "SELECT id, d, v FROM cv_moved.pop_renamed")
+            .await;
+    }
 }
 
 #[ignore = "requires pg_trickle_e2e image with TimescaleDB and Docker access"]
@@ -2061,12 +3191,13 @@ async fn test_timescaledb_columnstore_mixed_joins_keyless_bulk_and_cascades() {
         "CREATE TABLE mx.accounts (acct INT PRIMARY KEY, tier TEXT NOT NULL)",
         "INSERT INTO mx.accounts VALUES (10, 'gold'), (20, 'silver')",
         // Keyless hypertable (multiplicity test)
-        "CREATE TABLE mx.keyless_ht (d DATE NOT NULL, tag TEXT NOT NULL, qty INT NOT NULL)",
+        "CREATE TABLE mx.keyless_ht (d DATE NOT NULL, tag TEXT, qty INT)",
         "SELECT create_hypertable('mx.keyless_ht', by_range('d', interval '30 days'))",
         "INSERT INTO mx.keyless_ht VALUES
             ('2026-01-10', 'dup', 5),
             ('2026-01-10', 'dup', 5),
-            ('2026-02-10', 'uniq', 7)",
+            ('2026-02-10', 'uniq', 7),
+            ('2026-02-10', NULL, NULL)",
         // Rowstore-only keyed hypertable for MERGE (TimescaleDB rejects MERGE UPDATE/DELETE on columnstore hypertables)
         "CREATE TABLE mx.rowstore_ht (id INT NOT NULL, d DATE NOT NULL, amt INT NOT NULL, PRIMARY KEY (id, d))",
         "SELECT create_hypertable('mx.rowstore_ht', by_range('d', interval '30 days'))",
@@ -2138,8 +3269,68 @@ async fn test_timescaledb_columnstore_mixed_joins_keyless_bulk_and_cascades() {
         "DELETE FROM mx.keyless_ht WHERE ctid IN (
             SELECT ctid FROM mx.keyless_ht WHERE d = '2026-01-10' AND tag = 'dup' LIMIT 1
          )",
+        "UPDATE mx.events SET acct = 10, amt = amt + 25 WHERE id IN (4, 5)",
+        "DELETE FROM mx.events WHERE id IN (2, 3)",
     ])
     .await;
+
+    let columnstore_merge = sqlx::query(
+        "MERGE INTO mx.events AS t
+         USING (VALUES (1, date '2026-01-10', 10, 999), (99, date '2026-03-20', 20, 990)) AS s(id, d, acct, amt)
+         ON t.id = s.id AND t.d = s.d
+         WHEN MATCHED THEN UPDATE SET amt = s.amt
+         WHEN NOT MATCHED THEN INSERT (id, d, acct, amt) VALUES (s.id, s.d, s.acct, s.amt)",
+    )
+    .execute(&db.pool)
+    .await
+    .expect_err("TimescaleDB must explicitly reject MERGE update actions on columnstore hypertables");
+    assert_eq!(
+        columnstore_merge
+            .as_database_error()
+            .and_then(|error| error.code())
+            .as_deref(),
+        Some("0A000"),
+        "expected upstream feature-not-supported rejection, got {columnstore_merge}"
+    );
+    assert_eq!(
+        db.query_scalar::<i32>("SELECT amt FROM mx.events WHERE id = 1 AND d = date '2026-01-10'")
+            .await,
+        150,
+        "rejected columnstore MERGE must leave its matched source row unchanged"
+    );
+    assert_eq!(
+        db.query_scalar::<i64>("SELECT count(*) FROM mx.events WHERE id = 99")
+            .await,
+        0,
+        "rejected columnstore MERGE must not insert its unmatched source row"
+    );
+    let columnstore_merge_delete = sqlx::query(
+        "MERGE INTO mx.events AS t
+         USING (VALUES (1, date '2026-01-10')) AS s(id, d)
+         ON t.id = s.id AND t.d = s.d
+         WHEN MATCHED THEN DELETE",
+    )
+    .execute(&db.pool)
+    .await
+    .expect_err(
+        "TimescaleDB must explicitly reject MERGE delete actions on columnstore hypertables",
+    );
+    assert_eq!(
+        columnstore_merge_delete
+            .as_database_error()
+            .and_then(|error| error.code())
+            .as_deref(),
+        Some("0A000"),
+        "expected upstream feature-not-supported rejection, got {columnstore_merge_delete}"
+    );
+    assert_eq!(
+        db.query_scalar::<i64>(
+            "SELECT count(*) FROM mx.events WHERE id = 1 AND d = date '2026-01-10'"
+        )
+        .await,
+        1,
+        "rejected columnstore MERGE DELETE must leave its matched source row unchanged"
+    );
 
     for (st, q) in [
         ("mx.join_st", q_join),
@@ -2157,6 +3348,48 @@ async fn test_timescaledb_columnstore_mixed_joins_keyless_bulk_and_cascades() {
     db.assert_st_matches_query("mx.cascade_agg", q_cascade_agg)
         .await;
     db.assert_st_matches_query("mx.cascade_imm", q_cascade_imm)
+        .await;
+
+    // Direct logical-chunk writes must retain the hypertable's capture
+    // triggers and follow the ordinary differential path.
+    let direct_chunk: String = db
+        .query_scalar(
+            "SELECT tableoid::regclass::text FROM mx.events \
+             WHERE d = DATE '2026-03-10' LIMIT 1",
+        )
+        .await;
+    db.execute(&format!(
+        "INSERT INTO {direct_chunk} VALUES (51, DATE '2026-03-12', 20, 510)"
+    ))
+    .await;
+    db.execute(&format!(
+        "UPDATE {direct_chunk} SET acct = 10, amt = 515 WHERE id = 51"
+    ))
+    .await;
+    for (st, q) in [("mx.join_st", q_join), ("mx.cascade_agg", q_cascade_agg)] {
+        db.refresh_st(st).await;
+        assert_eq!(
+            latest_refresh_action_and_status(&db, st).await.0,
+            "DIFFERENTIAL"
+        );
+        db.assert_st_matches_query(st, q).await;
+    }
+    db.execute(&format!("DELETE FROM {direct_chunk} WHERE id = 51"))
+        .await;
+    db.refresh_st("mx.join_st").await;
+    assert_eq!(
+        latest_refresh_action_and_status(&db, "mx.join_st").await.0,
+        "DIFFERENTIAL"
+    );
+    db.assert_st_matches_query("mx.join_st", q_join).await;
+    db.refresh_st("mx.cascade_agg").await;
+    assert_eq!(
+        latest_refresh_action_and_status(&db, "mx.cascade_agg")
+            .await
+            .0,
+        "DIFFERENTIAL"
+    );
+    db.assert_st_matches_query("mx.cascade_agg", q_cascade_agg)
         .await;
 
     // A direct child TRUNCATE followed by new rows and compression must not
@@ -2204,6 +3437,24 @@ async fn test_timescaledb_columnstore_mixed_joins_keyless_bulk_and_cascades() {
     db.execute("TRUNCATE mx.events").await;
     db.refresh_st("mx.join_st").await;
     db.refresh_st("mx.cascade_agg").await;
+    e2e::timescaledb::assert_refresh(
+        &db,
+        "mx.join_st",
+        "DIFFERENTIAL",
+        "FULL",
+        "REINITIALIZE",
+        None,
+    )
+    .await;
+    e2e::timescaledb::assert_refresh(
+        &db,
+        "mx.cascade_agg",
+        "DIFFERENTIAL",
+        "DIFFERENTIAL",
+        "DIFFERENTIAL",
+        None,
+    )
+    .await;
     db.assert_st_matches_query("mx.join_st", q_join).await;
     db.assert_st_matches_query("mx.cascade_agg", q_cascade_agg)
         .await;

@@ -17,6 +17,21 @@ SHA256_RE = re.compile(r"^sha256:[0-9a-f]{64}$")
 VERSION_RE = re.compile(r"^\d+\.\d+\.\d+$")
 POSTGRES_RE = re.compile(r"^18\.\d+$")
 CASE_RE = re.compile(r"^[a-zA-Z0-9_]+::test_[a-zA-Z0-9_]+$")
+LIFECYCLE_DISPOSITIONS = {
+    "supported-differential",
+    "supported-protected-recovery",
+    "verified-physical-only",
+    "conditionally-supported",
+    "rejected-by-pg-trickle",
+    "rejected-upstream",
+    "unavailable-upstream",
+}
+CONDITIONAL_DISPOSITIONS = {
+    "conditionally-supported",
+    "rejected-by-pg-trickle",
+    "rejected-upstream",
+    "unavailable-upstream",
+}
 
 
 def validate_matrix(matrix: dict[str, Any]) -> dict[str, Any]:
@@ -31,6 +46,23 @@ def validate_matrix(matrix: dict[str, Any]) -> dict[str, Any]:
             raise ValueError(f"matrix case set {set_id!r} must be a non-empty list")
         if len(cases) != len(set(cases)) or any(not isinstance(case, str) or not CASE_RE.fullmatch(case) for case in cases):
             raise ValueError(f"matrix case set {set_id!r} contains malformed or duplicate cases")
+
+    lifecycle_contract = matrix.get("lifecycle_operation_contract")
+    if not isinstance(lifecycle_contract, dict) or not lifecycle_contract:
+        raise ValueError("matrix must declare a non-empty lifecycle operation contract")
+    for operation, contract in lifecycle_contract.items():
+        if not isinstance(operation, str) or not operation or not isinstance(contract, dict):
+            raise ValueError(f"lifecycle operation {operation!r} must have an object contract")
+        witnesses = contract.get("witness_cases")
+        if (
+            not isinstance(witnesses, list)
+            or not witnesses
+            or any(not isinstance(case, str) or not CASE_RE.fullmatch(case) for case in witnesses)
+            or len(witnesses) != len(set(witnesses))
+        ):
+            raise ValueError(f"lifecycle operation {operation!r} must declare unique witness cases")
+        if "condition" in contract and (not isinstance(contract["condition"], str) or not contract["condition"].strip()):
+            raise ValueError(f"lifecycle operation {operation!r} has an invalid condition")
 
     ids: set[str] = set()
     release_suite_ids: set[str] = set()
@@ -83,6 +115,19 @@ def validate_matrix(matrix: dict[str, Any]) -> dict[str, Any]:
                 raise ValueError(f"{config_id}: pinned image tag does not identify its declared versions")
             if not config.get("expected_upstream_rejections"):
                 raise ValueError(f"{config_id}: expected upstream rejections must be explicit")
+            dispositions = config.get("lifecycle_dispositions")
+            if not isinstance(dispositions, dict) or set(dispositions) != set(lifecycle_contract):
+                raise ValueError(f"{config_id}: lifecycle dispositions must cover the operation contract exactly")
+            selected_cases = set(case_sets[config["case_set"]])
+            for operation, contract in lifecycle_contract.items():
+                disposition = dispositions[operation]
+                if not isinstance(disposition, str) or disposition not in LIFECYCLE_DISPOSITIONS:
+                    raise ValueError(f"{config_id}: {operation} has unknown lifecycle disposition {disposition!r}")
+                if disposition in CONDITIONAL_DISPOSITIONS and not contract.get("condition"):
+                    raise ValueError(f"{config_id}: {operation} requires an evidence-backed condition")
+                missing_witnesses = set(contract["witness_cases"]) - selected_cases
+                if missing_witnesses:
+                    raise ValueError(f"{config_id}: {operation} witnesses are not selected: {sorted(missing_witnesses)}")
         else:
             postgres_count += 1
             if config.get("timescaledb_version") is not None:
@@ -149,6 +194,36 @@ def required_cases(matrix: dict[str, Any], config: dict[str, Any]) -> list[str]:
     if not isinstance(cases, list) or not cases:
         raise ValueError(f"{config['id']}: required test-case selection is empty")
     return list(cases)
+
+
+def lifecycle_capability_results(
+    matrix: dict[str, Any],
+    config: dict[str, Any],
+    observed_cases: list[dict[str, str]],
+    *,
+    suite_passed: bool,
+) -> dict[str, dict[str, Any]]:
+    if config["kind"] != "timescaledb":
+        return {}
+    status_by_case = {case.get("id"): case.get("status") for case in observed_cases}
+    results = {}
+    for operation, contract in matrix["lifecycle_operation_contract"].items():
+        witnesses = contract["witness_cases"]
+        qualified = suite_passed and all(status_by_case.get(case) == "passed" for case in witnesses)
+        result = {
+            "expected_disposition": config["lifecycle_dispositions"][operation],
+            "disposition": config["lifecycle_dispositions"][operation] if qualified else "unqualified",
+            "qualified": qualified,
+            "witness_cases": witnesses,
+            "observed_witnesses": [
+                {"id": case, "status": status_by_case.get(case, "not-observed")}
+                for case in witnesses
+            ],
+        }
+        if "condition" in contract:
+            result["condition"] = contract["condition"]
+        results[operation] = result
+    return results
 
 
 def configurations_for_tier(matrix: dict[str, Any], tier: str, config_id: str | None = None) -> list[str]:

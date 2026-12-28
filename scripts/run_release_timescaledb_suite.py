@@ -33,6 +33,7 @@ try:
         configuration_for_version,
         configurations_for_tier,
         load_matrix,
+        lifecycle_capability_results,
         required_cases,
     )
 except ImportError:  # pragma: no cover - direct script invocation
@@ -51,6 +52,7 @@ except ImportError:  # pragma: no cover - direct script invocation
         configuration_for_version,
         configurations_for_tier,
         load_matrix,
+        lifecycle_capability_results,
         required_cases,
     )
 
@@ -441,6 +443,8 @@ def run_configuration(
     env["PGT_RELEASE_ATTESTATION_PATH"] = str(report_dir / "installation.json")
     performance_path = report_dir / "performance-smoke.json"
     env["PGT_TIMESCALEDB_SMOKE_PATH"] = str(performance_path)
+    policy_evidence_path = report_dir / "autonomous-policy-evidence.json"
+    env["PGT_TIMESCALEDB_POLICY_EVIDENCE_PATH"] = str(policy_evidence_path)
     env["PGT_RELEASE_MIN_POSTMASTER_START_EPOCH"] = str(time.time())
     env["PGT_EXPECTED_POSTGRES_VERSION"] = config["postgres_version"]
     if config["kind"] == "timescaledb":
@@ -478,6 +482,7 @@ def run_configuration(
     report_error: str | None = None
     test_counts: dict[str, int] = {"passed": 0, "failed": 0, "skipped": 0}
     performance_smoke: dict[str, Any] | None = None
+    autonomous_policy_evidence: dict[str, Any] | None = None
     try:
         if release_machine:
             attempts = machine_case_attempts(output, expected_cases)
@@ -525,6 +530,17 @@ def run_configuration(
                 raise ValueError("missing TimescaleDB performance smoke report")
             performance_smoke = json.loads(performance_path.read_text(encoding="utf-8"))
             validate_timescaledb_performance_smoke(performance_smoke)
+        policy_case = (
+            "e2e_timescaledb_tests::"
+            "test_timescaledb_autonomous_retention_and_columnstore_policies_recover_consumers"
+        )
+        if config["kind"] == "timescaledb" and policy_case in expected_cases:
+            if not policy_evidence_path.is_file():
+                raise ValueError("missing autonomous TimescaleDB policy evidence")
+            policy_evidence = json.loads(policy_evidence_path.read_text(encoding="utf-8"))
+            if not isinstance(policy_evidence, dict):
+                raise ValueError("autonomous TimescaleDB policy evidence is malformed")
+            autonomous_policy_evidence = policy_evidence
     except (ValueError, OSError, KeyError, json.JSONDecodeError) as error:
         report_error = str(error)
 
@@ -551,8 +567,15 @@ def run_configuration(
         "required_cases": expected_cases,
         "excluded_cases": [],
         "observed_cases": observed_cases,
+        "lifecycle_capabilities": lifecycle_capability_results(
+            matrix,
+            config,
+            observed_cases,
+            suite_passed=status == "passed",
+        ),
         "counts": test_counts,
         "performance_smoke": performance_smoke,
+        "autonomous_policy_evidence": autonomous_policy_evidence,
         "retry_count": 0,
         "status": status,
         "exit_code": return_code,
@@ -633,6 +656,12 @@ def main(argv: list[str] | None = None) -> int:
                     "command": [],
                     "required_cases": cases,
                     "observed_cases": [],
+                    "lifecycle_capabilities": lifecycle_capability_results(
+                        matrix,
+                        config,
+                        [],
+                        suite_passed=False,
+                    ),
                     "excluded_cases": [],
                     "counts": {"passed": 0, "failed": 0, "skipped": 0},
                     "performance_smoke": None,
