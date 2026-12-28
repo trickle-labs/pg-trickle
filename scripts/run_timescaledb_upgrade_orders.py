@@ -274,10 +274,10 @@ class QualificationRun:
     def refresh(self, name: str, *, expected: str) -> str:
         self.sql(f"SELECT pgtrickle.refresh_stream_table('{name}')")
         action = self.sql(
-            "SELECT action || '|' || status FROM pgtrickle.pgt_refresh_history h "
+            "SELECT h.action || '|' || h.status FROM pgtrickle.pgt_refresh_history h "
             "JOIN pgtrickle.pgt_stream_tables st USING (pgt_id) "
             f"WHERE st.pgt_schema || '.' || st.pgt_name = '{name}' "
-            "ORDER BY refresh_id DESC LIMIT 1"
+            "ORDER BY h.refresh_id DESC LIMIT 1"
         )
         if action != f"{expected}|COMPLETED":
             raise ValueError(f"unexpected refresh evidence for {name}: {action}")

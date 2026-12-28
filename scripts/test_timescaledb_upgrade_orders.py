@@ -175,6 +175,17 @@ class TimescaleDBUpgradeOrderTests(unittest.TestCase):
         self.assertIn("SELECT bucket, total FROM upgrade_qual.fast", statement)
         self.assertNotIn("SELECT * FROM upgrade_qual.fast", statement)
 
+    def test_refresh_history_assertion_qualifies_joined_columns(self) -> None:
+        qualification = object.__new__(upgrade_orders.QualificationRun)
+        qualification.sql = Mock(side_effect=["", "DIFFERENTIAL|COMPLETED"])
+        qualification.assert_exact = Mock()
+
+        qualification.refresh("upgrade_qual.fast", expected="DIFFERENTIAL")
+
+        statement = qualification.sql.call_args_list[1].args[0]
+        self.assertIn("h.action || '|' || h.status", statement)
+        self.assertIn("ORDER BY h.refresh_id DESC", statement)
+
 
 if __name__ == "__main__":
     unittest.main()
