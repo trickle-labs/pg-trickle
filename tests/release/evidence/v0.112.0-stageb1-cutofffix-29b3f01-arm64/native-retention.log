@@ -1,0 +1,400 @@
+warning: pgrx-pg-sys@0.18.0: In file included from /private/tmp/pg-trickle4-pr1889/target/debug/build/pgrx-pg-sys/2e08ef2c0f164459/out/pgrx-cshim.c:15:
+warning: pgrx-pg-sys@0.18.0: In file included from /private/tmp/pg-trickle4-pr1889/target/debug/build/pgrx-pg-sys/2e08ef2c0f164459/out/pgrx-cshim-static-pg18.c:1:
+warning: pgrx-pg-sys@0.18.0: In file included from /private/tmp/pg-trickle4-pr1889/vendor/pgrx-pg-sys/include/pg18.h:14:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/funcapi.h:21:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/executor/executor.h:17:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/executor/execdesc.h:18:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/nodes/execnodes.h:32:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/access/tupconvert.h:20:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/executor/tuptable.h:18:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/access/htup_details.h:21:
+warning: pgrx-pg-sys@0.18.0: /opt/homebrew/include/postgresql@18/server/storage/bufpage.h:329:44: warning: unused parameter 'page' [-Wunused-parameter]
+warning: pgrx-pg-sys@0.18.0:   329 | PageValidateSpecialPointer(const PageData *page)
+warning: pgrx-pg-sys@0.18.0:       |                                            ^
+warning: pgrx-pg-sys@0.18.0: In file included from /private/tmp/pg-trickle4-pr1889/target/debug/build/pgrx-pg-sys/2e08ef2c0f164459/out/pgrx-cshim.c:15:
+warning: pgrx-pg-sys@0.18.0: In file included from /private/tmp/pg-trickle4-pr1889/target/debug/build/pgrx-pg-sys/2e08ef2c0f164459/out/pgrx-cshim-static-pg18.c:1:
+warning: pgrx-pg-sys@0.18.0: In file included from /private/tmp/pg-trickle4-pr1889/vendor/pgrx-pg-sys/include/pg18.h:14:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/funcapi.h:21:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/executor/executor.h:17:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/executor/execdesc.h:18:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/nodes/execnodes.h:35:
+warning: pgrx-pg-sys@0.18.0: /opt/homebrew/include/postgresql@18/server/lib/ilist.h:537:29: warning: unused parameter 'head' [-Wunused-parameter]
+warning: pgrx-pg-sys@0.18.0:   537 | dlist_next_node(dlist_head *head, dlist_node *node)
+warning: pgrx-pg-sys@0.18.0:       |                             ^
+warning: pgrx-pg-sys@0.18.0: /opt/homebrew/include/postgresql@18/server/lib/ilist.h:547:29: warning: unused parameter 'head' [-Wunused-parameter]
+warning: pgrx-pg-sys@0.18.0:   547 | dlist_prev_node(dlist_head *head, dlist_node *node)
+warning: pgrx-pg-sys@0.18.0:       |                             ^
+warning: pgrx-pg-sys@0.18.0: /opt/homebrew/include/postgresql@18/server/lib/ilist.h:1054:29: warning: unused parameter 'head' [-Wunused-parameter]
+warning: pgrx-pg-sys@0.18.0:  1054 | slist_next_node(slist_head *head, slist_node *node)
+warning: pgrx-pg-sys@0.18.0:       |                             ^
+warning: pgrx-pg-sys@0.18.0: In file included from /private/tmp/pg-trickle4-pr1889/target/debug/build/pgrx-pg-sys/2e08ef2c0f164459/out/pgrx-cshim.c:15:
+warning: pgrx-pg-sys@0.18.0: In file included from /private/tmp/pg-trickle4-pr1889/target/debug/build/pgrx-pg-sys/2e08ef2c0f164459/out/pgrx-cshim-static-pg18.c:1:
+warning: pgrx-pg-sys@0.18.0: In file included from /private/tmp/pg-trickle4-pr1889/vendor/pgrx-pg-sys/include/pg18.h:25:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/access/heapam.h:23:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/access/tableam.h:24:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/storage/read_stream.h:17:
+warning: pgrx-pg-sys@0.18.0: /opt/homebrew/include/postgresql@18/server/storage/bufmgr.h:406:26: warning: unused parameter 'buffer' [-Wunused-parameter]
+warning: pgrx-pg-sys@0.18.0:   406 | BufferGetPageSize(Buffer buffer)
+warning: pgrx-pg-sys@0.18.0:       |                          ^
+warning: pgrx-pg-sys@0.18.0: 5 warnings generated.
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.20s
+────────────
+ Nextest run ID 9974422a-a07d-47b5-b12d-60ff3f48532d with nextest profile: default
+    Starting 33 tests across 1 binary (77 tests skipped)
+       START [         ] ( 1/33) pg_trickle::e2e_partition_tests test_concurrent_retention_detach_with_partitioned_output_and_downstream
+
+running 1 test
+test test_concurrent_retention_detach_with_partitioned_output_and_downstream ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 109 filtered out; finished in 1.12s
+
+        PASS [   1.130s] ( 1/33) pg_trickle::e2e_partition_tests test_concurrent_retention_detach_with_partitioned_output_and_downstream
+       START [         ] ( 2/33) pg_trickle::e2e_partition_tests test_non_range_sources_skip_automatic_retention
+
+running 1 test
+test test_non_range_sources_skip_automatic_retention ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 109 filtered out; finished in 0.91s
+
+        PASS [   0.929s] ( 2/33) pg_trickle::e2e_partition_tests test_non_range_sources_skip_automatic_retention
+       START [         ] ( 3/33) pg_trickle::e2e_partition_tests test_partitioned_stream_downstream_without_retention
+
+running 1 test
+test test_partitioned_stream_downstream_without_retention ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 109 filtered out; finished in 1.03s
+
+        PASS [   1.045s] ( 3/33) pg_trickle::e2e_partition_tests test_partitioned_stream_downstream_without_retention
+       START [         ] ( 4/33) pg_trickle::e2e_partition_tests test_retention_1498_original_scale_benchmark
+
+running 1 test
+
+thread 'test_retention_1498_original_scale_benchmark' (30555532) panicked at tests/e2e/mod.rs:1062:77:
+Failed to start pg_trickle E2E container. Did you run ./tests/build_e2e_image.sh first?: Client(PullImage { descriptor: "pg_trickle_e2e:stageb1-cutoff-29b3f01-arm64-prod-bc797", err: DockerResponseServerError { status_code: 404, message: "pull access denied for pg_trickle_e2e, repository does not exist or may require 'docker login'" } })
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+test test_retention_1498_original_scale_benchmark ... FAILED
+
+failures:
+
+failures:
+    test_retention_1498_original_scale_benchmark
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 109 filtered out; finished in 1.59s
+
+        FAIL [   1.607s] ( 4/33) pg_trickle::e2e_partition_tests test_retention_1498_original_scale_benchmark
+       START [         ] ( 5/33) pg_trickle::e2e_partition_tests test_retention_aligned_day_key_allows_other_time_bucket_constant_and_max
+
+running 1 test
+test test_retention_aligned_day_key_allows_other_time_bucket_constant_and_max ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 109 filtered out; finished in 1.03s
+
+        PASS [   1.050s] ( 5/33) pg_trickle::e2e_partition_tests test_retention_aligned_day_key_allows_other_time_bucket_constant_and_max
+       START [         ] ( 6/33) pg_trickle::e2e_partition_tests test_retention_catchup_applies_keyless_inserts_updates_and_deletes
+
+running 1 test
+test test_retention_catchup_applies_keyless_inserts_updates_and_deletes ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 109 filtered out; finished in 1.06s
+
+        PASS [   1.072s] ( 6/33) pg_trickle::e2e_partition_tests test_retention_catchup_applies_keyless_inserts_updates_and_deletes
+       START [         ] ( 7/33) pg_trickle::e2e_partition_tests test_retention_catchup_updates_filtered_downstream
+
+running 1 test
+test test_retention_catchup_updates_filtered_downstream ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 109 filtered out; finished in 1.08s
+
+        PASS [   1.091s] ( 7/33) pg_trickle::e2e_partition_tests test_retention_catchup_updates_filtered_downstream
+       START [         ] ( 8/33) pg_trickle::e2e_partition_tests test_retention_catchup_uses_set_oriented_delta_generation
+
+running 1 test
+
+thread 'test_retention_catchup_uses_set_oriented_delta_generation' (30555618) panicked at tests/e2e/mod.rs:1062:77:
+Failed to start pg_trickle E2E container. Did you run ./tests/build_e2e_image.sh first?: Client(PullImage { descriptor: "pg_trickle_e2e:stageb1-cutoff-29b3f01-arm64-prod-bc797", err: DockerResponseServerError { status_code: 404, message: "pull access denied for pg_trickle_e2e, repository does not exist or may require 'docker login'" } })
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+test test_retention_catchup_uses_set_oriented_delta_generation ... FAILED
+
+failures:
+
+failures:
+    test_retention_catchup_uses_set_oriented_delta_generation
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 109 filtered out; finished in 1.38s
+
+        FAIL [   1.392s] ( 8/33) pg_trickle::e2e_partition_tests test_retention_catchup_uses_set_oriented_delta_generation
+       START [         ] ( 9/33) pg_trickle::e2e_partition_tests test_retention_concurrent_detach_as_source_owner
+
+running 1 test
+test test_retention_concurrent_detach_as_source_owner ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 109 filtered out; finished in 1.01s
+
+        PASS [   1.039s] ( 9/33) pg_trickle::e2e_partition_tests test_retention_concurrent_detach_as_source_owner
+       START [         ] (10/33) pg_trickle::e2e_partition_tests test_retention_concurrent_detach_captures_pending_child_writes
+
+running 1 test
+test test_retention_concurrent_detach_captures_pending_child_writes ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 109 filtered out; finished in 1.23s
+
+        PASS [   1.246s] (10/33) pg_trickle::e2e_partition_tests test_retention_concurrent_detach_captures_pending_child_writes
+       START [         ] (11/33) pg_trickle::e2e_partition_tests test_retention_concurrent_detach_preserves_retained_history
+
+running 1 test
+test test_retention_concurrent_detach_preserves_retained_history ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 109 filtered out; finished in 1.09s
+
+        PASS [   1.101s] (11/33) pg_trickle::e2e_partition_tests test_retention_concurrent_detach_preserves_retained_history
+       START [         ] (12/33) pg_trickle::e2e_partition_tests test_retention_concurrent_nested_range_with_both_policies
+
+running 1 test
+test test_retention_concurrent_nested_range_with_both_policies ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 109 filtered out; finished in 1.05s
+
+        PASS [   1.070s] (12/33) pg_trickle::e2e_partition_tests test_retention_concurrent_nested_range_with_both_policies
+       START [         ] (13/33) pg_trickle::e2e_partition_tests test_retention_concurrent_retain_recovers_pending_after_restart
+
+running 1 test
+
+thread 'test_retention_concurrent_retain_recovers_pending_after_restart' (30555725) panicked at tests/e2e/mod.rs:1062:77:
+Failed to start pg_trickle E2E container. Did you run ./tests/build_e2e_image.sh first?: Client(PullImage { descriptor: "pg_trickle_e2e:stageb1-cutoff-29b3f01-arm64-prod-bc797", err: DockerResponseServerError { status_code: 404, message: "pull access denied for pg_trickle_e2e, repository does not exist or may require 'docker login'" } })
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+test test_retention_concurrent_retain_recovers_pending_after_restart ... FAILED
+
+failures:
+
+failures:
+    test_retention_concurrent_retain_recovers_pending_after_restart
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 109 filtered out; finished in 1.45s
+
+        FAIL [   1.458s] (13/33) pg_trickle::e2e_partition_tests test_retention_concurrent_retain_recovers_pending_after_restart
+       START [         ] (14/33) pg_trickle::e2e_partition_tests test_retention_concurrent_retain_retries_failed_second_phase
+
+running 1 test
+test test_retention_concurrent_retain_retries_failed_second_phase ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 109 filtered out; finished in 1.20s
+
+        PASS [   1.222s] (14/33) pg_trickle::e2e_partition_tests test_retention_concurrent_retain_retries_failed_second_phase
+       START [         ] (15/33) pg_trickle::e2e_partition_tests test_retention_concurrent_retain_waits_for_live_writer
+
+running 1 test
+test test_retention_concurrent_retain_waits_for_live_writer ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 109 filtered out; finished in 1.14s
+
+        PASS [   1.157s] (15/33) pg_trickle::e2e_partition_tests test_retention_concurrent_retain_waits_for_live_writer
+       START [         ] (16/33) pg_trickle::e2e_partition_tests test_retention_create_omitted_cutoff_uses_source_driven_trim
+
+running 1 test
+test test_retention_create_omitted_cutoff_uses_source_driven_trim ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 109 filtered out; finished in 0.97s
+
+        PASS [   0.981s] (16/33) pg_trickle::e2e_partition_tests test_retention_create_omitted_cutoff_uses_source_driven_trim
+       START [         ] (17/33) pg_trickle::e2e_partition_tests test_retention_cut_and_multisource_full_refresh_do_not_replay
+
+running 1 test
+test test_retention_cut_and_multisource_full_refresh_do_not_replay ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 109 filtered out; finished in 1.19s
+
+        PASS [   1.207s] (17/33) pg_trickle::e2e_partition_tests test_retention_cut_and_multisource_full_refresh_do_not_replay
+       START [         ] (18/33) pg_trickle::e2e_partition_tests test_retention_downstream_capture_preserves_null_groups
+
+running 1 test
+test test_retention_downstream_capture_preserves_null_groups ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 109 filtered out; finished in 1.28s
+
+        PASS [   1.297s] (18/33) pg_trickle::e2e_partition_tests test_retention_downstream_capture_preserves_null_groups
+       START [         ] (19/33) pg_trickle::e2e_partition_tests test_retention_eligibility_diagnostics_report_construct_and_contract_hint
+
+running 1 test
+test test_retention_eligibility_diagnostics_report_construct_and_contract_hint ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 109 filtered out; finished in 1.16s
+
+        PASS [   1.178s] (19/33) pg_trickle::e2e_partition_tests test_retention_eligibility_diagnostics_report_construct_and_contract_hint
+       START [         ] (20/33) pg_trickle::e2e_partition_tests test_retention_partitioned_output_with_different_key_keeps_all_groups
+
+running 1 test
+test test_retention_partitioned_output_with_different_key_keeps_all_groups ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 109 filtered out; finished in 1.22s
+
+        PASS [   1.254s] (20/33) pg_trickle::e2e_partition_tests test_retention_partitioned_output_with_different_key_keeps_all_groups
+       START [         ] (21/33) pg_trickle::e2e_partition_tests test_retention_preserves_nonfinite_numeric_aggregates
+
+running 1 test
+test test_retention_preserves_nonfinite_numeric_aggregates ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 109 filtered out; finished in 1.33s
+
+        PASS [   1.339s] (21/33) pg_trickle::e2e_partition_tests test_retention_preserves_nonfinite_numeric_aggregates
+       START [         ] (22/33) pg_trickle::e2e_partition_tests test_retention_rejects_array_group_identity
+
+running 1 test
+
+thread 'test_retention_rejects_array_group_identity' (30556230) panicked at tests/e2e/mod.rs:1062:77:
+Failed to start pg_trickle E2E container. Did you run ./tests/build_e2e_image.sh first?: Client(PullImage { descriptor: "pg_trickle_e2e:stageb1-cutoff-29b3f01-arm64-prod-bc797", err: DockerResponseServerError { status_code: 404, message: "pull access denied for pg_trickle_e2e, repository does not exist or may require 'docker login'" } })
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+test test_retention_rejects_array_group_identity ... FAILED
+
+failures:
+
+failures:
+    test_retention_rejects_array_group_identity
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 109 filtered out; finished in 1.64s
+
+        FAIL [   1.658s] (22/33) pg_trickle::e2e_partition_tests test_retention_rejects_array_group_identity
+       START [         ] (23/33) pg_trickle::e2e_partition_tests test_retention_rejects_inexact_floating_sum
+
+running 1 test
+
+thread 'test_retention_rejects_inexact_floating_sum' (30556292) panicked at tests/e2e/mod.rs:1062:77:
+Failed to start pg_trickle E2E container. Did you run ./tests/build_e2e_image.sh first?: Client(PullImage { descriptor: "pg_trickle_e2e:stageb1-cutoff-29b3f01-arm64-prod-bc797", err: DockerResponseServerError { status_code: 404, message: "pull access denied for pg_trickle_e2e, repository does not exist or may require 'docker login'" } })
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+test test_retention_rejects_inexact_floating_sum ... FAILED
+
+failures:
+
+failures:
+    test_retention_rejects_inexact_floating_sum
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 109 filtered out; finished in 1.45s
+
+        FAIL [   1.473s] (23/33) pg_trickle::e2e_partition_tests test_retention_rejects_inexact_floating_sum
+       START [         ] (24/33) pg_trickle::e2e_partition_tests test_retention_rejects_nondeterministic_group_collations
+
+running 1 test
+
+thread 'test_retention_rejects_nondeterministic_group_collations' (30556360) panicked at tests/e2e/mod.rs:1062:77:
+Failed to start pg_trickle E2E container. Did you run ./tests/build_e2e_image.sh first?: Client(PullImage { descriptor: "pg_trickle_e2e:stageb1-cutoff-29b3f01-arm64-prod-bc797", err: DockerResponseServerError { status_code: 404, message: "pull access denied for pg_trickle_e2e, repository does not exist or may require 'docker login'" } })
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+test test_retention_rejects_nondeterministic_group_collations ... FAILED
+
+failures:
+
+failures:
+    test_retention_rejects_nondeterministic_group_collations
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 109 filtered out; finished in 1.60s
+
+        FAIL [   1.627s] (24/33) pg_trickle::e2e_partition_tests test_retention_rejects_nondeterministic_group_collations
+       START [         ] (25/33) pg_trickle::e2e_partition_tests test_retention_reordered_aliased_group_keys
+
+running 1 test
+test test_retention_reordered_aliased_group_keys ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 109 filtered out; finished in 1.26s
+
+        PASS [   1.282s] (25/33) pg_trickle::e2e_partition_tests test_retention_reordered_aliased_group_keys
+       START [         ] (26/33) pg_trickle::e2e_partition_tests test_retention_scoped_capture_preserves_duplicate_occurrences
+
+running 1 test
+
+thread 'test_retention_scoped_capture_preserves_duplicate_occurrences' (30556425) panicked at tests/e2e/mod.rs:1062:77:
+Failed to start pg_trickle E2E container. Did you run ./tests/build_e2e_image.sh first?: Client(PullImage { descriptor: "pg_trickle_e2e:stageb1-cutoff-29b3f01-arm64-prod-bc797", err: DockerResponseServerError { status_code: 404, message: "pull access denied for pg_trickle_e2e, repository does not exist or may require 'docker login'" } })
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+test test_retention_scoped_capture_preserves_duplicate_occurrences ... FAILED
+
+failures:
+
+failures:
+    test_retention_scoped_capture_preserves_duplicate_occurrences
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 109 filtered out; finished in 1.46s
+
+        FAIL [   1.479s] (26/33) pg_trickle::e2e_partition_tests test_retention_scoped_capture_preserves_duplicate_occurrences
+       START [         ] (27/33) pg_trickle::e2e_partition_tests test_retention_scoped_dml_distinguishes_partition_ctids
+
+running 1 test
+
+thread 'test_retention_scoped_dml_distinguishes_partition_ctids' (30556485) panicked at tests/e2e/mod.rs:1062:77:
+Failed to start pg_trickle E2E container. Did you run ./tests/build_e2e_image.sh first?: Client(PullImage { descriptor: "pg_trickle_e2e:stageb1-cutoff-29b3f01-arm64-prod-bc797", err: DockerResponseServerError { status_code: 404, message: "pull access denied for pg_trickle_e2e, repository does not exist or may require 'docker login'" } })
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+test test_retention_scoped_dml_distinguishes_partition_ctids ... FAILED
+
+failures:
+
+failures:
+    test_retention_scoped_dml_distinguishes_partition_ctids
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 109 filtered out; finished in 1.45s
+
+        FAIL [   1.479s] (27/33) pg_trickle::e2e_partition_tests test_retention_scoped_dml_distinguishes_partition_ctids
+       START [         ] (28/33) pg_trickle::e2e_partition_tests test_retention_scoped_dml_preserves_duplicate_multiplicity
+
+running 1 test
+
+thread 'test_retention_scoped_dml_preserves_duplicate_multiplicity' (30556559) panicked at tests/e2e/mod.rs:1062:77:
+Failed to start pg_trickle E2E container. Did you run ./tests/build_e2e_image.sh first?: Client(PullImage { descriptor: "pg_trickle_e2e:stageb1-cutoff-29b3f01-arm64-prod-bc797", err: DockerResponseServerError { status_code: 404, message: "pull access denied for pg_trickle_e2e, repository does not exist or may require 'docker login'" } })
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+test test_retention_scoped_dml_preserves_duplicate_multiplicity ... FAILED
+
+failures:
+
+failures:
+    test_retention_scoped_dml_preserves_duplicate_multiplicity
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 109 filtered out; finished in 1.42s
+
+        FAIL [   1.445s] (28/33) pg_trickle::e2e_partition_tests test_retention_scoped_dml_preserves_duplicate_multiplicity
+       START [         ] (29/33) pg_trickle::e2e_partition_tests test_retention_trim_accepts_keyless_nonunique_identity_index
+
+running 1 test
+test test_retention_trim_accepts_keyless_nonunique_identity_index ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 109 filtered out; finished in 1.02s
+
+        PASS [   1.040s] (29/33) pg_trickle::e2e_partition_tests test_retention_trim_accepts_keyless_nonunique_identity_index
+       START [         ] (30/33) pg_trickle::e2e_partition_tests test_retention_trim_keyless_partitioned_storage_maintains_changes
+
+running 1 test
+test test_retention_trim_keyless_partitioned_storage_maintains_changes ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 109 filtered out; finished in 1.08s
+
+        PASS [   1.098s] (30/33) pg_trickle::e2e_partition_tests test_retention_trim_keyless_partitioned_storage_maintains_changes
+       START [         ] (31/33) pg_trickle::e2e_partition_tests test_retention_trim_partitioned_stream_storage
+
+running 1 test
+test test_retention_trim_partitioned_stream_storage ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 109 filtered out; finished in 1.37s
+
+        PASS [   1.389s] (31/33) pg_trickle::e2e_partition_tests test_retention_trim_partitioned_stream_storage
+       START [         ] (32/33) pg_trickle::e2e_partition_tests test_retention_trim_requires_unique_index_for_keyed_stream
+
+running 1 test
+test test_retention_trim_requires_unique_index_for_keyed_stream ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 109 filtered out; finished in 1.05s
+
+        PASS [   1.071s] (32/33) pg_trickle::e2e_partition_tests test_retention_trim_requires_unique_index_for_keyed_stream
+       START [         ] (33/33) pg_trickle::e2e_partition_tests test_retention_utc_hour_fall_back_keeps_distinct_buckets
+
+running 1 test
+test test_retention_utc_hour_fall_back_keeps_distinct_buckets ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 109 filtered out; finished in 1.15s
+
+        PASS [   1.167s] (33/33) pg_trickle::e2e_partition_tests test_retention_utc_hour_fall_back_keeps_distinct_buckets
+────────────
+     Summary [  41.080s] 33 tests run: 24 passed, 9 failed, 77 skipped
+        FAIL [   1.607s] ( 4/33) pg_trickle::e2e_partition_tests test_retention_1498_original_scale_benchmark
+        FAIL [   1.392s] ( 8/33) pg_trickle::e2e_partition_tests test_retention_catchup_uses_set_oriented_delta_generation
+        FAIL [   1.458s] (13/33) pg_trickle::e2e_partition_tests test_retention_concurrent_retain_recovers_pending_after_restart
+        FAIL [   1.658s] (22/33) pg_trickle::e2e_partition_tests test_retention_rejects_array_group_identity
+        FAIL [   1.473s] (23/33) pg_trickle::e2e_partition_tests test_retention_rejects_inexact_floating_sum
+        FAIL [   1.627s] (24/33) pg_trickle::e2e_partition_tests test_retention_rejects_nondeterministic_group_collations
+        FAIL [   1.479s] (26/33) pg_trickle::e2e_partition_tests test_retention_scoped_capture_preserves_duplicate_occurrences
+        FAIL [   1.479s] (27/33) pg_trickle::e2e_partition_tests test_retention_scoped_dml_distinguishes_partition_ctids
+        FAIL [   1.445s] (28/33) pg_trickle::e2e_partition_tests test_retention_scoped_dml_preserves_duplicate_multiplicity
+error: test run failed

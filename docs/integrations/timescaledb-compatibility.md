@@ -696,6 +696,16 @@ so both manual refresh and scheduler-triggered reinitialization use the same
 check. An ordinary source refresh without retention metadata continues to use
 the existing topology and CDC recovery path without typed-range work.
 
+The removed-group proof also requires every current logical range to start at
+or after the cutoff. A surviving range before the cutoff could still contain
+an expired contribution even when all removed ranges are individually complete
+and aligned. Such a topology is reported as `ExpiredRangeRemains`; protected
+FULL reconstruction may still recover the stream to live-source state, but
+does not receive TRIM certification. This is conservative when a surviving
+chunk is empty because range metadata alone cannot prove that. The regression
+case removes only the first of three daily chunks with a March 3 cutoff and
+checks the live-source result against an independent cutoff-filtered oracle.
+
 `test_timescaledb_protected_trim_reconciliation` is a test-hook-only installed
 extension witness allocated to the separate ASAN qualification lane. The
 pre-reconciliation runtime source
@@ -759,18 +769,32 @@ directions. This verifies the observed removals against cutoff semantics for
 this fixture, including a group that must remain and a later group that must
 expire.
 
+Independent review found a false-qualification case where partial source
+removal left a complete but still-expired logical range. The current proof
+fails closed for that topology. The unit counterexample and installed-path
+oracle witness are bound to candidate `29b3f0167868396d65e2f19a05aa921634245720`;
+the three ARM64 PostgreSQL 18.7 / TimescaleDB runs and package identity are in
+the [cutoff-rejection evidence record](../../tests/release/evidence/v0.112.0-stageb1-cutofffix-29b3f01-arm64/README.md).
+
+The candidate also passed the selected native PostgreSQL retention regression
+set (33/33) on ARM64 after rerunning nine tests whose first attempts failed
+before assertions because the dedicated-container platform was unspecified.
+The original and corrected reports are retained in the same evidence record;
+native retention cases outside that selected set are still unqualified.
+
 Attachment/reattachment, split/merge, compression transitions, policy
 execution, capture-function replacement, a competing consumer, scheduler
 execution, lock timeout and cancellation, CDC-buffer cleanup across independent
 consumer frontiers, downstream propagation, late historical writes, savepoint
 rollback, injected failures, retention-specific restart/restore/upgrade,
-restricted-role coverage, native PostgreSQL regression coverage on this
-candidate, AMD64 current-candidate coverage and the full compatibility matrix
-remain unqualified. The earlier read-only independent agent review covered the
-cutoff-oracle change at test source `67f450...`. A follow-up independent
-read-only review of the strengthened test source `baee8e8...` found no material
-issue in its lock and cutoff assertions; that review was scoped to this witness,
-not full Stage B1 qualification or GitHub review approval. Lint exits
+restricted-role coverage, AMD64 current-candidate coverage and the full
+compatibility matrix remain unqualified. Independent read-only review identified
+the surviving-expired-range counterexample, and candidate
+`29b3f0167868396d65e2f19a05aa921634245720` now rejects it; the follow-up review
+found no remaining false acceptance in the reviewed cutoff guard. This was a
+narrow code/test review, not full Stage B1 qualification or GitHub review
+approval. The earlier review of the strengthened test source `baee8e8...` also
+found no material issue in its lock and cutoff assertions. Lint exits
 successfully and Rust clippy passes, but the C build
 emits five unused-parameter warnings in installed PostgreSQL 18 headers, so
 the required zero-warning gate is unresolved. Public hypertable TRIM,
@@ -816,8 +840,8 @@ merged at `2e377eebfa3f510d3ffde0b08761b8f6b8f101f1`; its recovery machinery
 is integrated, but general restart/restore/upgrade results do not establish
 validity of Stage B1 retention metadata after those operations. PR #1890
 (native inheritance correction) remains open and is not integrated. PR #1891
-(SQL/lifecycle composition) remains open and draft with a DIRTY merge state;
-its relevant witnesses are not integrated into Stage B1. If either PR merges
+(SQL/lifecycle composition) remains open as a draft; its relevant witnesses
+are not integrated into Stage B1. If either PR merges
 first, reconcile this branch and rerun affected retention-specific cases.
 Stage B1 has not received either runtime change. PR #1885's bounded performance
 investigation remains the baseline; this Stage B1 candidate did not measure
