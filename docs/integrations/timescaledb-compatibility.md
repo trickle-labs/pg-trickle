@@ -156,14 +156,16 @@ this combined snapshot changes, but does not isolate which component changed;
 the cause of the protected recovery is therefore unresolved. Compression
 status alone is physical metadata and does not establish CDC continuity. Both
 consumers use protected recovery, and ordinary DML after the recovered
-baseline resumes differential refresh. The columnstore witness checks the
-policy job owner's match to the hypertable owner, successful
-`job_stats` result, converted chunks, exact multiset results and independent
-pending CDC. The retention-policy continuation witness uses the same owner
-check and calls `CALL run_job(job_id)`; both fixtures use the default
-`postgres` owner. They exercise the native job procedure and resulting
-topology change, but do not qualify a non-superuser job owner or an unattended
-scheduled firing.
+baseline resumes differential refresh.
+
+The dedicated autonomous-policy witness creates retention and columnstore
+jobs with one-second schedules, records each job ID and schedule, checks that
+the job owner matches the hypertable owner, and waits up to 45 seconds for a
+successful `job_stats` execution and the expected source or storage change.
+It does not call `run_job`. Both policy fixtures use the default `postgres`
+owner; non-superuser job ownership and privileges remain unqualified. The
+separate retention continuation witness below still calls
+`CALL run_job(job_id)` and is evidence for manual native job invocation only.
 
 ## PR 3A lifecycle operation contract
 
