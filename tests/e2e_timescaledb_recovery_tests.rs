@@ -11,6 +11,35 @@ async fn setup_timescaledb(db: &E2eDb) {
     e2e::timescaledb::setup(db).await;
 }
 
+async fn switch_pg_trickle_package(db: &mut E2eDb, library: &str, extension_dir: &str) {
+    db.pool.close().await;
+    let container = db.container_id().to_owned();
+    let library_destination = format!("{container}:/usr/lib/postgresql/18/lib/pg_trickle.so");
+    let extension_source = format!("{extension_dir}/.");
+    let extension_destination = format!("{container}:/usr/share/postgresql/18/extension/");
+    for args in [
+        vec!["stop", container.as_str()],
+        vec!["cp", library, library_destination.as_str()],
+        vec![
+            "cp",
+            extension_source.as_str(),
+            extension_destination.as_str(),
+        ],
+        vec!["start", container.as_str()],
+    ] {
+        let status = tokio::process::Command::new("docker")
+            .args(&args)
+            .status()
+            .await
+            .expect("execute pg_trickle package switch");
+        assert!(
+            status.success(),
+            "pg_trickle package switch failed: {args:?}"
+        );
+    }
+    db.pool = db.reconnect_after_restart().await;
+}
+
 async fn refresh_action(db: &E2eDb, name: &str) -> (String, String) {
     sqlx::query_as(
         "SELECT h.action, h.status
@@ -125,17 +154,78 @@ async fn test_timescaledb_independent_frontiers_survive_recovery_and_restart() {
     );
     let fast_frontier_before = stream_state(&db, "tsr.fast").await.2;
     let slow_frontier_before = stream_state(&db, "tsr.slow").await.2;
+    assert!(
+        fast_frontier_before.is_some() && slow_frontier_before.is_some(),
+        "both consumers must retain durable frontiers before abrupt restart"
+    );
     assert_ne!(fast_frontier_before, slow_frontier_before);
 
-    let restarted = tokio::process::Command::new("docker")
-        .args(["restart", db.container_id()])
+    let source_rows_before_rollback: i64 = db.query_scalar("SELECT count(*) FROM tsr.h").await;
+    let pending_before_rollback = e2e::timescaledb::pending_buffer_rows(&db, "tsr.h").await;
+    let mut rolled_back = db
+        .pool
+        .begin()
+        .await
+        .expect("begin source rollback witness");
+    sqlx::query("INSERT INTO tsr.h VALUES (5, '2026-02-12', 50)")
+        .execute(&mut *rolled_back)
+        .await
+        .expect("capture uncommitted source transaction");
+    rolled_back
+        .rollback()
+        .await
+        .expect("roll back source transaction and captured CDC");
+
+    let mut savepoint_tx = db
+        .pool
+        .begin()
+        .await
+        .expect("begin source savepoint witness");
+    sqlx::query("SAVEPOINT rollback_capture")
+        .execute(&mut *savepoint_tx)
+        .await
+        .expect("create source savepoint");
+    sqlx::query("INSERT INTO tsr.h VALUES (6, '2026-02-13', 60)")
+        .execute(&mut *savepoint_tx)
+        .await
+        .expect("capture source write inside savepoint");
+    sqlx::query("ROLLBACK TO SAVEPOINT rollback_capture")
+        .execute(&mut *savepoint_tx)
+        .await
+        .expect("roll back savepoint and captured CDC");
+    savepoint_tx
+        .commit()
+        .await
+        .expect("commit outer transaction after savepoint rollback");
+    let source_rows_after_rollback: i64 = db.query_scalar("SELECT count(*) FROM tsr.h").await;
+    assert_eq!(source_rows_after_rollback, source_rows_before_rollback);
+    assert_eq!(
+        e2e::timescaledb::pending_buffer_rows(&db, "tsr.h").await,
+        pending_before_rollback,
+        "rolled-back source work must not publish CDC"
+    );
+
+    // Kill PostgreSQL without a graceful shutdown; the committed CDC and
+    // consumer frontiers must survive crash recovery from durable storage.
+    let killed = tokio::process::Command::new("docker")
+        .args(["kill", "--signal", "KILL", db.container_id()])
         .output()
         .await
-        .expect("restart TimescaleDB container with pending CDC");
+        .expect("abruptly stop PostgreSQL with committed CDC pending");
     assert!(
-        restarted.status.success(),
-        "docker restart failed: {}",
-        String::from_utf8_lossy(&restarted.stderr)
+        killed.status.success(),
+        "docker kill failed: {}",
+        String::from_utf8_lossy(&killed.stderr)
+    );
+    let started = tokio::process::Command::new("docker")
+        .args(["start", db.container_id()])
+        .output()
+        .await
+        .expect("restart PostgreSQL after abrupt termination");
+    assert!(
+        started.status.success(),
+        "docker start failed: {}",
+        String::from_utf8_lossy(&started.stderr)
     );
     db.pool = db.reconnect_after_restart().await;
 
@@ -230,6 +320,325 @@ async fn timescaledb_metadata_observations(
             })
         })
         .collect()
+}
+
+#[ignore = "requires pg_trickle_e2e_timescaledb image with TimescaleDB and Docker access"]
+#[tokio::test]
+async fn test_timescaledb_scheduler_resumes_after_restart_with_pending_cdc() {
+    let mut db = E2eDb::new_dedicated().await.with_extension().await;
+    setup_timescaledb(&db).await;
+
+    db.execute_seq(&[
+        "CREATE SCHEMA ts_sched",
+        "CREATE TABLE ts_sched.h (id INT NOT NULL, ts TIMESTAMPTZ NOT NULL, v INT NOT NULL, PRIMARY KEY (id, ts))",
+        "SELECT create_hypertable('ts_sched.h', by_range('ts', INTERVAL '30 days'))",
+        "INSERT INTO ts_sched.h VALUES (1, '2026-01-05', 10), (2, '2026-02-05', 20)",
+    ])
+    .await;
+
+    let query = "SELECT id, ts, v FROM ts_sched.h";
+    db.create_st("ts_sched.fast", query, "1s", "DIFFERENTIAL")
+        .await;
+    db.create_st("ts_sched.slow", query, "1h", "DIFFERENTIAL")
+        .await;
+    assert!(
+        db.wait_for_scheduler(std::time::Duration::from_secs(30))
+            .await,
+        "the TimescaleDB test database must have a running pg_trickle scheduler"
+    );
+
+    // A scheduler pause is shared-memory state; restart must clear it and
+    // make the already-due stream eligible again.
+    db.execute("SELECT pgtrickle.pause_scheduler(ARRAY['ts_sched.fast', 'ts_sched.slow'])")
+        .await;
+    db.execute("INSERT INTO ts_sched.h VALUES (3, '2026-02-10', 30)")
+        .await;
+    db.refresh_st("ts_sched.fast").await;
+    assert_eq!(
+        refresh_action(&db, "ts_sched.fast").await,
+        ("DIFFERENTIAL".to_owned(), "COMPLETED".to_owned())
+    );
+    let fast_frontier_before = stream_state(&db, "ts_sched.fast").await.2;
+    let slow_frontier_before = stream_state(&db, "ts_sched.slow").await.2;
+    assert!(
+        fast_frontier_before.is_some() && slow_frontier_before.is_some(),
+        "both scheduler consumers must have durable frontiers before restart"
+    );
+    assert_ne!(fast_frontier_before, slow_frontier_before);
+
+    db.execute("INSERT INTO ts_sched.h VALUES (4, '2026-02-11', 40)")
+        .await;
+    let fast_refresh_id: i64 = db
+        .query_scalar(
+            "SELECT max(h.refresh_id) FROM pgtrickle.pgt_refresh_history h
+             JOIN pgtrickle.pgt_stream_tables s USING (pgt_id)
+             WHERE s.pgt_schema = 'ts_sched' AND s.pgt_name = 'fast'",
+        )
+        .await;
+    assert!(e2e::timescaledb::pending_buffer_rows(&db, "ts_sched.h").await > 0);
+    assert!(
+        db.wait_for_condition(
+            "paused fast stream becomes due before restart",
+            "SELECT data_timestamp < clock_timestamp() - interval '1 second'
+             FROM pgtrickle.pgt_stream_tables
+             WHERE pgt_schema = 'ts_sched' AND pgt_name = 'fast'",
+            std::time::Duration::from_secs(10),
+            std::time::Duration::from_millis(100),
+        )
+        .await,
+        "the fast stream must be observably due while its scheduler is paused"
+    );
+    let fast_refresh_id_before_restart: i64 = db
+        .query_scalar(
+            "SELECT max(h.refresh_id) FROM pgtrickle.pgt_refresh_history h
+             JOIN pgtrickle.pgt_stream_tables s USING (pgt_id)
+             WHERE s.pgt_schema = 'ts_sched' AND s.pgt_name = 'fast'",
+        )
+        .await;
+    assert_eq!(
+        fast_refresh_id_before_restart, fast_refresh_id,
+        "paused stream must not refresh before restart and satisfy the post-restart witness"
+    );
+
+    let restarted = tokio::process::Command::new("docker")
+        .args(["restart", db.container_id()])
+        .output()
+        .await
+        .expect("restart PostgreSQL with committed CDC and paused scheduler nodes");
+    assert!(
+        restarted.status.success(),
+        "docker restart failed: {}",
+        String::from_utf8_lossy(&restarted.stderr)
+    );
+    db.pool = db.reconnect_after_restart().await;
+    assert!(
+        db.wait_for_scheduler(std::time::Duration::from_secs(30))
+            .await,
+        "the scheduler must start again after PostgreSQL restart"
+    );
+    assert!(
+        db.wait_for_condition(
+            "scheduler refreshes pending hypertable CDC after restart",
+            &format!(
+                "SELECT EXISTS (
+                    SELECT 1 FROM pgtrickle.pgt_refresh_history h
+                    JOIN pgtrickle.pgt_stream_tables s USING (pgt_id)
+                    WHERE s.pgt_schema = 'ts_sched' AND s.pgt_name = 'fast'
+                      AND h.refresh_id > {fast_refresh_id}
+                      AND h.initiated_by = 'SCHEDULER'
+                      AND h.action = 'DIFFERENTIAL' AND h.status = 'COMPLETED'
+                )"
+            ),
+            std::time::Duration::from_secs(60),
+            std::time::Duration::from_millis(100),
+        )
+        .await,
+        "scheduled refresh must resume without a manual refresh after restart"
+    );
+    let fast_frontier_after = stream_state(&db, "ts_sched.fast").await.2;
+    assert!(
+        fast_frontier_after.is_some(),
+        "scheduled recovery must promote a durable fast-consumer frontier"
+    );
+    assert_ne!(fast_frontier_after, fast_frontier_before);
+    assert_eq!(
+        stream_state(&db, "ts_sched.slow").await.2,
+        slow_frontier_before
+    );
+    assert!(
+        e2e::timescaledb::pending_buffer_rows(&db, "ts_sched.h").await > 0,
+        "the slow consumer must retain committed CDC after the fast scheduled refresh"
+    );
+    db.assert_st_matches_query("ts_sched.fast", query).await;
+
+    db.refresh_st("ts_sched.slow").await;
+    assert_eq!(
+        refresh_action(&db, "ts_sched.slow").await,
+        ("DIFFERENTIAL".to_owned(), "COMPLETED".to_owned())
+    );
+    for stream in ["ts_sched.fast", "ts_sched.slow"] {
+        db.assert_st_matches_query(stream, query).await;
+    }
+}
+
+#[ignore = "requires verified v0.110.0 package, candidate package, TimescaleDB image, and Docker access"]
+#[tokio::test]
+async fn test_timescaledb_pg_trickle_upgrade_from_v01100_preserves_pending_cdc() {
+    let mut db = E2eDb::new_dedicated().await.with_extension().await;
+    setup_timescaledb(&db).await;
+    assert!(
+        db.wait_for_scheduler(std::time::Duration::from_secs(30))
+            .await,
+        "the dedicated upgrade database must have a running scheduler before extension replacement"
+    );
+    let timescaledb_version: String = db
+        .query_scalar("SELECT extversion FROM pg_extension WHERE extname = 'timescaledb'")
+        .await;
+    let historical_dir = std::env::var("PGS_UPGRADE_HISTORICAL_DIR")
+        .expect("release suite must stage the verified v0.110.0 package");
+    // The E2E image bootstraps pg_trickle in POSTGRES_DB; replace that empty
+    // bootstrap install with the package whose upgrade is under qualification.
+    let quiesced: bool = db.query_scalar("SELECT pgtrickle.quiesce(60)").await;
+    assert!(
+        quiesced,
+        "quiesce the bootstrap scheduler before package replacement"
+    );
+    db.execute("DROP EXTENSION pg_trickle CASCADE").await;
+    switch_pg_trickle_package(
+        &mut db,
+        &format!("{historical_dir}/lib/pg_trickle.so"),
+        &format!("{historical_dir}/extension"),
+    )
+    .await;
+    db.execute("CREATE EXTENSION pg_trickle VERSION '0.110.0'")
+        .await;
+    assert_eq!(
+        db.query_scalar::<String>(
+            "SELECT extversion FROM pg_extension WHERE extname = 'pg_trickle'"
+        )
+        .await,
+        "0.110.0"
+    );
+    db.execute_seq(&[
+        "CREATE SCHEMA ts_upgrade",
+        "CREATE TABLE ts_upgrade.h (id INT NOT NULL, ts TIMESTAMPTZ NOT NULL, v INT NOT NULL, PRIMARY KEY (id, ts))",
+        "SELECT create_hypertable('ts_upgrade.h', by_range('ts', INTERVAL '30 days'))",
+        "INSERT INTO ts_upgrade.h VALUES (1, '2026-01-05', 10), (2, '2026-02-05', 20), (3, '2026-03-05', 30)",
+        "ALTER TABLE ts_upgrade.h SET (timescaledb.enable_columnstore, timescaledb.orderby = 'ts, id')",
+    ])
+    .await;
+
+    let query =
+        "SELECT time_bucket('1 day', ts) AS bucket, sum(v) AS total FROM ts_upgrade.h GROUP BY 1";
+    let rows_query = "SELECT id, ts, v FROM ts_upgrade.h";
+    db.create_st("ts_upgrade.fast", query, "1h", "DIFFERENTIAL")
+        .await;
+    db.create_st("ts_upgrade.slow", rows_query, "1h", "DIFFERENTIAL")
+        .await;
+    for (stream, defining_query) in [("ts_upgrade.fast", query), ("ts_upgrade.slow", rows_query)] {
+        db.assert_st_matches_query(stream, defining_query).await;
+    }
+    let chunk: String = db
+        .query_scalar(
+            "SELECT format('%I.%I', chunk_schema, chunk_name)
+             FROM timescaledb_information.chunks
+             WHERE hypertable_schema = 'ts_upgrade' AND hypertable_name = 'h'
+               AND range_start <= timestamptz '2026-01-15'
+               AND range_end > timestamptz '2026-01-15'",
+        )
+        .await;
+    sqlx::query("CALL convert_to_columnstore($1::regclass)")
+        .bind(&chunk)
+        .execute(&db.pool)
+        .await
+        .expect("compress a logical chunk before pg_trickle upgrade");
+
+    db.execute("INSERT INTO ts_upgrade.h VALUES (4, '2026-03-06', 40)")
+        .await;
+    db.refresh_st("ts_upgrade.fast").await;
+    assert_eq!(
+        refresh_action(&db, "ts_upgrade.fast").await,
+        ("DIFFERENTIAL".to_owned(), "COMPLETED".to_owned())
+    );
+    db.execute("INSERT INTO ts_upgrade.h VALUES (5, '2026-03-07', 50)")
+        .await;
+    let (fast_frontier_before, slow_frontier_before) = (
+        stream_state(&db, "ts_upgrade.fast").await.2,
+        stream_state(&db, "ts_upgrade.slow").await.2,
+    );
+    assert!(
+        fast_frontier_before.is_some() && slow_frontier_before.is_some(),
+        "both consumers must have durable frontiers before package upgrade"
+    );
+    assert_ne!(fast_frontier_before, slow_frontier_before);
+    let pending_before_upgrade = e2e::timescaledb::pending_buffer_rows(&db, "ts_upgrade.h").await;
+    assert!(pending_before_upgrade > 0);
+    let quiesced: bool = db.query_scalar("SELECT pgtrickle.quiesce(60)").await;
+    assert!(
+        quiesced,
+        "quiesce the capture instance before package replacement"
+    );
+
+    let candidate_dir = std::env::var("PGT_EXTENSION_DIR")
+        .expect("release suite must provide the candidate package directory");
+    let target_version = env!("CARGO_PKG_VERSION");
+    switch_pg_trickle_package(
+        &mut db,
+        &format!("{candidate_dir}/usr/lib/postgresql/18/lib/pg_trickle.so"),
+        &format!("{candidate_dir}/usr/share/postgresql/18/extension"),
+    )
+    .await;
+    db.execute(&format!(
+        "ALTER EXTENSION pg_trickle UPDATE TO '{target_version}'"
+    ))
+    .await;
+    let (installed_pg_trickle, installed_timescaledb): (String, String) = sqlx::query_as(
+        "SELECT pg.extversion, ts.extversion
+         FROM pg_extension pg CROSS JOIN pg_extension ts
+         WHERE pg.extname = 'pg_trickle' AND ts.extname = 'timescaledb'",
+    )
+    .fetch_one(&db.pool)
+    .await
+    .expect("verify both installed extension identities after pg_trickle upgrade");
+    assert_eq!(installed_pg_trickle, target_version);
+    assert_eq!(installed_timescaledb, timescaledb_version);
+    assert_eq!(
+        db.query_scalar::<String>("SELECT pgtrickle.version()")
+            .await,
+        target_version,
+        "the restarted backend must load the candidate package"
+    );
+    // The released package procedure rebuilds capture objects after the
+    // library/catalog switch; old change-buffer rows are not assigned a new
+    // relation identity by assumption.
+    db.execute("SELECT pgtrickle.rebuild_cdc_triggers()").await;
+    db.execute("SELECT pgtrickle.resume_all()").await;
+    let pending_after_upgrade = e2e::timescaledb::pending_buffer_rows(&db, "ts_upgrade.h").await;
+    assert_eq!(pending_after_upgrade, pending_before_upgrade);
+    let (fast_frontier_after_upgrade, slow_frontier_after_upgrade) = (
+        stream_state(&db, "ts_upgrade.fast").await.2,
+        stream_state(&db, "ts_upgrade.slow").await.2,
+    );
+    assert_eq!(fast_frontier_after_upgrade, fast_frontier_before);
+    assert_eq!(slow_frontier_after_upgrade, slow_frontier_before);
+
+    for (stream, defining_query) in [("ts_upgrade.fast", query), ("ts_upgrade.slow", rows_query)] {
+        db.refresh_st(stream).await;
+        let (action, status) = refresh_action(&db, stream).await;
+        assert_eq!(
+            status, "COMPLETED",
+            "upgraded consumer must complete a safe catch-up or protected recovery"
+        );
+        assert_ne!(
+            action, "NO_DATA",
+            "pending CDC must not be falsely certified as empty"
+        );
+        let (status, needs_reinit, _) = stream_state(&db, stream).await;
+        assert_eq!(status, "ACTIVE");
+        assert!(!needs_reinit);
+        db.assert_st_matches_query(stream, defining_query).await;
+    }
+    let (fast_frontier_after, slow_frontier_after) = (
+        stream_state(&db, "ts_upgrade.fast").await.2,
+        stream_state(&db, "ts_upgrade.slow").await.2,
+    );
+    assert!(
+        fast_frontier_after.is_some() && slow_frontier_after.is_some(),
+        "both recovered consumers must have durable frontiers after package upgrade"
+    );
+    assert_ne!(fast_frontier_after, fast_frontier_before);
+    assert_ne!(slow_frontier_after, slow_frontier_before);
+
+    db.execute("INSERT INTO ts_upgrade.h VALUES (6, '2026-03-07 12:00:00+00', 60)")
+        .await;
+    for (stream, defining_query) in [("ts_upgrade.fast", query), ("ts_upgrade.slow", rows_query)] {
+        db.refresh_st(stream).await;
+        assert_eq!(
+            refresh_action(&db, stream).await,
+            ("DIFFERENTIAL".to_owned(), "COMPLETED".to_owned())
+        );
+        db.assert_st_matches_query(stream, defining_query).await;
+    }
 }
 
 #[ignore = "requires pg_trickle_e2e_timescaledb image with TimescaleDB and Docker access"]

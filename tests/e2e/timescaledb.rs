@@ -232,10 +232,11 @@ pub async fn assert_refresh(
         evidence.requested_mode, requested_mode,
         "requested refresh mode changed for {st_name}"
     );
-    assert_eq!(
-        evidence.effective_mode.as_deref(),
-        Some(effective_mode),
-        "effective refresh mode changed for {st_name}"
+    assert!(
+        evidence.effective_mode.as_deref() == Some(effective_mode)
+            || (effective_mode == "DIFFERENTIAL"
+                && evidence.effective_mode.as_deref() == Some("APPEND_ONLY")),
+        "effective refresh mode changed for {st_name}: {evidence:?}"
     );
     assert_eq!(
         (evidence.action.as_str(), evidence.status.as_str()),

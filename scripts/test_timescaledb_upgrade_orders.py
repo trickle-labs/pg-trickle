@@ -1,0 +1,368 @@
+from __future__ import annotations
+
+import tempfile
+import unittest
+from io import StringIO
+from pathlib import Path
+from unittest.mock import Mock, patch
+
+from scripts import run_timescaledb_upgrade_orders as upgrade_orders
+
+
+class TimescaleDBUpgradeOrderTests(unittest.TestCase):
+    def test_both_extension_upgrade_orders_are_declared(self) -> None:
+        self.assertEqual(
+            upgrade_orders.UPGRADE_ORDERS,
+            {
+                "timescaledb-first": ("timescaledb", "pg_trickle"),
+                "pg-trickle-first": ("pg_trickle", "timescaledb"),
+            },
+        )
+
+    def test_candidate_version_comes_from_packaged_control_file(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            control = Path(directory) / "usr/share/postgresql/18/extension/pg_trickle.control"
+            control.parent.mkdir(parents=True)
+            control.write_text("default_version = '0.111.0'\n", encoding="utf-8")
+
+            self.assertEqual(upgrade_orders._candidate_version(Path(directory)), "0.111.0")
+
+    def test_candidate_version_rejects_missing_default(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            control = Path(directory) / "usr/share/postgresql/18/extension/pg_trickle.control"
+            control.parent.mkdir(parents=True)
+            control.write_text("comment = 'missing version'\n", encoding="utf-8")
+
+            with self.assertRaisesRegex(ValueError, "cannot read candidate pg_trickle version"):
+                upgrade_orders._candidate_version(Path(directory))
+
+    def test_capture_inventory_requires_expected_function_identity(self) -> None:
+        inventory = (
+            "16384|pg_trickle_cdc_s_h|17100|pgtrickle_changes|pg_trickle_cdc_fn_s_h|O|29;"
+            "16384|pg_trickle_cdc_truncate_s_h|17101|pgtrickle_changes|pg_trickle_cdc_truncate_fn_s_h|O|32"
+        )
+
+        self.assertEqual(
+            upgrade_orders._validate_capture_inventory("s_h", "16384", {"16384"}, inventory),
+            inventory,
+        )
+        with self.assertRaisesRegex(ValueError, "unexpected CDC trigger/function identity"):
+            upgrade_orders._validate_capture_inventory(
+                "s_h",
+                "16384",
+                {"16384"},
+                inventory.replace("|O|29", "|R|29"),
+            )
+        with self.assertRaisesRegex(ValueError, "unexpected CDC trigger/function identity"):
+            upgrade_orders._validate_capture_inventory(
+                "s_h",
+                "16384",
+                {"16384"},
+                inventory.replace("pgtrickle_changes|pg_trickle_cdc_fn_s_h", "public|spoofed_fn"),
+            )
+        with self.assertRaisesRegex(ValueError, "unexpected hypertable DML CDC trigger shape"):
+            upgrade_orders._validate_capture_inventory(
+                "s_h",
+                "16384",
+                {"16384"},
+                inventory.replace("|O|29", "|O|4"),
+            )
+
+    def test_logical_member_snapshot_requires_chunk_oids_and_filenodes(self) -> None:
+        members = (
+            "16385|_timescaledb_internal|_hyper_1_1_chunk|20001|2026-01-01|2026-02-01|Compressed;"
+            "16386|_timescaledb_internal|_hyper_1_2_chunk|20002|2026-02-01|2026-03-01|Uncompressed"
+        )
+        self.assertEqual(
+            upgrade_orders._logical_member_oids(members, "16384"),
+            {"16384", "16385", "16386"},
+        )
+        with self.assertRaisesRegex(ValueError, "identity or filenode"):
+            upgrade_orders._logical_member_oids(members.replace("|20002|", "|NULL|"), "16384")
+
+    def test_capture_inventory_requires_dml_and_truncate_triggers(self) -> None:
+        dml_only = "16384|pg_trickle_cdc_s_h|17100|pgtrickle_changes|pg_trickle_cdc_fn_s_h|O|29"
+        with self.assertRaisesRegex(ValueError, "root TRUNCATE capture trigger"):
+            upgrade_orders._validate_capture_inventory("s_h", "16384", {"16384"}, dml_only)
+
+    def test_capture_inventory_requires_dml_trigger_for_every_member(self) -> None:
+        inventory = (
+            "16384|pg_trickle_cdc_s_h|17100|pgtrickle_changes|pg_trickle_cdc_fn_s_h|O|29;"
+            "16384|pg_trickle_cdc_truncate_s_h|17101|pgtrickle_changes|pg_trickle_cdc_truncate_fn_s_h|O|32"
+        )
+        with self.assertRaisesRegex(ValueError, "does not cover every logical source member"):
+            upgrade_orders._validate_capture_inventory("s_h", "16384", {"16384", "16385"}, inventory)
+
+    def test_prepare_database_installs_staged_historical_package(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            historical_package_dir = Path(directory)
+            qualification = object.__new__(upgrade_orders.QualificationRun)
+
+            def sql(statement: str) -> str:
+                if "extname = 'timescaledb'" in statement:
+                    return "2.31.2"
+                if "extname = 'pg_trickle'" in statement:
+                    return "0.110.0"
+                if "SELECT format('%I.%I'" in statement:
+                    return "chunk_schema.chunk_name"
+                if "AND is_compressed" in statement:
+                    return "1"
+                return ""
+
+            qualification.sql = Mock(side_effect=sql)
+            qualification.install_historical_pg_trickle = Mock()
+            qualification.assert_exact = Mock()
+            qualification.refresh = Mock(return_value="DIFFERENTIAL|COMPLETED")
+            qualification.state = Mock(return_value={"frontier_count": 2, "pending_buffer_rows": 1})
+
+            qualification.prepare_database(historical_package_dir)
+
+            qualification.install_historical_pg_trickle.assert_called_once_with(historical_package_dir)
+
+    def test_historical_package_cleanup_runs_as_root(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            package_dir = Path(directory)
+            (package_dir / "lib").mkdir()
+            (package_dir / "lib/pg_trickle.so").touch()
+            (package_dir / "extension").mkdir()
+            (package_dir / "extension/pg_trickle.control").touch()
+            qualification = object.__new__(upgrade_orders.QualificationRun)
+            qualification.container = "upgrade-test"
+            qualification.sql = Mock()
+            qualification.run = Mock()
+            qualification.wait_ready = Mock()
+
+            qualification.install_historical_pg_trickle(package_dir)
+
+            qualification.run.assert_any_call([
+                "docker", "exec", "--user", "root", "upgrade-test", "sh", "-c",
+                "rm -f /usr/share/postgresql/18/extension/pg_trickle*",
+            ])
+
+    def test_wait_ready_requires_three_probes_from_one_postmaster(self) -> None:
+        qualification = object.__new__(upgrade_orders.QualificationRun)
+        qualification.container = "upgrade-test"
+        qualification.log = StringIO()
+        qualification.commands = []
+        results = iter([
+            (0, ""), (1, ""),
+            (0, ""), (0, "2026-12-28 01:00:00+00"),
+            (0, ""), (0, "2026-12-28 01:01:00+00"),
+            (0, ""), (0, "2026-12-28 01:01:00+00"),
+            (0, ""), (0, "2026-12-28 01:01:00+00"),
+        ])
+
+        def run(argv: list[str], *, check: bool = True) -> str:
+            exit_code, output = next(results)
+            qualification.commands.append({"argv": argv, "exit_code": exit_code})
+            return output
+
+        qualification.run = run
+        with patch.object(upgrade_orders.time, "sleep") as sleep:
+            qualification.wait_ready()
+
+        self.assertEqual(len(qualification.commands), 10)
+        self.assertEqual(qualification.commands[1]["argv"][-1], "SELECT pg_postmaster_start_time()")
+        self.assertEqual(sleep.call_count, 4)
+
+    def test_exact_oracle_compares_only_stream_table_output_columns(self) -> None:
+        qualification = object.__new__(upgrade_orders.QualificationRun)
+        qualification.sql = Mock(return_value="t")
+
+        qualification.assert_exact("upgrade_qual.fast")
+
+        statement = qualification.sql.call_args.args[0]
+        self.assertIn("SELECT bucket, total FROM upgrade_qual.fast", statement)
+        self.assertNotIn("SELECT * FROM upgrade_qual.fast", statement)
+
+    def test_state_counts_all_non_sentinel_buffer_actions_as_pending(self) -> None:
+        qualification = object.__new__(upgrade_orders.QualificationRun)
+        action_rows = ["S", "U"]
+        qualification.sql = Mock(side_effect=[
+            "fast-state;slow-state",
+            "fast|false;slow|false",
+            "2",
+            "2",
+            "19730|s_h",
+            str(sum(action != "S" for action in action_rows)),
+            "19739|_timescaledb_internal|_hyper_1_1_chunk|19765|start|end|true;"
+            "19749|_timescaledb_internal|_hyper_1_2_chunk|19749|start|end|false",
+            "19730|pg_trickle_cdc_s_h|19804|pgtrickle_changes|pg_trickle_cdc_fn_s_h|O|29;"
+            "19730|pg_trickle_cdc_truncate_s_h|19808|pgtrickle_changes|pg_trickle_cdc_truncate_fn_s_h|O|32;"
+            "19739|pg_trickle_cdc_s_h|19804|pgtrickle_changes|pg_trickle_cdc_fn_s_h|O|29;"
+            "19749|pg_trickle_cdc_s_h|19804|pgtrickle_changes|pg_trickle_cdc_fn_s_h|O|29",
+            "18.7 (Debian)",
+        ])
+
+        state = qualification.state()
+
+        self.assertEqual(state["pending_buffer_rows"], 1)
+        self.assertIn("WHERE action IS DISTINCT FROM 'S'", qualification.sql.call_args_list[5].args[0])
+
+    def test_refresh_history_assertion_qualifies_joined_columns(self) -> None:
+        qualification = object.__new__(upgrade_orders.QualificationRun)
+        qualification.sql = Mock(side_effect=[
+            "",
+            "DIFFERENTIAL|COMPLETED|DIFFERENTIAL|false|NULL|DIFFERENTIAL|DIFFERENTIAL|DIFFERENTIAL",
+        ])
+        qualification.assert_exact = Mock()
+
+        qualification.refresh("upgrade_qual.fast", expected="DIFFERENTIAL")
+
+        statement = qualification.sql.call_args_list[1].args[0]
+        self.assertIn("h.action || '|' || h.status || '|' || h.merge_strategy_used", statement)
+        self.assertIn("st.requested_refresh_mode || '|' || st.effective_refresh_mode", statement)
+        self.assertIn("ORDER BY h.refresh_id DESC", statement)
+
+    def test_refresh_accepts_differential_merge_strategy(self) -> None:
+        qualification = object.__new__(upgrade_orders.QualificationRun)
+        qualification.sql = Mock(side_effect=[
+            "",
+            "DIFFERENTIAL|COMPLETED|merge|false|NULL|DIFFERENTIAL|DIFFERENTIAL|DIFFERENTIAL",
+        ])
+        qualification.assert_exact = Mock()
+
+        qualification.refresh("upgrade_qual.fast", expected="DIFFERENTIAL")
+
+    def test_refresh_rejects_wrong_effective_strategy_or_mode(self) -> None:
+        invalid_evidence = {
+            "full strategy": "DIFFERENTIAL|COMPLETED|FULL|false|NULL|DIFFERENTIAL|DIFFERENTIAL|DIFFERENTIAL",
+            "top-k strategy": "DIFFERENTIAL|COMPLETED|TOP_K|false|NULL|DIFFERENTIAL|DIFFERENTIAL|DIFFERENTIAL",
+            "full fallback": "DIFFERENTIAL|COMPLETED|merge|true|NULL|DIFFERENTIAL|DIFFERENTIAL|DIFFERENTIAL",
+            "reason": "DIFFERENTIAL|COMPLETED|merge|false|SCHEMA_CHANGED|DIFFERENTIAL|DIFFERENTIAL|DIFFERENTIAL",
+            "requested mode": "DIFFERENTIAL|COMPLETED|merge|false|NULL|FULL|DIFFERENTIAL|DIFFERENTIAL",
+            "effective mode": "DIFFERENTIAL|COMPLETED|merge|false|NULL|DIFFERENTIAL|FULL|DIFFERENTIAL",
+            "current mode": "DIFFERENTIAL|COMPLETED|merge|false|NULL|DIFFERENTIAL|DIFFERENTIAL|FULL",
+            "status": "DIFFERENTIAL|FAILED|merge|false|NULL|DIFFERENTIAL|DIFFERENTIAL|DIFFERENTIAL",
+        }
+        for label, evidence in invalid_evidence.items():
+            with self.subTest(label=label):
+                qualification = object.__new__(upgrade_orders.QualificationRun)
+                qualification.sql = Mock(side_effect=["", evidence])
+                qualification.assert_exact = Mock()
+
+                with self.assertRaisesRegex(ValueError, "unexpected refresh evidence"):
+                    qualification.refresh("upgrade_qual.fast", expected="DIFFERENTIAL")
+
+    def test_catch_up_preserves_slow_frontier_until_protected_reinitialization(self) -> None:
+        before = {
+            "consumer_reinit_state": "fast|true;slow|false",
+            "consumer_state": "fast|1|19774|fast-query|ACTIVE|fast-frontier;slow|2|19817|slow-query|ACTIVE|slow-frontier",
+            "frontier_count": 2,
+            "frontier_nonnull_count": 2,
+            "pending_buffer_rows": 3,
+        }
+        after_fast_reinit = {
+            "consumer_reinit_state": "fast|false;slow|false",
+            "consumer_state": "fast|1|19774|fast-query|ACTIVE|caught-up;slow|2|19817|slow-query|ACTIVE|slow-frontier",
+            "frontier_count": 2,
+            "frontier_nonnull_count": 2,
+            "pending_buffer_rows": 3,
+        }
+        after_catch_up = {
+            "consumer_reinit_state": "fast|false;slow|false",
+            "consumer_state": "fast|1|19774|fast-query|ACTIVE|fast-baseline;slow|2|19817|slow-query|ACTIVE|slow-baseline",
+            "frontier_count": 2,
+            "frontier_nonnull_count": 2,
+            "pending_buffer_rows": 0,
+        }
+        qualification = object.__new__(upgrade_orders.QualificationRun)
+        qualification.sql = Mock()
+        qualification.state = Mock(side_effect=[before, after_fast_reinit, after_catch_up])
+        qualification.refresh = Mock(side_effect=[
+            "REINITIALIZE|COMPLETED|FULL|false|SCHEMA_CHANGED|DIFFERENTIAL|FULL|DIFFERENTIAL",
+            "REINITIALIZE|COMPLETED|FULL|false|SCHEMA_CHANGED|DIFFERENTIAL|FULL|DIFFERENTIAL",
+            "DIFFERENTIAL|COMPLETED|merge|false|NULL|DIFFERENTIAL|DIFFERENTIAL|DIFFERENTIAL",
+            "DIFFERENTIAL|COMPLETED|merge|false|NULL|DIFFERENTIAL|DIFFERENTIAL|DIFFERENTIAL",
+        ])
+
+        evidence = qualification.catch_up_and_verify()
+
+        self.assertEqual(
+            [call.args[0] for call in qualification.sql.call_args_list[:2]],
+            [
+                "SELECT pgtrickle.pause_scheduler(ARRAY['upgrade_qual.fast', 'upgrade_qual.slow'])",
+                "SELECT pgtrickle.resume_all()",
+            ],
+        )
+        self.assertEqual(evidence["after_fast_reinit"], after_fast_reinit)
+        self.assertEqual(evidence["after_catch_up"]["frontier_count"], 2)
+        self.assertEqual(
+            evidence["refreshes"]["upgrade_qual.fast"],
+            "REINITIALIZE|COMPLETED|FULL|false|SCHEMA_CHANGED|DIFFERENTIAL|FULL|DIFFERENTIAL",
+        )
+        self.assertEqual(
+            evidence["refreshes"]["upgrade_qual.slow"],
+            "REINITIALIZE|COMPLETED|FULL|false|SCHEMA_CHANGED|DIFFERENTIAL|FULL|DIFFERENTIAL",
+        )
+        self.assertEqual(
+            [call.kwargs["expected"] for call in qualification.refresh.call_args_list],
+            ["REINITIALIZE", "REINITIALIZE", "DIFFERENTIAL", "DIFFERENTIAL"],
+        )
+
+    def test_catch_up_rejects_rollup_reinit_that_discards_slow_consumer_state(self) -> None:
+        before = {
+            "consumer_reinit_state": "fast|true;slow|false",
+            "consumer_state": "fast|1|19774|fast-query|ACTIVE|fast-frontier;slow|2|19817|slow-query|ACTIVE|slow-frontier",
+            "frontier_count": 2,
+            "frontier_nonnull_count": 2,
+            "pending_buffer_rows": 3,
+        }
+        unsafe_after_fast_reinit = {
+            "consumer_reinit_state": "fast|false;slow|false",
+            "consumer_state": "fast|1|19774|fast-query|ACTIVE|caught-up;slow|2|19817|slow-query|ACTIVE|caught-up",
+            "frontier_count": 1,
+            "frontier_nonnull_count": 1,
+            "pending_buffer_rows": 0,
+        }
+        qualification = object.__new__(upgrade_orders.QualificationRun)
+        qualification.sql = Mock()
+        qualification.state = Mock(side_effect=[before, unsafe_after_fast_reinit])
+        qualification.refresh = Mock(return_value="REINITIALIZE|COMPLETED")
+
+        with self.assertRaisesRegex(ValueError, "did not preserve the slow consumer's CDC"):
+            qualification.catch_up_and_verify()
+
+        qualification.refresh.assert_called_once_with("upgrade_qual.fast", expected="REINITIALIZE")
+
+    def test_catch_up_rejects_missing_consumer_frontier(self) -> None:
+        before = {
+            "consumer_reinit_state": "fast|true;slow|false",
+            "consumer_state": "fast|1|19774|fast-query|ACTIVE|fast-frontier;slow|2|19817|slow-query|ACTIVE|slow-frontier",
+            "frontier_count": 2,
+            "frontier_nonnull_count": 2,
+            "pending_buffer_rows": 3,
+        }
+        after_fast_reinit = {
+            "consumer_reinit_state": "fast|false;slow|false",
+            "consumer_state": "fast|1|19774|fast-query|ACTIVE|caught-up;slow|2|19817|slow-query|ACTIVE|slow-frontier",
+            "frontier_count": 2,
+            "frontier_nonnull_count": 2,
+            "pending_buffer_rows": 3,
+        }
+        missing_frontier_after_catch_up = {
+            "consumer_reinit_state": "fast|false;slow|false",
+            "consumer_state": "fast|1|19774|fast-query|ACTIVE|NULL;slow|2|19817|slow-query|ACTIVE|caught-up",
+            "frontier_count": 1,
+            "frontier_nonnull_count": 1,
+            "pending_buffer_rows": 0,
+        }
+        qualification = object.__new__(upgrade_orders.QualificationRun)
+        qualification.sql = Mock()
+        qualification.state = Mock(side_effect=[before, after_fast_reinit, missing_frontier_after_catch_up])
+        qualification.refresh = Mock(side_effect=[
+            "REINITIALIZE|COMPLETED|FULL|false|SCHEMA_CHANGED|DIFFERENTIAL|FULL|DIFFERENTIAL",
+            "REINITIALIZE|COMPLETED|FULL|false|SCHEMA_CHANGED|DIFFERENTIAL|FULL|DIFFERENTIAL",
+        ])
+
+        with self.assertRaisesRegex(ValueError, "did not drain only satisfied CDC"):
+            qualification.catch_up_and_verify()
+
+        self.assertEqual(
+            [call.kwargs["expected"] for call in qualification.refresh.call_args_list],
+            ["REINITIALIZE", "REINITIALIZE"],
+        )
+
+
+if __name__ == "__main__":
+    unittest.main()
