@@ -1,0 +1,14 @@
+{
+  "calls": [
+    {
+      "kind": "f",
+      "oid": "19421",
+      "owner": "timescaledb",
+      "return": "date",
+      "signature": "time_bucket(interval,date)",
+      "volatility": "i"
+    }
+  ],
+  "query": "SELECT time_bucket(interval '1 day',d) AS bucket,count(*) AS n FROM events GROUP BY 1 HAVING time_bucket(interval '1 day',d)>=date '2024-01-01'",
+  "requested": "DIFFERENTIAL"
+}

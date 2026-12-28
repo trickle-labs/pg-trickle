@@ -230,6 +230,21 @@ run, ARM64 first-attempt failures, serialized ARM64 follow-up, package hashes,
 autonomous policy execution records, and per-version capability results are
 preserved in the [PR 3A evidence directory](../../tests/release/evidence/v0.112.0-pr3a-6fd747b/README.md).
 
+### PR 3C SQL/lifecycle composition
+
+The PR 3C candidate `130b51a30125ac336dcbbe4222def9adc63728b9` passed the
+35-case Tier B selection for each declared TimescaleDB version and all six
+native controls on both ARM64 and AMD64, with zero failures, skips, retries,
+or exclusions. Those 35 cases include the six SQL/lifecycle composition
+witnesses. The architecture-specific development-package manifests and raw
+reports are in the
+[PR 3C cross-architecture evidence directory](../../tests/release/evidence/v0.112.0-pr3c-arm64-candidate-130b51a/README.md).
+
+This result does not qualify PR 3B restore/upgrade composition, Stage B2
+activation, or the frozen v0.112.0 release package. Public hypertable TRIM,
+RETAIN, automatic delete-with-source, and managed source removal remain
+disabled.
+
 TimescaleDB TRIM, RETAIN and automatic delete-with-source remain disabled.
 Successful split, merge, compression or conversion qualification does not
 establish historical retention safety.

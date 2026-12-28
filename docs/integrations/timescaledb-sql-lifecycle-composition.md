@@ -36,13 +36,64 @@ new TimescaleDB cases are selected only for the three TimescaleDB rows.
 Unsupported upstream operations remain explicitly unavailable or rejected in
 the shared compatibility matrix rather than being simulated as supported.
 
-## Execution status
+## Observed SQL and lifecycle dispositions
 
-No exact-package, current-candidate qualification verdict is recorded yet.
-The required set is the six cases on PostgreSQL 18.7 with TimescaleDB 2.31.2,
-2.32.1, and 2.32.3, on AMD64 and ARM64, plus the native PostgreSQL control
-suite on both architectures. Every required case must execute with zero
-failures, retries, skips, or unexplained exclusions.
+The per-version `lifecycle_capabilities` records in the raw reports give the
+same disposition for each of TimescaleDB 2.31.2, 2.32.1, and 2.32.3:
+
+| Disposition | Executed witnesses |
+|---|---|
+| Supported differential | Ordinary chunk creation/rollover, late rows, bulk/direct-child DML, trigger rebuild with pending CDC, rollback, and independent consumer frontiers. Grouped `time_bucket()` COUNT/SUM/AVG/MIN/MAX, `first()`/`last()`, and filtered `histogram()` remain exact under supported DML. |
+| Supported protected recovery | Autonomous chunk retention, uncertain columnstore transitions, populated attach/reattach, logical chunk removal, split/merge, and hypertable/direct-child TRUNCATE. Recovery verifies exact live-source output and then resumes differential maintenance where continuity is established. |
+| Conditional | Hypertable rename and schema move, with capture reconciliation and exact result checks. |
+| Verified physical-only | Qualified columnstore physical transitions that do not change logical membership. Uncertain continuity still takes protected recovery. |
+| Rejected upstream | Cross-time-chunk updates and columnstore MERGE/UPDATE/DELETE operations that TimescaleDB rejects. |
+| Unavailable upstream | Public `replace_chunk` and `add_recompression_policy` APIs are absent from the qualified releases. Supported split/merge and detach/reattach paths are separate; autonomous columnstore policy execution is qualified. |
+| Rejected by pg_trickle | Hypertable WAL and IMMEDIATE modes under the current safety contract. |
+
+For SQL strategy, grouped `time_bucket()` and the affected-group bookend and
+filtered-histogram paths use differential execution for captured DML and
+ordinary rollover. Attach/removal/split/merge and uncertain storage changes
+use protected `REINITIALIZE` with effective FULL, then differential execution
+resumes after the promoted baseline. `time_bucket_gapfill()`, `locf()`, and
+`interpolate()` use FULL when explicitly requested or selected by AUTO, and
+explicit DIFFERENTIAL is rejected. The 35-case reports retain the per-refresh
+action, effective mode, strategy, exact query result, and frontier evidence.
+
+## Exact current-candidate development-package qualification
+
+Candidate `130b51a30125ac336dcbbe4222def9adc63728b9` passed the complete
+Tier B selection on Linux ARM64 with PostgreSQL 18.7: 35/35 cases on each of
+TimescaleDB 2.31.2, 2.32.1, and 2.32.3, plus 6/6 native PostgreSQL controls.
+Every report records zero failures, skips, retries, and exclusions. Each
+TimescaleDB run includes all six PR 3C composition cases and the applicable
+existing lifecycle, SQL-contract, recovery, compatibility, and oracle cases.
+The reports check exact native-query equality, recorded action/effective
+mode, consumer frontiers, protected recovery, autonomous policy execution,
+and subsequent differential maintenance where supported.
+
+The ARM64 package payload SHA-256 is
+`1d7c0c1c925d43b971eafd08f08a1e4a67f08a3835041d9e6f52ba64e09569a7`; its
+installed `pg_trickle.so` SHA-256 is
+`917e8838754b93c51452f089b58242a650a40b42bab70e109ae1d264b50fcfce`. The
+package is Linux ARM64, PostgreSQL 18.7, release profile, `pg18` feature, no
+instrumentation, and extension version 0.111.0. It is a development package,
+not the frozen v0.112.0 release package. Full manifests, image IDs, commands,
+case selections, SQL reports, installation attestations, and first-attempt
+dispositions are retained in the
+[cross-architecture candidate evidence directory](../../tests/release/evidence/v0.112.0-pr3c-arm64-candidate-130b51a/README.md).
+
+The hosted AMD64 package payload SHA-256 is
+`291d21128c7b824f1f20e2cd6701203ca692dd3df141244afba9552e6972e858`; its
+package archive SHA-256 is
+`88f5486058b15937919c4cf41659d50907586e27bbb5311415042718ffbb2443`; its
+installed `pg_trickle.so` SHA-256 is
+`e5b5b232a6a225d8e91aed5db5876a057aeaf3bd48297fcadeaa9a78727fdda8`.
+[#52308428091](https://github.com/trickle-labs/pg-trickle/actions/runs/52308428091)
+completed the exact-candidate AMD64 Tier B matrix with 35/35 cases on each
+TimescaleDB version and 6/6 native controls, all with zero failures, skips,
+retries, or exclusions. Its reports and image identities are retained with the
+[cross-architecture candidate evidence](../../tests/release/evidence/v0.112.0-pr3c-arm64-candidate-130b51a/README.md).
 
 Exploratory runs found a MIN/MAX mismatch when a group hidden by HAVING became
 visible after protected source-removal recovery. The existing group was absent
@@ -97,10 +148,13 @@ first failure are not a substitute for current-SHA hosted qualification.
 
 | PostgreSQL | TimescaleDB | AMD64 | ARM64 |
 |---|---|---|---|
-| 18.7 | 2.31.2 | Pending exact candidate | Pending exact candidate |
-| 18.7 | 2.32.1 | Pending exact candidate | Pending exact candidate |
-| 18.7 | 2.32.3 | Pending exact candidate | Exploratory 6/6; exact candidate pending |
-| 18.7 | absent | Pending native controls | Pending native controls |
+| 18.7 | 2.31.2 | Tier B 35/35; zero failures, skips, retries, exclusions | Tier B 35/35; zero failures, skips, retries, exclusions |
+| 18.7 | 2.32.1 | Tier B 35/35; zero failures, skips, retries, exclusions | Tier B 35/35; zero failures, skips, retries, exclusions |
+| 18.7 | 2.32.3 | Tier B 35/35; zero failures, skips, retries, exclusions | Tier B 35/35; zero failures, skips, retries, exclusions |
+| 18.7 | absent | Tier B 6/6; zero failures, skips, retries, exclusions | Tier B 6/6; zero failures, skips, retries, exclusions |
+
+Across both architectures, the eight configurations executed 222/222 required
+case runs with zero failures, skips, retries, or exclusions.
 
 Development-package results and final frozen v0.112.0 release-package results
 must remain separate. Record source revision, package payload and installed
@@ -124,18 +178,30 @@ reconciled and rerun on the exact 3C candidate.
 Stage B1 (#1889) owns protected source-driven TRIM reconciliation. The relevant
 handoff from this matrix is the bucket-aligned and non-aligned removal pair,
 late historical data, current-live-source exactness, multiple consumers, and
-downstream propagation. This is ordinary source-lifecycle evidence. It does
-not qualify public TRIM execution or activation. Stage B2 remains separately
-gated; hypertable RETAIN, historical reconstruction, automatic delete-with-
-source, and managed source removal stay disabled.
+downstream propagation. In the aligned witness, autonomous TimescaleDB
+retention removes an expired one-day chunk containing a complete hourly group;
+two consumers at different frontiers recover independently, pending CDC stays
+available to the lagging consumer, a downstream consumer matches the native
+live-source query, and later DML is differential. In the non-aligned witness,
+TimescaleDB removes one of two half-hour chunks contributing to an hourly
+bucket; protected recovery returns the one remaining row exactly, and a late
+historical insert recreates the range and refreshes differentially. Populated
+attach/detach/reattach and downstream checks are in the storage-transition
+witness. These cases passed on all three qualified TimescaleDB versions on
+both architectures. This is ordinary source-lifecycle evidence. It does not
+qualify public TRIM execution or activation. Stage B2 remains separately
+gated; hypertable RETAIN, historical reconstruction, automatic
+delete-with-source, and managed source removal stay disabled.
 
 ## Remaining qualification gates
 
 - Reconcile PR 3A lifecycle dispositions and PR 3B recovery/upgrade fixtures
   against current main and preserve their required cases.
-- Execute the exact six-case composition selection on all six TimescaleDB
-  version/architecture combinations, and the native controls on both
-  architectures, using a provenance-verified candidate package.
+- Reconcile and execute PR 3B restore/upgrade composition on the final 3C
+  candidate after PR #1884 lands.
+- Re-run affected qualification after PR 3B and relevant parallel PRs merge;
+  the current Tier B verdicts bind to source/test candidate `130b51a` and its
+  two architecture-specific development packages.
 - Execute the relevant DVM, integration, script, documentation, and installed
   extension layers on the final candidate. Re-run affected cases after any
   runtime, test, matrix, or base revision change.
