@@ -4,6 +4,8 @@ mod e2e;
 
 use e2e::{E2eDb, oracle, timescaledb as ts};
 use serde_json::{Value, json};
+#[cfg(feature = "e2e-unsafe-test-hooks")]
+use std::time::Duration;
 use std::time::Instant;
 
 const ROLLUP: &str = "SELECT time_bucket(interval '1 hour', ts) AS bucket, device,
@@ -1509,4 +1511,187 @@ async fn test_timescaledb_protected_trim_reconciliation() {
     .unwrap();
     assert_eq!(action, "DIFFERENTIAL");
     ts::assert_matches_query(&db, "trim_fast", query).await;
+
+    // TimescaleDB removal must wait while protected reinitialization owns
+    // the source-root and parent-first topology locks through commit.
+    db.execute("CREATE TABLE public.trim_expected_after_lock AS SELECT public.time_bucket(interval '1 hour',ts) AS bucket,count(*) AS n FROM public.readings WHERE ts >= TIMESTAMPTZ '2024-03-02 00:00:00+00' GROUP BY 1").await;
+    db.execute(
+        "SELECT drop_chunks('public.readings', older_than => TIMESTAMPTZ '2024-03-02 00:00:00+00')",
+    )
+    .await;
+
+    let mut protected_tx = db.pool.begin().await.unwrap();
+    let protected_pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(&mut *protected_tx)
+        .await
+        .unwrap();
+    let protected: serde_json::Value =
+        sqlx::query_scalar("SELECT pgtrickle.hypertable_trim_reconcile_test($1)")
+            .bind(pgt_ids[0])
+            .fetch_one(&mut *protected_tx)
+            .await
+            .unwrap();
+    assert_eq!(protected["history_action"], "Reinitialize", "{protected}");
+    let protected_matches_reference: bool = sqlx::query_scalar(
+        "SELECT NOT EXISTS (SELECT bucket,n FROM public.trim_fast EXCEPT ALL SELECT bucket,n FROM public.trim_expected_after_lock) AND NOT EXISTS (SELECT bucket,n FROM public.trim_expected_after_lock EXCEPT ALL SELECT bucket,n FROM public.trim_fast)",
+    )
+    .fetch_one(&mut *protected_tx)
+    .await
+    .unwrap();
+    assert!(protected_matches_reference, "{protected}");
+    let source_locks: Vec<String> = sqlx::query_scalar(
+        "SELECT mode FROM pg_catalog.pg_locks WHERE pid=$1 AND relation='public.readings'::regclass AND granted ORDER BY mode",
+    )
+    .bind(protected_pid)
+    .fetch_all(&mut *protected_tx)
+    .await
+    .unwrap();
+    assert!(
+        source_locks.contains(&"AccessShareLock".to_string())
+            && source_locks.contains(&"ShareUpdateExclusiveLock".to_string()),
+        "protected refresh must retain root and topology locks through commit: {source_locks:?}"
+    );
+    println!("protected source relation locks: {source_locks:?}");
+    let buffer_before_concurrent_write = ts::pending_buffer_rows(&db, "public.readings").await;
+    let write_pool = db.pool.clone();
+    let (writer_pid_tx, writer_pid_rx) = tokio::sync::oneshot::channel();
+    let concurrent_write = tokio::spawn(async move {
+        let mut connection = write_pool.acquire().await.unwrap();
+        let pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+            .fetch_one(&mut *connection)
+            .await
+            .unwrap();
+        writer_pid_tx.send(pid).unwrap();
+        let rows = sqlx::query(
+            "INSERT INTO public.readings VALUES (900003,'2024-03-02 15:15:00+00',900003,42)",
+        )
+        .execute(&mut *connection)
+        .await
+        .unwrap()
+        .rows_affected();
+        rows
+    });
+    let writer_pid = writer_pid_rx.await.unwrap();
+    let writer_waiting_for_protection = db
+        .wait_for_condition(
+            "source insert waits for the protected refresh transaction",
+            &format!("SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_stat_activity a WHERE a.pid={writer_pid} AND a.wait_event_type='Lock' AND {protected_pid}=ANY(pg_catalog.pg_blocking_pids(a.pid)))"),
+            Duration::from_secs(15),
+            Duration::from_millis(10),
+        )
+        .await;
+    assert!(
+        writer_waiting_for_protection,
+        "source DML must wait for the protected refresh transaction {protected_pid}"
+    );
+    let writer_lock_modes: Vec<String> = sqlx::query_scalar(
+        "SELECT mode FROM pg_catalog.pg_locks WHERE pid=$1 AND NOT granted ORDER BY mode",
+    )
+    .bind(writer_pid)
+    .fetch_all(&db.pool)
+    .await
+    .unwrap();
+    assert!(
+        writer_lock_modes.contains(&"RowExclusiveLock".to_string()),
+        "blocked source DML must expose its requested relation lock: {writer_lock_modes:?}"
+    );
+    println!(
+        "source DML pid {writer_pid} waited on protected pid {protected_pid} with lock modes {writer_lock_modes:?}"
+    );
+    protected_tx.commit().await.unwrap();
+    let rows_written = tokio::time::timeout(Duration::from_secs(15), concurrent_write)
+        .await
+        .expect("source insert did not resume after protected transaction commit")
+        .unwrap();
+    assert_eq!(rows_written, 1);
+    assert_eq!(
+        ts::pending_buffer_rows(&db, "public.readings").await,
+        buffer_before_concurrent_write + 1,
+        "one concurrent source insert must add one CDC row"
+    );
+    db.execute("INSERT INTO public.readings VALUES (900004,'2024-03-03 15:15:00+00',900004,42)")
+        .await;
+    db.execute("CREATE TABLE public.trim_expected_after_lock_final AS SELECT public.time_bucket(interval '1 hour',ts) AS bucket,count(*) AS n FROM public.readings WHERE ts >= TIMESTAMPTZ '2024-03-03 00:00:00+00' GROUP BY 1").await;
+    db.execute("CREATE TABLE public.trim_expected_after_lock_last AS SELECT public.time_bucket(interval '1 hour',ts) AS bucket,count(*) AS n FROM public.readings WHERE ts >= TIMESTAMPTZ '2024-03-04 00:00:00+00' GROUP BY 1").await;
+    db.execute(
+        "SELECT drop_chunks('public.readings', older_than => TIMESTAMPTZ '2024-03-03 00:00:00+00')",
+    )
+    .await;
+
+    let mut protected_tx = db.pool.begin().await.unwrap();
+    let protected_pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(&mut *protected_tx)
+        .await
+        .unwrap();
+    let protected: serde_json::Value =
+        sqlx::query_scalar("SELECT pgtrickle.hypertable_trim_reconcile_test($1)")
+            .bind(pgt_ids[0])
+            .fetch_one(&mut *protected_tx)
+            .await
+            .unwrap();
+    assert_eq!(protected["history_action"], "Reinitialize", "{protected}");
+
+    let pool = db.pool.clone();
+    let (drop_pid_tx, drop_pid_rx) = tokio::sync::oneshot::channel();
+    let drop_task = tokio::spawn(async move {
+        let mut connection = pool.acquire().await.unwrap();
+        let pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+            .fetch_one(&mut *connection)
+            .await
+            .unwrap();
+        drop_pid_tx.send(pid).unwrap();
+        sqlx::query("SELECT drop_chunks('public.readings', older_than => TIMESTAMPTZ '2024-03-04 00:00:00+00')")
+        .fetch_all(&mut *connection)
+        .await
+        .unwrap();
+    });
+    let drop_pid = drop_pid_rx.await.unwrap();
+    let waiting_for_protected_refresh = db
+        .wait_for_condition(
+            "drop_chunks waits on protected hypertable reconciliation",
+            &format!("SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_stat_activity a WHERE a.pid={drop_pid} AND a.wait_event_type='Lock' AND {protected_pid}=ANY(pg_catalog.pg_blocking_pids(a.pid)))"),
+            Duration::from_secs(15),
+            Duration::from_millis(10),
+        )
+        .await;
+    assert!(
+        waiting_for_protected_refresh,
+        "drop_chunks must wait for protected transaction {protected_pid}"
+    );
+    let waiting_lock_modes: Vec<String> = sqlx::query_scalar(
+        "SELECT mode FROM pg_catalog.pg_locks WHERE pid=$1 AND NOT granted ORDER BY mode",
+    )
+    .bind(drop_pid)
+    .fetch_all(&db.pool)
+    .await
+    .unwrap();
+    assert!(
+        !waiting_lock_modes.is_empty(),
+        "the blocked source operation must expose its requested lock mode"
+    );
+    println!(
+        "drop_chunks waited on protected pid {protected_pid} with lock modes {waiting_lock_modes:?}"
+    );
+
+    protected_tx.commit().await.unwrap();
+    tokio::time::timeout(Duration::from_secs(15), drop_task)
+        .await
+        .expect("drop_chunks did not resume after protected transaction commit")
+        .unwrap();
+    let recovered_after_removal: serde_json::Value =
+        sqlx::query_scalar("SELECT pgtrickle.hypertable_trim_reconcile_test($1)")
+            .bind(pgt_ids[0])
+            .fetch_one(&db.pool)
+            .await
+            .unwrap();
+    assert_eq!(
+        recovered_after_removal["history_action"], "Reinitialize",
+        "{recovered_after_removal}"
+    );
+    ts::assert_matches_query(
+        &db,
+        "trim_fast",
+        "SELECT bucket,n FROM public.trim_expected_after_lock_last",
+    )
+    .await;
 }
