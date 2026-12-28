@@ -191,18 +191,21 @@ class TimescaleDBUpgradeOrderTests(unittest.TestCase):
             "consumer_reinit_state": "fast|true;slow|false",
             "consumer_state": "fast|1|19774|fast-query|ACTIVE|fast-frontier;slow|2|19817|slow-query|ACTIVE|slow-frontier",
             "frontier_count": 2,
+            "frontier_nonnull_count": 2,
             "pending_buffer_rows": 3,
         }
         after_fast_reinit = {
             "consumer_reinit_state": "fast|false;slow|false",
             "consumer_state": "fast|1|19774|fast-query|ACTIVE|caught-up;slow|2|19817|slow-query|ACTIVE|slow-frontier",
             "frontier_count": 2,
+            "frontier_nonnull_count": 2,
             "pending_buffer_rows": 3,
         }
         after_catch_up = {
             "consumer_reinit_state": "fast|false;slow|false",
             "consumer_state": "fast|1|19774|fast-query|ACTIVE|caught-up;slow|2|19817|slow-query|ACTIVE|caught-up",
             "frontier_count": 1,
+            "frontier_nonnull_count": 2,
             "pending_buffer_rows": 0,
         }
         qualification = object.__new__(upgrade_orders.QualificationRun)
@@ -230,12 +233,14 @@ class TimescaleDBUpgradeOrderTests(unittest.TestCase):
             "consumer_reinit_state": "fast|true;slow|false",
             "consumer_state": "fast|1|19774|fast-query|ACTIVE|fast-frontier;slow|2|19817|slow-query|ACTIVE|slow-frontier",
             "frontier_count": 2,
+            "frontier_nonnull_count": 2,
             "pending_buffer_rows": 3,
         }
         unsafe_after_fast_reinit = {
             "consumer_reinit_state": "fast|false;slow|false",
             "consumer_state": "fast|1|19774|fast-query|ACTIVE|caught-up;slow|2|19817|slow-query|ACTIVE|caught-up",
             "frontier_count": 1,
+            "frontier_nonnull_count": 1,
             "pending_buffer_rows": 0,
         }
         qualification = object.__new__(upgrade_orders.QualificationRun)
@@ -247,6 +252,44 @@ class TimescaleDBUpgradeOrderTests(unittest.TestCase):
             qualification.catch_up_and_verify()
 
         qualification.refresh.assert_called_once_with("upgrade_qual.fast", expected="REINITIALIZE")
+
+    def test_catch_up_rejects_missing_consumer_frontier(self) -> None:
+        before = {
+            "consumer_reinit_state": "fast|true;slow|false",
+            "consumer_state": "fast|1|19774|fast-query|ACTIVE|fast-frontier;slow|2|19817|slow-query|ACTIVE|slow-frontier",
+            "frontier_count": 2,
+            "frontier_nonnull_count": 2,
+            "pending_buffer_rows": 3,
+        }
+        after_fast_reinit = {
+            "consumer_reinit_state": "fast|false;slow|false",
+            "consumer_state": "fast|1|19774|fast-query|ACTIVE|caught-up;slow|2|19817|slow-query|ACTIVE|slow-frontier",
+            "frontier_count": 2,
+            "frontier_nonnull_count": 2,
+            "pending_buffer_rows": 3,
+        }
+        missing_frontier_after_catch_up = {
+            "consumer_reinit_state": "fast|false;slow|false",
+            "consumer_state": "fast|1|19774|fast-query|ACTIVE|NULL;slow|2|19817|slow-query|ACTIVE|caught-up",
+            "frontier_count": 1,
+            "frontier_nonnull_count": 1,
+            "pending_buffer_rows": 0,
+        }
+        qualification = object.__new__(upgrade_orders.QualificationRun)
+        qualification.sql = Mock()
+        qualification.state = Mock(side_effect=[before, after_fast_reinit, missing_frontier_after_catch_up])
+        qualification.refresh = Mock(side_effect=[
+            "REINITIALIZE|COMPLETED",
+            "DIFFERENTIAL|COMPLETED",
+        ])
+
+        with self.assertRaisesRegex(ValueError, "did not drain only satisfied CDC"):
+            qualification.catch_up_and_verify()
+
+        self.assertEqual(
+            [call.kwargs["expected"] for call in qualification.refresh.call_args_list],
+            ["REINITIALIZE", "DIFFERENTIAL"],
+        )
 
 
 if __name__ == "__main__":

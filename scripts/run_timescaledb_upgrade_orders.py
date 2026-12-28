@@ -224,6 +224,10 @@ class QualificationRun:
             "SELECT count(DISTINCT frontier) FROM pgtrickle.pgt_stream_tables "
             "WHERE pgt_schema = 'upgrade_qual'"
         ))
+        frontier_nonnull_count = int(self.sql(
+            "SELECT count(frontier) FROM pgtrickle.pgt_stream_tables "
+            "WHERE pgt_schema = 'upgrade_qual'"
+        ))
         stable_name = self.sql(
             "SELECT source_relid::text || '|' || source_stable_name FROM pgtrickle.pgt_change_tracking "
             "WHERE source_relid = 'upgrade_qual.h'::regclass"
@@ -272,6 +276,7 @@ class QualificationRun:
             "source_stable_name": source_stable_name,
             "capture_trigger_inventory": capture_inventory,
             "frontier_count": frontier_count,
+            "frontier_nonnull_count": frontier_nonnull_count,
             "pending_buffer_rows": pending,
             "logical_members": members,
         }
@@ -325,6 +330,7 @@ class QualificationRun:
         if (
             before["consumer_reinit_state"] != "fast|true;slow|false"
             or before["frontier_count"] != 2
+            or before["frontier_nonnull_count"] != 2
             or before["pending_buffer_rows"] < 1
         ):
             raise ValueError(f"upgrade did not retain pending consumers for protected recovery: {before}")
@@ -335,6 +341,7 @@ class QualificationRun:
         if (
             after_fast_reinit["consumer_reinit_state"] != "fast|false;slow|false"
             or after_fast_reinit["frontier_count"] != 2
+            or after_fast_reinit["frontier_nonnull_count"] != 2
             or after_fast_reinit["pending_buffer_rows"] < 1
             or slow_after is None
             or slow_after != slow_before
@@ -346,6 +353,7 @@ class QualificationRun:
             after["consumer_reinit_state"] != "fast|false;slow|false"
             or after["pending_buffer_rows"] != 0
             or after["frontier_count"] != 1
+            or after["frontier_nonnull_count"] != 2
         ):
             raise ValueError(f"consumer catch-up did not drain only satisfied CDC: {after}")
         self.sql("INSERT INTO upgrade_qual.h VALUES (6, '2026-03-08', 60)")
@@ -467,6 +475,7 @@ def run_order(
         if (
             before["consumer_reinit_state"] != "fast|false;slow|false"
             or before["frontier_count"] != 2
+            or before["frontier_nonnull_count"] != 2
             or before["pending_buffer_rows"] < 1
         ):
             raise ValueError(f"pre-upgrade independent pending frontier fixture is invalid: {before}")
