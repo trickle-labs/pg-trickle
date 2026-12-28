@@ -1548,8 +1548,9 @@ async fn test_timescaledb_protected_trim_reconciliation() {
     .unwrap();
     assert!(
         source_locks.contains(&"AccessShareLock".to_string())
+            && source_locks.contains(&"ShareLock".to_string())
             && source_locks.contains(&"ShareUpdateExclusiveLock".to_string()),
-        "protected refresh must retain root and topology locks through commit: {source_locks:?}"
+        "protected refresh must retain root, scan and topology locks through commit: {source_locks:?}"
     );
     println!("protected source relation locks: {source_locks:?}");
     let buffer_before_concurrent_write = ts::pending_buffer_rows(&db, "public.readings").await;
@@ -1584,19 +1585,32 @@ async fn test_timescaledb_protected_trim_reconciliation() {
         writer_waiting_for_protection,
         "source DML must wait for the protected refresh transaction {protected_pid}"
     );
-    let writer_lock_modes: Vec<String> = sqlx::query_scalar(
-        "SELECT mode FROM pg_catalog.pg_locks WHERE pid=$1 AND NOT granted ORDER BY mode",
+    let writer_relation_locks: Vec<(i32, String, String)> = sqlx::query_as(
+        "WITH RECURSIVE logical_members(relid) AS ( \
+             SELECT 'public.readings'::regclass::oid \
+             UNION ALL \
+             SELECT i.inhrelid FROM pg_catalog.pg_inherits i \
+             JOIN logical_members m ON m.relid=i.inhparent \
+         ) SELECT l.relation::int, pg_catalog.format('%I.%I', n.nspname, c.relname), l.mode \
+           FROM pg_catalog.pg_locks l \
+           JOIN pg_catalog.pg_class c ON c.oid=l.relation \
+           JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace \
+           WHERE l.pid=$1 AND NOT l.granted \
+             AND l.relation IN (SELECT relid FROM logical_members) \
+           ORDER BY l.relation, l.mode",
     )
     .bind(writer_pid)
     .fetch_all(&db.pool)
     .await
     .unwrap();
     assert!(
-        writer_lock_modes.contains(&"RowExclusiveLock".to_string()),
-        "blocked source DML must expose its requested relation lock: {writer_lock_modes:?}"
+        writer_relation_locks
+            .iter()
+            .any(|(_, _, mode)| mode == "RowExclusiveLock"),
+        "blocked source DML must request RowExclusiveLock on the hypertable or a logical chunk: {writer_relation_locks:?}"
     );
     println!(
-        "source DML pid {writer_pid} waited on protected pid {protected_pid} with lock modes {writer_lock_modes:?}"
+        "source DML pid {writer_pid} waited on protected pid {protected_pid} with relation locks {writer_relation_locks:?}"
     );
     protected_tx.commit().await.unwrap();
     let rows_written = tokio::time::timeout(Duration::from_secs(15), concurrent_write)
