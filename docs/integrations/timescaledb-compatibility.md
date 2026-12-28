@@ -677,56 +677,81 @@ The only currently selected internal strategy after logical removal is the
 existing protected FULL reinitialization from surviving live source data.
 The typed removed-range and complete-group proof is recorded, but it does not
 select incremental deletion because source-driven removal has no pre-removal
-CDC catch-up witness. Recovery is exact for the current live-source result;
-it does not preserve removed history. Each consumer keeps its own baseline and
-reinitializes independently. The proof is constructed in the shared
+CDC catch-up witness. Each consumer keeps its own baseline and reinitializes
+independently. A rebuild from surviving rows is not generally equivalent to a
+cutoff-defined TRIM result: each eligible case needs an independent oracle
+that incorporates cutoff, grouping and alignment semantics. The proof is constructed in the shared
 `reconcile_source_descendants` path after topology and capture-function locks,
 so both manual refresh and scheduler-triggered reinitialization use the same
 check. An ordinary source refresh without retention metadata continues to use
 the existing topology and CDC recovery path without typed-range work.
 
 `test_timescaledb_protected_trim_reconciliation` is a test-hook-only installed
-extension witness allocated to the separate ASAN qualification lane. Runtime
-source `6257eb3c874d07e7bc48bba5e991b3325d133446` passed it on AMD64 for
-PostgreSQL 18.7 with TimescaleDB 2.31.2, 2.32.1 and 2.32.3 (one selected test
-passed and 13 other tests in the file were skipped in each run). The installed
-extension SHA-256 was
-`9a6b5e6ae9c88d803302291f195be2ef44c25ae9ba8c6f86a137f523e59a8b9a`; the
-candidate package image was
-`sha256:3544536bb6e95c08732dd562fd817da47f86c5c2d1ae4e70905e1e75195f9a4f`
-with runtime-source label `6257eb3c874d07e7bc48bba5e991b3325d133446`.
-Per-version installed images were TimescaleDB 2.31.2
-`sha256:f54eb1db43a6a6b6689925888db35b14aa428528bb46b203884901cb9330c789`,
-2.32.1 `sha256:6d5f474c2cc8420af713a4b19676bd9d7589a91a6221020a7f2f4cb07431d763`,
-and 2.32.3
-`sha256:afc3efeb0291258ac00ae1e6c6defdf25053af5e4eb13b6891db432fa52741bc`.
-The pinned TimescaleDB source image digests are in the declared compatibility
-matrix above. The focused zero-retry command was
-`cargo nextest run --features pg18,e2e-unsafe-test-hooks --test e2e_timescaledb_sql_tests --run-ignored all -E 'test(test_timescaledb_protected_trim_reconciliation)' --retries 0 --no-fail-fast`.
+extension witness allocated to the separate ASAN qualification lane. The
+pre-reconciliation runtime source
+`6257eb3c874d07e7bc48bba5e991b3325d133446` passed one selected witness on
+AMD64 for PostgreSQL 18.7 with TimescaleDB 2.31.2, 2.32.1 and 2.32.3 (one
+selected test passed and 13 tests in the file were filtered in each run).
+This is historical candidate evidence, not the reconciled result.
 
-The witness records distinct two-member and three-member consumer baselines,
-observes a candidate before independent `drop_chunks()`, then reads previous
-and current typed ranges and cutoff under the protected refresh path. The
-fast consumer receives an incomplete group proof and reinitializes; the slow
-consumer receives a complete group proof but also reinitializes because
-source-driven removal has no pre-removal CDC catch-up witness. A consumer
-without prior metadata reinitializes without inferring removed ranges. The
-test verifies rollback leaves result rows and frontier unchanged, checks exact
-live-source results for both consumers, and verifies later differential
-maintenance after a live-range insert. This establishes the selected protected
-recovery outcomes for this witness only; it does not qualify an incremental
-cut or other cutoff/removal layout.
+The original witness records distinct two-member and three-member consumer
+baselines, observes a candidate before independent `drop_chunks()`, then
+reads previous and current typed ranges and cutoff under the protected refresh
+path. The fast consumer receives an incomplete group proof and reinitializes;
+the slow consumer receives a complete group proof but also reinitializes
+because source-driven removal has no pre-removal CDC catch-up witness. A
+consumer without prior metadata reinitializes without inferring removed
+ranges. Before this reconciliation, result comparison used current live-source
+equality only; that was insufficient to certify cutoff semantics.
 
-The first run on the initial implementation exposed a stale test expectation
-for the promoted baseline member count (expected 1, observed 2). The assertion
-was corrected to the actual two-member current topology, and all three
-zero-retry reruns passed on the corrected runtime candidate. The test does not
-exercise scheduler execution, downstream streams, late historical writes,
-attachment or reattachment, compression, deterministic concurrent topology or
-capture-function lock barriers, restart, restore, or upgrade. A platform-matched
-ARM64 Stage B1 package run remains outstanding. Public hypertable TRIM,
-hypertable RETAIN and automatic delete-with-source remain disabled. Stage B1
-does not qualify admission or user-facing TRIM support.
+For the reconciled candidate, runtime source is
+`9a4ba317caa2d61dfaebf49b90a00a808786341d`, test source and candidate head
+are `67f450660666749f7899f28b01d38ebe66900866`, and the examined base is
+`2e377eebfa3f510d3ffde0b08761b8f6b8f101f1` (merged PR #1884). On an ARM64
+host and linux/arm64 PostgreSQL 18.7 containers, the updated test passed once
+on each of TimescaleDB 2.31.2, 2.32.1 and 2.32.3. Thirteen other tests in the
+binary were not selected; each selected case used zero retries. Each run used a task-scoped image and the
+`e2e-unsafe-test-hooks` feature; exact image IDs, installed-library and SQL
+hashes, pinned upstream image digests, nextest run IDs and raw logs are in
+[the Stage B1 evidence record](../../tests/release/evidence/v0.112.0-stageb1-arm64-67f450/README.md).
+
+The same record includes a separate normal ARM64 package build from the
+runtime source with no test-hook feature. It installed and loaded on
+PostgreSQL 18.7; the extension SQL had no TRIM test-hook names and pg_proc
+contained zero functions with test in their names. This verifies hook
+exclusion for that normal package only, not frozen release-package
+qualification.
+
+The test now freezes an independent reference table before source removal. It
+groups rows at or after the declared TIMESTAMPTZ cutoff by one-hour
+`time_bucket` and compares each consumer with that result as well as the
+post-removal live source. For this exact fixture, the slow consumer with a
+prior baseline and complete-group removed range is qualified protected
+reconciliation. The fast consumer with incomplete group evidence and the
+consumer without a prior baseline are protected recovery without retention
+certification. The test also checks that full transaction rollback leaves
+result rows and the frontier unchanged, and that a later live-range insert is
+maintained differentially. Incremental TRIM is not selected. These results do
+not establish equivalence for other cutoffs, query shapes, removal layouts or
+late-write patterns.
+
+Deterministic concurrent topology/capture barriers, lock timeout and
+cancellation behavior, CDC-buffer cleanup across independent consumer
+frontiers, downstream propagation, scheduler execution, late historical
+writes, attachment/reattachment, compression transitions, savepoint rollback,
+injected failures, retention-specific restart/restore/upgrade, restricted-role
+coverage, native PostgreSQL regression coverage on this candidate, AMD64
+current-candidate coverage and the full compatibility matrix remain
+unqualified. A read-only independent agent review after the oracle change
+confirmed that the slow-consumer classification matches the cutoff result and
+that the fast and missing-baseline cases remain recovery-only. It also
+confirmed the lock, consumer-buffer, failure, persistence and matrix gaps
+listed above. This was not a GitHub review approval. Lint exits successfully
+and Rust clippy passes, but the C build
+emits five unused-parameter warnings in installed PostgreSQL 18 headers, so
+the required zero-warning gate is unresolved. Public hypertable TRIM,
+hypertable RETAIN, automatic delete-with-source and managed source removal
+remain disabled.
 
 The general light-E2E fallback `PGT_DISABLE_NEXTEST=1 PGT_EXTENSION_DIR=target/light-e2e/pg_trickle-pg18 just test-light-e2e-fast` passed 1,776 tests across 94 targets, with 0 failures and 15 ignored, using the source-bound ARM64 package on the stock PostgreSQL 18.6 harness. The default nextest launcher failed before test execution because macOS Bash with `set -u` rejected expansion of an empty `capture_args` array. The successful fallback is general native E2E evidence; it does not replace the PostgreSQL 18.7 / TimescaleDB matrix or the outstanding lock and lifecycle witnesses above.
 
@@ -761,23 +786,21 @@ before admitting even a narrow hypertable TRIM configuration:
 | Review | Satisfy required independent review and record owner decisions for any remaining scope boundary. |
 | RETAIN boundary | Keep RETAIN disabled until PR 6 proves pre-removal catch-up, durable sealing, late-write handling and historical restoration. |
 
-PR #1886 (3A) merged at `ef518822`; its 29-case set passed on all three
-declared TimescaleDB versions and native controls on AMD64 and ARM64 for its
-recorded development candidate. This qualifies the relevant lifecycle and
-concurrency witnesses, not TRIM-specific alignment or activation. PR #1884
-(3B) remains draft on the same base, current head
-`7253f0ae91943e9400c8c167890cde112699dea7`. At the latest inspection, its
-2.32.3 AMD64/ARM64 cases and native AMD64 case passed; the native ARM64 case
-was still running. A full current-head 31-case Tier B result was not present.
-PR #1884 and Stage B1 both edit `.github/ci-suites.json` and this document;
-combine their case allocation and rerun it before either candidate is
-considered merge-qualified. Their runtime changes do not overlap. PR 3C has no
-open PR and still owns broader SQL/lifecycle composition. PR #1885's bounded
-performance investigation remains the baseline; this Stage B1 candidate did
-not measure typed-range acquisition, comparison, lock wait/hold, consumer
-coordination, or recovery costs, and no Stage B1 cost budget is claimed.
-Compression, populated reattachment, restore and upgrade do not gain TRIM
-support from this infrastructure alone.
+PR #1886 (3A) merged at `ef518822`; its lifecycle and concurrency evidence
+does not qualify TRIM-specific alignment or activation. PR #1884 (3B) is
+merged at `2e377eebfa3f510d3ffde0b08761b8f6b8f101f1`; its recovery machinery
+is integrated, but general restart/restore/upgrade results do not establish
+validity of Stage B1 retention metadata after those operations. PR #1890
+(native inheritance correction) is open, out of draft, and blocked in
+qualification on current main. PR #1891 (SQL/lifecycle composition) is open
+draft on a stale base; it has relevant witnesses but must be reconciled and
+its affected tests rerun before that composition is considered integrated.
+Stage B1 has not received either change. PR #1885's bounded performance
+investigation remains the baseline; this Stage B1 candidate did not measure
+typed-range acquisition, comparison, lock wait/hold, consumer coordination,
+or recovery costs, and no Stage B1 cost budget is claimed. Compression,
+populated reattachment, restore and upgrade do not gain TRIM support from this
+infrastructure alone.
 
 The release matrix runs `test_timescaledb_retention_dimensions` and
 `test_timescaledb_retention_alignment`. They execute the same catalog SQL
