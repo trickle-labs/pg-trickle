@@ -1,0 +1,44 @@
+{
+  "candidate_commit": "e038088564406e909d20f39f486872f068e2169e",
+  "comparison_boundaries": [
+    "initial",
+    "after-savepoint-cycle",
+    "after-join-and-delete-cycle",
+    "slow-catch-up",
+    "writer-uncommitted",
+    "after-writer-commit",
+    "final-slow-catch-up"
+  ],
+  "image": "pg_trickle_e2e:latest",
+  "negative_control": {
+    "detected_missing_rows": 2,
+    "kind": "missing row"
+  },
+  "operation_sequence": [
+    {
+      "boundary": "savepoint_commit",
+      "statements": [
+        "UPDATE reliability_50542026.items SET group_id = 2, amount = 11 WHERE id = 1347690535",
+        "SAVEPOINT discarded_suffix",
+        "UPDATE reliability_50542026.items SET group_id = 99, amount = 999 WHERE id = 1347690536",
+        "DELETE FROM reliability_50542026.items WHERE id = 1347690537",
+        "ROLLBACK TO SAVEPOINT discarded_suffix",
+        "UPDATE reliability_50542026.items SET group_id = NULL, amount = NULL WHERE id = 1347690537"
+      ]
+    },
+    {
+      "boundary": "duplicate_dimension_delete_and_null_insert",
+      "statements": [
+        "UPDATE reliability_50542026.tags SET label = 'gamma' WHERE tag_row_id = 1",
+        "DELETE FROM reliability_50542026.items WHERE id = 1347690539",
+        "INSERT INTO reliability_50542026.items VALUES (1347690544, 3, NULL, 5)"
+      ]
+    },
+    {
+      "boundary": "concurrent_writer_commit",
+      "statement": "UPDATE reliability_50542026.items SET group_id = 4, amount = 12 WHERE id = 1347690536"
+    }
+  ],
+  "scenario": "two consumers with downstream aggregate, savepoint rollback, and concurrent commit",
+  "seed": 1347690534
+}

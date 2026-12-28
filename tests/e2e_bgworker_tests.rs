@@ -126,6 +126,36 @@ async fn wait_for_scheduler_refresh(db: &E2eDb, pgt_name: &str, timeout: Duratio
     }
 }
 
+async fn assert_scheduled_differential_refresh(
+    db: &E2eDb,
+    pgt_name: &str,
+    previous_id: i64,
+    initial_data_timestamp: Option<String>,
+    query: &str,
+) {
+    let refreshed = db
+        .wait_for_auto_refresh_since(pgt_name, initial_data_timestamp, Duration::from_secs(60))
+        .await;
+    assert!(refreshed, "Scheduler did not refresh {pgt_name}");
+
+    let differential_completed: bool = db
+        .query_scalar(&format!(
+            "SELECT EXISTS ( \
+             SELECT 1 FROM pgtrickle.pgt_refresh_history h \
+             JOIN pgtrickle.pgt_stream_tables st USING (pgt_id) \
+             WHERE st.pgt_name = '{pgt_name}' AND h.refresh_id > {previous_id} \
+             AND h.initiated_by = 'SCHEDULER' AND h.action = 'DIFFERENTIAL' \
+             AND h.status = 'COMPLETED' AND NOT h.was_full_fallback \
+             AND COALESCE(UPPER(h.merge_strategy_used), '') NOT IN ('', 'FULL') )"
+        ))
+        .await;
+    assert!(
+        differential_completed,
+        "{pgt_name}: scheduler did not complete a non-fallback differential refresh"
+    );
+    db.assert_st_matches_query(pgt_name, query).await;
+}
+
 // ── Tests ──────────────────────────────────────────────────────────────────
 
 #[tokio::test]
@@ -1002,6 +1032,91 @@ async fn test_auto_refresh_differential_with_cdc() {
     // Verify data correctness between source and ST
     db.assert_st_matches_query("public.buf_st", "SELECT id, val FROM buf_src")
         .await;
+}
+
+/// Keep the playground's grouped join/window query correct on scheduler refresh.
+#[tokio::test]
+async fn test_scheduler_grouped_join_window_refreshes_differential() {
+    let db = E2eDb::new_on_postgres_db().await.with_extension().await;
+    configure_fast_scheduler(&db).await;
+    db.execute("CREATE TABLE scheduler_products (id INT PRIMARY KEY, category TEXT, name TEXT)")
+        .await;
+    db.execute(
+        "CREATE TABLE scheduler_orders (id SERIAL PRIMARY KEY, product_id INT REFERENCES scheduler_products(id), quantity INT)",
+    )
+    .await;
+    db.execute(
+        "INSERT INTO scheduler_products VALUES \
+         (1, 'Hardware', 'Widget'), (2, 'Hardware', 'Gadget'), \
+         (3, 'Software', 'License')",
+    )
+    .await;
+    db.execute(
+        "INSERT INTO scheduler_orders (product_id, quantity) VALUES \
+         (1, 5), (2, 3), (3, 2)",
+    )
+    .await;
+
+    let query = "SELECT p.category, p.name AS product_name, \
+                 SUM(o.quantity) AS total_sold, \
+                 RANK() OVER (PARTITION BY category ORDER BY SUM(o.quantity) DESC) AS rnk \
+                 FROM public.scheduler_orders o \
+                 JOIN public.scheduler_products p ON p.id = o.product_id \
+                 GROUP BY p.category, p.name";
+    db.create_st("scheduler_top_products", query, "1s", "DIFFERENTIAL")
+        .await;
+    db.assert_st_matches_query("scheduler_top_products", query)
+        .await;
+
+    let first_id: i64 = db
+        .query_scalar(
+            "SELECT COALESCE(MAX(h.refresh_id), 0) \
+             FROM pgtrickle.pgt_refresh_history h \
+             JOIN pgtrickle.pgt_stream_tables st USING (pgt_id) \
+             WHERE st.pgt_name = 'scheduler_top_products'",
+        )
+        .await;
+    let first_timestamp: Option<String> = db
+        .query_scalar_opt(
+            "SELECT data_timestamp::text FROM pgtrickle.pgt_stream_tables \
+             WHERE pgt_name = 'scheduler_top_products'",
+        )
+        .await;
+    db.execute("INSERT INTO scheduler_orders (product_id, quantity) VALUES (2, 8)")
+        .await;
+    assert_scheduled_differential_refresh(
+        &db,
+        "scheduler_top_products",
+        first_id,
+        first_timestamp,
+        query,
+    )
+    .await;
+
+    let second_id: i64 = db
+        .query_scalar(
+            "SELECT COALESCE(MAX(h.refresh_id), 0) \
+             FROM pgtrickle.pgt_refresh_history h \
+             JOIN pgtrickle.pgt_stream_tables st USING (pgt_id) \
+             WHERE st.pgt_name = 'scheduler_top_products'",
+        )
+        .await;
+    let second_timestamp: Option<String> = db
+        .query_scalar_opt(
+            "SELECT data_timestamp::text FROM pgtrickle.pgt_stream_tables \
+             WHERE pgt_name = 'scheduler_top_products'",
+        )
+        .await;
+    db.execute("UPDATE scheduler_products SET name = 'Gadget Pro' WHERE id = 2")
+        .await;
+    assert_scheduled_differential_refresh(
+        &db,
+        "scheduler_top_products",
+        second_id,
+        second_timestamp,
+        query,
+    )
+    .await;
 }
 
 /// Verify the scheduler correctly handles two healthy STs, refreshing both.

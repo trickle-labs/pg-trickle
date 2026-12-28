@@ -1,0 +1,2 @@
+2026-12-28 09:27:25.575 UTC [217] WARNING:  pg_trickle refresh worker: job 47 panicked (PG ERROR): column d2.product_name does not exist
+2026-12-28 09:27:25.616 UTC [89] WARNING:  pg_trickle: parallel dispatch — job 47 failed permanently
