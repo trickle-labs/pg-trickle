@@ -232,25 +232,41 @@ preserved in the [PR 3A evidence directory](../../tests/release/evidence/v0.112.
 
 ### PR 3C SQL/lifecycle composition
 
-Integrated candidate `9d17c47bb59aa36bd15618081583b9abff0d009e` includes PR 3C
-and current `main` at `9421b2fd8fff5572fc5ff7aad6a98848343842f9`. Its exact
-Linux ARM64 development package passed the 35-case Tier B selection for each
+Integrated candidate `8281a6c4906fbc68a7415896a5296bf1f01d5038` includes PR 3C
+and current `main` at `9421b2fd8fff5572fc5ff7aad6a98848343842f9`. Its Linux
+ARM64 development package passed the 35-case Tier B selection for each
 declared TimescaleDB version and all six native PostgreSQL controls: 111/111
-required cases, zero failures, skipped required cases, retries, or
-exclusions. The six new SQL/lifecycle composition witnesses ran in each
-TimescaleDB configuration. Package provenance, installed-library hashes,
-task-owned image IDs, and raw reports are in the
-[current-main ARM64 evidence directory](../../tests/release/evidence/v0.112.0-pr3c-current-main-9d17c47-arm64/README.md).
+required cases, zero failures, skipped cases, retries, or exclusions. All 20
+lifecycle capability dispositions qualified on each TimescaleDB version.
+The six new SQL/lifecycle composition witnesses ran in every TimescaleDB
+configuration. Package provenance, installed-library hashes, task-owned image
+IDs, and raw reports are in the
+[current-main ARM64 evidence directory](../../tests/release/evidence/v0.112.0-pr3c-current-main-arm64/README.md).
 
-The earlier source/test candidate `130b51a30125ac336dcbbe4222def9adc63728b9`
-passed 222/222 Tier B cases across AMD64 and ARM64; its reports remain
-[available here](../../tests/release/evidence/v0.112.0-pr3c-arm64-candidate-130b51a/README.md).
-Those results predate the current-main merge. Current-main AMD64 Tier B
-qualification and PR 3B restore/upgrade composition are still pending, so
-current-main cross-architecture and general recovery qualification are not
-claimed. Stage B2 activation and the frozen v0.112.0 release package also
-remain unqualified. Public hypertable TRIM, RETAIN, automatic
-delete-with-source, and managed source removal remain disabled.
+The first hosted AMD64 Tier B attempt, run
+[52322365389](https://github.com/trickle-labs/pg-trickle/actions/runs/52322365389),
+used candidate `80c0be512fc9e23bd0649fa94301cd3d57d045df` based on that same
+current main. It passed 35/35 on 2.31.2, 34/35 on 2.32.1, 35/35 on 2.32.3,
+and 6/6 native controls. Its one failure was an assertion that required the
+effective mode to equal DIFFERENTIAL after insert-only DML, although the
+runtime used its valid APPEND_ONLY differential fast path. The test-only
+correction at `8281a6c` accepts either effective mode while retaining the
+differential action, non-FULL strategy, no-fallback/no-reinitialization, and
+exact-result checks. No runtime behavior changed. That full failed first
+attempt remains in the [AMD64 evidence directory](../../tests/release/evidence/v0.112.0-pr3c-current-main-amd64/README.md).
+
+The corrected full hosted AMD64 Tier B run
+[#52325681169](https://github.com/trickle-labs/pg-trickle/actions/runs/52325681169)
+passed 35/35 on each declared TimescaleDB version and 6/6 native PostgreSQL
+controls: 111/111 cases, zero failures, skips, retries, or exclusions. All 20
+lifecycle capability dispositions qualified for each TimescaleDB version.
+Together with ARM64, the current-main development-package matrix passed
+222/222 cases. Package provenance, installed-library hashes, image IDs, and
+raw reports are in the [current-main AMD64 evidence directory](../../tests/release/evidence/v0.112.0-pr3c-current-main-amd64/README.md).
+PR 3B restore/upgrade composition remains outstanding, as do Stage B2
+activation and the frozen v0.112.0 release package. Public hypertable TRIM,
+RETAIN, automatic delete-with-source, and managed source removal remain
+disabled.
 
 TimescaleDB TRIM, RETAIN and automatic delete-with-source remain disabled.
 Successful split, merge, compression or conversion qualification does not

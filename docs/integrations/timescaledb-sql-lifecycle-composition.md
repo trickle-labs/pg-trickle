@@ -62,36 +62,54 @@ action, effective mode, strategy, exact query result, and frontier evidence.
 
 ## Exact current-main development-package qualification
 
-Integrated candidate `9d17c47bb59aa36bd15618081583b9abff0d009e` merges the PR
-3C source/test candidate and evidence follow-up with current `main` at
-`9421b2fd8fff5572fc5ff7aad6a98848343842f9`. The exact Linux ARM64 package
-passed the complete Tier B matrix on PostgreSQL 18.7: 35/35 cases on each
-TimescaleDB 2.31.2, 2.32.1, and 2.32.3, plus 6/6 native PostgreSQL controls.
-All 111 required cases passed with zero failures, skipped required cases,
-retries, or exclusions. Each TimescaleDB run includes all six PR 3C
-composition cases and applicable existing lifecycle, SQL-contract, recovery,
-compatibility, and oracle cases. The raw reports check native-query equality,
+Integrated candidate `8281a6c4906fbc68a7415896a5296bf1f01d5038` is based on
+current `main` at `9421b2fd8fff5572fc5ff7aad6a98848343842f9`. Its exact Linux
+ARM64 development package passed the complete PostgreSQL 18.7 Tier B matrix:
+35/35 cases on each TimescaleDB 2.31.2, 2.32.1, and 2.32.3, plus 6/6 native
+PostgreSQL controls. All 111 selected cases passed with zero failures,
+skipped cases, retries, or exclusions. All 20 lifecycle capability
+dispositions qualified on each TimescaleDB version. The six PR 3C composition
+cases ran on every TimescaleDB version. Reports check native-query equality,
 actual action/effective mode, consumer frontiers, protected recovery,
 autonomous policy execution, and later differential maintenance where
 supported.
 
-The ARM64 package payload SHA-256 is
-`1d7c0c1c925d43b971eafd08f08a1e4a67f08a3835041d9e6f52ba64e09569a7`; its
+The ARM64 package archive SHA-256 is
+`05937216e0031234475b98bc38fc5479ac82d02a4b722fa125038cd9979b4b2e`; its
+payload SHA-256 is
+`1d7c0c1c925d43b971eafd08f08a1e4a67f08a3835041d9e6f52ba64e09569a7`, and its
 installed `pg_trickle.so` SHA-256 is
 `917e8838754b93c51452f089b58242a650a40b42bab70e109ae1d264b50fcfce`. The
-package is Linux ARM64, PostgreSQL 18.7, release profile, `pg18` feature, no
-instrumentation, and extension version 0.111.0. It is a development package,
-not the frozen v0.112.0 release package. Full manifests, task-owned image IDs,
-commands, exact case reports, SQL artifacts, and installation attestations
-are retained in the
-[current-main ARM64 evidence directory](../../tests/release/evidence/v0.112.0-pr3c-current-main-9d17c47-arm64/README.md).
+package is release-profile Linux ARM64 with PostgreSQL 18.7, `pg18`, no
+instrumentation, and extension version 0.111.0. It is not the frozen
+v0.112.0 release package. Manifests, task-owned image IDs, exact commands,
+case reports, SQL artifacts, and installation attestations are retained in
+the [current-main ARM64 evidence directory](../../tests/release/evidence/v0.112.0-pr3c-current-main-arm64/README.md).
 
-The earlier PR source/test candidate `130b51a30125ac336dcbbe4222def9adc63728b9`
-also passed the complete 222-case Tier B matrix on AMD64 and ARM64. Those
-reports remain in the
-[initial cross-architecture evidence directory](../../tests/release/evidence/v0.112.0-pr3c-arm64-candidate-130b51a/README.md),
-but they predate the current-main merge. The current-main AMD64 rerun is
-pending and is not inferred from the earlier candidate's result.
+The first current-main AMD64 run
+[#52322365389](https://github.com/trickle-labs/pg-trickle/actions/runs/52322365389)
+used `80c0be512fc9e23bd0649fa94301cd3d57d045df`. It recorded 35/35 on 2.31.2,
+34/35 on 2.32.1, 35/35 on 2.32.3, and 6/6 native; the one failure was the
+overstrict effective-mode assertion documented in the AMD64 evidence. The
+test-only correction at `8281a6c` accepts `APPEND_ONLY` as a valid differential
+fast path while retaining the action, non-FULL strategy, no-fallback,
+no-reinitialization, and exact-result checks. No runtime code changed. The
+corrected hosted AMD64 Tier B run
+[#52325681169](https://github.com/trickle-labs/pg-trickle/actions/runs/52325681169)
+passed 35/35 on each declared TimescaleDB version and 6/6 native controls,
+with zero failures, skipped cases, retries, or exclusions. All 20 lifecycle
+capability dispositions qualified on each TimescaleDB version. Together with
+ARM64, the current-main development-package matrix passed 222/222 cases. Its
+AMD64 package archive SHA-256 is
+`5b493b74e7aca8178c507b65b24751340b93d3263407fd2097e2ff66885d59a0`, its
+payload SHA-256 is
+`fe2b84e6bafe783e14dc043335a6d477dd00cdb6f5fa187d2cd90f88e2b02e6b`, and its
+installed `pg_trickle.so` SHA-256 is
+`e5b5b232a6a225d8e91aed5db5876a057aeaf3bd48297fcadeaa9a78727fdda8`. The
+[AMD64 evidence directory](../../tests/release/evidence/v0.112.0-pr3c-current-main-amd64/README.md)
+retains the package, image IDs, raw reports, installation attestations, exact
+case lists, and logs. The first failure remains recorded; the passing rerun
+does not replace it.
 
 Exploratory runs found a MIN/MAX mismatch when a group hidden by HAVING became
 visible after protected source-removal recovery. The existing group was absent
@@ -149,17 +167,16 @@ repository's Python 3.10 type syntax; `just lint` passed with Python 3.12.
 These environment-limited first attempts are documented and do not replace
 the passing host reruns.
 
-| PostgreSQL | TimescaleDB | Current-main ARM64 | Earlier candidate AMD64 |
+| PostgreSQL | TimescaleDB | Current-main ARM64 | Current-main AMD64 |
 |---|---|---|---|
-| 18.7 | 2.31.2 | Tier B 35/35; zero required failures/skips/retries/exclusions | Tier B 35/35; zero failures/skips/retries/exclusions |
-| 18.7 | 2.32.1 | Tier B 35/35; zero required failures/skips/retries/exclusions | Tier B 35/35; zero failures/skips/retries/exclusions |
-| 18.7 | 2.32.3 | Tier B 35/35; zero required failures/skips/retries/exclusions | Tier B 35/35; zero failures/skips/retries/exclusions |
-| 18.7 | absent | Tier B 6/6; zero required failures/skips/retries/exclusions | Tier B 6/6; zero failures/skips/retries/exclusions |
+| 18.7 | 2.31.2 | Tier B 35/35; zero failures/skips/retries/exclusions | Tier B 35/35; zero failures/skips/retries/exclusions |
+| 18.7 | 2.32.1 | Tier B 35/35; zero failures/skips/retries/exclusions | Tier B 35/35; zero failures/skips/retries/exclusions |
+| 18.7 | 2.32.3 | Tier B 35/35; zero failures/skips/retries/exclusions | Tier B 35/35; zero failures/skips/retries/exclusions |
+| 18.7 | absent | Tier B 6/6; zero failures/skips/retries/exclusions | Tier B 6/6; zero failures/skips/retries/exclusions |
 
-Current-main ARM64 executed 111/111 required cases. The earlier source/test
-candidate executed 222/222 across both architectures; a current-main AMD64
-rerun is still required before claiming a current-main cross-architecture
-result.
+Current-main ARM64 and AMD64 each executed 111/111 required cases. Their
+combined current-main result is 222/222. The earlier pre-merge 130b candidate
+is not used to infer either architecture's current-main result.
 
 Development-package results and final frozen v0.112.0 release-package results
 must remain separate. Record source revision, package payload and installed
@@ -168,7 +185,7 @@ case counts, and every first-attempt failure with each run.
 
 ## Coordination and retention boundary
 
-PR 3B (#1884, current head `50cc0a40e78a14dee583be7656f87b095034e621`, open
+PR 3B (#1884, current head `c00102f252f461d1e434a9ce3993b07d2e385a64`, open
 and ready for review) owns general restart, backup/restore, and upgrade
 mechanics. Its `test_timescaledb_logical_restore_adopts_and_reinitializes_time_bucket_consumers`
 preserves a persisted rollup through capture adoption and protected baseline
@@ -176,9 +193,11 @@ promotion. Its
 `test_timescaledb_pg_trickle_upgrade_from_v01100_preserves_pending_cdc` uses a
 grouped `time_bucket` consumer, different consumer frontiers, pending CDC,
 compressed data, exact equality, and later differential refresh. PR 3C adds
-restart composition for the aggregate families above. The restore and upgrade
-cases remain unqualified by this PR until PR 3B lands and both suites are
-reconciled and rerun on the exact 3C candidate.
+restart composition for the aggregate families above, and the existing logical
+restore time-bucket witness is included in both current-main matrices. The
+broader PR 3B restore and upgrade composition remains unqualified by this PR
+until PR 3B lands and both suites are reconciled and rerun on the exact 3C
+candidate.
 
 Stage B1 (#1889) owns protected source-driven TRIM reconciliation. The relevant
 handoff from this matrix is the bucket-aligned and non-aligned removal pair,
@@ -200,19 +219,14 @@ delete-with-source, and managed source removal stay disabled.
 
 ## Remaining qualification gates
 
-- Reconcile PR 3A lifecycle dispositions and PR 3B recovery/upgrade fixtures
-  against current main and preserve their required cases.
-- Reconcile and execute PR 3B restore/upgrade composition on the final 3C
-  candidate after PR #1884 lands.
-- Complete current-main AMD64 Tier B qualification; current-main ARM64 is
-  complete, while the earlier AMD64 result binds to source/test candidate
-  `130b51a`.
+- Reconcile PR 3A lifecycle dispositions, PR 3B recovery/upgrade fixtures, and
+  relevant parallel work against current main while preserving their required
+  cases.
+- Reconcile and execute broader PR 3B restore/upgrade composition on the final
+  3C candidate after PR #1884 lands.
 - Re-run affected qualification after PR 3B and relevant parallel PRs merge;
-  the current ARM64 verdict binds to integrated candidate `9d17c47` and its
-  Linux ARM64 development package.
-- Execute the relevant DVM, integration, script, documentation, and installed
-  extension layers on the final candidate. Re-run affected cases after any
-  runtime, test, matrix, or base revision change.
+  the current cross-architecture verdict binds to `8281a6c` and its 0.111.0
+  development packages, not the frozen v0.112.0 release package.
 - Execute final-candidate restart/restore/upgrade composition after PR 3B is
   merged and its fixtures are reconciled.
 - Obtain independent review and mandatory merge-queue qualification. Exact
