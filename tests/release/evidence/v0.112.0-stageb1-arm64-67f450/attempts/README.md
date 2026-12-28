@@ -31,8 +31,22 @@ witnesses. They are not test passes and are excluded from the result counts.
 - The sandbox Python script suite hit denied ps and /dev/fd access. The host
   rerun passed 676 tests with one skip. The raw sandbox output was not
   retained.
+- `just check-docs-drift` first used the system Python 3.9 and failed on the
+  script's `Path | None` type annotation. Rerunning with the repository's
+  Python 3.15 path completed the generated-catalog checks successfully.
+- An early cutoff-oracle comparison used every materialized result column,
+  including internal output columns that the independent reference did not
+  contain. Its raw 2.31.2 failure is retained in
+  2.31.2-lock-oracle-column-mismatch.log. The comparator was corrected to
+  compare the query's public bucket and count columns.
+- An initial lock test expected a source INSERT to finish while protected
+  refresh locks were held. The bounded wait failed, showing that the existing
+  source SHARE lock blocks RowExclusive DML through transaction commit. Its raw
+  output is retained in the [lock evidence attempts](../../v0.112.0-stageb1-locks-baee8e8/attempts/pre-fix-dml-blocking-assumption.log);
+  the corrected test observes the blocking PID and lock, commits the
+  protected transaction, and verifies the insert and its CDC row then complete.
 
-The first four failures are package/test-launch setup failures, not correctness
-test failures. The Python sandbox failures are infrastructure failures; their
-corrected host runs are the recorded results. The later ARM64 package and
-hook-exclusion result are recorded in the parent evidence file.
+The image, reporter, and Python failures above are setup or infrastructure
+failures. The two test failures were test-oracle/assertion defects; both were
+preserved, fixed, and followed by passing selected witnesses. The later ARM64
+package and hook-exclusion result are recorded in the parent evidence file.

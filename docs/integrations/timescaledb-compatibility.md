@@ -661,17 +661,27 @@ protected recovery is in the same result-state transaction.
 Protected reads require READ COMMITTED. The reused PR 2 order pins source
 roots in ACCESS SHARE, takes source-root and descendant SHARE UPDATE EXCLUSIVE
 topology locks parent-first, then takes FOR SHARE locks on capture functions.
-These locks remain held through refresh commit. Source DML remains available;
-topology changes that conflict with these locks wait or force reconciliation
-to recover. The reader rechecks trusted TimescaleDB identity, logical member
-OIDs, typed ranges, grouping identity and cutoff after the locks. A Stage A
-candidate remains an observation and is not reused as an execution token.
+These locks remain held through refresh commit. The existing refresh path also
+holds source SHARE locks: an INSERT's RowExclusive request is blocked until
+commit, then its CDC row is written normally. The topology SHARE UPDATE
+EXCLUSIVE mode alone is DML-compatible, but the complete refresh protocol is
+not. The reader rechecks trusted TimescaleDB identity, logical member OIDs,
+typed ranges, grouping identity and cutoff after the locks. A Stage A candidate
+remains an observation and is not reused as an execution token.
 
-This protocol is reused from PR 2 and inspected in the Stage B1 code path; the
-current installed-extension witness does not yet include deterministic
-`pg_locks` barriers for concurrent detach, attachment, replacement, capture
-function DDL or a competing consumer. The lock modes and ordering are therefore
-the implemented protocol, not a complete experimental concurrency qualification.
+This protocol is reused from PR 2. A new installed-extension witness adds
+bounded `pg_stat_activity`/`pg_locks` barriers for one source INSERT and one
+TimescaleDB `drop_chunks()` during protected action transactions. It observes
+the source root holding ACCESS SHARE, SHARE and SHARE UPDATE EXCLUSIVE; the
+INSERT waits on the protected backend requesting RowExclusiveLock, and one CDC
+row is present after commit. A separate `drop_chunks()` waits on the protected
+backend requesting AccessExclusiveLock on a catalog-named logical chunk in the
+source's `pg_inherits` tree, then completes after commit. The test asserts the
+lock mode and target, not just the existence of a pending lock. The protected
+backend also asserts it holds the source-root ShareLock, and the blocked INSERT
+asserts RowExclusiveLock on the source root or a logical chunk. This establishes
+those two interleavings on the tested configurations; it is not a complete
+experimental qualification of topology/capture concurrency.
 
 The only currently selected internal strategy after logical removal is the
 existing protected FULL reinitialization from surviving live source data.
@@ -705,8 +715,8 @@ ranges. Before this reconciliation, result comparison used current live-source
 equality only; that was insufficient to certify cutoff semantics.
 
 For the reconciled candidate, runtime source is
-`9a4ba317caa2d61dfaebf49b90a00a808786341d`, test source and candidate head
-are `67f450660666749f7899f28b01d38ebe66900866`, and the examined base is
+`9a4ba317caa2d61dfaebf49b90a00a808786341d`, cutoff-oracle test source is
+`67f450660666749f7899f28b01d38ebe66900866`, and the examined base is
 `2e377eebfa3f510d3ffde0b08761b8f6b8f101f1` (merged PR #1884). On an ARM64
 host and linux/arm64 PostgreSQL 18.7 containers, the updated test passed once
 on each of TimescaleDB 2.31.2, 2.32.1 and 2.32.3. Thirteen other tests in the
@@ -714,6 +724,13 @@ binary were not selected; each selected case used zero retries. Each run used a 
 `e2e-unsafe-test-hooks` feature; exact image IDs, installed-library and SQL
 hashes, pinned upstream image digests, nextest run IDs and raw logs are in
 [the Stage B1 evidence record](../../tests/release/evidence/v0.112.0-stageb1-arm64-67f450/README.md).
+
+The strengthened lock/DML test source is
+`baee8e8b54f3af7fd85d76548845df4625cfee53`. It ran once with zero retries
+on ARM64 PostgreSQL 18.7 / TimescaleDB 2.31.2, 2.32.1 and 2.32.3; one test
+passed and 13 tests in the binary were not selected for each configuration.
+Raw stdout includes the observed lock modes and both bounded waits in the
+[lock evidence record](../../tests/release/evidence/v0.112.0-stageb1-locks-baee8e8/README.md).
 
 The same record includes a separate normal ARM64 package build from the
 runtime source with no test-hook feature. It installed and loaded on
@@ -735,19 +752,26 @@ maintained differentially. Incremental TRIM is not selected. These results do
 not establish equivalence for other cutoffs, query shapes, removal layouts or
 late-write patterns.
 
-Deterministic concurrent topology/capture barriers, lock timeout and
-cancellation behavior, CDC-buffer cleanup across independent consumer
-frontiers, downstream propagation, scheduler execution, late historical
-writes, attachment/reattachment, compression transitions, savepoint rollback,
-injected failures, retention-specific restart/restore/upgrade, restricted-role
-coverage, native PostgreSQL regression coverage on this candidate, AMD64
-current-candidate coverage and the full compatibility matrix remain
-unqualified. A read-only independent agent review after the oracle change
-confirmed that the slow-consumer classification matches the cutoff result and
-that the fast and missing-baseline cases remain recovery-only. It also
-confirmed the lock, consumer-buffer, failure, persistence and matrix gaps
-listed above. This was not a GitHub review approval. Lint exits successfully
-and Rust clippy passes, but the C build
+The strengthened lock witness also freezes a nonempty March 3 reference and
+an empty March 4 reference before their respective external removals. It
+compares each protected result with the applicable cutoff reference in both
+directions. This verifies the observed removals against cutoff semantics for
+this fixture, including a group that must remain and a later group that must
+expire.
+
+Attachment/reattachment, split/merge, compression transitions, policy
+execution, capture-function replacement, a competing consumer, scheduler
+execution, lock timeout and cancellation, CDC-buffer cleanup across independent
+consumer frontiers, downstream propagation, late historical writes, savepoint
+rollback, injected failures, retention-specific restart/restore/upgrade,
+restricted-role coverage, native PostgreSQL regression coverage on this
+candidate, AMD64 current-candidate coverage and the full compatibility matrix
+remain unqualified. The earlier read-only independent agent review covered the
+cutoff-oracle change at test source `67f450...`. A follow-up independent
+read-only review of the strengthened test source `baee8e8...` found no material
+issue in its lock and cutoff assertions; that review was scoped to this witness,
+not full Stage B1 qualification or GitHub review approval. Lint exits
+successfully and Rust clippy passes, but the C build
 emits five unused-parameter warnings in installed PostgreSQL 18 headers, so
 the required zero-warning gate is unresolved. Public hypertable TRIM,
 hypertable RETAIN, automatic delete-with-source and managed source removal
@@ -791,11 +815,11 @@ does not qualify TRIM-specific alignment or activation. PR #1884 (3B) is
 merged at `2e377eebfa3f510d3ffde0b08761b8f6b8f101f1`; its recovery machinery
 is integrated, but general restart/restore/upgrade results do not establish
 validity of Stage B1 retention metadata after those operations. PR #1890
-(native inheritance correction) is open, out of draft, and blocked in
-qualification on current main. PR #1891 (SQL/lifecycle composition) is open
-draft on a stale base; it has relevant witnesses but must be reconciled and
-its affected tests rerun before that composition is considered integrated.
-Stage B1 has not received either change. PR #1885's bounded performance
+(native inheritance correction) remains open and is not integrated. PR #1891
+(SQL/lifecycle composition) remains open and draft with a DIRTY merge state;
+its relevant witnesses are not integrated into Stage B1. If either PR merges
+first, reconcile this branch and rerun affected retention-specific cases.
+Stage B1 has not received either runtime change. PR #1885's bounded performance
 investigation remains the baseline; this Stage B1 candidate did not measure
 typed-range acquisition, comparison, lock wait/hold, consumer coordination,
 or recovery costs, and no Stage B1 cost budget is claimed. Compression,

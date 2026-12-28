@@ -4,6 +4,11 @@ This record covers one Stage B1 test-hook witness on the reconciled PR #1889
 candidate. It is development evidence and does not complete Stage B1 or permit
 public retention activation.
 
+This record is specific to the cutoff-oracle test source listed below. A
+follow-up deterministic source-DML and `drop_chunks()` lock witness is retained
+separately at
+[`v0.112.0-stageb1-locks-baee8e8`](../v0.112.0-stageb1-locks-baee8e8/README.md).
+
 ## Revision and build provenance
 
 - Examined base: 2e377eebfa3f510d3ffde0b08761b8f6b8f101f1 (main after PR #1884).
