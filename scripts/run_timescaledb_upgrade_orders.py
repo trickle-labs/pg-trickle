@@ -212,8 +212,12 @@ class QualificationRun:
     def state(self) -> dict[str, Any]:
         consumers = self.sql(
             "SELECT string_agg(pgt_name::text || '|' || pgt_id::text || '|' || pgt_relid::text || '|' || "
-            "md5(defining_query) || '|' || status || '|' || needs_reinit || '|' || "
+            "md5(defining_query) || '|' || status || '|' || "
             "coalesce(frontier::text, 'NULL'), ';' ORDER BY pgt_name) "
+            "FROM pgtrickle.pgt_stream_tables WHERE pgt_schema = 'upgrade_qual'"
+        )
+        consumer_reinit_state = self.sql(
+            "SELECT string_agg(pgt_name::text || '|' || needs_reinit::text, ';' ORDER BY pgt_name) "
             "FROM pgtrickle.pgt_stream_tables WHERE pgt_schema = 'upgrade_qual'"
         )
         frontier_count = int(self.sql(
@@ -262,6 +266,7 @@ class QualificationRun:
         )
         return {
             "consumer_state": consumers,
+            "consumer_reinit_state": consumer_reinit_state,
             "postgres_version": self.sql("SELECT current_setting('server_version')"),
             "source_relation_identity": stable_name_parts[0],
             "source_stable_name": source_stable_name,
@@ -317,21 +322,44 @@ class QualificationRun:
     def catch_up_and_verify(self) -> dict[str, Any]:
         self.sql("SELECT pgtrickle.resume_all()")
         before = self.state()
-        if before["frontier_count"] != 2 or before["pending_buffer_rows"] < 1:
-            raise ValueError(f"upgrade lost pending independent consumer state: {before}")
-        actions = {
-            "upgrade_qual.fast": self.refresh("upgrade_qual.fast", expected="DIFFERENTIAL"),
-            "upgrade_qual.slow": self.refresh("upgrade_qual.slow", expected="DIFFERENTIAL"),
-        }
+        if (
+            before["consumer_reinit_state"] != "fast|true;slow|false"
+            or before["frontier_count"] != 2
+            or before["pending_buffer_rows"] < 1
+        ):
+            raise ValueError(f"upgrade did not retain pending consumers for protected recovery: {before}")
+        actions = {"upgrade_qual.fast": self.refresh("upgrade_qual.fast", expected="REINITIALIZE")}
+        after_fast_reinit = self.state()
+        slow_before = next((row for row in before["consumer_state"].split(";") if row.startswith("slow|")), None)
+        slow_after = next((row for row in after_fast_reinit["consumer_state"].split(";") if row.startswith("slow|")), None)
+        if (
+            after_fast_reinit["consumer_reinit_state"] != "fast|false;slow|false"
+            or after_fast_reinit["frontier_count"] != 2
+            or after_fast_reinit["pending_buffer_rows"] < 1
+            or slow_after is None
+            or slow_after != slow_before
+        ):
+            raise ValueError(f"protected rollup recovery did not preserve the slow consumer's CDC: {after_fast_reinit}")
+        actions["upgrade_qual.slow"] = self.refresh("upgrade_qual.slow", expected="DIFFERENTIAL")
         after = self.state()
-        if after["pending_buffer_rows"] != 0 or after["frontier_count"] != 1:
+        if (
+            after["consumer_reinit_state"] != "fast|false;slow|false"
+            or after["pending_buffer_rows"] != 0
+            or after["frontier_count"] != 1
+        ):
             raise ValueError(f"consumer catch-up did not drain only satisfied CDC: {after}")
         self.sql("INSERT INTO upgrade_qual.h VALUES (6, '2026-03-08', 60)")
         later = {
             "upgrade_qual.fast": self.refresh("upgrade_qual.fast", expected="DIFFERENTIAL"),
             "upgrade_qual.slow": self.refresh("upgrade_qual.slow", expected="DIFFERENTIAL"),
         }
-        return {"before_catch_up": before, "after_catch_up": after, "refreshes": actions, "later_refreshes": later}
+        return {
+            "before_catch_up": before,
+            "after_fast_reinit": after_fast_reinit,
+            "after_catch_up": after,
+            "refreshes": actions,
+            "later_refreshes": later,
+        }
 
 
 def _candidate_version(package_dir: Path) -> str:
@@ -436,7 +464,11 @@ def run_order(
         qualification.start_image(source_image)
         qualification.prepare_database(historical_package_dir)
         before = qualification.state()
-        if before["frontier_count"] != 2 or before["pending_buffer_rows"] < 1:
+        if (
+            before["consumer_reinit_state"] != "fast|false;slow|false"
+            or before["frontier_count"] != 2
+            or before["pending_buffer_rows"] < 1
+        ):
             raise ValueError(f"pre-upgrade independent pending frontier fixture is invalid: {before}")
         if not before["postgres_version"].startswith("18.7 "):
             raise ValueError(f"expected PostgreSQL 18.7 before upgrade, observed {before['postgres_version']}")
@@ -452,12 +484,17 @@ def run_order(
             raise ValueError("pg_trickle did not begin at the published v0.110.0 package")
 
         candidate_version = _candidate_version(candidate_package_dir)
+        expected_after_timescaledb = dict(before)
+        expected_after_timescaledb["consumer_reinit_state"] = "fast|true;slow|false"
         if order == "timescaledb-first":
             qualification.start_image(target_image)
             qualification.upgrade_timescaledb()
             after_timescaledb = qualification.state()
-            if after_timescaledb != before:
-                raise ValueError(f"TimescaleDB update changed pending consumer state: {before} -> {after_timescaledb}")
+            if after_timescaledb != expected_after_timescaledb:
+                raise ValueError(
+                    "TimescaleDB update did not preserve pending state and mark only the "
+                    f"time_bucket rollup for reinitialization: {before} -> {after_timescaledb}"
+                )
             qualification.upgrade_pg_trickle(candidate_version)
         else:
             qualification.switch_pg_trickle_package(candidate_package_dir)
@@ -467,10 +504,16 @@ def run_order(
                 raise ValueError(f"pg_trickle update changed pending consumer state: {before} -> {after_pg_trickle}")
             qualification.start_image(target_image)
             qualification.upgrade_timescaledb()
+            after_timescaledb = qualification.state()
+            if after_timescaledb != expected_after_timescaledb:
+                raise ValueError(
+                    "TimescaleDB update did not preserve pending state and mark only the "
+                    f"time_bucket rollup for reinitialization: {before} -> {after_timescaledb}"
+                )
 
         after_upgrades = qualification.state()
-        if after_upgrades != before:
-            raise ValueError(f"extension ordering changed pending consumer state: {before} -> {after_upgrades}")
+        if after_upgrades != expected_after_timescaledb:
+            raise ValueError(f"extension ordering changed pending consumer state: {expected_after_timescaledb} -> {after_upgrades}")
         if qualification.sql("SELECT extversion FROM pg_extension WHERE extname = 'pg_trickle'") != candidate_version:
             raise ValueError("final pg_trickle extension version mismatch")
         if qualification.sql("SELECT extversion FROM pg_extension WHERE extname = 'timescaledb'") != "2.32.3":

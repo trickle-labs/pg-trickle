@@ -186,6 +186,68 @@ class TimescaleDBUpgradeOrderTests(unittest.TestCase):
         self.assertIn("h.action || '|' || h.status", statement)
         self.assertIn("ORDER BY h.refresh_id DESC", statement)
 
+    def test_catch_up_reinitializes_rollup_before_slow_differential_refresh(self) -> None:
+        before = {
+            "consumer_reinit_state": "fast|true;slow|false",
+            "consumer_state": "fast|1|19774|fast-query|ACTIVE|fast-frontier;slow|2|19817|slow-query|ACTIVE|slow-frontier",
+            "frontier_count": 2,
+            "pending_buffer_rows": 3,
+        }
+        after_fast_reinit = {
+            "consumer_reinit_state": "fast|false;slow|false",
+            "consumer_state": "fast|1|19774|fast-query|ACTIVE|caught-up;slow|2|19817|slow-query|ACTIVE|slow-frontier",
+            "frontier_count": 2,
+            "pending_buffer_rows": 3,
+        }
+        after_catch_up = {
+            "consumer_reinit_state": "fast|false;slow|false",
+            "consumer_state": "fast|1|19774|fast-query|ACTIVE|caught-up;slow|2|19817|slow-query|ACTIVE|caught-up",
+            "frontier_count": 1,
+            "pending_buffer_rows": 0,
+        }
+        qualification = object.__new__(upgrade_orders.QualificationRun)
+        qualification.sql = Mock()
+        qualification.state = Mock(side_effect=[before, after_fast_reinit, after_catch_up])
+        qualification.refresh = Mock(side_effect=[
+            "REINITIALIZE|COMPLETED",
+            "DIFFERENTIAL|COMPLETED",
+            "DIFFERENTIAL|COMPLETED",
+            "DIFFERENTIAL|COMPLETED",
+        ])
+
+        evidence = qualification.catch_up_and_verify()
+
+        self.assertEqual(evidence["after_fast_reinit"], after_fast_reinit)
+        self.assertEqual(evidence["refreshes"]["upgrade_qual.fast"], "REINITIALIZE|COMPLETED")
+        self.assertEqual(evidence["refreshes"]["upgrade_qual.slow"], "DIFFERENTIAL|COMPLETED")
+        self.assertEqual(
+            [call.kwargs["expected"] for call in qualification.refresh.call_args_list],
+            ["REINITIALIZE", "DIFFERENTIAL", "DIFFERENTIAL", "DIFFERENTIAL"],
+        )
+
+    def test_catch_up_rejects_rollup_reinit_that_discards_slow_consumer_state(self) -> None:
+        before = {
+            "consumer_reinit_state": "fast|true;slow|false",
+            "consumer_state": "fast|1|19774|fast-query|ACTIVE|fast-frontier;slow|2|19817|slow-query|ACTIVE|slow-frontier",
+            "frontier_count": 2,
+            "pending_buffer_rows": 3,
+        }
+        unsafe_after_fast_reinit = {
+            "consumer_reinit_state": "fast|false;slow|false",
+            "consumer_state": "fast|1|19774|fast-query|ACTIVE|caught-up;slow|2|19817|slow-query|ACTIVE|caught-up",
+            "frontier_count": 1,
+            "pending_buffer_rows": 0,
+        }
+        qualification = object.__new__(upgrade_orders.QualificationRun)
+        qualification.sql = Mock()
+        qualification.state = Mock(side_effect=[before, unsafe_after_fast_reinit])
+        qualification.refresh = Mock(return_value="REINITIALIZE|COMPLETED")
+
+        with self.assertRaisesRegex(ValueError, "did not preserve the slow consumer's CDC"):
+            qualification.catch_up_and_verify()
+
+        qualification.refresh.assert_called_once_with("upgrade_qual.fast", expected="REINITIALIZE")
+
 
 if __name__ == "__main__":
     unittest.main()
