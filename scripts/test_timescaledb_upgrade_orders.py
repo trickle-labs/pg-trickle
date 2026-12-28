@@ -101,6 +101,16 @@ class TimescaleDBUpgradeOrderTests(unittest.TestCase):
         self.assertEqual(qualification.commands[1]["argv"][-1], "SELECT 1")
         sleep.assert_called_once_with(1)
 
+    def test_exact_oracle_compares_only_stream_table_output_columns(self) -> None:
+        qualification = object.__new__(upgrade_orders.QualificationRun)
+        qualification.sql = Mock(return_value="t")
+
+        qualification.assert_exact("upgrade_qual.fast")
+
+        statement = qualification.sql.call_args.args[0]
+        self.assertIn("SELECT bucket, total FROM upgrade_qual.fast", statement)
+        self.assertNotIn("SELECT * FROM upgrade_qual.fast", statement)
+
 
 if __name__ == "__main__":
     unittest.main()

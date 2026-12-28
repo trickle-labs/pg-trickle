@@ -250,16 +250,16 @@ class QualificationRun:
 
     def assert_exact(self, name: str | None = None) -> None:
         comparisons = {
-            "upgrade_qual.fast": AGGREGATE_QUERY,
-            "upgrade_qual.slow": ROWS_QUERY,
+            "upgrade_qual.fast": (AGGREGATE_QUERY, "bucket, total"),
+            "upgrade_qual.slow": (ROWS_QUERY, "id, ts, v"),
         }
         selected = {name: comparisons[name]} if name else comparisons
-        for stream, query in selected.items():
+        for stream, (query, columns) in selected.items():
             exact = self.sql(
                 "SELECT NOT EXISTS ("
-                f"(SELECT * FROM ({query}) native EXCEPT ALL SELECT * FROM {stream}) "
+                f"(SELECT {columns} FROM ({query}) native EXCEPT ALL SELECT {columns} FROM {stream}) "
                 "UNION ALL "
-                f"(SELECT * FROM {stream} EXCEPT ALL SELECT * FROM ({query}) native)"
+                f"(SELECT {columns} FROM {stream} EXCEPT ALL SELECT {columns} FROM ({query}) native)"
                 ")"
             )
             if exact != "t":
