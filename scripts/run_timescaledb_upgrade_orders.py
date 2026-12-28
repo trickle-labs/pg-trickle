@@ -404,43 +404,61 @@ class QualificationRun:
         return self.assert_persisted_function_identity()
 
     def assert_persisted_function_identity(self) -> str:
-        query = self.sql(
-            "SELECT defining_query FROM pgtrickle.pgt_stream_tables "
-            "WHERE pgt_schema = 'upgrade_qual' AND pgt_name = 'fast'"
+        definitions = (
+            (
+                "upgrade_qual",
+                "fast",
+                "upgrade_qual.function_identity_check",
+                ("time_bucket", "first", "last", "histogram"),
+            ),
+            (
+                "upgrade_gap",
+                "full",
+                "upgrade_gap.function_identity_check",
+                ("time_bucket_gapfill", "locf", "interpolate"),
+            ),
         )
-        search_path = self.sql(
-            "SELECT defining_search_path FROM pgtrickle.pgt_stream_tables "
-            "WHERE pgt_schema = 'upgrade_qual' AND pgt_name = 'fast'"
-        )
-        escaped_search_path = search_path.replace("'", "''")
-        self.sql(
-            "DROP VIEW IF EXISTS upgrade_qual.function_identity_check; "
-            "BEGIN; "
-            f"SELECT set_config('search_path', '{escaped_search_path}', true); "
-            f"CREATE VIEW upgrade_qual.function_identity_check AS {query}; "
-            "COMMIT"
-        )
-        identity = self.sql(
-            "SELECT count(DISTINCT p.proname)::text || '|' || "
-            "coalesce(bool_and(e.extname = 'timescaledb')::text, 'false') "
-            "FROM pg_rewrite r "
-            "JOIN pg_depend dep ON dep.classid = 'pg_rewrite'::regclass AND dep.objid = r.oid "
-            "AND dep.refclassid = 'pg_proc'::regclass "
-            "JOIN pg_proc p ON p.oid = dep.refobjid "
-            "LEFT JOIN pg_depend extdep ON extdep.classid = 'pg_proc'::regclass "
-            "AND extdep.objid = p.oid AND extdep.refclassid = 'pg_extension'::regclass "
-            "AND extdep.deptype = 'e' "
-            "LEFT JOIN pg_extension e ON e.oid = extdep.refobjid "
-            "WHERE r.ev_class = 'upgrade_qual.function_identity_check'::regclass "
-            "AND p.proname IN ('time_bucket', 'first', 'last', 'histogram')"
-        )
-        self.sql("DROP VIEW upgrade_qual.function_identity_check")
-        if identity != "4|true":
-            raise ValueError(
-                "persisted time-series SQL must resolve time_bucket, first, last, and histogram "
-                f"to TimescaleDB; observed {identity}"
+        identities = []
+        for schema, stream, view, functions in definitions:
+            query = self.sql(
+                "SELECT defining_query FROM pgtrickle.pgt_stream_tables "
+                f"WHERE pgt_schema = '{schema}' AND pgt_name = '{stream}'"
             )
-        return identity
+            search_path = self.sql(
+                "SELECT defining_search_path FROM pgtrickle.pgt_stream_tables "
+                f"WHERE pgt_schema = '{schema}' AND pgt_name = '{stream}'"
+            )
+            escaped_search_path = search_path.replace("'", "''")
+            self.sql(
+                f"DROP VIEW IF EXISTS {view}; "
+                "BEGIN; "
+                f"SELECT set_config('search_path', '{escaped_search_path}', true); "
+                f"CREATE VIEW {view} AS {query}; "
+                "COMMIT"
+            )
+            function_names = ", ".join(f"'{function}'" for function in functions)
+            identity = self.sql(
+                "SELECT count(DISTINCT p.proname)::text || '|' || "
+                "coalesce(bool_and(e.extname = 'timescaledb')::text, 'false') "
+                "FROM pg_rewrite r "
+                "JOIN pg_depend dep ON dep.classid = 'pg_rewrite'::regclass AND dep.objid = r.oid "
+                "AND dep.refclassid = 'pg_proc'::regclass "
+                "JOIN pg_proc p ON p.oid = dep.refobjid "
+                "LEFT JOIN pg_depend extdep ON extdep.classid = 'pg_proc'::regclass "
+                "AND extdep.objid = p.oid AND extdep.refclassid = 'pg_extension'::regclass "
+                "AND extdep.deptype = 'e' "
+                "LEFT JOIN pg_extension e ON e.oid = extdep.refobjid "
+                f"WHERE r.ev_class = '{view}'::regclass AND p.proname IN ({function_names})"
+            )
+            self.sql(f"DROP VIEW {view}")
+            expected = f"{len(functions)}|true"
+            if identity != expected:
+                raise ValueError(
+                    f"persisted time-series SQL in {schema}.{stream} must resolve "
+                    f"{', '.join(functions)} to TimescaleDB; observed {identity}"
+                )
+            identities.append(f"{schema}.{stream}={identity}")
+        return ";".join(identities)
 
     def upgrade_pg_trickle(self, candidate_version: str) -> None:
         self.sql(f"ALTER EXTENSION pg_trickle UPDATE TO '{candidate_version}'")
@@ -461,13 +479,13 @@ class QualificationRun:
         self.sql("SELECT pgtrickle.resume_all()")
         before = self.state()
         gap_before = self.gap_state()
+        gap_action = _full_only_recovery_action(gap_before["needs_reinit"])
         if (
             before["consumer_reinit_state"] != "fast|true;slow|false"
             or before["frontier_count"] != 2
             or before["frontier_nonnull_count"] != 2
             or before["pending_buffer_rows"] < 1
             or gap_before["status"] != "ACTIVE"
-            or gap_before["needs_reinit"] != "true"
             or not gap_before["frontier"]
         ):
             raise ValueError(
@@ -487,20 +505,28 @@ class QualificationRun:
             or slow_after != slow_before
         ):
             raise ValueError(f"protected rollup recovery did not preserve the slow consumer's CDC: {after_fast_reinit}")
-        # Keep this frontier and its CDC until execution-boundary reconciliation
-        # establishes the slow consumer's protected baseline as well.
-        actions["upgrade_qual.slow"] = self.refresh("upgrade_qual.slow", expected="REINITIALIZE")
-        after_slow_reinit = self.state()
+        # The raw-row consumer preserved continuity and must apply its pending
+        # CDC differentially; leave CDC for the older FULL-only consumer.
+        actions["upgrade_qual.slow"] = self.refresh("upgrade_qual.slow", expected="DIFFERENTIAL")
+        after_slow_catch_up = self.state()
+        slow_after = next(
+            (row for row in after_slow_catch_up["consumer_state"].split(";") if row.startswith("slow|")), None
+        )
         gap_after_slow = self.gap_state()
         if (
-            after_slow_reinit["pending_buffer_rows"] < 1
+            after_slow_catch_up["consumer_reinit_state"] != "fast|false;slow|false"
+            or after_slow_catch_up["frontier_count"] != 2
+            or after_slow_catch_up["frontier_nonnull_count"] != 2
+            or after_slow_catch_up["pending_buffer_rows"] < 1
+            or slow_after is None
+            or slow_after == slow_before
             or gap_after_slow != gap_before
         ):
             raise ValueError(
-                "the earlier consumers must not clean shared CDC or advance the FULL-only "
-                f"consumer: {after_slow_reinit}; {gap_after_slow}"
+                "the differential consumer must advance while preserving CDC and the FULL-only "
+                f"consumer frontier: {after_slow_catch_up}; {gap_after_slow}"
             )
-        actions["upgrade_gap.full"] = self.refresh("upgrade_gap.full", expected="REINITIALIZE")
+        actions["upgrade_gap.full"] = self.refresh("upgrade_gap.full", expected=gap_action)
         actions["upgrade_down.consumer"] = self.refresh_propagated("upgrade_down.consumer")
         after = self.state()
         gap_after = self.gap_state()
@@ -524,8 +550,8 @@ class QualificationRun:
             "before_catch_up": before,
             "gapfill_before_catch_up": gap_before,
             "after_fast_reinit": after_fast_reinit,
-            "after_slow_reinit": after_slow_reinit,
-            "gapfill_after_slow_reinit": gap_after_slow,
+            "after_slow_catch_up": after_slow_catch_up,
+            "gapfill_after_slow_catch_up": gap_after_slow,
             "after_catch_up": after,
             "gapfill_after_catch_up": gap_after,
             "refreshes": actions,
@@ -558,6 +584,14 @@ class QualificationRun:
             raise ValueError(f"unexpected downstream refresh evidence for {name}: {action}")
         self.assert_exact(name)
         return action
+
+
+def _full_only_recovery_action(needs_reinit: str) -> str:
+    if needs_reinit == "true":
+        return "REINITIALIZE"
+    if needs_reinit == "false":
+        return "FULL"
+    raise ValueError(f"unexpected FULL-only recovery state: needs_reinit={needs_reinit!r}")
 
 
 def _candidate_version(package_dir: Path) -> str:

@@ -3343,6 +3343,50 @@ async fn test_timescaledb_logical_restore_adopts_and_reinitializes_time_bucket_c
             && restored_gapfill_ddl.contains("interpolate"),
         "restored definition must retain all FULL-only SQL functions"
     );
+    let (persisted_gapfill_query, persisted_gapfill_search_path): (String, String) =
+        sqlx::query_as(
+            "SELECT defining_query, defining_search_path FROM pgtrickle.pgt_stream_tables
+         WHERE pgt_schema = 'rr' AND pgt_name = 'gapfill'",
+        )
+        .fetch_one(&restored_pool)
+        .await
+        .expect("read persisted gapfill SQL and search path after restore");
+    sqlx::query("SELECT set_config('search_path', $1, false)")
+        .bind(&persisted_gapfill_search_path)
+        .execute(&restored_pool)
+        .await
+        .expect("restore the saved FULL-only SQL resolution path");
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        "CREATE VIEW rr.restore_gapfill_identity_check AS {persisted_gapfill_query}"
+    )))
+    .execute(&restored_pool)
+    .await
+    .expect("resolve restored gapfill SQL under its persisted search path");
+    let resolved_gapfill_functions: i64 = sqlx::query_scalar(
+        "SELECT count(DISTINCT p.proname)
+         FROM pg_depend dep
+         JOIN pg_rewrite r ON r.oid = dep.objid
+         JOIN pg_proc p ON p.oid = dep.refobjid
+         JOIN pg_depend extdep ON extdep.classid = 'pg_proc'::regclass
+             AND extdep.objid = p.oid AND extdep.refclassid = 'pg_extension'::regclass
+             AND extdep.deptype = 'e'
+         JOIN pg_extension e ON e.oid = extdep.refobjid AND e.extname = 'timescaledb'
+         WHERE dep.classid = 'pg_rewrite'::regclass
+           AND dep.refclassid = 'pg_proc'::regclass
+           AND r.ev_class = 'rr.restore_gapfill_identity_check'::regclass
+           AND p.proname IN ('time_bucket_gapfill', 'locf', 'interpolate')",
+    )
+    .fetch_one(&restored_pool)
+    .await
+    .expect("inspect restored FULL-only TimescaleDB function identities");
+    assert_eq!(
+        resolved_gapfill_functions, 3,
+        "restored gapfill SQL must resolve time_bucket_gapfill, locf, and interpolate to TimescaleDB"
+    );
+    sqlx::raw_sql("DROP VIEW rr.restore_gapfill_identity_check; RESET search_path")
+        .execute(&restored_pool)
+        .await
+        .expect("remove the temporary restored gapfill identity witness");
     let restored_downstream_ddl: String =
         sqlx::query_scalar("SELECT pgtrickle.export_definition('rr.downstream')")
             .fetch_one(&restored_pool)
