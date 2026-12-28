@@ -1387,6 +1387,31 @@ async fn test_timescaledb_protected_trim_reconciliation() {
     assert_eq!(fast["trim_reconciliation"]["baseline_members"], 2, "{fast}");
     assert_eq!(fast["trim_reconciliation"]["current_members"], 2, "{fast}");
     assert_eq!(
+        fast["trim_reconciliation"]["cutoff"],
+        json!({"kind": "TIMESTAMPTZ", "value": 8826 * DAY_US}),
+        "{fast}"
+    );
+    assert_eq!(
+        fast["trim_reconciliation"]["previous_ranges"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2,
+        "{fast}"
+    );
+    assert_eq!(
+        fast["trim_reconciliation"]["current_ranges"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2,
+        "{fast}"
+    );
+    assert_eq!(
+        fast["trim_reconciliation"]["transaction_isolation"], "READ COMMITTED",
+        "{fast}"
+    );
+    assert_eq!(
         fast["trim_reconciliation"]["added"]
             .as_array()
             .unwrap()
@@ -1425,6 +1450,16 @@ async fn test_timescaledb_protected_trim_reconciliation() {
     assert_eq!(slow["history_action"], "Reinitialize", "{slow}");
     assert_eq!(slow["trim_reconciliation"]["baseline_members"], 3, "{slow}");
     assert_eq!(slow["trim_reconciliation"]["current_members"], 2, "{slow}");
+    assert_eq!(
+        slow["trim_reconciliation"]["removed"][0]["lower"],
+        json!({"kind": "TIMESTAMPTZ", "value": 8825 * DAY_US}),
+        "{slow}"
+    );
+    assert_eq!(
+        slow["trim_reconciliation"]["removed"][0]["upper"],
+        json!({"kind": "TIMESTAMPTZ", "value": 8826 * DAY_US}),
+        "{slow}"
+    );
     assert_eq!(
         slow["trim_reconciliation"]["group_proof"]["status"], "qualified",
         "{slow}"

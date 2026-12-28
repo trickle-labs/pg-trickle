@@ -3778,6 +3778,7 @@ pub(crate) fn protected_hypertable_trim_check(
             &st.defining_query,
         )
     })?;
+    let current = layout.topology_baseline(query_hash, baseline.cutoff);
     let comparison = layout.compare(&baseline, query_hash);
     let (added, removed, changed, proof, changed_topology) = match comparison {
         Ok(delta) => {
@@ -3815,10 +3816,16 @@ pub(crate) fn protected_hypertable_trim_check(
         "source_oid": source_oid.to_u32(),
         "baseline_members": baseline.members.len(),
         "current_members": members.len(),
+        "current_member_oids": members,
+        "previous_ranges": baseline.members,
+        "current_ranges": current.members,
+        "cutoff": baseline.cutoff,
         "added": added,
         "removed": removed,
         "changed": changed,
         "group_proof": proof,
+        "protection": "PR 2 source-root ACCESS SHARE and parent-first topology SHARE UPDATE EXCLUSIVE locks remain held; capture-function FOR SHARE follows the existing CDC mode",
+        "transaction_isolation": "READ COMMITTED",
         "strategy": "PROTECTED_REINITIALIZE",
         "strategy_reason": if changed_topology {
             "logical membership changed after the previous result; source removal has no pre-removal CDC catch-up witness"
