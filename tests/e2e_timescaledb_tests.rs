@@ -1805,6 +1805,10 @@ async fn test_timescaledb_logical_restore_adopts_and_reinitializes_time_bucket_c
     .fetch_one(&db.pool)
     .await
     .expect("record independent consumer frontiers at backup time");
+    assert!(
+        consumer_frontiers_before.0.is_some() && consumer_frontiers_before.1.is_some(),
+        "both consumers must have durable frontiers at backup time"
+    );
     assert_ne!(
         consumer_frontiers_before.0, consumer_frontiers_before.1,
         "the backup must contain deliberately different consumer frontiers"

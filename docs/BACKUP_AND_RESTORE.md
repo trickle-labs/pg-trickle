@@ -280,11 +280,20 @@ each recreated stream table matches its defining query. This deliberately
 rebuilds frontiers and CDC state instead of guessing how old OIDs map to new
 relations.
 
-After those checks, restore the destination's intended
-`shared_preload_libraries` configuration and restart PostgreSQL. Verify the
-effective setting and worker health before returning application traffic. A
-`SAFE` recovery report alone does not prove that an uninitialized recreated
-table already contains the query result.
+After those checks, remove the temporary database-level worker override and
+restore the destination's intended `shared_preload_libraries` configuration:
+
+```sql
+ALTER DATABASE mydb_restored RESET pg_trickle.enabled;
+```
+
+Reconnect to `mydb_restored`, restart PostgreSQL after restoring
+`shared_preload_libraries`, and verify the effective `pg_trickle.enabled`
+setting and worker health before returning application traffic. If the
+destination intentionally uses a database-level `pg_trickle.enabled` value,
+set that value instead of resetting it. A `SAFE` recovery report alone does
+not prove that an uninitialized recreated table already contains the query
+result.
 
 Do not guess from similarly named relations or reuse the source database's
 capture slots and frontiers.

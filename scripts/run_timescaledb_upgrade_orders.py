@@ -332,6 +332,9 @@ class QualificationRun:
         self.sql("SELECT pgtrickle.rebuild_cdc_triggers()")
 
     def catch_up_and_verify(self) -> dict[str, Any]:
+        # Hold scheduled dispatch while the capture gate is reopened so each
+        # consumer's protected recovery remains an explicit witness.
+        self.sql("SELECT pgtrickle.pause_scheduler(ARRAY['upgrade_qual.fast', 'upgrade_qual.slow'])")
         self.sql("SELECT pgtrickle.resume_all()")
         before = self.state()
         if (

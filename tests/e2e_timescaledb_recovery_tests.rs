@@ -154,6 +154,10 @@ async fn test_timescaledb_independent_frontiers_survive_recovery_and_restart() {
     );
     let fast_frontier_before = stream_state(&db, "tsr.fast").await.2;
     let slow_frontier_before = stream_state(&db, "tsr.slow").await.2;
+    assert!(
+        fast_frontier_before.is_some() && slow_frontier_before.is_some(),
+        "both consumers must retain durable frontiers before abrupt restart"
+    );
     assert_ne!(fast_frontier_before, slow_frontier_before);
 
     let source_rows_before_rollback: i64 = db.query_scalar("SELECT count(*) FROM tsr.h").await;
@@ -356,6 +360,10 @@ async fn test_timescaledb_scheduler_resumes_after_restart_with_pending_cdc() {
     );
     let fast_frontier_before = stream_state(&db, "ts_sched.fast").await.2;
     let slow_frontier_before = stream_state(&db, "ts_sched.slow").await.2;
+    assert!(
+        fast_frontier_before.is_some() && slow_frontier_before.is_some(),
+        "both scheduler consumers must have durable frontiers before restart"
+    );
     assert_ne!(fast_frontier_before, slow_frontier_before);
 
     db.execute("INSERT INTO ts_sched.h VALUES (4, '2026-02-11', 40)")
@@ -427,10 +435,12 @@ async fn test_timescaledb_scheduler_resumes_after_restart_with_pending_cdc() {
         .await,
         "scheduled refresh must resume without a manual refresh after restart"
     );
-    assert_ne!(
-        stream_state(&db, "ts_sched.fast").await.2,
-        fast_frontier_before
+    let fast_frontier_after = stream_state(&db, "ts_sched.fast").await.2;
+    assert!(
+        fast_frontier_after.is_some(),
+        "scheduled recovery must promote a durable fast-consumer frontier"
     );
+    assert_ne!(fast_frontier_after, fast_frontier_before);
     assert_eq!(
         stream_state(&db, "ts_sched.slow").await.2,
         slow_frontier_before
@@ -536,6 +546,10 @@ async fn test_timescaledb_pg_trickle_upgrade_from_v01100_preserves_pending_cdc()
         stream_state(&db, "ts_upgrade.fast").await.2,
         stream_state(&db, "ts_upgrade.slow").await.2,
     );
+    assert!(
+        fast_frontier_before.is_some() && slow_frontier_before.is_some(),
+        "both consumers must have durable frontiers before package upgrade"
+    );
     assert_ne!(fast_frontier_before, slow_frontier_before);
     let pending_before_upgrade = e2e::timescaledb::pending_buffer_rows(&db, "ts_upgrade.h").await;
     assert!(pending_before_upgrade > 0);
@@ -607,6 +621,10 @@ async fn test_timescaledb_pg_trickle_upgrade_from_v01100_preserves_pending_cdc()
     let (fast_frontier_after, slow_frontier_after) = (
         stream_state(&db, "ts_upgrade.fast").await.2,
         stream_state(&db, "ts_upgrade.slow").await.2,
+    );
+    assert!(
+        fast_frontier_after.is_some() && slow_frontier_after.is_some(),
+        "both recovered consumers must have durable frontiers after package upgrade"
     );
     assert_ne!(fast_frontier_after, fast_frontier_before);
     assert_ne!(slow_frontier_after, slow_frontier_before);

@@ -232,6 +232,13 @@ class TimescaleDBUpgradeOrderTests(unittest.TestCase):
 
         evidence = qualification.catch_up_and_verify()
 
+        self.assertEqual(
+            [call.args[0] for call in qualification.sql.call_args_list[:2]],
+            [
+                "SELECT pgtrickle.pause_scheduler(ARRAY['upgrade_qual.fast', 'upgrade_qual.slow'])",
+                "SELECT pgtrickle.resume_all()",
+            ],
+        )
         self.assertEqual(evidence["after_fast_reinit"], after_fast_reinit)
         self.assertEqual(
             evidence["refreshes"]["upgrade_qual.fast"],
