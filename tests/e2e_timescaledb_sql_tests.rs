@@ -1309,6 +1309,15 @@ async fn test_timescaledb_protected_trim_reconciliation() {
             .await
             .unwrap();
     assert!(candidate.starts_with("candidate-only "), "{candidate}");
+    // Freeze the cutoff-defined result before the independent source policy
+    // runs. Comparing only with a query over the post-drop source would prove
+    // live-source reconstruction, not equivalence to aligned TRIM semantics.
+    db.execute(
+        "CREATE TABLE public.trim_expected_reference AS \
+         SELECT public.time_bucket(interval '1 hour',ts) AS bucket,count(*) AS n \
+         FROM public.readings WHERE ts >= TIMESTAMPTZ '2024-03-01 00:00:00+00' GROUP BY 1",
+    )
+    .await;
     db.execute(
         "SELECT drop_chunks('public.readings', older_than => TIMESTAMPTZ '2024-03-01 00:00:00+00')",
     )
@@ -1431,6 +1440,12 @@ async fn test_timescaledb_protected_trim_reconciliation() {
         2
     );
     ts::assert_matches_query(&db, "trim_fast", query).await;
+    ts::assert_matches_query(
+        &db,
+        "trim_fast",
+        "SELECT bucket,n FROM public.trim_expected_reference",
+    )
+    .await;
 
     // Baselines are per consumer. Refreshing the fast consumer cannot certify
     // the slow one's prior membership or advance its frontier.
@@ -1465,6 +1480,12 @@ async fn test_timescaledb_protected_trim_reconciliation() {
         "{slow}"
     );
     ts::assert_matches_query(&db, "trim_slow", query).await;
+    ts::assert_matches_query(
+        &db,
+        "trim_slow",
+        "SELECT bucket,n FROM public.trim_expected_reference",
+    )
+    .await;
 
     let legacy: serde_json::Value =
         sqlx::query_scalar("SELECT pgtrickle.hypertable_trim_reconcile_test($1)")
