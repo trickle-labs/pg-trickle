@@ -380,6 +380,17 @@ async fn test_timescaledb_scheduler_resumes_after_restart_with_pending_cdc() {
         .await,
         "the fast stream must be observably due while its scheduler is paused"
     );
+    let fast_refresh_id_before_restart: i64 = db
+        .query_scalar(
+            "SELECT max(h.refresh_id) FROM pgtrickle.pgt_refresh_history h
+             JOIN pgtrickle.pgt_stream_tables s USING (pgt_id)
+             WHERE s.pgt_schema = 'ts_sched' AND s.pgt_name = 'fast'",
+        )
+        .await;
+    assert_eq!(
+        fast_refresh_id_before_restart, fast_refresh_id,
+        "paused stream must not refresh before restart and satisfy the post-restart witness"
+    );
 
     let restarted = tokio::process::Command::new("docker")
         .args(["restart", db.container_id()])
