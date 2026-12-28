@@ -139,7 +139,7 @@ class QualificationRun:
         self.wait_ready()
         self.sql("CREATE EXTENSION pg_trickle VERSION '0.110.0'")
 
-    def prepare_database(self) -> None:
+    def prepare_database(self, historical_package_dir: Path) -> None:
         timescaledb = self.sql("SELECT extversion FROM pg_extension WHERE extname = 'timescaledb'")
         if not timescaledb:
             self.sql("CREATE EXTENSION timescaledb")
@@ -147,7 +147,7 @@ class QualificationRun:
         if timescaledb != "2.31.2":
             raise ValueError(f"expected TimescaleDB 2.31.2 before upgrade, observed {timescaledb}")
 
-        self.install_historical_pg_trickle(Path(os.environ["PGS_UPGRADE_HISTORICAL_DIR"]))
+        self.install_historical_pg_trickle(historical_package_dir)
         if self.sql("SELECT extversion FROM pg_extension WHERE extname = 'pg_trickle'") != "0.110.0":
             raise ValueError("initial extension catalog is not pg_trickle 0.110.0")
         if self.sql("SELECT extversion FROM pg_extension WHERE extname = 'timescaledb'") != "2.31.2":
@@ -335,7 +335,7 @@ def run_order(
                 raise ValueError(f"refusing to reuse existing Docker {kind} {name}: {existing}")
         qualification.run(["docker", "volume", "create", qualification.volume])
         qualification.start_image(source_image)
-        qualification.prepare_database()
+        qualification.prepare_database(historical_package_dir)
         before = qualification.state()
         if before["frontier_count"] != 2 or before["pending_buffer_rows"] < 1:
             raise ValueError(f"pre-upgrade independent pending frontier fixture is invalid: {before}")
