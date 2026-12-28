@@ -80,9 +80,14 @@ class QualificationRun:
         for _ in range(120):
             self.run(["docker", "exec", self.container, "pg_isready", "-U", "postgres", "-d", "postgres"], check=False)
             if self.commands[-1]["exit_code"] == 0:
-                self.log.write("PostgreSQL is ready.\n")
-                self.log.flush()
-                return
+                self.run([
+                    "docker", "exec", self.container, "psql", "-X", "-v", "ON_ERROR_STOP=1",
+                    "-U", "postgres", "-d", "postgres", "-Atqc", "SELECT 1",
+                ], check=False)
+                if self.commands[-1]["exit_code"] == 0:
+                    self.log.write("PostgreSQL is ready.\n")
+                    self.log.flush()
+                    return
             time.sleep(1)
         self.run(["docker", "logs", self.container], check=False)
         raise RuntimeError(f"PostgreSQL did not become ready in container {self.container}")
@@ -123,7 +128,7 @@ class QualificationRun:
         self.sql("SELECT pgtrickle.quiesce(60)")
         self.sql("DROP EXTENSION pg_trickle CASCADE")
         self.run([
-            "docker", "exec", self.container, "sh", "-c",
+            "docker", "exec", "--user", "root", self.container, "sh", "-c",
             "rm -f /usr/share/postgresql/18/extension/pg_trickle*",
         ])
         self.run(["docker", "stop", self.container])

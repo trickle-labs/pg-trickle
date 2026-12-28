@@ -2,8 +2,9 @@ from __future__ import annotations
 
 import tempfile
 import unittest
+from io import StringIO
 from pathlib import Path
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from scripts import run_timescaledb_upgrade_orders as upgrade_orders
 
@@ -60,6 +61,45 @@ class TimescaleDBUpgradeOrderTests(unittest.TestCase):
             qualification.prepare_database(historical_package_dir)
 
             qualification.install_historical_pg_trickle.assert_called_once_with(historical_package_dir)
+
+    def test_historical_package_cleanup_runs_as_root(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            package_dir = Path(directory)
+            (package_dir / "lib").mkdir()
+            (package_dir / "lib/pg_trickle.so").touch()
+            (package_dir / "extension").mkdir()
+            (package_dir / "extension/pg_trickle.control").touch()
+            qualification = object.__new__(upgrade_orders.QualificationRun)
+            qualification.container = "upgrade-test"
+            qualification.sql = Mock()
+            qualification.run = Mock()
+            qualification.wait_ready = Mock()
+
+            qualification.install_historical_pg_trickle(package_dir)
+
+            qualification.run.assert_any_call([
+                "docker", "exec", "--user", "root", "upgrade-test", "sh", "-c",
+                "rm -f /usr/share/postgresql/18/extension/pg_trickle*",
+            ])
+
+    def test_wait_ready_rechecks_sql_after_postgres_is_ready(self) -> None:
+        qualification = object.__new__(upgrade_orders.QualificationRun)
+        qualification.container = "upgrade-test"
+        qualification.log = StringIO()
+        qualification.commands = []
+        results = iter([0, 1, 0, 0])
+
+        def run(argv: list[str], *, check: bool = True) -> str:
+            qualification.commands.append({"argv": argv, "exit_code": next(results)})
+            return ""
+
+        qualification.run = run
+        with patch.object(upgrade_orders.time, "sleep") as sleep:
+            qualification.wait_ready()
+
+        self.assertEqual(len(qualification.commands), 4)
+        self.assertEqual(qualification.commands[1]["argv"][-1], "SELECT 1")
+        sleep.assert_called_once_with(1)
 
 
 if __name__ == "__main__":
