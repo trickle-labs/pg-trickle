@@ -225,12 +225,24 @@ class TimescaleDBUpgradeOrderTests(unittest.TestCase):
         qualification.refresh("upgrade_qual.fast", expected="DIFFERENTIAL")
 
     def test_refresh_rejects_wrong_effective_strategy_or_mode(self) -> None:
-        qualification = object.__new__(upgrade_orders.QualificationRun)
-        qualification.sql = Mock(side_effect=["", "DIFFERENTIAL|COMPLETED|FULL|false|NULL|DIFFERENTIAL|FULL|DIFFERENTIAL"])
-        qualification.assert_exact = Mock()
+        invalid_evidence = {
+            "full strategy": "DIFFERENTIAL|COMPLETED|FULL|false|NULL|DIFFERENTIAL|DIFFERENTIAL|DIFFERENTIAL",
+            "top-k strategy": "DIFFERENTIAL|COMPLETED|TOP_K|false|NULL|DIFFERENTIAL|DIFFERENTIAL|DIFFERENTIAL",
+            "full fallback": "DIFFERENTIAL|COMPLETED|merge|true|NULL|DIFFERENTIAL|DIFFERENTIAL|DIFFERENTIAL",
+            "reason": "DIFFERENTIAL|COMPLETED|merge|false|SCHEMA_CHANGED|DIFFERENTIAL|DIFFERENTIAL|DIFFERENTIAL",
+            "requested mode": "DIFFERENTIAL|COMPLETED|merge|false|NULL|FULL|DIFFERENTIAL|DIFFERENTIAL",
+            "effective mode": "DIFFERENTIAL|COMPLETED|merge|false|NULL|DIFFERENTIAL|FULL|DIFFERENTIAL",
+            "current mode": "DIFFERENTIAL|COMPLETED|merge|false|NULL|DIFFERENTIAL|DIFFERENTIAL|FULL",
+            "status": "DIFFERENTIAL|FAILED|merge|false|NULL|DIFFERENTIAL|DIFFERENTIAL|DIFFERENTIAL",
+        }
+        for label, evidence in invalid_evidence.items():
+            with self.subTest(label=label):
+                qualification = object.__new__(upgrade_orders.QualificationRun)
+                qualification.sql = Mock(side_effect=["", evidence])
+                qualification.assert_exact = Mock()
 
-        with self.assertRaisesRegex(ValueError, "unexpected refresh evidence"):
-            qualification.refresh("upgrade_qual.fast", expected="DIFFERENTIAL")
+                with self.assertRaisesRegex(ValueError, "unexpected refresh evidence"):
+                    qualification.refresh("upgrade_qual.fast", expected="DIFFERENTIAL")
 
     def test_catch_up_preserves_slow_frontier_until_protected_reinitialization(self) -> None:
         before = {
