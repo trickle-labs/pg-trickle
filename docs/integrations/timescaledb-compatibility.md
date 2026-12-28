@@ -176,14 +176,49 @@ this combined snapshot changes, but does not isolate which component changed;
 the cause of the protected recovery is therefore unresolved. Compression
 status alone is physical metadata and does not establish CDC continuity. Both
 consumers use protected recovery, and ordinary DML after the recovered
-baseline resumes differential refresh. The columnstore witness checks the
-policy job owner's match to the hypertable owner, successful
-`job_stats` result, converted chunks, exact multiset results and independent
-pending CDC. The retention-policy continuation witness uses the same owner
-check and calls `CALL run_job(job_id)`; both fixtures use the default
-`postgres` owner. They exercise the native job procedure and resulting
-topology change, but do not qualify a non-superuser job owner or an unattended
-scheduled firing.
+baseline resumes differential refresh.
+
+The dedicated autonomous-policy witness creates retention and columnstore
+jobs with one-second schedules, checks that the job owner matches the
+hypertable owner, and waits up to 45 seconds for a successful `job_stats`
+execution and the expected source or storage change. The exact-package runner
+retains job IDs, procedures, schedules, start times and statuses, owner and
+session-role context, source and storage changes, consumer recovery, and later
+differential execution in `autonomous-policy-evidence.json`. It does not call
+`run_job`. Both policy fixtures use the default `postgres` owner;
+non-superuser job ownership and privileges remain unqualified. The separate
+retention continuation witness below still calls `CALL run_job(job_id)` and is
+evidence for manual native job invocation only.
+
+## PR 3A lifecycle operation contract
+
+The PR 3A candidate expands the required TimescaleDB suite from the historical
+26 cases to 29 on each declared version. The matrix's
+`lifecycle_operation_contract` maps every operation disposition to required
+case witnesses. Each per-version `lifecycle_dispositions` entry is an expected
+contract; it is not a qualification result by itself. The exact-package runner
+adds `lifecycle_capabilities` to each `qualification.json` and emits a
+disposition only when the complete required suite, package attestation and all
+of that operation's witnesses pass. Otherwise the observed disposition is
+`unqualified` and the individual witness statuses remain visible.
+
+The current expected disposition groups are:
+
+| Disposition | Operations |
+|---|---|
+| `supported-differential` | Ordinary chunk creation and rollover; supported bulk and direct-child DML; trigger rebuild with pending CDC; rollback, savepoints and independent consumer frontiers. |
+| `supported-protected-recovery` | Populated attachment and reattachment; logical removal; split, merge and concurrent merge; supported detach/reattach replacement; truncate; uncertain columnstore continuity; autonomous retention and columnstore policy effects; tracked heap conversion. |
+| `verified-physical-only` | Columnstore storage transitions that preserve logical membership and create no logical CDC delta. |
+| `conditionally-supported` | Hypertable rename and schema move while the relation OID remains stable and the stored stream SQL is updated before refresh resumes. |
+| `rejected-upstream` | Cross-time-chunk UPDATE and columnstore MERGE UPDATE/DELETE actions, with source state unchanged after rejection. |
+| `rejected-by-pg-trickle` | TimescaleDB hypertables configured for WAL CDC or IMMEDIATE refresh; admission remains contained until a supported mode is selected. |
+| `unavailable-upstream` | The separate recompression policy API and `replace_chunk` API absent from all three pinned TimescaleDB versions. |
+
+This records expected API behavior for 2.31.2, 2.32.1 and 2.32.3. Only a
+passing exact-package report can qualify a row for a specific package and
+architecture. Historical PR #1871 reports remain 26-case evidence for their
+recorded 0.111.0 development package; they do not qualify this expanded suite
+or the v0.112.0 release package.
 
 ## PR #1871 continuation witnesses
 
@@ -207,6 +242,13 @@ but are bound to the pre-reconciliation runtime/test source and base. Current
 source-equivalent evidence for the reconciled candidate. Current ARM64 and
 AMD64 qualification is recorded below and in the linked raw report directories.
 This development package is not the exact v0.112.0 release package.
+
+The reconciled PR 3A candidate `6fd747b76c649328842d1a48937d7faec9fc1470`
+passed the 29-case required set on all three pinned TimescaleDB versions and
+the six native controls on both AMD64 and ARM64. The exact zero-retry AMD64
+run, ARM64 first-attempt failures, serialized ARM64 follow-up, package hashes,
+autonomous policy execution records, and per-version capability results are
+preserved in the [PR 3A evidence directory](../../tests/release/evidence/v0.112.0-pr3a-6fd747b/README.md).
 
 TimescaleDB TRIM, RETAIN and automatic delete-with-source remain disabled.
 Successful split, merge, compression or conversion qualification does not
@@ -446,7 +488,7 @@ performance analysis remain follow-up PR 3D work.
 
 ## Time-series SQL qualification (#1665)
 
-The current required-case manifest selects 26 cases on each TimescaleDB image,
+The PR 3A required-case manifest selects 29 cases on each TimescaleDB image,
 including SQL/lifecycle, restart and scaling witnesses. The
 [`e2e_timescaledb_sql_tests`](../../tests/e2e_timescaledb_sql_tests.rs) suite
 contains seven SQL cases and two retention proof cases. The stock control does

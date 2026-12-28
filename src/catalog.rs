@@ -3064,7 +3064,7 @@ pub(crate) fn classify_descendant_topology(
     if saved_kind != current_kind {
         return DescendantTopologyStatus::Invalidated {
             removed_oids,
-            needs_cdc_rebuild: true,
+            needs_cdc_rebuild: rebuild_capture,
         };
     }
     if !removed_oids.is_empty() || metadata_changed {
@@ -6471,9 +6471,18 @@ mod descendant_topology_unit_tests {
             }
         );
 
-        // Heap-to-hypertable conversion invalidates and schedules CDC rebuild
+        // Heap-to-hypertable conversion invalidates, but only unhealthy capture
+        // requires a rebuild; healthy capture must not append another shared
+        // discontinuity barrier for each consumer.
         assert_eq!(
             classify_descendant_topology(heap, hypertable, vec![], &[1], false, true, false),
+            DescendantTopologyStatus::Invalidated {
+                removed_oids: vec![],
+                needs_cdc_rebuild: false,
+            }
+        );
+        assert_eq!(
+            classify_descendant_topology(heap, hypertable, vec![], &[1], false, true, true),
             DescendantTopologyStatus::Invalidated {
                 removed_oids: vec![],
                 needs_cdc_rebuild: true,
