@@ -1583,9 +1583,68 @@ async fn test_upgrade_ann_epoch_handles_old_catalog_and_rollback() {
         .expect("refresh after upgrade");
     let epoch: i64 = sqlx::query_scalar("SELECT ann_refresh_epoch FROM pgtrickle.pgt_stream_tables WHERE pgt_name='upgrade_epoch_stream'").fetch_one(&mut *conn).await.expect("read final epoch");
     assert!(epoch > 0);
-    let operations: i64 = sqlx::query_scalar("SELECT ann_churn_operations FROM pgtrickle.pgt_stream_tables WHERE pgt_name='upgrade_epoch_stream'")
-        .fetch_one(&mut *conn).await.expect("read upgraded churn");
-    assert!(operations > 0);
+    let (action, strategy, mode, needs_reinit): (String, String, String, bool) = sqlx::query_as(
+        "SELECT h.action, h.merge_strategy_used, s.effective_refresh_mode, s.needs_reinit \
+         FROM pgtrickle.pgt_refresh_history h \
+         JOIN pgtrickle.pgt_stream_tables s USING (pgt_id) \
+         WHERE s.pgt_name='upgrade_epoch_stream' AND h.status='COMPLETED' \
+         ORDER BY h.refresh_id DESC LIMIT 1",
+    )
+    .fetch_one(&mut *conn)
+    .await
+    .expect("read protected upgrade recovery result");
+    assert_eq!(
+        (
+            action.as_str(),
+            strategy.as_str(),
+            mode.as_str(),
+            needs_reinit
+        ),
+        ("REINITIALIZE", "FULL", "FULL", false)
+    );
+    let exact: bool = sqlx::query_scalar(
+        "SELECT (SELECT array_agg(id ORDER BY id) FROM upgrade_epoch_source) \
+         IS NOT DISTINCT FROM (SELECT array_agg(id ORDER BY id) FROM upgrade_epoch_stream)",
+    )
+    .fetch_one(&mut *conn)
+    .await
+    .expect("compare upgraded source and stream table as multisets");
+    assert!(
+        exact,
+        "protected upgrade recovery did not match source rows"
+    );
+
+    sqlx::query("INSERT INTO upgrade_epoch_source VALUES (4)")
+        .execute(&mut *conn)
+        .await
+        .expect("insert after protected upgrade recovery");
+    sqlx::query("SELECT pgtrickle.refresh_stream_table('upgrade_epoch_stream')")
+        .execute(&mut *conn)
+        .await
+        .expect("refresh differentially after protected upgrade recovery");
+    let (action, strategy, operations): (String, String, i64) = sqlx::query_as(
+        "SELECT h.action, h.merge_strategy_used, s.ann_churn_operations FROM pgtrickle.pgt_refresh_history h \
+         JOIN pgtrickle.pgt_stream_tables s USING (pgt_id) \
+         WHERE s.pgt_name='upgrade_epoch_stream' AND h.status='COMPLETED' \
+         ORDER BY h.refresh_id DESC LIMIT 1",
+    )
+    .fetch_one(&mut *conn)
+    .await
+    .expect("read post-upgrade differential result");
+    assert_eq!(action, "DIFFERENTIAL");
+    assert_eq!(strategy, "APPEND_ONLY");
+    assert!(
+        operations > 0,
+        "expected differential churn after protected recovery"
+    );
+    let exact: bool = sqlx::query_scalar(
+        "SELECT (SELECT array_agg(id ORDER BY id) FROM upgrade_epoch_source) \
+         IS NOT DISTINCT FROM (SELECT array_agg(id ORDER BY id) FROM upgrade_epoch_stream)",
+    )
+    .fetch_one(&mut *conn)
+    .await
+    .expect("compare post-upgrade source and stream table as multisets");
+    assert!(exact, "differential catch-up did not match source rows");
     sqlx::query("INSERT INTO upgrade_epoch_immediate_source VALUES (2)")
         .execute(&mut *conn)
         .await
