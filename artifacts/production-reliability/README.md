@@ -4,7 +4,7 @@
 
 - Work window: 2026-12-28 07:57:59 UTC through 2026-12-29 07:57:59 UTC.
 - Baseline: `c7a1204945196d6c045fe6d9ce889c61f0819753` (`origin/main` at start).
-- Code candidate: `f617e50aa0a87ed184b96c66f59f9f03e9e5a2ce` on
+- Code candidate: `f617e50c31943453a1aa86ec412f2cf4a37de306` on
   `codex/prod-reliability-differential`.
 - Host: Darwin arm64, 10 CPUs, 32 GiB RAM. E2E images ran as Linux/amd64 on
   PostgreSQL 18.7. Benchmark containers were limited to 2 CPUs and 2 GiB.
@@ -46,7 +46,7 @@ The candidate-bound run used:
 
 ```sh
 PGS_E2E_IMAGE=pg_trickle_e2e:prod-reliability-f617e50 \
-PGT_RELEASE_CANDIDATE_COMMIT=f617e50aa0a87ed184b96c66f59f9f03e9e5a2ce \
+PGT_RELEASE_CANDIDATE_COMMIT=f617e50c31943453a1aa86ec412f2cf4a37de306 \
 ./scripts/run_e2e_tests.sh --test e2e_dvm_corpus_tests \
   test_dvm_seeded_multi_consumer_savepoint_and_concurrent_writer \
   --retries 0 --test-threads 1 --no-fail-fast
@@ -61,7 +61,8 @@ negative-control result are in
 | Check | Result |
 | --- | --- |
 | `just fmt` | Passed |
-| `just lint` with Python 3.12.14 on `PATH` | Passed; five unused-parameter warnings came from PostgreSQL headers through pgrx's C shim |
+| Local `just lint` with Python 3.12.14 on `PATH` | Exit 0; five unused-parameter warnings came from PostgreSQL headers through pgrx's C shim, so the local zero-warning criterion is not claimed |
+| Hosted `Lint (fmt + clippy)` on the evidence commit | Passed; workflow runs `cargo clippy --all-targets --features pg18 -- -D warnings` |
 | `just test-unit` | 2,871 passed |
 | `python3 -m unittest discover -s scripts -p 'test_*.py'` | 653 passed, 1 skipped, 0 failed (654 total) after the shell fix |
 | `python3 scripts/ci_pr_suite.py --list` | Passed; new E2E case allocated to the full PostgreSQL 18 suite |
