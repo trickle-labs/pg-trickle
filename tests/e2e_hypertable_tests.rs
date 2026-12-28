@@ -276,8 +276,211 @@ async fn test_inheritance_immediate_suspends_and_native_partition_control_passes
     ])
     .await;
 
-    db.execute("ALTER TABLE public.imm_c1 NO INHERIT public.imm_src")
+    let child_in_snapshot: bool = db
+        .query_scalar(
+            "SELECT EXISTS (
+                 SELECT 1
+                   FROM pgtrickle.pgt_dependencies d,
+                        jsonb_array_elements_text(d.column_snapshot->'partition_descendant_oids') child
+                  WHERE d.pgt_id = (SELECT pgt_id FROM pgtrickle.pgt_stream_tables WHERE pgt_name = 'imm_st')
+                    AND d.source_relid = 'public.imm_src'::regclass
+                    AND child.value = ('public.imm_c1'::regclass::oid)::text
+             )",
+        )
         .await;
+    assert!(
+        child_in_snapshot,
+        "IMMEDIATE source baseline must retain the inherited child OID before NO INHERIT"
+    );
+
+    let mut rollback_tx = db.pool.begin().await.unwrap();
+    sqlx::query("SAVEPOINT no_inherit_rollback")
+        .execute(&mut *rollback_tx)
+        .await
+        .unwrap();
+    sqlx::query("ALTER TABLE public.imm_c2 NO INHERIT public.imm_src, ADD COLUMN transient INT")
+        .execute(&mut *rollback_tx)
+        .await
+        .unwrap();
+    let status_in_savepoint: String = sqlx::query_scalar(
+        "SELECT status FROM pgtrickle.pgt_stream_tables WHERE pgt_name = 'imm_st'",
+    )
+    .fetch_one(&mut *rollback_tx)
+    .await
+    .unwrap();
+    assert_eq!(status_in_savepoint, "SUSPENDED");
+    sqlx::query("ROLLBACK TO SAVEPOINT no_inherit_rollback")
+        .execute(&mut *rollback_tx)
+        .await
+        .unwrap();
+    sqlx::query("RELEASE SAVEPOINT no_inherit_rollback")
+        .execute(&mut *rollback_tx)
+        .await
+        .unwrap();
+    let (status_after_savepoint, child_restored): (String, bool) = sqlx::query_as(
+        "SELECT s.status, EXISTS (
+             SELECT 1 FROM pg_catalog.pg_inherits
+              WHERE inhparent = 'public.imm_src'::regclass
+                AND inhrelid = 'public.imm_c2'::regclass
+         )
+           FROM pgtrickle.pgt_stream_tables s WHERE s.pgt_name = 'imm_st'",
+    )
+    .fetch_one(&mut *rollback_tx)
+    .await
+    .unwrap();
+    assert_eq!(status_after_savepoint, "ACTIVE");
+    assert!(
+        child_restored,
+        "savepoint rollback must restore inheritance"
+    );
+    sqlx::query("ALTER TABLE public.imm_c2 NO INHERIT public.imm_src, ADD COLUMN transient INT")
+        .execute(&mut *rollback_tx)
+        .await
+        .unwrap();
+    let status_before_rollback: String = sqlx::query_scalar(
+        "SELECT status FROM pgtrickle.pgt_stream_tables WHERE pgt_name = 'imm_st'",
+    )
+    .fetch_one(&mut *rollback_tx)
+    .await
+    .unwrap();
+    assert_eq!(status_before_rollback, "SUSPENDED");
+    rollback_tx.rollback().await.unwrap();
+    let (status_after_rollback, child_after_rollback): (String, bool) = sqlx::query_as(
+        "SELECT s.status, EXISTS (
+             SELECT 1 FROM pg_catalog.pg_inherits
+              WHERE inhparent = 'public.imm_src'::regclass
+                AND inhrelid = 'public.imm_c2'::regclass
+         )
+           FROM pgtrickle.pgt_stream_tables s WHERE s.pgt_name = 'imm_st'",
+    )
+    .fetch_one(&db.pool)
+    .await
+    .unwrap();
+    assert_eq!(status_after_rollback, "ACTIVE");
+    assert!(
+        child_after_rollback,
+        "transaction rollback must restore inheritance"
+    );
+
+    let mut ddl_tx = db.pool.begin().await.unwrap();
+    let mut observer = db.pool.acquire().await.unwrap();
+    let ddl_pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(&mut *ddl_tx)
+        .await
+        .unwrap();
+    let observer_pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(&mut *observer)
+        .await
+        .unwrap();
+    assert_ne!(
+        ddl_pid, observer_pid,
+        "observer must use a separate session"
+    );
+    sqlx::query("ALTER TABLE public.imm_c1 NO INHERIT public.imm_src")
+        .execute(&mut *ddl_tx)
+        .await
+        .unwrap();
+    sqlx::query("SAVEPOINT immediate_refresh_attempt")
+        .execute(&mut *ddl_tx)
+        .await
+        .unwrap();
+    let refresh_in_ddl_tx = sqlx::query("SELECT pgtrickle.refresh_stream_table('imm_st')")
+        .execute(&mut *ddl_tx)
+        .await;
+    assert!(
+        refresh_in_ddl_tx.is_err(),
+        "IMMEDIATE refresh must reject NO INHERIT in the same transaction"
+    );
+    sqlx::query("ROLLBACK TO SAVEPOINT immediate_refresh_attempt")
+        .execute(&mut *ddl_tx)
+        .await
+        .unwrap();
+    sqlx::query("RELEASE SAVEPOINT immediate_refresh_attempt")
+        .execute(&mut *ddl_tx)
+        .await
+        .unwrap();
+    let status_in_ddl_tx: String = sqlx::query_scalar(
+        "SELECT status FROM pgtrickle.pgt_stream_tables WHERE pgt_name = 'imm_st'",
+    )
+    .fetch_one(&mut *ddl_tx)
+    .await
+    .unwrap();
+    let status_before_commit: String = sqlx::query_scalar(
+        "SELECT status FROM pgtrickle.pgt_stream_tables WHERE pgt_name = 'imm_st'",
+    )
+    .fetch_one(&mut *observer)
+    .await
+    .unwrap();
+    assert_eq!(status_in_ddl_tx, "SUSPENDED");
+    assert_eq!(status_before_commit, "ACTIVE");
+    ddl_tx.commit().await.unwrap();
+    let status_after_commit: String = sqlx::query_scalar(
+        "SELECT status FROM pgtrickle.pgt_stream_tables WHERE pgt_name = 'imm_st'",
+    )
+    .fetch_one(&mut *observer)
+    .await
+    .unwrap();
+    assert_eq!(status_after_commit, "SUSPENDED");
+
+    let detached: bool = db
+        .query_scalar(
+            "SELECT NOT EXISTS (
+                 SELECT 1 FROM pg_catalog.pg_inherits
+                  WHERE inhparent = 'public.imm_src'::regclass
+                    AND inhrelid = 'public.imm_c1'::regclass
+             )",
+        )
+        .await;
+    assert!(
+        detached,
+        "NO INHERIT must remove the live parent relationship"
+    );
+    let child_in_snapshot_after: bool = db
+        .query_scalar(
+            "SELECT EXISTS (
+                 SELECT 1
+                   FROM pgtrickle.pgt_dependencies d,
+                        jsonb_array_elements_text(d.column_snapshot->'partition_descendant_oids') child
+                  WHERE d.pgt_id = (SELECT pgt_id FROM pgtrickle.pgt_stream_tables WHERE pgt_name = 'imm_st')
+                    AND d.source_relid = 'public.imm_src'::regclass
+                    AND child.value = ('public.imm_c1'::regclass::oid)::text
+             )",
+        )
+        .await;
+    assert!(
+        !child_in_snapshot_after,
+        "committed NO INHERIT must promote the current descendant snapshot"
+    );
+
+    let (status, needs_reinit): (String, bool) = sqlx::query_as(
+        "SELECT status, needs_reinit FROM pgtrickle.pgt_stream_tables WHERE pgt_name = 'imm_st'",
+    )
+    .fetch_one(&db.pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        status, "SUSPENDED",
+        "committed NO INHERIT must suspend IMMEDIATE maintenance"
+    );
+    assert!(
+        needs_reinit,
+        "suspended IMMEDIATE stream must require protected recovery"
+    );
+    let frontier_before_rejected_refresh: Option<String> = sqlx::query_scalar(
+        "SELECT data_timestamp::text FROM pgtrickle.pgt_stream_tables WHERE pgt_name = 'imm_st'",
+    )
+    .fetch_one(&db.pool)
+    .await
+    .unwrap();
+    db.execute("INSERT INTO public.imm_c1 VALUES (3, 30)").await;
+    let detached_write_in_parent: bool = db
+        .query_scalar("SELECT EXISTS (SELECT 1 FROM public.imm_src WHERE id = 3)")
+        .await;
+    assert!(
+        !detached_write_in_parent,
+        "writes to a detached child must stay isolated from its former parent"
+    );
+
     let err = db
         .try_execute("SELECT pgtrickle.refresh_stream_table('imm_st')")
         .await
@@ -286,8 +489,66 @@ async fn test_inheritance_immediate_suspends_and_native_partition_control_passes
         err.to_string().contains("resume_stream_table") || err.to_string().contains("suspended"),
         "unexpected error: {err}"
     );
+    let frontier_after_rejected_refresh: Option<String> = sqlx::query_scalar(
+        "SELECT data_timestamp::text FROM pgtrickle.pgt_stream_tables WHERE pgt_name = 'imm_st'",
+    )
+    .fetch_one(&db.pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        frontier_after_rejected_refresh, frontier_before_rejected_refresh,
+        "rejected IMMEDIATE refresh must not advance the committed data frontier"
+    );
 
-    // 2) Ordinary PostgreSQL declarative RANGE partition control remains unaffected.
+    // Reattaching an existing child to an active IMMEDIATE source also invalidates membership.
+    db.execute_seq(&[
+        "CREATE TABLE public.imm_attach_src (id INT NOT NULL, v INT NOT NULL)",
+        "CREATE TABLE public.imm_attach_child (id INT NOT NULL, v INT NOT NULL)",
+        "INSERT INTO public.imm_attach_child VALUES (10, 100)",
+        "SELECT pgtrickle.create_stream_table('imm_attach_st', 'SELECT id, v FROM public.imm_attach_src', 'calculated', 'IMMEDIATE')",
+        "ALTER TABLE public.imm_attach_child INHERIT public.imm_attach_src",
+    ])
+    .await;
+    let (attach_status, attach_needs_reinit): (String, bool) = sqlx::query_as(
+        "SELECT status, needs_reinit FROM pgtrickle.pgt_stream_tables WHERE pgt_name = 'imm_attach_st'",
+    )
+    .fetch_one(&db.pool)
+    .await
+    .unwrap();
+    assert_eq!(attach_status, "SUSPENDED");
+    assert!(
+        attach_needs_reinit,
+        "INHERIT must require protected recovery"
+    );
+    let attach_err = db
+        .try_execute("SELECT pgtrickle.refresh_stream_table('imm_attach_st')")
+        .await
+        .expect_err("IMMEDIATE refresh after INHERIT must fail closed");
+    assert!(
+        attach_err.to_string().contains("resume_stream_table")
+            || attach_err.to_string().contains("suspended"),
+        "unexpected error after INHERIT: {attach_err}"
+    );
+
+    db.execute_seq(&[
+        "CREATE TABLE public.imm_multi_p1 (id INT, v INT)",
+        "CREATE TABLE public.imm_multi_p2 (id INT, v INT)",
+        "CREATE TABLE public.imm_multi_child (id INT, v INT) INHERITS (public.imm_multi_p1, public.imm_multi_p2)",
+        "SELECT pgtrickle.create_stream_table('imm_multi_st1', 'SELECT id, v FROM public.imm_multi_p1', 'calculated', 'IMMEDIATE')",
+        "SELECT pgtrickle.create_stream_table('imm_multi_st2', 'SELECT id, v FROM public.imm_multi_p2', 'calculated', 'IMMEDIATE')",
+        "ALTER TABLE public.imm_multi_child NO INHERIT public.imm_multi_p1, NO INHERIT public.imm_multi_p2",
+    ])
+    .await;
+    let multi_statuses: Vec<String> = sqlx::query_scalar(
+        "SELECT status FROM pgtrickle.pgt_stream_tables
+          WHERE pgt_name IN ('imm_multi_st1', 'imm_multi_st2') ORDER BY pgt_name",
+    )
+    .fetch_all(&db.pool)
+    .await
+    .unwrap();
+    assert_eq!(multi_statuses, ["SUSPENDED", "SUSPENDED"]);
+
+    // Native declarative RANGE partition controls remain unaffected.
     db.execute_seq(&[
         "CREATE TABLE public.nat_part (id INT NOT NULL, d DATE NOT NULL, v INT NOT NULL, PRIMARY KEY (id, d)) PARTITION BY RANGE (d)",
         "CREATE TABLE public.nat_p1 PARTITION OF public.nat_part FOR VALUES FROM ('2026-01-01') TO ('2026-02-01')",
