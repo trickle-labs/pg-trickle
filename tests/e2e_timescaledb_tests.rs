@@ -2183,7 +2183,9 @@ async fn test_timescaledb_trusted_classification_roles_and_negative_controls() {
         .await
         .expect_err("TRIM partition retention must be rejected on hypertables in v0.109.0");
     assert!(
-        trim_err.to_string().contains("partitioned table"),
+        trim_err
+            .to_string()
+            .contains("hypertable retention is disabled"),
         "unexpected TRIM rejection error: {trim_err}"
     );
     let retain_err = db
@@ -2193,7 +2195,9 @@ async fn test_timescaledb_trusted_classification_roles_and_negative_controls() {
         .await
         .expect_err("RETAIN partition retention must be rejected on hypertables in v0.109.0");
     assert!(
-        retain_err.to_string().contains("partitioned table"),
+        retain_err
+            .to_string()
+            .contains("hypertable retention is disabled"),
         "unexpected RETAIN rejection error: {retain_err}"
     );
     let imm_err = db

@@ -989,7 +989,7 @@ async fn test_timescaledb_retention_dimensions() {
                     .await
                     .unwrap_err();
                 assert!(
-                    err.to_string().contains("partitioned table"),
+                    err.to_string().contains("hypertable retention is disabled"),
                     "{call}: {err}"
                 );
             }
@@ -1153,6 +1153,37 @@ async fn test_timescaledb_retention_backend() {
     ]).await;
     let query = "SELECT public.time_bucket(interval '1 hour',ts) AS bucket,count(*) AS n FROM public.readings GROUP BY 1";
     db.create_st("proof_st", query, "1h", "DIFFERENTIAL").await;
+    let pgt_id: i64 = db
+        .query_scalar("SELECT pgt_id FROM pgtrickle.pgt_stream_tables WHERE pgt_name='proof_st'")
+        .await;
+    let source_oid = db.table_oid("readings").await;
+    let integrated: String =
+        sqlx::query_scalar("SELECT pgtrickle.hypertable_retention_candidate_test($1, $2)")
+            .bind(pgt_id)
+            .bind(json!(Bound::Timestamptz(8826 * DAY_US)))
+            .fetch_one(&db.pool)
+            .await
+            .unwrap();
+    assert_eq!(
+        integrated,
+        format!("candidate-only source={source_oid} members=2 aligned_ranges=2 expired_ranges=1")
+    );
+    let wrong_type: String =
+        sqlx::query_scalar("SELECT pgtrickle.hypertable_retention_candidate_test($1, $2)")
+            .bind(pgt_id)
+            .bind(json!(Bound::Timestamp(8826 * DAY_US)))
+            .fetch_one(&db.pool)
+            .await
+            .unwrap();
+    assert!(wrong_type.contains("TypeMismatch"), "{wrong_type}");
+    assert!(
+        db.query_scalar::<bool>(
+            "SELECT NOT EXISTS (SELECT FROM pgtrickle.pgt_dependencies \
+         WHERE pgt_id = (SELECT pgt_id FROM pgtrickle.pgt_stream_tables WHERE pgt_name='proof_st') \
+           AND column_snapshot ? 'partition_retention')"
+        )
+        .await
+    );
     let saved: String = db
         .query_scalar(
             "SELECT defining_query FROM pgtrickle.pgt_stream_tables WHERE pgt_name='proof_st'",

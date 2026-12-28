@@ -1,5 +1,5 @@
-//! SPI adapter. Call under with_stream_owner for the saved path. All metadata
-//! reads use a separate catalog-only path. No caller in retention execution.
+//! Read-only candidate adapter. Call under with_stream_owner for the saved
+//! path. It does not lock or authorize retention execution.
 use super::*;
 use crate::error::PgTrickleError;
 use pgrx::{PgList, Spi, pg_sys};
@@ -150,6 +150,18 @@ pub(crate) fn inspect(
     layout.analyze(group, cut).map_err(proof)
 }
 
+/// Build a candidate from the same current logical membership used by CDC
+/// reconciliation. The returned proof is stale as soon as topology changes.
+pub(crate) fn inspect_current(
+    source: pg_sys::Oid,
+    query: &str,
+    cut: RetentionBound,
+) -> Result<(Vec<u32>, AlignedPrefix), PgTrickleError> {
+    let members = crate::catalog::current_hypertable_chunk_oids(source)?;
+    let proof = inspect(source, &members, query, cut)?;
+    Ok((members, proof))
+}
+
 #[cfg(feature = "e2e-unsafe-test-hooks")]
 #[pgrx::pg_extern(schema = "pgtrickle")]
 fn hypertable_proof_test(
@@ -171,4 +183,33 @@ fn hypertable_proof_test(
         ),
         Err(e) => e.to_string(),
     }
+}
+
+/// Test-only integration of the stored retention query and shared topology
+/// reader. The result is a candidate observation; it cannot authorize DDL.
+#[cfg(feature = "e2e-unsafe-test-hooks")]
+#[pgrx::pg_extern(schema = "pgtrickle")]
+fn hypertable_retention_candidate_test(pgt_id: i64, cutoff: pgrx::JsonB) -> String {
+    let result = (|| -> Result<String, PgTrickleError> {
+        let st = crate::catalog::StreamTableMeta::get_by_id(pgt_id)?
+            .ok_or_else(|| PgTrickleError::NotFound(format!("stream table {pgt_id}")))?;
+        let cut: RetentionBound = serde_json::from_value(cutoff.0)
+            .map_err(|error| invalid(&format!("invalid test cutoff: {error}")))?;
+        let (source, members, proof) = crate::refresh::with_stream_owner(&st, || {
+            let source = crate::dvm::retention::retention_source(&st)?;
+            let tree = crate::dvm::parser::parse_defining_query(&st.defining_query)?;
+            crate::dvm::retention::validate_retention_group_collations(&tree, source)?;
+            crate::dvm::retention::validate_builtin_aggregates(&st.defining_query, &tree)?;
+            let (members, proof) = inspect_current(source, &st.defining_query, cut)?;
+            Ok((source, members, proof))
+        })?;
+        let expired = proof.layout().iter().filter(|range| range.expired).count();
+        Ok(format!(
+            "candidate-only source={} members={} aligned_ranges={} expired_ranges={expired}",
+            source.to_u32(),
+            members.len(),
+            proof.layout().len(),
+        ))
+    })();
+    result.unwrap_or_else(|error| format!("rejected: {error}"))
 }

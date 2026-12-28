@@ -516,8 +516,9 @@ materialization or CDC costs. These samples establish no timing budget.
 ### Retention proofs and PR 5b handoff (#1663)
 
 Hypertable TRIM, RETAIN and automatic delete-with-source remain disabled.
-The [proof module](../../src/dvm/retention/hypertable.rs) has no caller in
-policy admission or execution. It describes a proposed cut in one observation.
+The [proof module](../../src/dvm/retention/hypertable.rs) has no production
+caller in policy admission or execution. It describes a proposed cut in one
+observation.
 
 On the three pinned versions, `timescaledb_information.chunks` supplies
 half-open logical bounds as timestamptz even for date and timestamp. The
@@ -557,6 +558,49 @@ supply the missing half. Since surviving intervals start at or after the
 aligned cut, they cannot feed an expired group in this observation.
 `AlignedPrefix` gives no permission to act on individual members or the set.
 
+#### PR 5b Stage A: gated candidate integration
+
+The read-only candidate adapter now reads member OIDs through the catalog
+topology snapshot used by CDC reconciliation, then checks a stored stream
+query under its stream owner. A test-hook witness verifies that it finds the
+same logical members and aligned expired ranges as the analytical fixture.
+The adapter takes no topology, writer or consumer fence and cannot authorize a
+cut. The test hook exists only in builds with `e2e-unsafe-test-hooks`.
+
+The exact current TRIM contract remains source-driven. A qualifying source
+removal deletes output groups whose typed key is in the removed half-open
+range `[lower, upper)`, after pending source CDC is caught up under protection;
+downstream changes use the existing retention path. The API does not remove
+source data. If a removal cannot be proved, existing recovery rebuilds from
+the remaining live source. An omitted cutoff keeps the existing
+source-removal-driven behavior; a supplied cutoff admits only a wholly expired
+range. This contract does not preserve rows after source removal.
+
+`set_stream_table_partition_retention` and
+`create_stream_table_with_retention` still reject every hypertable. The
+validator reports the disabled capability explicitly, and negative tests
+check that rejected creation leaves no stream table or retention state.
+Hypertable RETAIN and automatic delete-with-source remain disabled.
+
+Stage B is blocked. PR #1871 supplies representative lifecycle, rowstore
+upgrade and restart witnesses, but its retention-job case runs without an
+active TRIM policy and demonstrates ordinary reinitialization. Its report
+leaves PR 3A lifecycle/concurrency, 3B restore/upgrade, 3C SQL/lifecycle
+composition and 3D performance/scaling open; no corresponding open PR was
+present at base `76ef6c2`. Compression-triggered consumer reinitialization is
+also unresolved. None of these results proves that a TimescaleDB membership
+change is blocked by locks used for native declarative partitions.
+
+Before Stage B, the owning work must establish and test a lock order for
+stream consumers, source writes and TimescaleDB topology changes; re-read
+source identity, logical membership, typed ranges, query identity and cutoff
+under those locks; check capture continuity and independent consumer
+frontiers; and prove exact results and rollback behavior on installed
+TimescaleDB. Background policies, `drop_chunks()`, detach, reattachment,
+compression transitions, restore and upgrades remain outside any TRIM support
+claim until their specific operations are covered. RETAIN additionally needs
+PR 6's independent pre-removal history and sealing proof.
+
 The release matrix runs `test_timescaledb_retention_dimensions` and
 `test_timescaledb_retention_alignment`. They execute the same catalog SQL
 and pure Rust from the client, compare routing and native groups, and check
@@ -567,7 +611,7 @@ chunks. These are samples without a budget. Separately run
 test binary and image for the SPI and analyzed-tree adapter. Never use that
 feature for exact-package evidence.
 
-Before PR 5b can change `set_policy`, automatic admission or
+Before a later activation PR can change `set_policy`, automatic admission or
 `prepare_retention_cut`:
 
 1. Obtain fresh source and complete logical member identities from #1662.
