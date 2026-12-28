@@ -8,6 +8,11 @@
   `codex/prod-reliability-differential`.
 - Host: Darwin arm64, 10 CPUs, 32 GiB RAM. E2E images ran as Linux/amd64 on
   PostgreSQL 18.7. Benchmark containers were limited to 2 CPUs and 2 GiB.
+- Supported installation contract: PostgreSQL 18.x for release artifacts;
+  source builds require Rust 1.85+ and pgrx 0.18.x. The installed-extension
+  checks used PostgreSQL 18.7, with TimescaleDB 2.32.3 where applicable. No
+  production GUC or default was changed; the replay used normal extension
+  defaults.
 - Baseline image: `pg_trickle_e2e:prod-reliability-c7a1204`, image ID
   `sha256:f21cff146e6a492a7b2ec89b1fc73bd68dbc876f5ffe56a776386ce0ca2ada82`.
 - Candidate image: `pg_trickle_e2e:prod-reliability-f617e50`, image ID
@@ -78,7 +83,7 @@ evidence strength.
    bag rows.
 3. **Bash 3 harness false-success path (confirmed and fixed).** The script suite
    showed that an unset `BASHPID` could make the field-regression trap return
-   success. The full 654-test suite now passes.
+   success. The current script suite passes 656 tests with one skip (657 total).
 4. **Refresh and ingest cost (no demonstrated improvement).** Three runs used
    byte-identical extension libraries and showed no stable cost change. Next
    experiment: a larger interleaved run on quiet, equivalent native hardware.
@@ -211,7 +216,7 @@ The script suite first exposed a real portability bug: macOS Bash 3.2 has no
 `BASHPID`. Under `set -u`, the shared field-regression error trap aborted and
 returned success after a failed command. The trap now uses Bash 3's
 `BASH_SUBSHELL`; the existing `test_sql_error_propagates_as_error_3` regression
-passes in isolation and in the full 654-test script suite. The SECURITY DEFINER
+passes in isolation and in the full 657-test script suite. The SECURITY DEFINER
 scanner was also changed from Bash 4 `mapfile` to a Bash 3-compatible read loop;
 the lint scan still checks 135 locations and reports zero policy errors.
 
