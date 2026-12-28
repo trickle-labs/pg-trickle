@@ -3,6 +3,7 @@
 
 from pathlib import Path
 import runpy
+import subprocess
 from tempfile import TemporaryDirectory
 
 
@@ -25,3 +26,14 @@ with TemporaryDirectory() as directory:
     (logs / "plain").write_text("0 1 1346 0 1794818911 470592\n", encoding="utf-8")
     (logs / "rate").write_text("0 1 337079 0 1794819319 52161 335453\n", encoding="utf-8")
     assert read_latencies(logs) == [1.346, 1.626]
+
+dockerfile = Path(__file__).parents[2] / "tests" / "Dockerfile.e2e"
+expected_base_image = next(
+    line.removeprefix("ARG POSTGRES_BASE_IMAGE=")
+    for line in dockerfile.read_text(encoding="utf-8").splitlines()
+    if line.startswith("ARG POSTGRES_BASE_IMAGE=")
+)
+base_image = subprocess.check_output(
+    ["sed", "-n", "s/^ARG POSTGRES_BASE_IMAGE=//p", str(dockerfile)], text=True
+).strip()
+assert base_image == expected_base_image

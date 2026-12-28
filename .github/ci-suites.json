@@ -27757,6 +27757,30 @@
       "observed_light_s": null,
       "observed_full_s": null
     },
+    "e2e_timescaledb_recovery_tests::test_timescaledb_scheduler_resumes_after_restart_with_pending_cdc": {
+      "allocation": "scheduled_only",
+      "features": "pg18",
+      "harness": "real TimescaleDB 2.31.2, 2.32.1, and 2.32.3 (PG 18.7) E2E images / release qualification",
+      "risk_surface": "Scheduler eligibility and committed CDC recovery across PostgreSQL restart with independent consumers",
+      "assertion": "Scheduler worker resumes after restart, automatically catches up the due consumer, retains CDC for the slow consumer, and preserves exact native-query results",
+      "isolation": "dedicated_restartable",
+      "dual_reason": null,
+      "cfg_note": "#[ignore]",
+      "observed_light_s": null,
+      "observed_full_s": null
+    },
+    "e2e_timescaledb_recovery_tests::test_timescaledb_pg_trickle_upgrade_from_v01100_preserves_pending_cdc": {
+      "allocation": "scheduled_only",
+      "features": "pg18",
+      "harness": "real TimescaleDB 2.31.2, 2.32.1, and 2.32.3 (PG 18.7) E2E images with a digest-verified published pg_trickle 0.110.0 package and the exact candidate package",
+      "risk_surface": "Supported pg_trickle package and catalog upgrade with TimescaleDB, compressed chunks, and independent pending consumer frontiers",
+      "assertion": "Published and candidate package identities, pending CDC catch-up, safe consumer recovery, exact native-query multisets, and subsequent differential maintenance",
+      "isolation": "dedicated_restartable",
+      "dual_reason": null,
+      "cfg_note": "#[ignore]",
+      "observed_light_s": null,
+      "observed_full_s": null
+    },
     "e2e_timescaledb_recovery_tests::test_timescaledb_topology_metadata_scales_with_chunks_and_consumers": {
       "allocation": "scheduled_only",
       "features": "pg18",
