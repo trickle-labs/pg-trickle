@@ -83,8 +83,13 @@ Main advanced from the task start baseline `c7a1204` to
 changes TimescaleDB descendant-topology capture recovery. Task head
 `87fefa427ca74f6737be9e356d4aa5aafdd74251` merged cleanly with it in a
 disposable local clone as `2b724f54fd64562c405c8dd13ee0c9610eb35688`
-(parents: task head, then updated main). No unrelated changes were pushed to
-the task branch.
+(parents: task head, then updated main). The TimescaleDB topology test below
+passed against that integrated tree.
+
+The final task branch merged fetched main `ef518822b6313c31aec99a5aa39342c96e3cac5a`
+into task head `5fbba5dac9a9a7218ad51f60a5762fc9ddbdb101` as
+`e038088564406e909d20f39f486872f068e2169e`. This is the exact current PR
+candidate and it includes the updated main base.
 
 The integrated tree was built from PostgreSQL 18.7 with arm64 builder
 `pg_trickle_builder:boundary-6c31e74`
@@ -126,13 +131,32 @@ First attempts exposed setup issues: an amd64 builder was rejected before any
 test ran; a missing Docker Desktop socket made Testcontainers try a registry
 pull; and the first recipe draft expanded shell dollars incorrectly. The task
 recipe now reads the active Docker context, sets the platform, and records the
-candidate head. The exact invocation was `just dvm-reliability-replay`; no environment
-overrides were needed. It passed 1 test with 18 filtered. It recorded the task
-head in the seed JSON and used `pg_trickle_e2e:latest`, image ID
-`sha256:a5b5de271a66cdc0393217cb644ad551dec3ee0c34c9b9cea265fd3fec03e9d7`,
+candidate head. On the final merged PR candidate, the exact invocation
+`just dvm-reliability-replay` passed 1 test with 18 filtered and no environment
+overrides. The seed JSON records candidate `e038088564406e909d20f39f486872f068e2169e`.
+The installed image was `pg_trickle_e2e:latest`, ID
+`sha256:bb8df19be2acd1f40eede51b6bb99d739e35e1e1fe32adbdb4c11c8d8882464b`,
 `linux/amd64`, PostgreSQL 18.7, extension 0.111.0, and library SHA-256
 `edf637c3e9ebb3ce4ee9366597b0c9aed357d71ec994fb86292d2cb6987cc605`. The
-integrated-base run above used an explicit arm64 platform independently.
+integrated-base TimescaleDB topology run above used an explicit arm64 platform.
+
+The TimescaleDB topology recovery case was rerun on the final merged candidate
+with the pinned `timescaledb-pg18.7-2.32.3` build and passed 1 test with 18
+filtered. The installed image `pg_trickle_e2e_timescaledb:2.32.3` has ID
+`sha256:78049ac1382760d1d2b66ad5106f43b12b731f626bca2e92f49569669c6d1f4a`
+(`linux/amd64`, PostgreSQL 18.7); its `pg_trickle.so` SHA-256 is
+`75b819d9454b7f9866601e0c54677516008ddae7bf7b25991f34d127875190da`.
+Replay it with:
+
+```sh
+DOCKER_HOST="$(docker context inspect --format='{{.Endpoints.docker.Host}}' "$(docker context show)")" \
+DOCKER_DEFAULT_PLATFORM=linux/amd64 \
+PGS_E2E_IMAGE=pg_trickle_e2e_timescaledb:2.32.3 \
+TIMESCALEDB_EXPECTED_VERSION=2.32.3 \
+./scripts/run_e2e_tests.sh --test e2e_timescaledb_tests \
+  test_timescaledb_repro_1656_auto_row_cdc_rebuild_columnstore_and_heap_control \
+  --run-ignored only --retries 0 --test-threads 1 --no-fail-fast
+```
 
 ## Clean installation and quickstart
 
@@ -232,6 +256,11 @@ slow catch-up.
 | Idle scheduler CPU (ms in about 10 s) | 150 | 150 |
 | Buffer bytes, sampled min / peak | 65,536 / 15,253,504 | 65,536 / 15,253,504 |
 | Peak pending images | 500 | 500 |
+
+These runs compare the start baseline with the task candidate before main
+advanced; they do not measure the TimescaleDB runtime changes from main that
+are now included in final PR head `e0380885`. No performance run was made on
+the final integrated candidate.
 
 The per-run values vary materially: baseline refresh p95 was 40.987, 60.144,
 and 45.793 ms; candidate was 38.692, 55.946, and 42.091 ms. Since the extension
