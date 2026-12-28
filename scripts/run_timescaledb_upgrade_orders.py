@@ -241,7 +241,8 @@ class QualificationRun:
             raise ValueError(f"unexpected CDC stable name: {stable_name!r}")
         source_relation_oid, source_stable_name = stable_name_parts
         pending = int(self.sql(
-            f"SELECT count(*) FROM pgtrickle_changes.changes_{source_stable_name}"
+            f"SELECT count(*) FROM pgtrickle_changes.changes_{source_stable_name} "
+            "WHERE action IN ('I', 'D', 'T')"
         ))
         members = self.sql(
             "SELECT string_agg(format('%s|%s|%s|%s|%s|%s|%s', "

@@ -175,6 +175,29 @@ class TimescaleDBUpgradeOrderTests(unittest.TestCase):
         self.assertIn("SELECT bucket, total FROM upgrade_qual.fast", statement)
         self.assertNotIn("SELECT * FROM upgrade_qual.fast", statement)
 
+    def test_state_counts_pending_cdc_without_buffer_sentinel(self) -> None:
+        qualification = object.__new__(upgrade_orders.QualificationRun)
+        qualification.sql = Mock(side_effect=[
+            "fast-state;slow-state",
+            "fast|false;slow|false",
+            "2",
+            "2",
+            "19730|s_h",
+            "0",
+            "19739|_timescaledb_internal|_hyper_1_1_chunk|19765|start|end|true;"
+            "19749|_timescaledb_internal|_hyper_1_2_chunk|19749|start|end|false",
+            "19730|pg_trickle_cdc_s_h|19804|pgtrickle_changes|pg_trickle_cdc_fn_s_h|O|29;"
+            "19730|pg_trickle_cdc_truncate_s_h|19808|pgtrickle_changes|pg_trickle_cdc_truncate_fn_s_h|O|32;"
+            "19739|pg_trickle_cdc_s_h|19804|pgtrickle_changes|pg_trickle_cdc_fn_s_h|O|29;"
+            "19749|pg_trickle_cdc_s_h|19804|pgtrickle_changes|pg_trickle_cdc_fn_s_h|O|29",
+            "18.7 (Debian)",
+        ])
+
+        state = qualification.state()
+
+        self.assertEqual(state["pending_buffer_rows"], 0)
+        self.assertIn("WHERE action IN ('I', 'D', 'T')", qualification.sql.call_args_list[5].args[0])
+
     def test_refresh_history_assertion_qualifies_joined_columns(self) -> None:
         qualification = object.__new__(upgrade_orders.QualificationRun)
         qualification.sql = Mock(side_effect=[
