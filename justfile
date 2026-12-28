@@ -501,7 +501,7 @@ dvm-corpus-fast:
 # Seeded installed-extension replay for independently paced consumers.
 [group: "dvm"]
 dvm-reliability-replay: build-e2e-image
-    ./scripts/run_e2e_tests.sh --test e2e_dvm_corpus_tests test_dvm_seeded_multi_consumer_savepoint_and_concurrent_writer --retries 0 --test-threads 1 --no-fail-fast
+    DOCKER_HOST="${DOCKER_HOST:-$(docker context inspect --format=\{\{.Endpoints.docker.Host\}\} "$(docker context show)")}" PGS_E2E_PLATFORM="${PGS_E2E_PLATFORM:-${DOCKER_DEFAULT_PLATFORM:-linux/$(uname -m | sed -e 's/x86_64/amd64/' -e 's/aarch64/arm64/')}}" PGT_RELEASE_CANDIDATE_COMMIT="${PGT_RELEASE_CANDIDATE_COMMIT:-$(git rev-parse HEAD)}" ./scripts/run_e2e_tests.sh --test e2e_dvm_corpus_tests test_dvm_seeded_multi_consumer_savepoint_and_concurrent_writer --retries 0 --test-threads 1 --no-fail-fast
 
 # v0.87.2: replay one stored scenario without regenerating it.
 [group: "dvm"]

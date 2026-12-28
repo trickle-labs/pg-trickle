@@ -56,6 +56,84 @@ The saved seed, operation sequence, boundaries, image tag, candidate SHA, and
 negative-control result are in
 [`seed-50542026.json`](../dvm-fuzz/production-reliability/seed-50542026.json).
 
+## Priority-ranked findings and current-main reconciliation
+
+Priorities use potential user data impact, recurrence, operating cost, and
+evidence strength.
+
+1. **Published quickstart image failure (highest observed user risk).** The
+   exact GHCR `latest` digest returns `ERROR` for the documented background
+   aggregate refresh and leaves eight stale rows. This is strong evidence for
+   that image, but its source commit is unknown and the same query passes on
+   source-built images. Next experiment: map the digest to its build revision,
+   then replay the saved SQL against that revision. No release image changed.
+2. **Incremental result divergence (highest potential integrity impact).** No
+   wrong result was observed. The seeded replay adds a strong repeatable
+   control across lagging consumers; the negative control detects two missing
+   bag rows.
+3. **Bash 3 harness false-success path (confirmed and fixed).** The script suite
+   showed that an unset `BASHPID` could make the field-regression trap return
+   success. The full 654-test suite now passes.
+4. **Refresh and ingest cost (no demonstrated improvement).** Three runs used
+   byte-identical extension libraries and showed no stable cost change. Next
+   experiment: a larger interleaved run on quiet, equivalent native hardware.
+
+Main advanced from the task start baseline `c7a1204` to
+`ef518822b6313c31aec99a5aa39342c96e3cac5a` during this work. That commit
+changes TimescaleDB descendant-topology capture recovery. Task head
+`87fefa427ca74f6737be9e356d4aa5aafdd74251` merged cleanly with it in a
+disposable local clone as `2b724f54fd64562c405c8dd13ee0c9610eb35688`
+(parents: task head, then updated main). No unrelated changes were pushed to
+the task branch.
+
+The integrated tree was built from PostgreSQL 18.7 with arm64 builder
+`pg_trickle_builder:boundary-6c31e74`
+(`sha256:eb948039895f6ba90e23c9e1594f191c55abf3433939d327820ad7dec9f156dc`).
+Base image `pg_trickle_e2e:prod-reliability-integrated-arm64-2b724f`:
+`sha256:64903495d953a1c20b4638544f76f413304a5a18eaa691a18b70fa97d83bcc06`.
+Pinned TimescaleDB 2.32.3 arm64 source image:
+`sha256:3ba84f95562b584f5df0ae07f0a88b7161dcf4b16e9114fd05473976a7a2e5d0`.
+Integrated Timescale image:
+`sha256:0234a9b1f7ffbfe41fbf26114127ffc847ac6e799366fa2a1fb091496d3dd937`.
+
+The seeded replay passed on the integrated tree (1 passed, 18 filtered):
+
+```sh
+PATH=/private/tmp/pgtrickle-python312:$PATH \
+DOCKER_HOST=unix:///Users/grove/.docker/run/docker.sock \
+DOCKER_DEFAULT_PLATFORM=linux/arm64 \
+PGS_E2E_IMAGE=pg_trickle_e2e:prod-reliability-integrated-arm64-2b724f \
+./scripts/run_e2e_tests.sh --test e2e_dvm_corpus_tests \
+  test_dvm_seeded_multi_consumer_savepoint_and_concurrent_writer \
+  --retries 0 --test-threads 1 --no-fail-fast
+```
+
+The TimescaleDB topology test passed on that integrated source (1 passed, 18
+filtered):
+
+```sh
+PATH=/private/tmp/pgtrickle-python312:$PATH \
+DOCKER_HOST=unix:///Users/grove/.docker/run/docker.sock \
+DOCKER_DEFAULT_PLATFORM=linux/arm64 \
+PGS_E2E_IMAGE=pg_trickle_e2e_timescaledb:prod-reliability-integrated-2b724f-2.32.3 \
+TIMESCALEDB_EXPECTED_VERSION=2.32.3 \
+./scripts/run_e2e_tests.sh --test e2e_timescaledb_tests \
+  test_timescaledb_repro_1656_auto_row_cdc_rebuild_columnstore_and_heap_control \
+  --run-ignored only --retries 0 --test-threads 1 --no-fail-fast
+```
+
+First attempts exposed setup issues: an amd64 builder was rejected before any
+test ran; a missing Docker Desktop socket made Testcontainers try a registry
+pull; and the first recipe draft expanded shell dollars incorrectly. The task
+recipe now reads the active Docker context, sets the platform, and records the
+candidate head. The exact invocation was `just dvm-reliability-replay`; no environment
+overrides were needed. It passed 1 test with 18 filtered. It recorded the task
+head in the seed JSON and used `pg_trickle_e2e:latest`, image ID
+`sha256:a5b5de271a66cdc0393217cb644ad551dec3ee0c34c9b9cea265fd3fec03e9d7`,
+`linux/amd64`, PostgreSQL 18.7, extension 0.111.0, and library SHA-256
+`edf637c3e9ebb3ce4ee9366597b0c9aed357d71ec994fb86292d2cb6987cc605`. The
+integrated-base run above used an explicit arm64 platform independently.
+
 ## Clean installation and quickstart
 
 The README playground command was run as an isolated Compose project. The

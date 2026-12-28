@@ -1,5 +1,5 @@
 {
-  "candidate_commit": "f617e50c31943453a1aa86ec412f2cf4a37de306",
+  "candidate_commit": "87fefa427ca74f6737be9e356d4aa5aafdd74251",
   "comparison_boundaries": [
     "initial",
     "after-savepoint-cycle",
@@ -9,7 +9,7 @@
     "after-writer-commit",
     "final-slow-catch-up"
   ],
-  "image": "pg_trickle_e2e:prod-reliability-f617e50",
+  "image": "pg_trickle_e2e:latest",
   "negative_control": {
     "detected_missing_rows": 2,
     "kind": "missing row"
