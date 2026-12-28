@@ -203,7 +203,7 @@ class TimescaleDBUpgradeOrderTests(unittest.TestCase):
         qualification = object.__new__(upgrade_orders.QualificationRun)
         qualification.sql = Mock(side_effect=[
             "",
-            "DIFFERENTIAL|COMPLETED|merge|false|NULL|DIFFERENTIAL|DIFFERENTIAL|DIFFERENTIAL",
+            "DIFFERENTIAL|COMPLETED|DIFFERENTIAL|false|NULL|DIFFERENTIAL|DIFFERENTIAL|DIFFERENTIAL",
         ])
         qualification.assert_exact = Mock()
 

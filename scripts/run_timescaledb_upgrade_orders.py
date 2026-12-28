@@ -295,7 +295,7 @@ class QualificationRun:
         )
         expected_evidence = {
             "REINITIALIZE": "REINITIALIZE|COMPLETED|FULL|false|SCHEMA_CHANGED|DIFFERENTIAL|FULL|DIFFERENTIAL",
-            "DIFFERENTIAL": "DIFFERENTIAL|COMPLETED|merge|false|NULL|DIFFERENTIAL|DIFFERENTIAL|DIFFERENTIAL",
+            "DIFFERENTIAL": "DIFFERENTIAL|COMPLETED|DIFFERENTIAL|false|NULL|DIFFERENTIAL|DIFFERENTIAL|DIFFERENTIAL",
         }
         if action != expected_evidence.get(expected):
             raise ValueError(f"unexpected refresh evidence for {name}: {action}")
