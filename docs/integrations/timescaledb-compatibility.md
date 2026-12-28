@@ -154,6 +154,13 @@ architecture, with zero skips. This evidence uses the development 0.111.0
 package; exact v0.112.0 release-package qualification remains pending. See the
 [current TimescaleDB Docker upgrade procedure](https://docs.timescale.com/self-hosted/latest/upgrades/upgrade-docker/).
 
+The preceding Tier B report is bound to runtime source `c5002059`, before PR
+3A was integrated. After PR #1886 merged as `ef518822`, the consolidated
+release matrix selects 31 required TimescaleDB cases per version and 6 native
+controls. The merged-base Tier A and Tier B reruns are required before
+claiming the integrated matrix qualified; the earlier 28-case results remain
+valid evidence for the PR 3B source they actually tested.
+
 Read-only inspection of the pinned Linux arm64 test-image layers found these
 direct TimescaleDB update-script assets:
 
