@@ -227,32 +227,37 @@ pub extern "C-unwind" fn pg_trickle_on_ddl_start_wrapper(
         level
     };
     let suspend = || -> Result<(), PgTrickleError> {
+        if let AlterTableHint::InheritanceChange { changes, .. } = &hint {
+            return crate::api::helpers::with_invoker_search_path(
+                "pg_catalog, pgtrickle, pg_temp",
+                || {
+                    let mut sources = Vec::new();
+                    for change in changes {
+                        sources.push(change.parent_oid);
+                        sources.extend(tracked_partition_ancestors(change.parent_oid)?);
+                    }
+                    sources.sort_unstable_by_key(|source| source.to_u32());
+                    sources.dedup();
+
+                    let mut ids = Vec::new();
+                    for &source in &sources {
+                        ids.extend(find_downstream_pgt_ids(source)?);
+                    }
+                    ids.extend(find_transitive_downstream_sts(&ids)?);
+                    ids.sort_unstable();
+                    ids.dedup();
+                    for id in ids {
+                        crate::api::alter::lock_alter_target(id)?;
+                    }
+                    // Refreshes lock consumers before source relations. Fence the
+                    // topology before PostgreSQL takes the altered child's AX lock.
+                    crate::cdc::lock_source_topology(&sources)?;
+                    Ok(())
+                },
+            );
+        }
         Spi::run("SET LOCAL search_path = pg_catalog, pgtrickle, pg_temp")
             .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
-        if let AlterTableHint::InheritanceChange { changes, .. } = &hint {
-            let mut sources = Vec::new();
-            for change in changes {
-                sources.push(change.parent_oid);
-                sources.extend(tracked_partition_ancestors(change.parent_oid)?);
-            }
-            sources.sort_unstable_by_key(|source| source.to_u32());
-            sources.dedup();
-
-            let mut ids = Vec::new();
-            for &source in &sources {
-                ids.extend(find_downstream_pgt_ids(source)?);
-            }
-            ids.extend(find_transitive_downstream_sts(&ids)?);
-            ids.sort_unstable();
-            ids.dedup();
-            for id in ids {
-                crate::api::alter::lock_alter_target(id)?;
-            }
-            // Refreshes lock consumers before source relations. Fence the
-            // topology before PostgreSQL takes the altered child's AX lock.
-            crate::cdc::lock_source_topology(&sources)?;
-            return Ok(());
-        }
         #[cfg(not(test))]
         if let Some(targets) = &dropped {
             for &target in targets {
@@ -788,6 +793,7 @@ fn classify_alter_table(fcinfo: pg_sys::FunctionCallInfo) -> AlterTableHint {
                         std::ptr::null_mut(),
                     );
                     if parent_oid != pg_sys::InvalidOid {
+                        qualify_range_var_schema(cmd.def as *mut pg_sys::RangeVar, parent_oid);
                         inheritance_changes.push(InheritanceChange {
                             parent_oid,
                             detached: cmd.subtype == pg_sys::AlterTableType::AT_DropInherit,
@@ -815,6 +821,7 @@ fn classify_alter_table(fcinfo: pg_sys::FunctionCallInfo) -> AlterTableHint {
                 None,
                 std::ptr::null_mut(),
             );
+            qualify_range_var_schema(stmt.relation, table_oid);
             return AlterTableHint::InheritanceChange {
                 table_oid,
                 changes: inheritance_changes,
@@ -888,6 +895,23 @@ fn classify_alter_table(fcinfo: pg_sys::FunctionCallInfo) -> AlterTableHint {
             }
             _ => AlterTableHint::Other,
         }
+    }
+}
+
+/// Pin names resolved in ddl_command_start for the SECURITY DEFINER end hook.
+fn qualify_range_var_schema(range_var: *mut pg_sys::RangeVar, relation: pg_sys::Oid) {
+    // SAFETY: The event-trigger parse tree is mutable for the utility command,
+    // and TopTransactionContext outlives both event-trigger callbacks.
+    unsafe {
+        let Some(range_var) = range_var.as_mut() else {
+            return;
+        };
+        if !range_var.schemaname.is_null() {
+            return;
+        }
+        let previous_context = pg_sys::MemoryContextSwitchTo(pg_sys::TopTransactionContext);
+        range_var.schemaname = pg_sys::get_namespace_name(pg_sys::get_rel_namespace(relation));
+        pg_sys::MemoryContextSwitchTo(previous_context);
     }
 }
 
