@@ -223,6 +223,13 @@ source-equivalent evidence for the reconciled candidate. Current ARM64 and
 AMD64 qualification is recorded below and in the linked raw report directories.
 This development package is not the exact v0.112.0 release package.
 
+The reconciled PR 3A candidate `6fd747b76c649328842d1a48937d7faec9fc1470`
+passed the 29-case required set on all three pinned TimescaleDB versions and
+the six native controls on both AMD64 and ARM64. The exact zero-retry AMD64
+run, ARM64 first-attempt failures, serialized ARM64 follow-up, package hashes,
+autonomous policy execution records, and per-version capability results are
+preserved in the [PR 3A evidence directory](../../tests/release/evidence/v0.112.0-pr3a-6fd747b/README.md).
+
 TimescaleDB TRIM, RETAIN and automatic delete-with-source remain disabled.
 Successful split, merge, compression or conversion qualification does not
 establish historical retention safety.
