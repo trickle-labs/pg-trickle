@@ -70,7 +70,7 @@ case "$PROFILE" in
         ;;
 esac
 
-base_image="$(awk '$1 == "FROM" && $2 ~ /^postgres:/ { print $2; exit }' "$ROOT_DIR/tests/Dockerfile.e2e")"
+base_image="$(sed -n 's/^ARG POSTGRES_BASE_IMAGE=//p' "$ROOT_DIR/tests/Dockerfile.e2e")"
 [[ -n "$base_image" ]] || { echo "PostgreSQL runtime base image is missing" >&2; exit 1; }
 absent_image="${PGT_PGBENCH_ABSENT_IMAGE:-$base_image}"
 installed_image="${PGT_PGBENCH_INSTALLED_IMAGE:-pg_trickle_e2e:latest}"
