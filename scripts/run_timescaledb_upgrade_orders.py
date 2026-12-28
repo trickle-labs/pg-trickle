@@ -214,22 +214,47 @@ class QualificationRun:
             "WHERE source_relid = 'upgrade_qual.h'::regclass"
         )
         stable_name_parts = stable_name.split("|", maxsplit=1)
-        if len(stable_name_parts) != 2 or not re.fullmatch(r"[A-Za-z0-9_]+", stable_name_parts[1]):
+        if (
+            len(stable_name_parts) != 2
+            or not re.fullmatch(r"\d+", stable_name_parts[0])
+            or not re.fullmatch(r"[A-Za-z0-9_]+", stable_name_parts[1])
+        ):
             raise ValueError(f"unexpected CDC stable name: {stable_name!r}")
+        source_relation_oid, source_stable_name = stable_name_parts
         pending = int(self.sql(
-            f"SELECT count(*) FROM pgtrickle_changes.changes_{stable_name_parts[1]}"
+            f"SELECT count(*) FROM pgtrickle_changes.changes_{source_stable_name}"
         ))
         members = self.sql(
-            "SELECT string_agg(format('%s|%s|%s|%s', chunk_schema, chunk_name, "
-            "range_start, range_end), ';' ORDER BY range_start) "
+            "SELECT string_agg(format('%s|%s|%s|%s|%s|%s|%s', "
+            "format('%I.%I', chunk_schema, chunk_name)::regclass::oid, chunk_schema, chunk_name, "
+            "pg_relation_filenode(format('%I.%I', chunk_schema, chunk_name)::regclass), "
+            "range_start, range_end, compression_status), ';' ORDER BY range_start) "
             "FROM timescaledb_information.chunks "
             "WHERE hypertable_schema = 'upgrade_qual' AND hypertable_name = 'h'"
+        )
+        member_oids = _logical_member_oids(members, source_relation_oid)
+        capture_inventory = _validate_capture_inventory(
+            source_stable_name,
+            source_relation_oid,
+            member_oids,
+            self.sql(
+                "WITH RECURSIVE members(oid) AS ("
+                "SELECT 'upgrade_qual.h'::regclass::oid UNION ALL "
+                "SELECT i.inhrelid FROM pg_inherits i JOIN members m ON i.inhparent = m.oid) "
+                "SELECT string_agg(format('%s|%s|%s|%s|%s|%s|%s', t.tgrelid, t.tgname, "
+                "t.tgfoid, n.nspname, p.proname, t.tgenabled, t.tgtype), ';' "
+                "ORDER BY t.tgrelid, t.tgname) "
+                "FROM members m JOIN pg_trigger t ON t.tgrelid = m.oid AND NOT t.tgisinternal "
+                "JOIN pg_proc p ON p.oid = t.tgfoid JOIN pg_namespace n ON n.oid = p.pronamespace "
+                "WHERE t.tgname LIKE 'pg_trickle_cdc_%'"
+            ),
         )
         return {
             "consumer_state": consumers,
             "postgres_version": self.sql("SELECT current_setting('server_version')"),
             "source_relation_identity": stable_name_parts[0],
-            "source_capture_identity": stable_name_parts[1],
+            "source_stable_name": source_stable_name,
+            "capture_trigger_inventory": capture_inventory,
             "frontier_count": frontier_count,
             "pending_buffer_rows": pending,
             "logical_members": members,
@@ -304,6 +329,64 @@ def _candidate_version(package_dir: Path) -> str:
     if not match:
         raise ValueError(f"cannot read candidate pg_trickle version from {control}")
     return match.group(1)
+
+
+def _logical_member_oids(members: str, source_relation_oid: str) -> set[str]:
+    member_oids = {source_relation_oid}
+    for member in members.split(";"):
+        if not member:
+            continue
+        fields = member.split("|")
+        if len(fields) != 7 or not re.fullmatch(r"\d+", fields[0]) or not re.fullmatch(r"\d+", fields[3]):
+            raise ValueError(f"unexpected logical chunk identity or filenode: {member!r}")
+        member_oids.add(fields[0])
+    if len(member_oids) < 3:
+        raise ValueError(f"expected at least two logical chunks, observed {len(member_oids) - 1}")
+    return member_oids
+
+
+def _validate_capture_inventory(
+    stable_name: str,
+    source_relation_oid: str,
+    member_oids: set[str],
+    inventory: str,
+) -> str:
+    expected_functions = {
+        f"pg_trickle_cdc_{stable_name}": f"pg_trickle_cdc_fn_{stable_name}",
+        f"pg_trickle_cdc_truncate_{stable_name}": f"pg_trickle_cdc_truncate_fn_{stable_name}",
+    }
+    if not inventory:
+        raise ValueError("CDC trigger inventory is empty")
+    dml_relations: set[str] = set()
+    truncate_relations: set[str] = set()
+    for entry in inventory.split(";"):
+        try:
+            relation_oid, trigger_name, _, function_schema, function_name, enabled, trigger_type = entry.split("|")
+        except ValueError as error:
+            raise ValueError(f"malformed CDC trigger inventory entry: {entry!r}") from error
+        if (
+            relation_oid not in member_oids
+            or function_schema != "pgtrickle_changes"
+            or expected_functions.get(trigger_name) != function_name
+            or enabled not in {"O", "A"}
+        ):
+            raise ValueError(f"unexpected CDC trigger/function identity: {entry!r}")
+        if trigger_name == f"pg_trickle_cdc_truncate_{stable_name}":
+            if relation_oid != source_relation_oid or trigger_type != "32":
+                raise ValueError(f"invalid root TRUNCATE CDC trigger shape: {entry!r}")
+            truncate_relations.add(relation_oid)
+        else:
+            if trigger_name != f"pg_trickle_cdc_{stable_name}" or trigger_type != "29":
+                raise ValueError(f"unexpected hypertable DML CDC trigger shape: {entry!r}")
+            dml_relations.add(relation_oid)
+    if dml_relations != member_oids:
+        raise ValueError(
+            "CDC DML trigger inventory does not cover every logical source member: "
+            f"expected {sorted(member_oids)}, observed {sorted(dml_relations)}"
+        )
+    if truncate_relations != {source_relation_oid}:
+        raise ValueError("CDC trigger inventory must include one root TRUNCATE capture trigger")
+    return inventory
 
 
 def run_order(

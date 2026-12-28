@@ -36,6 +36,63 @@ class TimescaleDBUpgradeOrderTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "cannot read candidate pg_trickle version"):
                 upgrade_orders._candidate_version(Path(directory))
 
+    def test_capture_inventory_requires_expected_function_identity(self) -> None:
+        inventory = (
+            "16384|pg_trickle_cdc_s_h|17100|pgtrickle_changes|pg_trickle_cdc_fn_s_h|O|29;"
+            "16384|pg_trickle_cdc_truncate_s_h|17101|pgtrickle_changes|pg_trickle_cdc_truncate_fn_s_h|O|32"
+        )
+
+        self.assertEqual(
+            upgrade_orders._validate_capture_inventory("s_h", "16384", {"16384"}, inventory),
+            inventory,
+        )
+        with self.assertRaisesRegex(ValueError, "unexpected CDC trigger/function identity"):
+            upgrade_orders._validate_capture_inventory(
+                "s_h",
+                "16384",
+                {"16384"},
+                inventory.replace("|O|29", "|R|29"),
+            )
+        with self.assertRaisesRegex(ValueError, "unexpected CDC trigger/function identity"):
+            upgrade_orders._validate_capture_inventory(
+                "s_h",
+                "16384",
+                {"16384"},
+                inventory.replace("pgtrickle_changes|pg_trickle_cdc_fn_s_h", "public|spoofed_fn"),
+            )
+        with self.assertRaisesRegex(ValueError, "unexpected hypertable DML CDC trigger shape"):
+            upgrade_orders._validate_capture_inventory(
+                "s_h",
+                "16384",
+                {"16384"},
+                inventory.replace("|O|29", "|O|4"),
+            )
+
+    def test_logical_member_snapshot_requires_chunk_oids_and_filenodes(self) -> None:
+        members = (
+            "16385|_timescaledb_internal|_hyper_1_1_chunk|20001|2026-01-01|2026-02-01|Compressed;"
+            "16386|_timescaledb_internal|_hyper_1_2_chunk|20002|2026-02-01|2026-03-01|Uncompressed"
+        )
+        self.assertEqual(
+            upgrade_orders._logical_member_oids(members, "16384"),
+            {"16384", "16385", "16386"},
+        )
+        with self.assertRaisesRegex(ValueError, "identity or filenode"):
+            upgrade_orders._logical_member_oids(members.replace("|20002|", "|NULL|"), "16384")
+
+    def test_capture_inventory_requires_dml_and_truncate_triggers(self) -> None:
+        dml_only = "16384|pg_trickle_cdc_s_h|17100|pgtrickle_changes|pg_trickle_cdc_fn_s_h|O|29"
+        with self.assertRaisesRegex(ValueError, "root TRUNCATE capture trigger"):
+            upgrade_orders._validate_capture_inventory("s_h", "16384", {"16384"}, dml_only)
+
+    def test_capture_inventory_requires_dml_trigger_for_every_member(self) -> None:
+        inventory = (
+            "16384|pg_trickle_cdc_s_h|17100|pgtrickle_changes|pg_trickle_cdc_fn_s_h|O|29;"
+            "16384|pg_trickle_cdc_truncate_s_h|17101|pgtrickle_changes|pg_trickle_cdc_truncate_fn_s_h|O|32"
+        )
+        with self.assertRaisesRegex(ValueError, "does not cover every logical source member"):
+            upgrade_orders._validate_capture_inventory("s_h", "16384", {"16384", "16385"}, inventory)
+
     def test_prepare_database_installs_staged_historical_package(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             historical_package_dir = Path(directory)
