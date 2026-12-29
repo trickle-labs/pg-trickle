@@ -90,13 +90,45 @@ dedicated-container platform was not specified. The rerun of those nine with
 `PGS_E2E_PLATFORM=linux/arm64` passed all nine. Together, the selected native
 retention cases passed 33/33; see `native-retention-platform-rerun.log`.
 
+## Hosted general compatibility results
+
+The reports below apply to candidate head
+96e7a4dbd0fc54513f8aebb902b8235abd0295d6; the runtime and test source for
+the cutoff correction remains 29b3f0167868396d65e2f19a05aa921634245720.
+Tier A run
+[52409644715](https://github.com/trickle-labs/pg-trickle/actions/runs/52409644715)
+passed 74/74. Tier B run
+[52411727161](https://github.com/trickle-labs/pg-trickle/actions/runs/52411727161)
+passed 198/198: 31 cases per TimescaleDB 2.31.2, 2.32.1 and 2.32.3
+configuration on both architectures, plus six native PostgreSQL controls per
+architecture. Failures, skips, retries and exclusions were all zero. Both
+2.31.2-to-2.32.3 upgrade orders passed on AMD64 and ARM64. Candidate package
+artifact SHA-256 values are
+efaca760e444242eac0866a4168f4d1c68a77d74217280cea2df0ac8dc177cf9 (AMD64)
+and 8b0a8e4f1d214839f23cac5d7ee5e898da2d246a2bc16527f2272eca127e8f35
+(ARM64); installed pg_trickle.so hashes are
+73e65d916098000670f6f4078a1affed43cfe86cad6fdeaac49cda4be4d65d06 and
+b2d03a45a8308a202f032965180165194fefca30a040e3f66d3c9c4932dcb9ab.
+
+Companion pgvector run
+[52413250698](https://github.com/trickle-labs/pg-trickle/actions/runs/52413250698)
+passed 83/83 for 0.8.7 and 84/84 for 1.0.0, with no failures, errors, skips
+or flaky reruns. Manual full CI run
+[52411838577](https://github.com/trickle-labs/pg-trickle/actions/runs/52411838577)
+was still executing the broad E2E job at the last check.
+
+These are broad compatibility and companion results. They do not qualify the
+Stage B1-specific lock/cutoff witness on AMD64 or establish the outstanding
+B1 lifecycle, consumer-buffer, failure, persistence, privilege or performance
+cases. Keep the PR draft.
+
 ## Scope limits
 
 This does not qualify attachment, split/merge, columnstore transitions,
 autonomous policies, capture-function replacement, concurrent consumers,
 shared CDC cleanup, failure injection, savepoint rollback, restart, restore,
 upgrade, restricted-role behavior, native retention cases outside the selected
-33, AMD64, retention performance, or the complete compatibility matrix. The
+33, B1-specific AMD64 witnesses, retention performance, or the complete Stage B1 scenario matrix. The
 general
 protected recovery path still reconstructs current live-source state when the
 proof is incomplete; the proof does not authorize a TRIM execution strategy.

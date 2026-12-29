@@ -787,8 +787,8 @@ execution, capture-function replacement, a competing consumer, scheduler
 execution, lock timeout and cancellation, CDC-buffer cleanup across independent
 consumer frontiers, downstream propagation, late historical writes, savepoint
 rollback, injected failures, retention-specific restart/restore/upgrade,
-restricted-role coverage, AMD64 current-candidate coverage and the full
-compatibility matrix remain unqualified. Independent read-only review identified
+restricted-role coverage, B1-specific AMD64 witnesses and the full
+Stage B1 scenario matrix remain unqualified. Independent read-only review identified
 the surviving-expired-range counterexample, and candidate
 `29b3f0167868396d65e2f19a05aa921634245720` now rejects it; the follow-up review
 found no remaining false acceptance in the reviewed cutoff guard. This was a
@@ -802,6 +802,26 @@ hypertable RETAIN, automatic delete-with-source and managed source removal
 remain disabled.
 
 The general light-E2E fallback `PGT_DISABLE_NEXTEST=1 PGT_EXTENSION_DIR=target/light-e2e/pg_trickle-pg18 just test-light-e2e-fast` passed 1,776 tests across 94 targets, with 0 failures and 15 ignored, using the source-bound ARM64 package on the stock PostgreSQL 18.6 harness. The default nextest launcher failed before test execution because macOS Bash with `set -u` rejected expansion of an empty `capture_args` array. The successful fallback is general native E2E evidence; it does not replace the PostgreSQL 18.7 / TimescaleDB matrix or the outstanding lock and lifecycle witnesses above.
+
+Hosted general compatibility evidence for candidate head
+96e7a4dbd0fc54513f8aebb902b8235abd0295d6 passed on both architectures.
+Tier A run [52409644715](https://github.com/trickle-labs/pg-trickle/actions/runs/52409644715)
+passed 74/74; Tier B run
+[52411727161](https://github.com/trickle-labs/pg-trickle/actions/runs/52411727161)
+passed 198/198 with zero failures, skips, retries or exclusions. Tier B
+included 31 cases for each TimescaleDB 2.31.2, 2.32.1 and 2.32.3 configuration
+on AMD64 and ARM64, plus six native PostgreSQL controls per architecture; both
+2.31.2-to-2.32.3 upgrade orders passed on each architecture. Installed
+pg_trickle.so hashes were 73e65d916098000670f6f4078a1affed43cfe86cad6fdeaac49cda4be4d65d06
+(AMD64) and b2d03a45a8308a202f032965180165194fefca30a040e3f66d3c9c4932dcb9ab
+(ARM64). Companion pgvector run
+[52413250698](https://github.com/trickle-labs/pg-trickle/actions/runs/52413250698)
+passed 83 cases for 0.8.7 and 84 for 1.0.0. Manual full CI run
+[52411838577](https://github.com/trickle-labs/pg-trickle/actions/runs/52411838577)
+was still running its broad E2E job at the last check. These runs establish
+general compatibility only; they do not replace the outstanding Stage B1
+retention-specific lock, consumer, failure, persistence, privilege or
+performance witnesses.
 
 ### Stage B2 activation gate
 
