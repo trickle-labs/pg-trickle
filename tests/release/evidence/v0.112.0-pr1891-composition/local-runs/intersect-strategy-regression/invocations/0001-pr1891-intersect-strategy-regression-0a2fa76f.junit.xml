@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuites name="nextest-run" tests="34" skipped="0" failures="0" errors="0" uuid="9de4f8e7-da44-440b-a33e-6c11f2d80e21" timestamp="2026-12-29T06:18:27.799+01:00" time="49.008">
+    <testsuite name="pg_trickle::e2e_set_operation_tests" tests="34" skipped="0" errors="0" failures="0">
+        <testcase name="e2e::oracle::tests::schema_oracle_checks_names_typmods_and_collations" classname="pg_trickle::e2e_set_operation_tests" timestamp="2026-12-29T06:18:27.801+01:00" time="0.014"/>
+        <testcase name="e2e::oracle::tests::admission_classification_requires_structured_unsupported_reason" classname="pg_trickle::e2e_set_operation_tests" timestamp="2026-12-29T06:18:27.801+01:00" time="0.014"/>
+        <testcase name="e2e::oracle::tests::schema_oracle_rejects_type_differences_by_default" classname="pg_trickle::e2e_set_operation_tests" timestamp="2026-12-29T06:18:27.801+01:00" time="0.015"/>
+        <testcase name="test_except_all_full" classname="pg_trickle::e2e_set_operation_tests" timestamp="2026-12-29T06:18:27.801+01:00" time="6.222"/>
+        <testcase name="test_except_basic_full" classname="pg_trickle::e2e_set_operation_tests" timestamp="2026-12-29T06:18:27.815+01:00" time="6.257"/>
+        <testcase name="test_full_set_operation_legacy_index_excludes_variable_width_columns" classname="pg_trickle::e2e_set_operation_tests" timestamp="2026-12-29T06:18:27.815+01:00" time="6.281"/>
+        <testcase name="test_intersect_admission_rejects_other_forms_and_auto_selects_only_bounded_shape" classname="pg_trickle::e2e_set_operation_tests" timestamp="2026-12-29T06:18:27.816+01:00" time="6.505"/>
+        <testcase name="test_intersect_all_full" classname="pg_trickle::e2e_set_operation_tests" timestamp="2026-12-29T06:18:34.023+01:00" time="6.120"/>
+        <testcase name="test_intersect_basic_full" classname="pg_trickle::e2e_set_operation_tests" timestamp="2026-12-29T06:18:34.097+01:00" time="6.075"/>
+        <testcase name="test_intersect_and_except_duplicate_right_branch_columns_auto_mode" classname="pg_trickle::e2e_set_operation_tests" timestamp="2026-12-29T06:18:34.073+01:00" time="6.245"/>
+        <testcase name="test_intersect_differential_empty_invisible_rows_simultaneous_changes_and_noop" classname="pg_trickle::e2e_set_operation_tests" timestamp="2026-12-29T06:18:34.320+01:00" time="6.266"/>
+        <testcase name="test_intersect_differential_missing_state_falls_back_to_full" classname="pg_trickle::e2e_set_operation_tests" timestamp="2026-12-29T06:18:40.143+01:00" time="5.814"/>
+        <testcase name="test_intersect_differential_multicolumn_null_keys" classname="pg_trickle::e2e_set_operation_tests" timestamp="2026-12-29T06:18:40.172+01:00" time="5.954"/>
+        <testcase name="test_intersect_differential_public_failure_rolls_back_private_state" classname="pg_trickle::e2e_set_operation_tests" timestamp="2026-12-29T06:18:40.587+01:00" time="5.712"/>
+        <testcase name="test_intersect_differential_presence_transitions_and_private_counts" classname="pg_trickle::e2e_set_operation_tests" timestamp="2026-12-29T06:18:40.318+01:00" time="7.024"/>
+        <testcase name="test_intersect_multi_column_full" classname="pg_trickle::e2e_set_operation_tests" timestamp="2026-12-29T06:18:46.126+01:00" time="5.497"/>
+        <testcase name="test_intersect_differential_stale_state_binding_falls_back_and_rebuilds" classname="pg_trickle::e2e_set_operation_tests" timestamp="2026-12-29T06:18:45.958+01:00" time="5.691"/>
+        <testcase name="test_intersect_private_state_rebound_on_alter_query" classname="pg_trickle::e2e_set_operation_tests" timestamp="2026-12-29T06:18:46.299+01:00" time="6.019"/>
+        <testcase name="test_noop_cast_preserves_key_row_id_in_window_aggregate_and_non_noop_casts" classname="pg_trickle::e2e_set_operation_tests" timestamp="2026-12-29T06:18:47.342+01:00" time="6.304"/>
+        <testcase name="test_set_operation_with_nulls" classname="pg_trickle::e2e_set_operation_tests" timestamp="2026-12-29T06:18:51.623+01:00" time="5.691"/>
+        <testcase name="test_set_ops_chain_full" classname="pg_trickle::e2e_set_operation_tests" timestamp="2026-12-29T06:18:51.648+01:00" time="5.713"/>
+        <testcase name="test_setop_private_state_built_for_all_forms" classname="pg_trickle::e2e_set_operation_tests" timestamp="2026-12-29T06:18:52.317+01:00" time="5.999"/>
+        <testcase name="test_setop_private_state_except_tracks_invisible_rows" classname="pg_trickle::e2e_set_operation_tests" timestamp="2026-12-29T06:18:53.647+01:00" time="5.556"/>
+        <testcase name="test_setop_private_state_intersect_counts_and_privacy" classname="pg_trickle::e2e_set_operation_tests" timestamp="2026-12-29T06:18:57.314+01:00" time="5.635"/>
+        <testcase name="test_union_all_differential_duplicate_columns_by_position" classname="pg_trickle::e2e_set_operation_tests" timestamp="2026-12-29T06:18:57.362+01:00" time="6.365"/>
+        <testcase name="test_union_all_differential_uses_first_branch_column_names" classname="pg_trickle::e2e_set_operation_tests" timestamp="2026-12-29T06:18:58.317+01:00" time="5.590"/>
+        <testcase name="test_union_all_full_reinit_diff_row_ids_match_for_view_scalar_agg_and_unnamed_expr" classname="pg_trickle::e2e_set_operation_tests" timestamp="2026-12-29T06:18:59.203+01:00" time="6.502"/>
+        <testcase name="test_union_all_noop_cast_preserves_key_row_id_and_size" classname="pg_trickle::e2e_set_operation_tests" timestamp="2026-12-29T06:19:02.948+01:00" time="6.578"/>
+        <testcase name="test_union_all_numeric_typmod_cross_session_alter_column_type" classname="pg_trickle::e2e_set_operation_tests" timestamp="2026-12-29T06:19:03.727+01:00" time="6.015"/>
+        <testcase name="test_union_all_numeric_typmod_keyless_triggers_and_immediate" classname="pg_trickle::e2e_set_operation_tests" timestamp="2026-12-29T06:19:03.907+01:00" time="6.261"/>
+        <testcase name="test_union_all_numeric_typmod_repro_all_variants" classname="pg_trickle::e2e_set_operation_tests" timestamp="2026-12-29T06:19:05.706+01:00" time="6.903"/>
+        <testcase name="test_union_all_pk_hidden_behind_duplicate_alias_and_commented_with" classname="pg_trickle::e2e_set_operation_tests" timestamp="2026-12-29T06:19:09.527+01:00" time="6.001"/>
+        <testcase name="test_union_all_select_star_filter_aliases_nested_wide_and_immediate" classname="pg_trickle::e2e_set_operation_tests" timestamp="2026-12-29T06:19:09.743+01:00" time="6.541"/>
+        <testcase name="test_union_all_select_star_view_and_subquery_differential" classname="pg_trickle::e2e_set_operation_tests" timestamp="2026-12-29T06:19:10.168+01:00" time="6.638"/>
+    </testsuite>
+</testsuites>

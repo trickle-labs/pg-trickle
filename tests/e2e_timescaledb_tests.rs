@@ -2902,8 +2902,27 @@ async fn test_timescaledb_logical_restore_adopts_and_reinitializes_time_bucket_c
         FROM rr.h h WHERE h.ts >= timestamptz '2026-03-05 00:00+00'
           AND h.ts < timestamptz '2026-03-05 04:00+00' GROUP BY 1,2";
     let downstream_query = "SELECT bucket, label, total FROM rr.rollup WHERE samples >= 2";
-    db.create_st("rr.rollup", rollup_query, "1h", "DIFFERENTIAL")
-        .await;
+    let mut rollup_definition_tx = db
+        .pool
+        .begin()
+        .await
+        .expect("begin scoped rollup definition");
+    sqlx::query("SELECT pg_catalog.set_config('search_path', 'pg_catalog, public', true)")
+        .execute(&mut *rollup_definition_tx)
+        .await
+        .expect("set a nondefault persisted SQL resolution path");
+    sqlx::query("SELECT pgtrickle.create_stream_table($1, $2, $3, $4)")
+        .bind("rr.rollup")
+        .bind(rollup_query)
+        .bind("1h")
+        .bind("DIFFERENTIAL")
+        .execute(&mut *rollup_definition_tx)
+        .await
+        .expect("create the grouped rollup under its persisted resolution path");
+    rollup_definition_tx
+        .commit()
+        .await
+        .expect("commit the scoped rollup definition");
     db.create_st("rr.rows", rows_query, "1h", "DIFFERENTIAL")
         .await;
     db.create_st("rr.gapfill", gapfill_query, "1h", "AUTO")
@@ -3291,6 +3310,12 @@ async fn test_timescaledb_logical_restore_adopts_and_reinitializes_time_bucket_c
             .any(|schema| schema.trim() == "public"),
         "restored time-series SQL must preserve its defining search_path: {persisted_search_path}"
     );
+    assert_eq!(persisted_search_path, "pg_catalog, public");
+    assert!(
+        restored_rollup_ddl
+            .contains("set_config('search_path', $pgt_path$pg_catalog, public$pgt_path$, true)"),
+        "exported restore DDL must replay the defining search_path: {restored_rollup_ddl}"
+    );
     sqlx::query("SELECT set_config('search_path', $1, false)")
         .bind(&persisted_search_path)
         .execute(&restored_pool)
@@ -3399,6 +3424,11 @@ async fn test_timescaledb_logical_restore_adopts_and_reinitializes_time_bucket_c
     .execute(&restored_pool)
     .await
     .expect("remove stale stream-table relation identities");
+    let caller_search_path_before_replay: String =
+        sqlx::query_scalar("SELECT current_setting('search_path')")
+            .fetch_one(&restored_pool)
+            .await
+            .expect("read caller search_path before replaying exported definitions");
     for ddl in [
         restored_rollup_ddl,
         restored_rows_ddl,
@@ -3410,6 +3440,18 @@ async fn test_timescaledb_logical_restore_adopts_and_reinitializes_time_bucket_c
             .await
             .expect("recreate stream-table definition against restored hypertable");
     }
+    let (replayed_search_path, caller_search_path_after_replay): (String, String) = sqlx::query_as(
+        "SELECT defining_search_path, current_setting('search_path')
+         FROM pgtrickle.pgt_stream_tables WHERE pgt_schema = 'rr' AND pgt_name = 'rollup'",
+    )
+    .fetch_one(&restored_pool)
+    .await
+    .expect("verify exported DDL restored query identity and caller path");
+    assert_eq!(replayed_search_path, "pg_catalog, public");
+    assert_eq!(
+        caller_search_path_after_replay,
+        caller_search_path_before_replay
+    );
     sqlx::query("SELECT pgtrickle.rebuild_cdc_triggers()")
         .execute(&restored_pool)
         .await
@@ -3582,6 +3624,15 @@ async fn test_timescaledb_logical_restore_adopts_and_reinitializes_time_bucket_c
         );
         assert_eq!(evidence.4, if is_gapfill { "AUTO" } else { "DIFFERENTIAL" });
         assert_eq!(evidence.5, if is_gapfill { "FULL" } else { "DIFFERENTIAL" });
+        if !is_gapfill {
+            assert!(
+                e2e::timescaledb::is_incremental_strategy(
+                    evidence.2.as_deref(),
+                    Some(evidence.5.as_str()),
+                ),
+                "unexpected post-restore differential strategy for {st}: {evidence:?}"
+            );
+        }
         let expected = format!("SELECT {projection} FROM ({query}) expected");
         let actual = format!("SELECT {projection} FROM {st}");
         let matches: bool = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
@@ -4374,8 +4425,11 @@ async fn test_timescaledb_cdc_rebuild_fences_dml_before_function_replacement() {
         ("DIFFERENTIAL", "COMPLETED")
     );
     assert!(
-        evidence.strategy.is_some() && evidence.strategy.as_deref() != Some("FULL"),
-        "missing or unexpected FULL differential strategy: {evidence:?}"
+        e2e::timescaledb::is_incremental_strategy(
+            evidence.strategy.as_deref(),
+            evidence.effective_mode.as_deref(),
+        ),
+        "missing or unexpected differential strategy: {evidence:?}"
     );
     assert!(
         !evidence.full_fallback,
@@ -4472,8 +4526,11 @@ async fn test_timescaledb_cdc_rebuild_fences_dml_before_function_replacement() {
             ("DIFFERENTIAL", "COMPLETED")
         );
         assert!(
-            evidence.strategy.is_some() && evidence.strategy.as_deref() != Some("FULL"),
-            "missing or unexpected FULL differential strategy: {evidence:?}"
+            e2e::timescaledb::is_incremental_strategy(
+                evidence.strategy.as_deref(),
+                evidence.effective_mode.as_deref(),
+            ),
+            "missing or unexpected differential strategy: {evidence:?}"
         );
         assert!(!evidence.full_fallback);
         assert!(!evidence.needs_reinit);

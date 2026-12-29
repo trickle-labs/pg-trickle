@@ -52,9 +52,16 @@ Full-only gapfill is selected in restore and upgrade paths, while the separate
 late-data/removal composition test checks its boundaries and downstream output.
 All exact-result checks compare bidirectionally with `EXCEPT ALL` at a stable
 refresh boundary. Differential capability requires an explicit differential
-action and strategy; an accepted `APPEND_ONLY` strategy remains differential.
-Protected `REINITIALIZE/FULL` recovery is reported separately and cannot stand
-in for ordinary differential maintenance.
+action and a concrete strategy reported by the current runtime. The strategy
+oracle recognizes `agg_fast_path`, `intersect_private_state`, `merge`,
+`merge_prepared`, `hash_merge`, `delete_insert`, `explicit_dml`,
+`explicit_dml_exact_join`, `explicit_dml_reconciled`, `reconciliation_delta`,
+`pipeline`, `vector_agg`, `centroid_algebraic`, and
+`centroid_rebase_group_rescan` with effective mode `DIFFERENTIAL`.
+`APPEND_ONLY` is accepted only with effective mode `APPEND_ONLY`; the generic
+`DIFFERENTIAL` fallback, NULL, unknown labels, and strategy/mode mismatches do
+not prove incremental execution. Protected `REINITIALIZE/FULL` recovery is
+reported separately and cannot stand in for ordinary differential maintenance.
 
 The native PostgreSQL matrix includes the focused MIN/MAX/HAVING control.
 Unsupported upstream operations remain explicitly unavailable or rejected in
@@ -234,7 +241,8 @@ case counts, and every first-attempt failure with each run.
 ## Reconciled PR 3B/3C candidate
 
 PR #1884 merged into main at `2e377eebfa3f510d3ffde0b08761b8f6b8f101f1`.
-PR #1891 merged that base in `4ede80479001b58b49e6e128c723908773cb7b83`.
+The PR #1891 branch integrates that base in merge commit
+`4ede80479001b58b49e6e128c723908773cb7b83`; the pull request remains open.
 The conflict resolution retained all six PR 3C composition cases, added the
 two PR 3B scheduler and pg_trickle-upgrade cases to the TimescaleDB selection,
 and preserved the protected-recovery function-identity correction and shared

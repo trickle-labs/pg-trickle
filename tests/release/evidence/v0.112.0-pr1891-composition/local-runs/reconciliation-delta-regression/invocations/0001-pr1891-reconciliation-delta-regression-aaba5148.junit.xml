@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuites name="nextest-run" tests="14" skipped="0" failures="0" errors="0" uuid="5963bfd4-0163-4bc6-8a37-1c31df04f73d" timestamp="2026-12-29T06:21:04.930+01:00" time="140.000">
+    <testsuite name="pg_trickle::e2e_graph_keyless_snapshot_tests" tests="14" skipped="0" errors="0" failures="0">
+        <testcase name="e2e::oracle::tests::admission_classification_requires_structured_unsupported_reason" classname="pg_trickle::e2e_graph_keyless_snapshot_tests" timestamp="2026-12-29T06:21:04.932+01:00" time="0.014"/>
+        <testcase name="e2e::oracle::tests::schema_oracle_checks_names_typmods_and_collations" classname="pg_trickle::e2e_graph_keyless_snapshot_tests" timestamp="2026-12-29T06:21:04.946+01:00" time="0.014"/>
+        <testcase name="e2e::oracle::tests::schema_oracle_rejects_type_differences_by_default" classname="pg_trickle::e2e_graph_keyless_snapshot_tests" timestamp="2026-12-29T06:21:04.960+01:00" time="0.013"/>
+        <testcase name="test_graph_exact_join_serializes_overlapping_refreshes" classname="pg_trickle::e2e_graph_keyless_snapshot_tests" timestamp="2026-12-29T06:21:04.974+01:00" time="10.457"/>
+        <testcase name="test_graph_join_keeps_row_security_admission_barrier_after_reconciled_baseline" classname="pg_trickle::e2e_graph_keyless_snapshot_tests" timestamp="2026-12-29T06:21:15.431+01:00" time="5.060"/>
+        <testcase name="test_graph_keyless_snapshot_preserves_duplicate_multiplicity" classname="pg_trickle::e2e_graph_keyless_snapshot_tests" timestamp="2026-12-29T06:21:20.491+01:00" time="5.303"/>
+        <testcase name="test_graph_keyless_snapshots_preserve_exact_connect_split_and_delete" classname="pg_trickle::e2e_graph_keyless_snapshot_tests" timestamp="2026-12-29T06:21:25.794+01:00" time="5.974"/>
+        <testcase name="test_graph_large_join_delta_preserves_null_duplicates_rollback_and_delivery" classname="pg_trickle::e2e_graph_keyless_snapshot_tests" timestamp="2026-12-29T06:21:31.768+01:00" time="14.699"/>
+        <testcase name="test_graph_no_data_join_uses_defining_owner_search_path" classname="pg_trickle::e2e_graph_keyless_snapshot_tests" timestamp="2026-12-29T06:21:46.468+01:00" time="8.126"/>
+        <testcase name="test_graph_rowwise_join_delivers_bulk_duplicates_across_mutation_cycles" classname="pg_trickle::e2e_graph_keyless_snapshot_tests" timestamp="2026-12-29T06:21:54.595+01:00" time="54.532"/>
+        <testcase name="test_graph_rowwise_join_failed_refresh_rolls_back_and_recovers" classname="pg_trickle::e2e_graph_keyless_snapshot_tests" timestamp="2026-12-29T06:22:49.127+01:00" time="6.835"/>
+        <testcase name="test_graph_rowwise_join_query_alter_replaces_storage_and_refreshes" classname="pg_trickle::e2e_graph_keyless_snapshot_tests" timestamp="2026-12-29T06:22:55.962+01:00" time="13.073"/>
+        <testcase name="test_graph_rowwise_join_reconciles_stale_contract_baseline" classname="pg_trickle::e2e_graph_keyless_snapshot_tests" timestamp="2026-12-29T06:23:09.035+01:00" time="10.311"/>
+        <testcase name="test_graph_small_projection_delta_preserves_temporal_null_duplicates" classname="pg_trickle::e2e_graph_keyless_snapshot_tests" timestamp="2026-12-29T06:23:19.346+01:00" time="5.585"/>
+    </testsuite>
+</testsuites>

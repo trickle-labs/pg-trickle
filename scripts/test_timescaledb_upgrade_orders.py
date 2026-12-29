@@ -275,7 +275,7 @@ class TimescaleDBUpgradeOrderTests(unittest.TestCase):
         qualification = object.__new__(upgrade_orders.QualificationRun)
         qualification.sql = Mock(side_effect=[
             "",
-            "DIFFERENTIAL|COMPLETED|DIFFERENTIAL|false|NULL|DIFFERENTIAL|DIFFERENTIAL|DIFFERENTIAL",
+            "DIFFERENTIAL|COMPLETED|merge|false|NULL|DIFFERENTIAL|DIFFERENTIAL|DIFFERENTIAL",
         ])
         qualification.assert_exact = Mock()
 
@@ -296,6 +296,72 @@ class TimescaleDBUpgradeOrderTests(unittest.TestCase):
 
         qualification.refresh("upgrade_qual.fast", expected="DIFFERENTIAL")
 
+    def test_refresh_accepts_aggregate_fast_path(self) -> None:
+        qualification = object.__new__(upgrade_orders.QualificationRun)
+        qualification.sql = Mock(side_effect=[
+            "",
+            "DIFFERENTIAL|COMPLETED|agg_fast_path|false|NULL|DIFFERENTIAL|DIFFERENTIAL|DIFFERENTIAL",
+        ])
+        qualification.assert_exact = Mock()
+
+        qualification.refresh("upgrade_qual.fast", expected="DIFFERENTIAL")
+
+    def test_refresh_accepts_intersect_private_state(self) -> None:
+        qualification = object.__new__(upgrade_orders.QualificationRun)
+        qualification.sql = Mock(side_effect=[
+            "",
+            "DIFFERENTIAL|COMPLETED|intersect_private_state|false|NULL|DIFFERENTIAL|DIFFERENTIAL|DIFFERENTIAL",
+        ])
+        qualification.assert_exact = Mock()
+
+        qualification.refresh("upgrade_qual.fast", expected="DIFFERENTIAL")
+
+    def test_refresh_accepts_reconciliation_delta(self) -> None:
+        qualification = object.__new__(upgrade_orders.QualificationRun)
+        qualification.sql = Mock(side_effect=[
+            "",
+            "DIFFERENTIAL|COMPLETED|reconciliation_delta|false|NULL|DIFFERENTIAL|DIFFERENTIAL|DIFFERENTIAL",
+        ])
+        qualification.assert_exact = Mock()
+
+        qualification.refresh("upgrade_qual.fast", expected="DIFFERENTIAL")
+
+    def test_refresh_accepts_append_only_effective_strategy(self) -> None:
+        qualification = object.__new__(upgrade_orders.QualificationRun)
+        qualification.sql = Mock(side_effect=[
+            "",
+            "DIFFERENTIAL|COMPLETED|APPEND_ONLY|false|NULL|DIFFERENTIAL|APPEND_ONLY|DIFFERENTIAL",
+        ])
+        qualification.assert_exact = Mock()
+
+        qualification.refresh("upgrade_qual.fast", expected="DIFFERENTIAL")
+
+    def test_refresh_propagated_accepts_append_only_with_matching_effective_mode(self) -> None:
+        qualification = object.__new__(upgrade_orders.QualificationRun)
+        qualification.sql = Mock(return_value=(
+            "DIFFERENTIAL|COMPLETED|APPEND_ONLY|false|NULL|DIFFERENTIAL|APPEND_ONLY"
+        ))
+        qualification.assert_exact = Mock()
+
+        evidence = qualification.refresh_propagated("upgrade_qual.downstream")
+
+        self.assertIn("|APPEND_ONLY|", evidence)
+
+    def test_refresh_propagated_rejects_unknown_or_inconsistent_strategy(self) -> None:
+        invalid_evidence = [
+            "DIFFERENTIAL|COMPLETED|NULL|false|NULL|DIFFERENTIAL|DIFFERENTIAL",
+            "DIFFERENTIAL|COMPLETED|merge|false|NULL|DIFFERENTIAL|APPEND_ONLY",
+            "DIFFERENTIAL|COMPLETED|APPEND_ONLY|false|NULL|DIFFERENTIAL|DIFFERENTIAL",
+        ]
+        for evidence in invalid_evidence:
+            with self.subTest(evidence=evidence):
+                qualification = object.__new__(upgrade_orders.QualificationRun)
+                qualification.sql = Mock(return_value=evidence)
+                qualification.assert_exact = Mock()
+
+                with self.assertRaisesRegex(ValueError, "unexpected downstream refresh evidence"):
+                    qualification.refresh_propagated("upgrade_qual.downstream")
+
     def test_refresh_requires_full_action_for_auto_gapfill(self) -> None:
         qualification = object.__new__(upgrade_orders.QualificationRun)
         qualification.sql = Mock(side_effect=[
@@ -310,6 +376,11 @@ class TimescaleDBUpgradeOrderTests(unittest.TestCase):
         invalid_evidence = {
             "full strategy": "DIFFERENTIAL|COMPLETED|FULL|false|NULL|DIFFERENTIAL|DIFFERENTIAL|DIFFERENTIAL",
             "top-k strategy": "DIFFERENTIAL|COMPLETED|TOP_K|false|NULL|DIFFERENTIAL|DIFFERENTIAL|DIFFERENTIAL",
+            "unknown strategy": "DIFFERENTIAL|COMPLETED|mystery|false|NULL|DIFFERENTIAL|DIFFERENTIAL|DIFFERENTIAL",
+            "generic mode is not a strategy": "DIFFERENTIAL|COMPLETED|DIFFERENTIAL|false|NULL|DIFFERENTIAL|DIFFERENTIAL|DIFFERENTIAL",
+            "missing strategy": "DIFFERENTIAL|COMPLETED|NULL|false|NULL|DIFFERENTIAL|DIFFERENTIAL|DIFFERENTIAL",
+            "append-only effective mode mismatch": "DIFFERENTIAL|COMPLETED|APPEND_ONLY|false|NULL|DIFFERENTIAL|DIFFERENTIAL|DIFFERENTIAL",
+            "differential strategy with append-only mode": "DIFFERENTIAL|COMPLETED|merge|false|NULL|DIFFERENTIAL|APPEND_ONLY|DIFFERENTIAL",
             "full fallback": "DIFFERENTIAL|COMPLETED|merge|true|NULL|DIFFERENTIAL|DIFFERENTIAL|DIFFERENTIAL",
             "reason": "DIFFERENTIAL|COMPLETED|merge|false|SCHEMA_CHANGED|DIFFERENTIAL|DIFFERENTIAL|DIFFERENTIAL",
             "requested mode": "DIFFERENTIAL|COMPLETED|merge|false|NULL|FULL|DIFFERENTIAL|DIFFERENTIAL",

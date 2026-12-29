@@ -1,0 +1,604 @@
+$ docker container inspect pgt-upgrade-52418817238-1-amd64-direct-2-31-2-to-2-32-1-timescaledb
+[]
+Error response from daemon: No such container: pgt-upgrade-52418817238-1-amd64-direct-2-31-2-to-2-32-1-timescaledb
+[exit 1]
+$ docker volume inspect pgt-upgrade-52418817238-1-amd64-direct-2-31-2-to-2-32-1-timescaledb
+[]
+Error response from daemon: get pgt-upgrade-52418817238-1-amd64-direct-2-31-2-to-2-32-1-timescaledb: no such volume
+[exit 1]
+$ docker volume create pgt-upgrade-52418817238-1-amd64-direct-2-31-2-to-2-32-1-timescaledb
+pgt-upgrade-52418817238-1-amd64-direct-2-31-2-to-2-32-1-timescaledb
+[exit 0]
+$ docker rm -f pgt-upgrade-52418817238-1-amd64-direct-2-31-2-to-2-32-1-timescaledb
+Error response from daemon: No such container: pgt-upgrade-52418817238-1-amd64-direct-2-31-2-to-2-32-1-timescaledb
+[exit 0]
+$ docker run -d --platform linux/amd64 --name pgt-upgrade-52418817238-1-amd64-direct-2-31-2-to-2-32-1-timescaledb --mount type=volume,src=pgt-upgrade-52418817238-1-amd64-direct-2-31-2-to-2-32-1-timescaledb,dst=/var/lib/postgresql -e POSTGRES_PASSWORD=postgres pg_trickle_e2e_timescaledb:2.31.2
+fea0db0b5bf4dda54a1bfea4086f6422ffd1ec032f35ef1b8d75d124a5d9a298
+[exit 0]
+$ docker exec pgt-upgrade-52418817238-1-amd64-direct-2-31-2-to-2-32-1-timescaledb pg_isready -U postgres -d postgres
+/var/run/postgresql:5432 - no response
+[exit 2]
+$ docker exec pgt-upgrade-52418817238-1-amd64-direct-2-31-2-to-2-32-1-timescaledb pg_isready -U postgres -d postgres
+/var/run/postgresql:5432 - accepting connections
+[exit 0]
+$ docker exec pgt-upgrade-52418817238-1-amd64-direct-2-31-2-to-2-32-1-timescaledb psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres -Atqc 'SELECT pg_postmaster_start_time()'
+2026-12-29 00:53:02.850675+00
+[exit 0]
+$ docker exec pgt-upgrade-52418817238-1-amd64-direct-2-31-2-to-2-32-1-timescaledb pg_isready -U postgres -d postgres
+/var/run/postgresql:5432 - accepting connections
+[exit 0]
+$ docker exec pgt-upgrade-52418817238-1-amd64-direct-2-31-2-to-2-32-1-timescaledb psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres -Atqc 'SELECT pg_postmaster_start_time()'
+2026-12-29 00:53:02.850675+00
+[exit 0]
+$ docker exec pgt-upgrade-52418817238-1-amd64-direct-2-31-2-to-2-32-1-timescaledb pg_isready -U postgres -d postgres
+/var/run/postgresql:5432 - accepting connections
+[exit 0]
+$ docker exec pgt-upgrade-52418817238-1-amd64-direct-2-31-2-to-2-32-1-timescaledb psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres -Atqc 'SELECT pg_postmaster_start_time()'
+2026-12-29 00:53:02.850675+00
+[exit 0]
+PostgreSQL is stable and ready (postmaster start 2026-12-29 00:53:02.850675+00).
+$ docker exec pgt-upgrade-52418817238-1-amd64-direct-2-31-2-to-2-32-1-timescaledb psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres -Atqc 'SELECT extversion FROM pg_extension WHERE extname = '"'"'timescaledb'"'"''
+[exit 0]
+$ docker exec pgt-upgrade-52418817238-1-amd64-direct-2-31-2-to-2-32-1-timescaledb psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres -Atqc 'CREATE EXTENSION timescaledb'
+[exit 0]
+$ docker exec pgt-upgrade-52418817238-1-amd64-direct-2-31-2-to-2-32-1-timescaledb psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres -Atqc 'SELECT extversion FROM pg_extension WHERE extname = '"'"'timescaledb'"'"''
+2.31.2
+[exit 0]
+$ docker exec pgt-upgrade-52418817238-1-amd64-direct-2-31-2-to-2-32-1-timescaledb psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres -Atqc 'SELECT pgtrickle.quiesce(60)'
+t
+[exit 0]
+$ docker exec pgt-upgrade-52418817238-1-amd64-direct-2-31-2-to-2-32-1-timescaledb psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres -Atqc 'DROP EXTENSION pg_trickle CASCADE'
+[exit 0]
+$ docker exec --user root pgt-upgrade-52418817238-1-amd64-direct-2-31-2-to-2-32-1-timescaledb sh -c 'rm -f /usr/share/postgresql/18/extension/pg_trickle*'
+[exit 0]
+$ docker stop pgt-upgrade-52418817238-1-amd64-direct-2-31-2-to-2-32-1-timescaledb
+pgt-upgrade-52418817238-1-amd64-direct-2-31-2-to-2-32-1-timescaledb
+[exit 0]
+$ docker cp /home/runner/work/_temp/timescaledb-evidence/upgrade-orders/upgrade-input/package/lib/pg_trickle.so pgt-upgrade-52418817238-1-amd64-direct-2-31-2-to-2-32-1-timescaledb:/usr/lib/postgresql/18/lib/pg_trickle.so
+[exit 0]
+$ docker cp /home/runner/work/_temp/timescaledb-evidence/upgrade-orders/upgrade-input/package/extension/. pgt-upgrade-52418817238-1-amd64-direct-2-31-2-to-2-32-1-timescaledb:/usr/share/postgresql/18/extension/
+[exit 0]
+$ docker start pgt-upgrade-52418817238-1-amd64-direct-2-31-2-to-2-32-1-timescaledb
+pgt-upgrade-52418817238-1-amd64-direct-2-31-2-to-2-32-1-timescaledb
+[exit 0]
+$ docker exec pgt-upgrade-52418817238-1-amd64-direct-2-31-2-to-2-32-1-timescaledb pg_isready -U postgres -d postgres
+/var/run/postgresql:5432 - accepting connections
+[exit 0]
+$ docker exec pgt-upgrade-52418817238-1-amd64-direct-2-31-2-to-2-32-1-timescaledb psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres -Atqc 'SELECT pg_postmaster_start_time()'
+2026-12-29 00:53:07.093332+00
+[exit 0]
+$ docker exec pgt-upgrade-52418817238-1-amd64-direct-2-31-2-to-2-32-1-timescaledb pg_isready -U postgres -d postgres
+/var/run/postgresql:5432 - accepting connections
+[exit 0]
+$ docker exec pgt-upgrade-52418817238-1-amd64-direct-2-31-2-to-2-32-1-timescaledb psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres -Atqc 'SELECT pg_postmaster_start_time()'
+2026-12-29 00:53:07.093332+00
+[exit 0]
+$ docker exec pgt-upgrade-52418817238-1-amd64-direct-2-31-2-to-2-32-1-timescaledb pg_isready -U postgres -d postgres
+/var/run/postgresql:5432 - accepting connections
+[exit 0]
+$ docker exec pgt-upgrade-52418817238-1-amd64-direct-2-31-2-to-2-32-1-timescaledb psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres -Atqc 'SELECT pg_postmaster_start_time()'
+2026-12-29 00:53:07.093332+00
+[exit 0]
+PostgreSQL is stable and ready (postmaster start 2026-12-29 00:53:07.093332+00).
+$ docker exec pgt-upgrade-52418817238-1-amd64-direct-2-31-2-to-2-32-1-timescaledb psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres -Atqc 'CREATE EXTENSION pg_trickle VERSION '"'"'0.110.0'"'"''
+INFO:  pg_trickle extension loaded; checking for orphaned catalog entries to restore...
+WARNING:  Failed to automatically restore stream tables: invalid argument: pgtrickle.restore_stream_tables() is disabled: logical restore requires protected reinitialization/reconciliation of stream-table storage, dependencies, CDC state, frontiers, and ownership before refreshes may resume
+[exit 0]
+$ docker exec pgt-upgrade-52418817238-1-amd64-direct-2-31-2-to-2-32-1-timescaledb psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres -Atqc 'SELECT extversion FROM pg_extension WHERE extname = '"'"'pg_trickle'"'"''
+0.110.0
+[exit 0]
+$ docker exec pgt-upgrade-52418817238-1-amd64-direct-2-31-2-to-2-32-1-timescaledb psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres -Atqc 'SELECT extversion FROM pg_extension WHERE extname = '"'"'timescaledb'"'"''
+2.31.2
+[exit 0]
+$ docker exec pgt-upgrade-52418817238-1-amd64-direct-2-31-2-to-2-32-1-timescaledb psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres -Atqc 'CREATE SCHEMA upgrade_qual'
+[exit 0]
+$ docker exec pgt-upgrade-52418817238-1-amd64-direct-2-31-2-to-2-32-1-timescaledb psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres -Atqc 'CREATE SCHEMA upgrade_gap'
+[exit 0]
+$ docker exec pgt-upgrade-52418817238-1-amd64-direct-2-31-2-to-2-32-1-timescaledb psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres -Atqc 'CREATE SCHEMA upgrade_down'
+[exit 0]
+$ docker exec pgt-upgrade-52418817238-1-amd64-direct-2-31-2-to-2-32-1-timescaledb psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres -Atqc 'CREATE TABLE upgrade_qual.h (id bigint NOT NULL, ts timestamptz NOT NULL, device integer NOT NULL, v integer, PRIMARY KEY (id, ts)); CREATE TABLE upgrade_qual.devices (device integer PRIMARY KEY, label text NOT NULL); INSERT INTO upgrade_qual.devices VALUES (1, '"'"'north'"'"'), (2, '"'"'south'"'"'); SELECT create_hypertable('"'"'upgrade_qual.h'"'"', by_range('"'"'ts'"'"', interval '"'"'30 days'"'"')); INSERT INTO upgrade_qual.h VALUES (1, '"'"'2026-01-05 00:00+00'"'"', 1, 10), (2, '"'"'2026-01-05 01:00+00'"'"', 1, 20), (3, '"'"'2026-02-10 00:00+00'"'"', 2, 30), (4, '"'"'2026-02-10 01:00+00'"'"', 2, 40), (5, '"'"'2026-03-05 00:00+00'"'"', 1, 50), (6, '"'"'2026-03-05 02:00+00'"'"', 1, NULL); ALTER TABLE upgrade_qual.h SET (timescaledb.enable_columnstore, timescaledb.orderby = '"'"'ts, id'"'"')'
+(1,t)
+[exit 0]
+$ docker exec pgt-upgrade-52418817238-1-amd64-direct-2-31-2-to-2-32-1-timescaledb psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres -Atqc 'SELECT format('"'"'%I.%I'"'"', chunk_schema, chunk_name) FROM timescaledb_information.chunks WHERE hypertable_schema = '"'"'upgrade_qual'"'"' AND hypertable_name = '"'"'h'"'"' ORDER BY range_start LIMIT 1'
+_timescaledb_internal._hyper_1_1_chunk
+[exit 0]
+$ docker exec pgt-upgrade-52418817238-1-amd64-direct-2-31-2-to-2-32-1-timescaledb psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres -Atqc 'CALL convert_to_columnstore('"'"'_timescaledb_internal._hyper_1_1_chunk'"'"'::regclass)'
+[exit 0]
+$ docker exec pgt-upgrade-52418817238-1-amd64-direct-2-31-2-to-2-32-1-timescaledb psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres -Atqc 'SELECT pgtrickle.create_stream_table('"'"'upgrade_qual.fast'"'"', $q$SELECT time_bucket('"'"'1 day'"'"', h.ts) AS bucket, d.label, count(*) AS samples, sum(h.v) AS total, min(h.v) AS lo, max(h.v) AS hi, first(h.v, h.ts) AS opening, last(h.v, h.ts) AS closing, histogram(h.v, 0, 100, 4) FILTER (WHERE h.v IS NOT NULL) AS bins FROM upgrade_qual.h h JOIN upgrade_qual.devices d ON d.device = h.device GROUP BY 1, 2 HAVING count(*) >= 2$q$, '"'"'1h'"'"', '"'"'DIFFERENTIAL'"'"')'
+WARNING:  pg_trickle: DIFFERENTIAL mode with group-rescan aggregates [opening, closing, bins]. These aggregates re-scan affected groups from source data on each refresh. This is correct but may be slower than algebraic aggregates (COUNT, SUM, AVG). Use FULL mode if group-rescan performance is unacceptable, or replace with algebraic alternatives where possible.
+NOTICE:  publication "pgtrickle_cdc_5a788875945a9346" does not exist, skipping
+NOTICE:  publication "pgtrickle_cdc_7b56adf566fd57c9" does not exist, skipping
+INFO:  Stream table upgrade_qual.fast created (pgt_id=1, mode=DIFFERENTIAL, initialized=true)
+
+[exit 0]
+$ docker exec pgt-upgrade-52418817238-1-amd64-direct-2-31-2-to-2-32-1-timescaledb psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres -Atqc 'SELECT pgtrickle.create_stream_table('"'"'upgrade_qual.slow'"'"', $q$SELECT id, ts, device, v FROM upgrade_qual.h$q$, '"'"'1h'"'"', '"'"'DIFFERENTIAL'"'"')'
+NOTICE:  publication "pgtrickle_cdc_5a788875945a9346" does not exist, skipping
+INFO:  Stream table upgrade_qual.slow created (pgt_id=2, mode=DIFFERENTIAL, initialized=true)
+
+[exit 0]
+$ docker exec pgt-upgrade-52418817238-1-amd64-direct-2-31-2-to-2-32-1-timescaledb psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres -Atqc 'SELECT pgtrickle.create_stream_table('"'"'upgrade_gap.full'"'"', $q$SELECT time_bucket_gapfill(interval '"'"'1 hour'"'"', ts, '"'"'UTC'"'"'::text, timestamptz '"'"'2026-03-05 00:00+00'"'"', timestamptz '"'"'2026-03-05 04:00+00'"'"') AS bucket, device, locf(avg(v)::float8, 42::float8, true) AS carried, interpolate(avg(v)::float8) AS interpolated FROM upgrade_qual.h WHERE ts >= timestamptz '"'"'2026-03-05 00:00+00'"'"' AND ts < timestamptz '"'"'2026-03-05 04:00+00'"'"' GROUP BY 1, 2$q$, '"'"'1h'"'"', '"'"'AUTO'"'"')'
+WARNING:  [pg_trickle] Falling back to FULL refresh [DVM-81-6-VOLATILE / VOLATILE]: volatile expressions have unsafe volatility and can change between evaluations Hint: Use FULL or AUTO, or replace the expression with an IMMUTABLE one.
+WARNING:  [pg_trickle] ALWAYS_FULL: The query was admitted as FULL-only and cannot use differential maintenance. HINT: Use a supported rewrite for differential maintenance, or keep FULL explicitly if that is intentional.
+WARNING:  [pg_trickle] Stream table 'upgrade_gap.full' will use FULL refresh instead of DIFFERENTIAL. Each refresh will recompute the entire result set from scratch, which is slower than incremental maintenance. See the warnings above for the specific reason and how to fix it. Use SELECT * FROM pgtrickle.explain_refresh_mode('upgrade_gap.full') to check the effective mode after the first refresh.
+NOTICE:  publication "pgtrickle_cdc_5a788875945a9346" does not exist, skipping
+INFO:  Stream table upgrade_gap.full created (pgt_id=3, mode=FULL, initialized=true)
+
+[exit 0]
+$ docker exec pgt-upgrade-52418817238-1-amd64-direct-2-31-2-to-2-32-1-timescaledb psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres -Atqc 'SELECT pgtrickle.create_stream_table('"'"'upgrade_down.consumer'"'"', $q$SELECT bucket, label, total FROM upgrade_qual.fast$q$, '"'"'1h'"'"', '"'"'DIFFERENTIAL'"'"')'
+INFO:  Stream table upgrade_down.consumer created (pgt_id=4, mode=DIFFERENTIAL, initialized=true)
+
+[exit 0]
+$ docker exec pgt-upgrade-52418817238-1-amd64-direct-2-31-2-to-2-32-1-timescaledb psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres -Atqc 'SELECT NOT EXISTS ((SELECT bucket, label, samples, total, lo, hi, opening, closing, bins FROM (SELECT time_bucket('"'"'1 day'"'"', h.ts) AS bucket, d.label, count(*) AS samples, sum(h.v) AS total, min(h.v) AS lo, max(h.v) AS hi, first(h.v, h.ts) AS opening, last(h.v, h.ts) AS closing, histogram(h.v, 0, 100, 4) FILTER (WHERE h.v IS NOT NULL) AS bins FROM upgrade_qual.h h JOIN upgrade_qual.devices d ON d.device = h.device GROUP BY 1, 2 HAVING count(*) >= 2) native EXCEPT ALL SELECT bucket, label, samples, total, lo, hi, opening, closing, bins FROM upgrade_qual.fast) UNION ALL (SELECT bucket, label, samples, total, lo, hi, opening, closing, bins FROM upgrade_qual.fast EXCEPT ALL SELECT bucket, label, samples, total, lo, hi, opening, closing, bins FROM (SELECT time_bucket('"'"'1 day'"'"', h.ts) AS bucket, d.label, count(*) AS samples, sum(h.v) AS total, min(h.v) AS lo, max(h.v) AS hi, first(h.v, h.ts) AS opening, last(h.v, h.ts) AS closing, histogram(h.v, 0, 100, 4) FILTER (WHERE h.v IS NOT NULL) AS bins FROM upgrade_qual.h h JOIN upgrade_qual.devices d ON d.device = h.device GROUP BY 1, 2 HAVING count(*) >= 2) native))'
+t
+[exit 0]
+$ docker exec pgt-upgrade-52418817238-1-amd64-direct-2-31-2-to-2-32-1-timescaledb psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres -Atqc 'SELECT NOT EXISTS ((SELECT id, ts, device, v FROM (SELECT id, ts, device, v FROM upgrade_qual.h) native EXCEPT ALL SELECT id, ts, device, v FROM upgrade_qual.slow) UNION ALL (SELECT id, ts, device, v FROM upgrade_qual.slow EXCEPT ALL SELECT id, ts, device, v FROM (SELECT id, ts, device, v FROM upgrade_qual.h) native))'
+t
+[exit 0]
+$ docker exec pgt-upgrade-52418817238-1-amd64-direct-2-31-2-to-2-32-1-timescaledb psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres -Atqc 'SELECT NOT EXISTS ((SELECT bucket, device, carried, interpolated FROM (SELECT time_bucket_gapfill(interval '"'"'1 hour'"'"', ts, '"'"'UTC'"'"'::text, timestamptz '"'"'2026-03-05 00:00+00'"'"', timestamptz '"'"'2026-03-05 04:00+00'"'"') AS bucket, device, locf(avg(v)::float8, 42::float8, true) AS carried, interpolate(avg(v)::float8) AS interpolated FROM upgrade_qual.h WHERE ts >= timestamptz '"'"'2026-03-05 00:00+00'"'"' AND ts < timestamptz '"'"'2026-03-05 04:00+00'"'"' GROUP BY 1, 2) native EXCEPT ALL SELECT bucket, device, carried, interpolated FROM upgrade_gap.full) UNION ALL (SELECT bucket, device, carried, interpolated FROM upgrade_gap.full EXCEPT ALL SELECT bucket, device, carried, interpolated FROM (SELECT time_bucket_gapfill(interval '"'"'1 hour'"'"', ts, '"'"'UTC'"'"'::text, timestamptz '"'"'2026-03-05 00:00+00'"'"', timestamptz '"'"'2026-03-05 04:00+00'"'"') AS bucket, device, locf(avg(v)::float8, 42::float8, true) AS carried, interpolate(avg(v)::float8) AS interpolated FROM upgrade_qual.h WHERE ts >= timestamptz '"'"'2026-03-05 00:00+00'"'"' AND ts < timestamptz '"'"'2026-03-05 04:00+00'"'"' GROUP BY 1, 2) native))'
+t
+[exit 0]
+$ docker exec pgt-upgrade-52418817238-1-amd64-direct-2-31-2-to-2-32-1-timescaledb psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres -Atqc 'SELECT NOT EXISTS ((SELECT bucket, label, total FROM (SELECT bucket, label, total FROM upgrade_qual.fast) native EXCEPT ALL SELECT bucket, label, total FROM upgrade_down.consumer) UNION ALL (SELECT bucket, label, total FROM upgrade_down.consumer EXCEPT ALL SELECT bucket, label, total FROM (SELECT bucket, label, total FROM upgrade_qual.fast) native))'
+t
+[exit 0]
+$ docker exec pgt-upgrade-52418817238-1-amd64-direct-2-31-2-to-2-32-1-timescaledb psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres -Atqc 'SELECT defining_query FROM pgtrickle.pgt_stream_tables WHERE pgt_schema = '"'"'upgrade_qual'"'"' AND pgt_name = '"'"'fast'"'"''
+SELECT time_bucket('1 day', h.ts) AS bucket, d.label, count(*) AS samples, sum(h.v) AS total, min(h.v) AS lo, max(h.v) AS hi, first(h.v, h.ts) AS opening, last(h.v, h.ts) AS closing, histogram(h.v, 0, 100, 4) FILTER (WHERE h.v IS NOT NULL) AS bins FROM upgrade_qual.h h JOIN upgrade_qual.devices d ON d.device = h.device GROUP BY 1, 2 HAVING count(*) >= 2
+[exit 0]
+$ docker exec pgt-upgrade-52418817238-1-amd64-direct-2-31-2-to-2-32-1-timescaledb psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres -Atqc 'SELECT defining_search_path FROM pgtrickle.pgt_stream_tables WHERE pgt_schema = '"'"'upgrade_qual'"'"' AND pgt_name = '"'"'fast'"'"''
+"postgres", public
+[exit 0]
+$ docker exec pgt-upgrade-52418817238-1-amd64-direct-2-31-2-to-2-32-1-timescaledb psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres -Atqc 'DROP VIEW IF EXISTS upgrade_qual.function_identity_check; BEGIN; SELECT set_config('"'"'search_path'"'"', '"'"'"postgres", public'"'"', true); CREATE VIEW upgrade_qual.function_identity_check AS SELECT time_bucket('"'"'1 day'"'"', h.ts) AS bucket, d.label, count(*) AS samples, sum(h.v) AS total, min(h.v) AS lo, max(h.v) AS hi, first(h.v, h.ts) AS opening, last(h.v, h.ts) AS closing, histogram(h.v, 0, 100, 4) FILTER (WHERE h.v IS NOT NULL) AS bins FROM upgrade_qual.h h JOIN upgrade_qual.devices d ON d.device = h.device GROUP BY 1, 2 HAVING count(*) >= 2; COMMIT'
+NOTICE:  view "function_identity_check" does not exist, skipping
+"postgres", public
+[exit 0]
+$ docker exec pgt-upgrade-52418817238-1-amd64-direct-2-31-2-to-2-32-1-timescaledb psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres -Atqc 'SELECT count(DISTINCT p.proname)::text || '"'"'|'"'"' || coalesce(bool_and(e.extname = '"'"'timescaledb'"'"')::text, '"'"'false'"'"') FROM pg_rewrite r JOIN pg_depend dep ON dep.classid = '"'"'pg_rewrite'"'"'::regclass AND dep.objid = r.oid AND dep.refclassid = '"'"'pg_proc'"'"'::regclass JOIN pg_proc p ON p.oid = dep.refobjid LEFT JOIN pg_depend extdep ON extdep.classid = '"'"'pg_proc'"'"'::regclass AND extdep.objid = p.oid AND extdep.refclassid = '"'"'pg_extension'"'"'::regclass AND extdep.deptype = '"'"'e'"'"' LEFT JOIN pg_extension e ON e.oid = extdep.refobjid WHERE r.ev_class = '"'"'upgrade_qual.function_identity_check'"'"'::regclass AND p.proname IN ('"'"'time_bucket'"'"', '"'"'first'"'"', '"'"'last'"'"', '"'"'histogram'"'"')'
+4|true
+[exit 0]
+$ docker exec pgt-upgrade-52418817238-1-amd64-direct-2-31-2-to-2-32-1-timescaledb psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres -Atqc 'DROP VIEW upgrade_qual.function_identity_check'
+[exit 0]
+$ docker exec pgt-upgrade-52418817238-1-amd64-direct-2-31-2-to-2-32-1-timescaledb psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres -Atqc 'SELECT defining_query FROM pgtrickle.pgt_stream_tables WHERE pgt_schema = '"'"'upgrade_gap'"'"' AND pgt_name = '"'"'full'"'"''
+SELECT time_bucket_gapfill(interval '1 hour', ts, 'UTC'::text, timestamptz '2026-03-05 00:00+00', timestamptz '2026-03-05 04:00+00') AS bucket, device, locf(avg(v)::float8, 42::float8, true) AS carried, interpolate(avg(v)::float8) AS interpolated FROM upgrade_qual.h WHERE ts >= timestamptz '2026-03-05 00:00+00' AND ts < timestamptz '2026-03-05 04:00+00' GROUP BY 1, 2
+[exit 0]
+$ docker exec pgt-upgrade-52418817238-1-amd64-direct-2-31-2-to-2-32-1-timescaledb psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres -Atqc 'SELECT defining_search_path FROM pgtrickle.pgt_stream_tables WHERE pgt_schema = '"'"'upgrade_gap'"'"' AND pgt_name = '"'"'full'"'"''
+"postgres", public
+[exit 0]
+$ docker exec pgt-upgrade-52418817238-1-amd64-direct-2-31-2-to-2-32-1-timescaledb psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres -Atqc 'DROP VIEW IF EXISTS upgrade_gap.function_identity_check; BEGIN; SELECT set_config('"'"'search_path'"'"', '"'"'"postgres", public'"'"', true); CREATE VIEW upgrade_gap.function_identity_check AS SELECT time_bucket_gapfill(interval '"'"'1 hour'"'"', ts, '"'"'UTC'"'"'::text, timestamptz '"'"'2026-03-05 00:00+00'"'"', timestamptz '"'"'2026-03-05 04:00+00'"'"') AS bucket, device, locf(avg(v)::float8, 42::float8, true) AS carried, interpolate(avg(v)::float8) AS interpolated FROM upgrade_qual.h WHERE ts >= timestamptz '"'"'2026-03-05 00:00+00'"'"' AND ts < timestamptz '"'"'2026-03-05 04:00+00'"'"' GROUP BY 1, 2; COMMIT'
+NOTICE:  view "function_identity_check" does not exist, skipping
+"postgres", public
+[exit 0]
+$ docker exec pgt-upgrade-52418817238-1-amd64-direct-2-31-2-to-2-32-1-timescaledb psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres -Atqc 'SELECT count(DISTINCT p.proname)::text || '"'"'|'"'"' || coalesce(bool_and(e.extname = '"'"'timescaledb'"'"')::text, '"'"'false'"'"') FROM pg_rewrite r JOIN pg_depend dep ON dep.classid = '"'"'pg_rewrite'"'"'::regclass AND dep.objid = r.oid AND dep.refclassid = '"'"'pg_proc'"'"'::regclass JOIN pg_proc p ON p.oid = dep.refobjid LEFT JOIN pg_depend extdep ON extdep.classid = '"'"'pg_proc'"'"'::regclass AND extdep.objid = p.oid AND extdep.refclassid = '"'"'pg_extension'"'"'::regclass AND extdep.deptype = '"'"'e'"'"' LEFT JOIN pg_extension e ON e.oid = extdep.refobjid WHERE r.ev_class = '"'"'upgrade_gap.function_identity_check'"'"'::regclass AND p.proname IN ('"'"'time_bucket_gapfill'"'"', '"'"'locf'"'"', '"'"'interpolate'"'"')'
+3|true
+[exit 0]
+$ docker exec pgt-upgrade-52418817238-1-amd64-direct-2-31-2-to-2-32-1-timescaledb psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres -Atqc 'DROP VIEW upgrade_gap.function_identity_check'
+[exit 0]
+$ docker exec pgt-upgrade-52418817238-1-amd64-direct-2-31-2-to-2-32-1-timescaledb psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres -Atqc 'SELECT count(*) FROM timescaledb_information.chunks WHERE hypertable_schema = '"'"'upgrade_qual'"'"' AND hypertable_name = '"'"'h'"'"' AND is_compressed'
+1
+[exit 0]
+$ docker exec pgt-upgrade-52418817238-1-amd64-direct-2-31-2-to-2-32-1-timescaledb psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres -Atqc 'INSERT INTO upgrade_qual.h VALUES (7, '"'"'2026-03-05 02:30+00'"'"', 1, 70)'
+[exit 0]
+$ docker exec pgt-upgrade-52418817238-1-amd64-direct-2-31-2-to-2-32-1-timescaledb psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres -Atqc 'SELECT pgtrickle.refresh_stream_table('"'"'upgrade_qual.fast'"'"')'
+NOTICE:  schema "pg_temp" does not exist, skipping
+NOTICE:  table "__pgt_cdc_1_19732" does not exist, skipping
+NOTICE:  table "__pgt_delta_1" does not exist, skipping
+NOTICE:  table "__pgt_pre_1" does not exist, skipping
+INFO:  [PGS_PROFILE] explicit_dml: materialize=9.03ms delete=0.40ms(0) update=0.61ms(1) insert=0.15ms(0) for upgrade_qual.fast
+INFO:  [PGS_PROFILE] decision=3.54ms generate+build=2.86ms merge_exec=20.10ms cleanup_enqueue=0.00ms total=26.50ms affected=1 phantom_cleanup=0 delta_est=1 mode=INCR path=cache_miss hints=none strategy=explicit_dml
+INFO:  Stream table upgrade_qual.fast refreshed (DIFFERENTIAL: +1 -0)
+
+[exit 0]
+$ docker exec pgt-upgrade-52418817238-1-amd64-direct-2-31-2-to-2-32-1-timescaledb psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres -Atqc 'SELECT h.action || '"'"'|'"'"' || h.status || '"'"'|'"'"' || coalesce(h.merge_strategy_used, '"'"'NULL'"'"') || '"'"'|'"'"' || h.was_full_fallback::text || '"'"'|'"'"' || coalesce(h.refresh_reason, '"'"'NULL'"'"') || '"'"'|'"'"' || st.requested_refresh_mode || '"'"'|'"'"' || st.effective_refresh_mode || '"'"'|'"'"' || st.refresh_mode FROM pgtrickle.pgt_refresh_history h JOIN pgtrickle.pgt_stream_tables st USING (pgt_id) WHERE st.pgt_schema || '"'"'.'"'"' || st.pgt_name = '"'"'upgrade_qual.fast'"'"' ORDER BY h.refresh_id DESC LIMIT 1'
+DIFFERENTIAL|COMPLETED|explicit_dml|false|NULL|DIFFERENTIAL|DIFFERENTIAL|DIFFERENTIAL
+[exit 0]
+$ docker exec pgt-upgrade-52418817238-1-amd64-direct-2-31-2-to-2-32-1-timescaledb psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres -Atqc 'SELECT NOT EXISTS ((SELECT bucket, label, samples, total, lo, hi, opening, closing, bins FROM (SELECT time_bucket('"'"'1 day'"'"', h.ts) AS bucket, d.label, count(*) AS samples, sum(h.v) AS total, min(h.v) AS lo, max(h.v) AS hi, first(h.v, h.ts) AS opening, last(h.v, h.ts) AS closing, histogram(h.v, 0, 100, 4) FILTER (WHERE h.v IS NOT NULL) AS bins FROM upgrade_qual.h h JOIN upgrade_qual.devices d ON d.device = h.device GROUP BY 1, 2 HAVING count(*) >= 2) native EXCEPT ALL SELECT bucket, label, samples, total, lo, hi, opening, closing, bins FROM upgrade_qual.fast) UNION ALL (SELECT bucket, label, samples, total, lo, hi, opening, closing, bins FROM upgrade_qual.fast EXCEPT ALL SELECT bucket, label, samples, total, lo, hi, opening, closing, bins FROM (SELECT time_bucket('"'"'1 day'"'"', h.ts) AS bucket, d.label, count(*) AS samples, sum(h.v) AS total, min(h.v) AS lo, max(h.v) AS hi, first(h.v, h.ts) AS opening, last(h.v, h.ts) AS closing, histogram(h.v, 0, 100, 4) FILTER (WHERE h.v IS NOT NULL) AS bins FROM upgrade_qual.h h JOIN upgrade_qual.devices d ON d.device = h.device GROUP BY 1, 2 HAVING count(*) >= 2) native))'
+t
+[exit 0]
+$ docker exec pgt-upgrade-52418817238-1-amd64-direct-2-31-2-to-2-32-1-timescaledb psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres -Atqc 'SELECT pgtrickle.refresh_stream_table('"'"'upgrade_down.consumer'"'"')'
+NOTICE:  schema "pg_temp" does not exist, skipping
+NOTICE:  table "__pgt_delta_4" does not exist, skipping
+INFO:  [PGS_PROFILE] explicit_dml: materialize=1.25ms delete=0.85ms(1) update=0.17ms(0) insert=0.06ms(1) for upgrade_down.consumer
+INFO:  [PGS_PROFILE] decision=1.71ms generate+build=1.81ms merge_exec=4.72ms cleanup_enqueue=0.00ms total=8.24ms affected=2 phantom_cleanup=0 delta_est=2 mode=INCR path=cache_miss hints=none strategy=explicit_dml
+INFO:  Stream table upgrade_down.consumer refreshed (DIFFERENTIAL: +2 -0)
+
+[exit 0]
+$ docker exec pgt-upgrade-52418817238-1-amd64-direct-2-31-2-to-2-32-1-timescaledb psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres -Atqc 'SELECT h.action || '"'"'|'"'"' || h.status || '"'"'|'"'"' || coalesce(h.merge_strategy_used, '"'"'NULL'"'"') || '"'"'|'"'"' || h.was_full_fallback::text || '"'"'|'"'"' || coalesce(h.refresh_reason, '"'"'NULL'"'"') || '"'"'|'"'"' || st.requested_refresh_mode || '"'"'|'"'"' || st.effective_refresh_mode || '"'"'|'"'"' || st.refresh_mode FROM pgtrickle.pgt_refresh_history h JOIN pgtrickle.pgt_stream_tables st USING (pgt_id) WHERE st.pgt_schema || '"'"'.'"'"' || st.pgt_name = '"'"'upgrade_down.consumer'"'"' ORDER BY h.refresh_id DESC LIMIT 1'
+DIFFERENTIAL|COMPLETED|explicit_dml|false|NULL|DIFFERENTIAL|DIFFERENTIAL|DIFFERENTIAL
+[exit 0]
+$ docker exec pgt-upgrade-52418817238-1-amd64-direct-2-31-2-to-2-32-1-timescaledb psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres -Atqc 'SELECT NOT EXISTS ((SELECT bucket, label, total FROM (SELECT bucket, label, total FROM upgrade_qual.fast) native EXCEPT ALL SELECT bucket, label, total FROM upgrade_down.consumer) UNION ALL (SELECT bucket, label, total FROM upgrade_down.consumer EXCEPT ALL SELECT bucket, label, total FROM (SELECT bucket, label, total FROM upgrade_qual.fast) native))'
+t
+[exit 0]
+$ docker exec pgt-upgrade-52418817238-1-amd64-direct-2-31-2-to-2-32-1-timescaledb psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres -Atqc 'INSERT INTO upgrade_qual.h VALUES (8, '"'"'2026-03-05 03:30+00'"'"', 1, 80)'
+[exit 0]
+$ docker exec pgt-upgrade-52418817238-1-amd64-direct-2-31-2-to-2-32-1-timescaledb psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres -Atqc 'SELECT string_agg(pgt_name::text || '"'"'|'"'"' || pgt_id::text || '"'"'|'"'"' || pgt_relid::text || '"'"'|'"'"' || md5(defining_query) || '"'"'|'"'"' || status || '"'"'|'"'"' || coalesce(frontier::text, '"'"'NULL'"'"'), '"'"';'"'"' ORDER BY pgt_name) FROM pgtrickle.pgt_stream_tables WHERE pgt_schema = '"'"'upgrade_qual'"'"''
+fast|1|19786|f61d076c2e3b67821df8bf41224f4cf4|ACTIVE|{"sources": {"19732": {"lsn": "0/2679770", "snapshot_ts": "1798505591Z"}, "19740": {"lsn": "0/2679D1F", "snapshot_ts": "1798505591Z"}}, "data_timestamp": "1798505591Z"};slow|2|19849|c01195a37986f43930c1be0306bed35c|ACTIVE|{"sources": {"19732": {"lsn": "0/2643F80", "snapshot_ts": "1798505590Z"}}, "data_timestamp": "1798505590Z"}
+[exit 0]
+$ docker exec pgt-upgrade-52418817238-1-amd64-direct-2-31-2-to-2-32-1-timescaledb psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres -Atqc 'SELECT string_agg(pgt_name::text || '"'"'|'"'"' || needs_reinit::text, '"'"';'"'"' ORDER BY pgt_name) FROM pgtrickle.pgt_stream_tables WHERE pgt_schema = '"'"'upgrade_qual'"'"''
+fast|false;slow|false
+[exit 0]
+$ docker exec pgt-upgrade-52418817238-1-amd64-direct-2-31-2-to-2-32-1-timescaledb psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres -Atqc 'SELECT count(DISTINCT frontier) FROM pgtrickle.pgt_stream_tables WHERE pgt_schema = '"'"'upgrade_qual'"'"''
+2
+[exit 0]
+$ docker exec pgt-upgrade-52418817238-1-amd64-direct-2-31-2-to-2-32-1-timescaledb psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres -Atqc 'SELECT count(frontier) FROM pgtrickle.pgt_stream_tables WHERE pgt_schema = '"'"'upgrade_qual'"'"''
+2
+[exit 0]
+$ docker exec pgt-upgrade-52418817238-1-amd64-direct-2-31-2-to-2-32-1-timescaledb psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres -Atqc 'SELECT source_relid::text || '"'"'|'"'"' || source_stable_name FROM pgtrickle.pgt_change_tracking WHERE source_relid = '"'"'upgrade_qual.h'"'"'::regclass'
+19732|5a788875945a9346
+[exit 0]
+$ docker exec pgt-upgrade-52418817238-1-amd64-direct-2-31-2-to-2-32-1-timescaledb psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres -Atqc 'SELECT count(*) FROM pgtrickle_changes.changes_5a788875945a9346 WHERE action IS DISTINCT FROM '"'"'S'"'"''
+2
+[exit 0]
+$ docker exec pgt-upgrade-52418817238-1-amd64-direct-2-31-2-to-2-32-1-timescaledb psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres -Atqc 'SELECT string_agg(format('"'"'%s|%s|%s|%s|%s|%s|%s'"'"', format('"'"'%I.%I'"'"', chunk_schema, chunk_name)::regclass::oid, chunk_schema, chunk_name, pg_relation_filenode(format('"'"'%I.%I'"'"', chunk_schema, chunk_name)::regclass), range_start, range_end, is_compressed), '"'"';'"'"' ORDER BY range_start) FROM timescaledb_information.chunks WHERE hypertable_schema = '"'"'upgrade_qual'"'"' AND hypertable_name = '"'"'h'"'"''
+19750|_timescaledb_internal|_hyper_1_1_chunk|19776|2025-12-08 00:00:00+00|2026-01-07 00:00:00+00|t;19760|_timescaledb_internal|_hyper_1_2_chunk|19760|2026-02-06 00:00:00+00|2026-03-08 00:00:00+00|f
+[exit 0]
+$ docker exec pgt-upgrade-52418817238-1-amd64-direct-2-31-2-to-2-32-1-timescaledb psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres -Atqc 'WITH RECURSIVE members(oid) AS (SELECT '"'"'upgrade_qual.h'"'"'::regclass::oid UNION ALL SELECT i.inhrelid FROM pg_inherits i JOIN members m ON i.inhparent = m.oid) SELECT string_agg(format('"'"'%s|%s|%s|%s|%s|%s|%s'"'"', t.tgrelid, t.tgname, t.tgfoid, n.nspname, p.proname, t.tgenabled, t.tgtype), '"'"';'"'"' ORDER BY t.tgrelid, t.tgname) FROM members m JOIN pg_trigger t ON t.tgrelid = m.oid AND NOT t.tgisinternal JOIN pg_proc p ON p.oid = t.tgfoid JOIN pg_namespace n ON n.oid = p.pronamespace WHERE t.tgname LIKE '"'"'pg_trickle_cdc_%'"'"''
+19732|pg_trickle_cdc_5a788875945a9346|19815|pgtrickle_changes|pg_trickle_cdc_fn_5a788875945a9346|O|29;19732|pg_trickle_cdc_truncate_5a788875945a9346|19819|pgtrickle_changes|pg_trickle_cdc_truncate_fn_5a788875945a9346|O|32;19750|pg_trickle_cdc_5a788875945a9346|19815|pgtrickle_changes|pg_trickle_cdc_fn_5a788875945a9346|O|29;19760|pg_trickle_cdc_5a788875945a9346|19815|pgtrickle_changes|pg_trickle_cdc_fn_5a788875945a9346|O|29
+[exit 0]
+$ docker exec pgt-upgrade-52418817238-1-amd64-direct-2-31-2-to-2-32-1-timescaledb psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres -Atqc 'SELECT current_setting('"'"'server_version'"'"')'
+18.7 (Debian 18.7-1.pgdg12+2)
+[exit 0]
+$ docker exec pgt-upgrade-52418817238-1-amd64-direct-2-31-2-to-2-32-1-timescaledb psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres -Atqc 'SELECT string_agg(pgt_name::text || '"'"'|'"'"' || pgt_id::text || '"'"'|'"'"' || pgt_relid::text || '"'"'|'"'"' || md5(defining_query) || '"'"'|'"'"' || status || '"'"'|'"'"' || coalesce(frontier::text, '"'"'NULL'"'"'), '"'"';'"'"' ORDER BY pgt_name) FROM pgtrickle.pgt_stream_tables WHERE pgt_schema = '"'"'upgrade_qual'"'"''
+fast|1|19786|f61d076c2e3b67821df8bf41224f4cf4|ACTIVE|{"sources": {"19732": {"lsn": "0/2679770", "snapshot_ts": "1798505591Z"}, "19740": {"lsn": "0/2679D1F", "snapshot_ts": "1798505591Z"}}, "data_timestamp": "1798505591Z"};slow|2|19849|c01195a37986f43930c1be0306bed35c|ACTIVE|{"sources": {"19732": {"lsn": "0/2643F80", "snapshot_ts": "1798505590Z"}}, "data_timestamp": "1798505590Z"}
+[exit 0]
+$ docker exec pgt-upgrade-52418817238-1-amd64-direct-2-31-2-to-2-32-1-timescaledb psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres -Atqc 'SELECT string_agg(pgt_name::text || '"'"'|'"'"' || needs_reinit::text, '"'"';'"'"' ORDER BY pgt_name) FROM pgtrickle.pgt_stream_tables WHERE pgt_schema = '"'"'upgrade_qual'"'"''
+fast|false;slow|false
+[exit 0]
+$ docker exec pgt-upgrade-52418817238-1-amd64-direct-2-31-2-to-2-32-1-timescaledb psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres -Atqc 'SELECT count(DISTINCT frontier) FROM pgtrickle.pgt_stream_tables WHERE pgt_schema = '"'"'upgrade_qual'"'"''
+2
+[exit 0]
+$ docker exec pgt-upgrade-52418817238-1-amd64-direct-2-31-2-to-2-32-1-timescaledb psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres -Atqc 'SELECT count(frontier) FROM pgtrickle.pgt_stream_tables WHERE pgt_schema = '"'"'upgrade_qual'"'"''
+2
+[exit 0]
+$ docker exec pgt-upgrade-52418817238-1-amd64-direct-2-31-2-to-2-32-1-timescaledb psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres -Atqc 'SELECT source_relid::text || '"'"'|'"'"' || source_stable_name FROM pgtrickle.pgt_change_tracking WHERE source_relid = '"'"'upgrade_qual.h'"'"'::regclass'
+19732|5a788875945a9346
+[exit 0]
+$ docker exec pgt-upgrade-52418817238-1-amd64-direct-2-31-2-to-2-32-1-timescaledb psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres -Atqc 'SELECT count(*) FROM pgtrickle_changes.changes_5a788875945a9346 WHERE action IS DISTINCT FROM '"'"'S'"'"''
+2
+[exit 0]
+$ docker exec pgt-upgrade-52418817238-1-amd64-direct-2-31-2-to-2-32-1-timescaledb psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres -Atqc 'SELECT string_agg(format('"'"'%s|%s|%s|%s|%s|%s|%s'"'"', format('"'"'%I.%I'"'"', chunk_schema, chunk_name)::regclass::oid, chunk_schema, chunk_name, pg_relation_filenode(format('"'"'%I.%I'"'"', chunk_schema, chunk_name)::regclass), range_start, range_end, is_compressed), '"'"';'"'"' ORDER BY range_start) FROM timescaledb_information.chunks WHERE hypertable_schema = '"'"'upgrade_qual'"'"' AND hypertable_name = '"'"'h'"'"''
+19750|_timescaledb_internal|_hyper_1_1_chunk|19776|2025-12-08 00:00:00+00|2026-01-07 00:00:00+00|t;19760|_timescaledb_internal|_hyper_1_2_chunk|19760|2026-02-06 00:00:00+00|2026-03-08 00:00:00+00|f
+[exit 0]
+$ docker exec pgt-upgrade-52418817238-1-amd64-direct-2-31-2-to-2-32-1-timescaledb psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres -Atqc 'WITH RECURSIVE members(oid) AS (SELECT '"'"'upgrade_qual.h'"'"'::regclass::oid UNION ALL SELECT i.inhrelid FROM pg_inherits i JOIN members m ON i.inhparent = m.oid) SELECT string_agg(format('"'"'%s|%s|%s|%s|%s|%s|%s'"'"', t.tgrelid, t.tgname, t.tgfoid, n.nspname, p.proname, t.tgenabled, t.tgtype), '"'"';'"'"' ORDER BY t.tgrelid, t.tgname) FROM members m JOIN pg_trigger t ON t.tgrelid = m.oid AND NOT t.tgisinternal JOIN pg_proc p ON p.oid = t.tgfoid JOIN pg_namespace n ON n.oid = p.pronamespace WHERE t.tgname LIKE '"'"'pg_trickle_cdc_%'"'"''
+19732|pg_trickle_cdc_5a788875945a9346|19815|pgtrickle_changes|pg_trickle_cdc_fn_5a788875945a9346|O|29;19732|pg_trickle_cdc_truncate_5a788875945a9346|19819|pgtrickle_changes|pg_trickle_cdc_truncate_fn_5a788875945a9346|O|32;19750|pg_trickle_cdc_5a788875945a9346|19815|pgtrickle_changes|pg_trickle_cdc_fn_5a788875945a9346|O|29;19760|pg_trickle_cdc_5a788875945a9346|19815|pgtrickle_changes|pg_trickle_cdc_fn_5a788875945a9346|O|29
+[exit 0]
+$ docker exec pgt-upgrade-52418817238-1-amd64-direct-2-31-2-to-2-32-1-timescaledb psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres -Atqc 'SELECT current_setting('"'"'server_version'"'"')'
+18.7 (Debian 18.7-1.pgdg12+2)
+[exit 0]
+$ docker exec pgt-upgrade-52418817238-1-amd64-direct-2-31-2-to-2-32-1-timescaledb psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres -Atqc 'SELECT string_agg(is_compressed::text, '"'"','"'"') FROM timescaledb_information.chunks WHERE hypertable_schema = '"'"'upgrade_qual'"'"' AND hypertable_name = '"'"'h'"'"''
+true,false
+[exit 0]
+$ docker exec pgt-upgrade-52418817238-1-amd64-direct-2-31-2-to-2-32-1-timescaledb psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres -Atqc 'SELECT pgtrickle.quiesce(60)'
+t
+[exit 0]
+$ docker exec pgt-upgrade-52418817238-1-amd64-direct-2-31-2-to-2-32-1-timescaledb psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres -Atqc 'SELECT extversion FROM pg_extension WHERE extname = '"'"'pg_trickle'"'"''
+0.110.0
+[exit 0]
+$ docker rm -f pgt-upgrade-52418817238-1-amd64-direct-2-31-2-to-2-32-1-timescaledb
+pgt-upgrade-52418817238-1-amd64-direct-2-31-2-to-2-32-1-timescaledb
+[exit 0]
+$ docker run -d --platform linux/amd64 --name pgt-upgrade-52418817238-1-amd64-direct-2-31-2-to-2-32-1-timescaledb --mount type=volume,src=pgt-upgrade-52418817238-1-amd64-direct-2-31-2-to-2-32-1-timescaledb,dst=/var/lib/postgresql -e POSTGRES_PASSWORD=postgres pg_trickle_e2e_timescaledb:2.32.1
+7761464a3f76664b0e1e41950882135c1bd1b8ea56788af67735dd5d2db1954c
+[exit 0]
+$ docker exec pgt-upgrade-52418817238-1-amd64-direct-2-31-2-to-2-32-1-timescaledb pg_isready -U postgres -d postgres
+/var/run/postgresql:5432 - rejecting connections
+[exit 1]
+$ docker exec pgt-upgrade-52418817238-1-amd64-direct-2-31-2-to-2-32-1-timescaledb pg_isready -U postgres -d postgres
+/var/run/postgresql:5432 - accepting connections
+[exit 0]
+$ docker exec pgt-upgrade-52418817238-1-amd64-direct-2-31-2-to-2-32-1-timescaledb psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres -Atqc 'SELECT pg_postmaster_start_time()'
+2026-12-29 00:53:13.944088+00
+[exit 0]
+$ docker exec pgt-upgrade-52418817238-1-amd64-direct-2-31-2-to-2-32-1-timescaledb pg_isready -U postgres -d postgres
+/var/run/postgresql:5432 - accepting connections
+[exit 0]
+$ docker exec pgt-upgrade-52418817238-1-amd64-direct-2-31-2-to-2-32-1-timescaledb psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres -Atqc 'SELECT pg_postmaster_start_time()'
+2026-12-29 00:53:13.944088+00
+[exit 0]
+$ docker exec pgt-upgrade-52418817238-1-amd64-direct-2-31-2-to-2-32-1-timescaledb pg_isready -U postgres -d postgres
+/var/run/postgresql:5432 - accepting connections
+[exit 0]
+$ docker exec pgt-upgrade-52418817238-1-amd64-direct-2-31-2-to-2-32-1-timescaledb psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres -Atqc 'SELECT pg_postmaster_start_time()'
+2026-12-29 00:53:13.944088+00
+[exit 0]
+PostgreSQL is stable and ready (postmaster start 2026-12-29 00:53:13.944088+00).
+$ docker exec pgt-upgrade-52418817238-1-amd64-direct-2-31-2-to-2-32-1-timescaledb psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres -Atqc 'ALTER EXTENSION timescaledb UPDATE TO '"'"'2.32.1'"'"''
+INFO:  pg_trickle: function public.time_bucket(interval,timestamp without time zone) changed, marking 1 stream table(s) for reinit
+INFO:  pg_trickle: function public.time_bucket(interval,timestamp with time zone) changed, marking 1 stream table(s) for reinit
+INFO:  pg_trickle: function public.time_bucket(interval,pg_catalog.date) changed, marking 1 stream table(s) for reinit
+INFO:  pg_trickle: function public.time_bucket(interval,pg_catalog.uuid) changed, marking 1 stream table(s) for reinit
+INFO:  pg_trickle: function public.time_bucket(interval,timestamp without time zone,timestamp without time zone) changed, marking 1 stream table(s) for reinit
+INFO:  pg_trickle: function public.time_bucket(interval,timestamp with time zone,timestamp with time zone) changed, marking 1 stream table(s) for reinit
+INFO:  pg_trickle: function public.time_bucket(interval,pg_catalog.date,pg_catalog.date) changed, marking 1 stream table(s) for reinit
+INFO:  pg_trickle: function public.time_bucket(interval,pg_catalog.uuid,timestamp with time zone) changed, marking 1 stream table(s) for reinit
+INFO:  pg_trickle: function public.time_bucket(interval,timestamp without time zone,interval) changed, marking 1 stream table(s) for reinit
+INFO:  pg_trickle: function public.time_bucket(interval,timestamp with time zone,interval) changed, marking 1 stream table(s) for reinit
+INFO:  pg_trickle: function public.time_bucket(interval,pg_catalog.date,interval) changed, marking 1 stream table(s) for reinit
+INFO:  pg_trickle: function public.time_bucket(interval,pg_catalog.uuid,interval) changed, marking 1 stream table(s) for reinit
+INFO:  pg_trickle: function public.time_bucket(interval,timestamp with time zone,pg_catalog.text,timestamp with time zone,interval) changed, marking 1 stream table(s) for reinit
+INFO:  pg_trickle: function public.time_bucket(interval,pg_catalog.uuid,pg_catalog.text,timestamp with time zone,interval) changed, marking 1 stream table(s) for reinit
+INFO:  pg_trickle: function public.time_bucket(smallint,smallint) changed, marking 1 stream table(s) for reinit
+INFO:  pg_trickle: function public.time_bucket(integer,integer) changed, marking 1 stream table(s) for reinit
+INFO:  pg_trickle: function public.time_bucket(bigint,bigint) changed, marking 1 stream table(s) for reinit
+INFO:  pg_trickle: function public.time_bucket(smallint,smallint,smallint) changed, marking 1 stream table(s) for reinit
+INFO:  pg_trickle: function public.time_bucket(integer,integer,integer) changed, marking 1 stream table(s) for reinit
+INFO:  pg_trickle: function public.time_bucket(bigint,bigint,bigint) changed, marking 1 stream table(s) for reinit
+[exit 0]
+$ docker exec pgt-upgrade-52418817238-1-amd64-direct-2-31-2-to-2-32-1-timescaledb psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres -Atqc 'SELECT extversion FROM pg_extension WHERE extname = '"'"'timescaledb'"'"''
+2.32.1
+[exit 0]
+$ docker exec pgt-upgrade-52418817238-1-amd64-direct-2-31-2-to-2-32-1-timescaledb psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres -Atqc 'SELECT defining_query FROM pgtrickle.pgt_stream_tables WHERE pgt_schema = '"'"'upgrade_qual'"'"' AND pgt_name = '"'"'fast'"'"''
+SELECT time_bucket('1 day', h.ts) AS bucket, d.label, count(*) AS samples, sum(h.v) AS total, min(h.v) AS lo, max(h.v) AS hi, first(h.v, h.ts) AS opening, last(h.v, h.ts) AS closing, histogram(h.v, 0, 100, 4) FILTER (WHERE h.v IS NOT NULL) AS bins FROM upgrade_qual.h h JOIN upgrade_qual.devices d ON d.device = h.device GROUP BY 1, 2 HAVING count(*) >= 2
+[exit 0]
+$ docker exec pgt-upgrade-52418817238-1-amd64-direct-2-31-2-to-2-32-1-timescaledb psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres -Atqc 'SELECT defining_search_path FROM pgtrickle.pgt_stream_tables WHERE pgt_schema = '"'"'upgrade_qual'"'"' AND pgt_name = '"'"'fast'"'"''
+"postgres", public
+[exit 0]
+$ docker exec pgt-upgrade-52418817238-1-amd64-direct-2-31-2-to-2-32-1-timescaledb psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres -Atqc 'DROP VIEW IF EXISTS upgrade_qual.function_identity_check; BEGIN; SELECT set_config('"'"'search_path'"'"', '"'"'"postgres", public'"'"', true); CREATE VIEW upgrade_qual.function_identity_check AS SELECT time_bucket('"'"'1 day'"'"', h.ts) AS bucket, d.label, count(*) AS samples, sum(h.v) AS total, min(h.v) AS lo, max(h.v) AS hi, first(h.v, h.ts) AS opening, last(h.v, h.ts) AS closing, histogram(h.v, 0, 100, 4) FILTER (WHERE h.v IS NOT NULL) AS bins FROM upgrade_qual.h h JOIN upgrade_qual.devices d ON d.device = h.device GROUP BY 1, 2 HAVING count(*) >= 2; COMMIT'
+NOTICE:  view "function_identity_check" does not exist, skipping
+"postgres", public
+[exit 0]
+$ docker exec pgt-upgrade-52418817238-1-amd64-direct-2-31-2-to-2-32-1-timescaledb psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres -Atqc 'SELECT count(DISTINCT p.proname)::text || '"'"'|'"'"' || coalesce(bool_and(e.extname = '"'"'timescaledb'"'"')::text, '"'"'false'"'"') FROM pg_rewrite r JOIN pg_depend dep ON dep.classid = '"'"'pg_rewrite'"'"'::regclass AND dep.objid = r.oid AND dep.refclassid = '"'"'pg_proc'"'"'::regclass JOIN pg_proc p ON p.oid = dep.refobjid LEFT JOIN pg_depend extdep ON extdep.classid = '"'"'pg_proc'"'"'::regclass AND extdep.objid = p.oid AND extdep.refclassid = '"'"'pg_extension'"'"'::regclass AND extdep.deptype = '"'"'e'"'"' LEFT JOIN pg_extension e ON e.oid = extdep.refobjid WHERE r.ev_class = '"'"'upgrade_qual.function_identity_check'"'"'::regclass AND p.proname IN ('"'"'time_bucket'"'"', '"'"'first'"'"', '"'"'last'"'"', '"'"'histogram'"'"')'
+4|true
+[exit 0]
+$ docker exec pgt-upgrade-52418817238-1-amd64-direct-2-31-2-to-2-32-1-timescaledb psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres -Atqc 'DROP VIEW upgrade_qual.function_identity_check'
+[exit 0]
+$ docker exec pgt-upgrade-52418817238-1-amd64-direct-2-31-2-to-2-32-1-timescaledb psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres -Atqc 'SELECT defining_query FROM pgtrickle.pgt_stream_tables WHERE pgt_schema = '"'"'upgrade_gap'"'"' AND pgt_name = '"'"'full'"'"''
+SELECT time_bucket_gapfill(interval '1 hour', ts, 'UTC'::text, timestamptz '2026-03-05 00:00+00', timestamptz '2026-03-05 04:00+00') AS bucket, device, locf(avg(v)::float8, 42::float8, true) AS carried, interpolate(avg(v)::float8) AS interpolated FROM upgrade_qual.h WHERE ts >= timestamptz '2026-03-05 00:00+00' AND ts < timestamptz '2026-03-05 04:00+00' GROUP BY 1, 2
+[exit 0]
+$ docker exec pgt-upgrade-52418817238-1-amd64-direct-2-31-2-to-2-32-1-timescaledb psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres -Atqc 'SELECT defining_search_path FROM pgtrickle.pgt_stream_tables WHERE pgt_schema = '"'"'upgrade_gap'"'"' AND pgt_name = '"'"'full'"'"''
+"postgres", public
+[exit 0]
+$ docker exec pgt-upgrade-52418817238-1-amd64-direct-2-31-2-to-2-32-1-timescaledb psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres -Atqc 'DROP VIEW IF EXISTS upgrade_gap.function_identity_check; BEGIN; SELECT set_config('"'"'search_path'"'"', '"'"'"postgres", public'"'"', true); CREATE VIEW upgrade_gap.function_identity_check AS SELECT time_bucket_gapfill(interval '"'"'1 hour'"'"', ts, '"'"'UTC'"'"'::text, timestamptz '"'"'2026-03-05 00:00+00'"'"', timestamptz '"'"'2026-03-05 04:00+00'"'"') AS bucket, device, locf(avg(v)::float8, 42::float8, true) AS carried, interpolate(avg(v)::float8) AS interpolated FROM upgrade_qual.h WHERE ts >= timestamptz '"'"'2026-03-05 00:00+00'"'"' AND ts < timestamptz '"'"'2026-03-05 04:00+00'"'"' GROUP BY 1, 2; COMMIT'
+NOTICE:  view "function_identity_check" does not exist, skipping
+"postgres", public
+[exit 0]
+$ docker exec pgt-upgrade-52418817238-1-amd64-direct-2-31-2-to-2-32-1-timescaledb psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres -Atqc 'SELECT count(DISTINCT p.proname)::text || '"'"'|'"'"' || coalesce(bool_and(e.extname = '"'"'timescaledb'"'"')::text, '"'"'false'"'"') FROM pg_rewrite r JOIN pg_depend dep ON dep.classid = '"'"'pg_rewrite'"'"'::regclass AND dep.objid = r.oid AND dep.refclassid = '"'"'pg_proc'"'"'::regclass JOIN pg_proc p ON p.oid = dep.refobjid LEFT JOIN pg_depend extdep ON extdep.classid = '"'"'pg_proc'"'"'::regclass AND extdep.objid = p.oid AND extdep.refclassid = '"'"'pg_extension'"'"'::regclass AND extdep.deptype = '"'"'e'"'"' LEFT JOIN pg_extension e ON e.oid = extdep.refobjid WHERE r.ev_class = '"'"'upgrade_gap.function_identity_check'"'"'::regclass AND p.proname IN ('"'"'time_bucket_gapfill'"'"', '"'"'locf'"'"', '"'"'interpolate'"'"')'
+3|true
+[exit 0]
+$ docker exec pgt-upgrade-52418817238-1-amd64-direct-2-31-2-to-2-32-1-timescaledb psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres -Atqc 'DROP VIEW upgrade_gap.function_identity_check'
+[exit 0]
+$ docker exec pgt-upgrade-52418817238-1-amd64-direct-2-31-2-to-2-32-1-timescaledb psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres -Atqc 'SELECT string_agg(pgt_name::text || '"'"'|'"'"' || pgt_id::text || '"'"'|'"'"' || pgt_relid::text || '"'"'|'"'"' || md5(defining_query) || '"'"'|'"'"' || status || '"'"'|'"'"' || coalesce(frontier::text, '"'"'NULL'"'"'), '"'"';'"'"' ORDER BY pgt_name) FROM pgtrickle.pgt_stream_tables WHERE pgt_schema = '"'"'upgrade_qual'"'"''
+fast|1|19786|f61d076c2e3b67821df8bf41224f4cf4|ACTIVE|{"sources": {"19732": {"lsn": "0/2679770", "snapshot_ts": "1798505591Z"}, "19740": {"lsn": "0/2679D1F", "snapshot_ts": "1798505591Z"}}, "data_timestamp": "1798505591Z"};slow|2|19849|c01195a37986f43930c1be0306bed35c|ACTIVE|{"sources": {"19732": {"lsn": "0/2643F80", "snapshot_ts": "1798505590Z"}}, "data_timestamp": "1798505590Z"}
+[exit 0]
+$ docker exec pgt-upgrade-52418817238-1-amd64-direct-2-31-2-to-2-32-1-timescaledb psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres -Atqc 'SELECT string_agg(pgt_name::text || '"'"'|'"'"' || needs_reinit::text, '"'"';'"'"' ORDER BY pgt_name) FROM pgtrickle.pgt_stream_tables WHERE pgt_schema = '"'"'upgrade_qual'"'"''
+fast|true;slow|false
+[exit 0]
+$ docker exec pgt-upgrade-52418817238-1-amd64-direct-2-31-2-to-2-32-1-timescaledb psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres -Atqc 'SELECT count(DISTINCT frontier) FROM pgtrickle.pgt_stream_tables WHERE pgt_schema = '"'"'upgrade_qual'"'"''
+2
+[exit 0]
+$ docker exec pgt-upgrade-52418817238-1-amd64-direct-2-31-2-to-2-32-1-timescaledb psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres -Atqc 'SELECT count(frontier) FROM pgtrickle.pgt_stream_tables WHERE pgt_schema = '"'"'upgrade_qual'"'"''
+2
+[exit 0]
+$ docker exec pgt-upgrade-52418817238-1-amd64-direct-2-31-2-to-2-32-1-timescaledb psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres -Atqc 'SELECT source_relid::text || '"'"'|'"'"' || source_stable_name FROM pgtrickle.pgt_change_tracking WHERE source_relid = '"'"'upgrade_qual.h'"'"'::regclass'
+19732|5a788875945a9346
+[exit 0]
+$ docker exec pgt-upgrade-52418817238-1-amd64-direct-2-31-2-to-2-32-1-timescaledb psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres -Atqc 'SELECT count(*) FROM pgtrickle_changes.changes_5a788875945a9346 WHERE action IS DISTINCT FROM '"'"'S'"'"''
+2
+[exit 0]
+$ docker exec pgt-upgrade-52418817238-1-amd64-direct-2-31-2-to-2-32-1-timescaledb psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres -Atqc 'SELECT string_agg(format('"'"'%s|%s|%s|%s|%s|%s|%s'"'"', format('"'"'%I.%I'"'"', chunk_schema, chunk_name)::regclass::oid, chunk_schema, chunk_name, pg_relation_filenode(format('"'"'%I.%I'"'"', chunk_schema, chunk_name)::regclass), range_start, range_end, is_compressed), '"'"';'"'"' ORDER BY range_start) FROM timescaledb_information.chunks WHERE hypertable_schema = '"'"'upgrade_qual'"'"' AND hypertable_name = '"'"'h'"'"''
+19750|_timescaledb_internal|_hyper_1_1_chunk|19776|2025-12-08 00:00:00+00|2026-01-07 00:00:00+00|t;19760|_timescaledb_internal|_hyper_1_2_chunk|19760|2026-02-06 00:00:00+00|2026-03-08 00:00:00+00|f
+[exit 0]
+$ docker exec pgt-upgrade-52418817238-1-amd64-direct-2-31-2-to-2-32-1-timescaledb psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres -Atqc 'WITH RECURSIVE members(oid) AS (SELECT '"'"'upgrade_qual.h'"'"'::regclass::oid UNION ALL SELECT i.inhrelid FROM pg_inherits i JOIN members m ON i.inhparent = m.oid) SELECT string_agg(format('"'"'%s|%s|%s|%s|%s|%s|%s'"'"', t.tgrelid, t.tgname, t.tgfoid, n.nspname, p.proname, t.tgenabled, t.tgtype), '"'"';'"'"' ORDER BY t.tgrelid, t.tgname) FROM members m JOIN pg_trigger t ON t.tgrelid = m.oid AND NOT t.tgisinternal JOIN pg_proc p ON p.oid = t.tgfoid JOIN pg_namespace n ON n.oid = p.pronamespace WHERE t.tgname LIKE '"'"'pg_trickle_cdc_%'"'"''
+19732|pg_trickle_cdc_5a788875945a9346|19815|pgtrickle_changes|pg_trickle_cdc_fn_5a788875945a9346|O|29;19732|pg_trickle_cdc_truncate_5a788875945a9346|19819|pgtrickle_changes|pg_trickle_cdc_truncate_fn_5a788875945a9346|O|32;19750|pg_trickle_cdc_5a788875945a9346|19815|pgtrickle_changes|pg_trickle_cdc_fn_5a788875945a9346|O|29;19760|pg_trickle_cdc_5a788875945a9346|19815|pgtrickle_changes|pg_trickle_cdc_fn_5a788875945a9346|O|29
+[exit 0]
+$ docker exec pgt-upgrade-52418817238-1-amd64-direct-2-31-2-to-2-32-1-timescaledb psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres -Atqc 'SELECT current_setting('"'"'server_version'"'"')'
+18.7 (Debian 18.7-1.pgdg12+2)
+[exit 0]
+$ docker exec pgt-upgrade-52418817238-1-amd64-direct-2-31-2-to-2-32-1-timescaledb psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres -Atqc 'ALTER EXTENSION pg_trickle UPDATE TO '"'"'0.111.0'"'"''
+[exit 0]
+$ docker exec pgt-upgrade-52418817238-1-amd64-direct-2-31-2-to-2-32-1-timescaledb psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres -Atqc 'SELECT extversion FROM pg_extension WHERE extname = '"'"'pg_trickle'"'"''
+0.111.0
+[exit 0]
+$ docker exec pgt-upgrade-52418817238-1-amd64-direct-2-31-2-to-2-32-1-timescaledb psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres -Atqc 'SELECT pgtrickle.version()'
+0.111.0
+[exit 0]
+$ docker exec pgt-upgrade-52418817238-1-amd64-direct-2-31-2-to-2-32-1-timescaledb psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres -Atqc 'SELECT pgtrickle.rebuild_cdc_triggers()'
+NOTICE:  trigger "pg_trickle_cdc_ins_5a788875945a9346" for relation "upgrade_qual.h" does not exist, skipping
+NOTICE:  trigger "pg_trickle_cdc_upd_5a788875945a9346" for relation "upgrade_qual.h" does not exist, skipping
+NOTICE:  trigger "pg_trickle_cdc_del_5a788875945a9346" for relation "upgrade_qual.h" does not exist, skipping
+NOTICE:  trigger "pg_trickle_cdc_19732" for relation "upgrade_qual.h" does not exist, skipping
+NOTICE:  trigger "pg_trickle_cdc_ins_19732" for relation "upgrade_qual.h" does not exist, skipping
+NOTICE:  trigger "pg_trickle_cdc_upd_19732" for relation "upgrade_qual.h" does not exist, skipping
+NOTICE:  trigger "pg_trickle_cdc_del_19732" for relation "upgrade_qual.h" does not exist, skipping
+NOTICE:  trigger "pg_trickle_cdc_7b56adf566fd57c9" for relation "upgrade_qual.devices" does not exist, skipping
+NOTICE:  trigger "pg_trickle_cdc_19740" for relation "upgrade_qual.devices" does not exist, skipping
+NOTICE:  trigger "pg_trickle_cdc_ins_19740" for relation "upgrade_qual.devices" does not exist, skipping
+NOTICE:  trigger "pg_trickle_cdc_upd_19740" for relation "upgrade_qual.devices" does not exist, skipping
+NOTICE:  trigger "pg_trickle_cdc_del_19740" for relation "upgrade_qual.devices" does not exist, skipping
+done
+[exit 0]
+$ docker exec pgt-upgrade-52418817238-1-amd64-direct-2-31-2-to-2-32-1-timescaledb psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres -Atqc 'SELECT defining_query FROM pgtrickle.pgt_stream_tables WHERE pgt_schema = '"'"'upgrade_qual'"'"' AND pgt_name = '"'"'fast'"'"''
+SELECT time_bucket('1 day', h.ts) AS bucket, d.label, count(*) AS samples, sum(h.v) AS total, min(h.v) AS lo, max(h.v) AS hi, first(h.v, h.ts) AS opening, last(h.v, h.ts) AS closing, histogram(h.v, 0, 100, 4) FILTER (WHERE h.v IS NOT NULL) AS bins FROM upgrade_qual.h h JOIN upgrade_qual.devices d ON d.device = h.device GROUP BY 1, 2 HAVING count(*) >= 2
+[exit 0]
+$ docker exec pgt-upgrade-52418817238-1-amd64-direct-2-31-2-to-2-32-1-timescaledb psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres -Atqc 'SELECT defining_search_path FROM pgtrickle.pgt_stream_tables WHERE pgt_schema = '"'"'upgrade_qual'"'"' AND pgt_name = '"'"'fast'"'"''
+"postgres", public
+[exit 0]
+$ docker exec pgt-upgrade-52418817238-1-amd64-direct-2-31-2-to-2-32-1-timescaledb psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres -Atqc 'DROP VIEW IF EXISTS upgrade_qual.function_identity_check; BEGIN; SELECT set_config('"'"'search_path'"'"', '"'"'"postgres", public'"'"', true); CREATE VIEW upgrade_qual.function_identity_check AS SELECT time_bucket('"'"'1 day'"'"', h.ts) AS bucket, d.label, count(*) AS samples, sum(h.v) AS total, min(h.v) AS lo, max(h.v) AS hi, first(h.v, h.ts) AS opening, last(h.v, h.ts) AS closing, histogram(h.v, 0, 100, 4) FILTER (WHERE h.v IS NOT NULL) AS bins FROM upgrade_qual.h h JOIN upgrade_qual.devices d ON d.device = h.device GROUP BY 1, 2 HAVING count(*) >= 2; COMMIT'
+NOTICE:  view "function_identity_check" does not exist, skipping
+"postgres", public
+[exit 0]
+$ docker exec pgt-upgrade-52418817238-1-amd64-direct-2-31-2-to-2-32-1-timescaledb psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres -Atqc 'SELECT count(DISTINCT p.proname)::text || '"'"'|'"'"' || coalesce(bool_and(e.extname = '"'"'timescaledb'"'"')::text, '"'"'false'"'"') FROM pg_rewrite r JOIN pg_depend dep ON dep.classid = '"'"'pg_rewrite'"'"'::regclass AND dep.objid = r.oid AND dep.refclassid = '"'"'pg_proc'"'"'::regclass JOIN pg_proc p ON p.oid = dep.refobjid LEFT JOIN pg_depend extdep ON extdep.classid = '"'"'pg_proc'"'"'::regclass AND extdep.objid = p.oid AND extdep.refclassid = '"'"'pg_extension'"'"'::regclass AND extdep.deptype = '"'"'e'"'"' LEFT JOIN pg_extension e ON e.oid = extdep.refobjid WHERE r.ev_class = '"'"'upgrade_qual.function_identity_check'"'"'::regclass AND p.proname IN ('"'"'time_bucket'"'"', '"'"'first'"'"', '"'"'last'"'"', '"'"'histogram'"'"')'
+4|true
+[exit 0]
+$ docker exec pgt-upgrade-52418817238-1-amd64-direct-2-31-2-to-2-32-1-timescaledb psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres -Atqc 'DROP VIEW upgrade_qual.function_identity_check'
+[exit 0]
+$ docker exec pgt-upgrade-52418817238-1-amd64-direct-2-31-2-to-2-32-1-timescaledb psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres -Atqc 'SELECT defining_query FROM pgtrickle.pgt_stream_tables WHERE pgt_schema = '"'"'upgrade_gap'"'"' AND pgt_name = '"'"'full'"'"''
+SELECT time_bucket_gapfill(interval '1 hour', ts, 'UTC'::text, timestamptz '2026-03-05 00:00+00', timestamptz '2026-03-05 04:00+00') AS bucket, device, locf(avg(v)::float8, 42::float8, true) AS carried, interpolate(avg(v)::float8) AS interpolated FROM upgrade_qual.h WHERE ts >= timestamptz '2026-03-05 00:00+00' AND ts < timestamptz '2026-03-05 04:00+00' GROUP BY 1, 2
+[exit 0]
+$ docker exec pgt-upgrade-52418817238-1-amd64-direct-2-31-2-to-2-32-1-timescaledb psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres -Atqc 'SELECT defining_search_path FROM pgtrickle.pgt_stream_tables WHERE pgt_schema = '"'"'upgrade_gap'"'"' AND pgt_name = '"'"'full'"'"''
+"postgres", public
+[exit 0]
+$ docker exec pgt-upgrade-52418817238-1-amd64-direct-2-31-2-to-2-32-1-timescaledb psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres -Atqc 'DROP VIEW IF EXISTS upgrade_gap.function_identity_check; BEGIN; SELECT set_config('"'"'search_path'"'"', '"'"'"postgres", public'"'"', true); CREATE VIEW upgrade_gap.function_identity_check AS SELECT time_bucket_gapfill(interval '"'"'1 hour'"'"', ts, '"'"'UTC'"'"'::text, timestamptz '"'"'2026-03-05 00:00+00'"'"', timestamptz '"'"'2026-03-05 04:00+00'"'"') AS bucket, device, locf(avg(v)::float8, 42::float8, true) AS carried, interpolate(avg(v)::float8) AS interpolated FROM upgrade_qual.h WHERE ts >= timestamptz '"'"'2026-03-05 00:00+00'"'"' AND ts < timestamptz '"'"'2026-03-05 04:00+00'"'"' GROUP BY 1, 2; COMMIT'
+NOTICE:  view "function_identity_check" does not exist, skipping
+"postgres", public
+[exit 0]
+$ docker exec pgt-upgrade-52418817238-1-amd64-direct-2-31-2-to-2-32-1-timescaledb psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres -Atqc 'SELECT count(DISTINCT p.proname)::text || '"'"'|'"'"' || coalesce(bool_and(e.extname = '"'"'timescaledb'"'"')::text, '"'"'false'"'"') FROM pg_rewrite r JOIN pg_depend dep ON dep.classid = '"'"'pg_rewrite'"'"'::regclass AND dep.objid = r.oid AND dep.refclassid = '"'"'pg_proc'"'"'::regclass JOIN pg_proc p ON p.oid = dep.refobjid LEFT JOIN pg_depend extdep ON extdep.classid = '"'"'pg_proc'"'"'::regclass AND extdep.objid = p.oid AND extdep.refclassid = '"'"'pg_extension'"'"'::regclass AND extdep.deptype = '"'"'e'"'"' LEFT JOIN pg_extension e ON e.oid = extdep.refobjid WHERE r.ev_class = '"'"'upgrade_gap.function_identity_check'"'"'::regclass AND p.proname IN ('"'"'time_bucket_gapfill'"'"', '"'"'locf'"'"', '"'"'interpolate'"'"')'
+3|true
+[exit 0]
+$ docker exec pgt-upgrade-52418817238-1-amd64-direct-2-31-2-to-2-32-1-timescaledb psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres -Atqc 'DROP VIEW upgrade_gap.function_identity_check'
+[exit 0]
+$ docker exec pgt-upgrade-52418817238-1-amd64-direct-2-31-2-to-2-32-1-timescaledb psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres -Atqc 'SELECT string_agg(pgt_name::text || '"'"'|'"'"' || pgt_id::text || '"'"'|'"'"' || pgt_relid::text || '"'"'|'"'"' || md5(defining_query) || '"'"'|'"'"' || status || '"'"'|'"'"' || coalesce(frontier::text, '"'"'NULL'"'"'), '"'"';'"'"' ORDER BY pgt_name) FROM pgtrickle.pgt_stream_tables WHERE pgt_schema = '"'"'upgrade_qual'"'"''
+fast|1|19786|f61d076c2e3b67821df8bf41224f4cf4|ACTIVE|{"sources": {"19732": {"lsn": "0/2679770", "snapshot_ts": "1798505591Z"}, "19740": {"lsn": "0/2679D1F", "snapshot_ts": "1798505591Z"}}, "data_timestamp": "1798505591Z"};slow|2|19849|c01195a37986f43930c1be0306bed35c|ACTIVE|{"sources": {"19732": {"lsn": "0/2643F80", "snapshot_ts": "1798505590Z"}}, "data_timestamp": "1798505590Z"}
+[exit 0]
+$ docker exec pgt-upgrade-52418817238-1-amd64-direct-2-31-2-to-2-32-1-timescaledb psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres -Atqc 'SELECT string_agg(pgt_name::text || '"'"'|'"'"' || needs_reinit::text, '"'"';'"'"' ORDER BY pgt_name) FROM pgtrickle.pgt_stream_tables WHERE pgt_schema = '"'"'upgrade_qual'"'"''
+fast|true;slow|false
+[exit 0]
+$ docker exec pgt-upgrade-52418817238-1-amd64-direct-2-31-2-to-2-32-1-timescaledb psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres -Atqc 'SELECT count(DISTINCT frontier) FROM pgtrickle.pgt_stream_tables WHERE pgt_schema = '"'"'upgrade_qual'"'"''
+2
+[exit 0]
+$ docker exec pgt-upgrade-52418817238-1-amd64-direct-2-31-2-to-2-32-1-timescaledb psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres -Atqc 'SELECT count(frontier) FROM pgtrickle.pgt_stream_tables WHERE pgt_schema = '"'"'upgrade_qual'"'"''
+2
+[exit 0]
+$ docker exec pgt-upgrade-52418817238-1-amd64-direct-2-31-2-to-2-32-1-timescaledb psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres -Atqc 'SELECT source_relid::text || '"'"'|'"'"' || source_stable_name FROM pgtrickle.pgt_change_tracking WHERE source_relid = '"'"'upgrade_qual.h'"'"'::regclass'
+19732|5a788875945a9346
+[exit 0]
+$ docker exec pgt-upgrade-52418817238-1-amd64-direct-2-31-2-to-2-32-1-timescaledb psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres -Atqc 'SELECT count(*) FROM pgtrickle_changes.changes_5a788875945a9346 WHERE action IS DISTINCT FROM '"'"'S'"'"''
+2
+[exit 0]
+$ docker exec pgt-upgrade-52418817238-1-amd64-direct-2-31-2-to-2-32-1-timescaledb psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres -Atqc 'SELECT string_agg(format('"'"'%s|%s|%s|%s|%s|%s|%s'"'"', format('"'"'%I.%I'"'"', chunk_schema, chunk_name)::regclass::oid, chunk_schema, chunk_name, pg_relation_filenode(format('"'"'%I.%I'"'"', chunk_schema, chunk_name)::regclass), range_start, range_end, is_compressed), '"'"';'"'"' ORDER BY range_start) FROM timescaledb_information.chunks WHERE hypertable_schema = '"'"'upgrade_qual'"'"' AND hypertable_name = '"'"'h'"'"''
+19750|_timescaledb_internal|_hyper_1_1_chunk|19776|2025-12-08 00:00:00+00|2026-01-07 00:00:00+00|t;19760|_timescaledb_internal|_hyper_1_2_chunk|19760|2026-02-06 00:00:00+00|2026-03-08 00:00:00+00|f
+[exit 0]
+$ docker exec pgt-upgrade-52418817238-1-amd64-direct-2-31-2-to-2-32-1-timescaledb psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres -Atqc 'WITH RECURSIVE members(oid) AS (SELECT '"'"'upgrade_qual.h'"'"'::regclass::oid UNION ALL SELECT i.inhrelid FROM pg_inherits i JOIN members m ON i.inhparent = m.oid) SELECT string_agg(format('"'"'%s|%s|%s|%s|%s|%s|%s'"'"', t.tgrelid, t.tgname, t.tgfoid, n.nspname, p.proname, t.tgenabled, t.tgtype), '"'"';'"'"' ORDER BY t.tgrelid, t.tgname) FROM members m JOIN pg_trigger t ON t.tgrelid = m.oid AND NOT t.tgisinternal JOIN pg_proc p ON p.oid = t.tgfoid JOIN pg_namespace n ON n.oid = p.pronamespace WHERE t.tgname LIKE '"'"'pg_trickle_cdc_%'"'"''
+19732|pg_trickle_cdc_5a788875945a9346|19815|pgtrickle_changes|pg_trickle_cdc_fn_5a788875945a9346|O|29;19732|pg_trickle_cdc_truncate_5a788875945a9346|19819|pgtrickle_changes|pg_trickle_cdc_truncate_fn_5a788875945a9346|O|32;19750|pg_trickle_cdc_5a788875945a9346|19815|pgtrickle_changes|pg_trickle_cdc_fn_5a788875945a9346|O|29;19760|pg_trickle_cdc_5a788875945a9346|19815|pgtrickle_changes|pg_trickle_cdc_fn_5a788875945a9346|O|29
+[exit 0]
+$ docker exec pgt-upgrade-52418817238-1-amd64-direct-2-31-2-to-2-32-1-timescaledb psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres -Atqc 'SELECT current_setting('"'"'server_version'"'"')'
+18.7 (Debian 18.7-1.pgdg12+2)
+[exit 0]
+$ docker exec pgt-upgrade-52418817238-1-amd64-direct-2-31-2-to-2-32-1-timescaledb psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres -Atqc 'SELECT extversion FROM pg_extension WHERE extname = '"'"'pg_trickle'"'"''
+0.111.0
+[exit 0]
+$ docker exec pgt-upgrade-52418817238-1-amd64-direct-2-31-2-to-2-32-1-timescaledb psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres -Atqc 'SELECT extversion FROM pg_extension WHERE extname = '"'"'timescaledb'"'"''
+2.32.1
+[exit 0]
+$ docker exec pgt-upgrade-52418817238-1-amd64-direct-2-31-2-to-2-32-1-timescaledb psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres -Atqc 'SELECT pgtrickle.pause_scheduler(ARRAY['"'"'upgrade_qual.fast'"'"', '"'"'upgrade_qual.slow'"'"', '"'"'upgrade_gap.full'"'"', '"'"'upgrade_down.consumer'"'"'])'
+OK
+[exit 0]
+$ docker exec pgt-upgrade-52418817238-1-amd64-direct-2-31-2-to-2-32-1-timescaledb psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres -Atqc 'SELECT pgtrickle.resume_all()'
+f
+[exit 0]
+$ docker exec pgt-upgrade-52418817238-1-amd64-direct-2-31-2-to-2-32-1-timescaledb psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres -Atqc 'SELECT string_agg(pgt_name::text || '"'"'|'"'"' || pgt_id::text || '"'"'|'"'"' || pgt_relid::text || '"'"'|'"'"' || md5(defining_query) || '"'"'|'"'"' || status || '"'"'|'"'"' || coalesce(frontier::text, '"'"'NULL'"'"'), '"'"';'"'"' ORDER BY pgt_name) FROM pgtrickle.pgt_stream_tables WHERE pgt_schema = '"'"'upgrade_qual'"'"''
+fast|1|19786|f61d076c2e3b67821df8bf41224f4cf4|ACTIVE|{"sources": {"19732": {"lsn": "0/2679770", "snapshot_ts": "1798505591Z"}, "19740": {"lsn": "0/2679D1F", "snapshot_ts": "1798505591Z"}}, "data_timestamp": "1798505591Z"};slow|2|19849|c01195a37986f43930c1be0306bed35c|ACTIVE|{"sources": {"19732": {"lsn": "0/2643F80", "snapshot_ts": "1798505590Z"}}, "data_timestamp": "1798505590Z"}
+[exit 0]
+$ docker exec pgt-upgrade-52418817238-1-amd64-direct-2-31-2-to-2-32-1-timescaledb psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres -Atqc 'SELECT string_agg(pgt_name::text || '"'"'|'"'"' || needs_reinit::text, '"'"';'"'"' ORDER BY pgt_name) FROM pgtrickle.pgt_stream_tables WHERE pgt_schema = '"'"'upgrade_qual'"'"''
+fast|true;slow|false
+[exit 0]
+$ docker exec pgt-upgrade-52418817238-1-amd64-direct-2-31-2-to-2-32-1-timescaledb psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres -Atqc 'SELECT count(DISTINCT frontier) FROM pgtrickle.pgt_stream_tables WHERE pgt_schema = '"'"'upgrade_qual'"'"''
+2
+[exit 0]
+$ docker exec pgt-upgrade-52418817238-1-amd64-direct-2-31-2-to-2-32-1-timescaledb psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres -Atqc 'SELECT count(frontier) FROM pgtrickle.pgt_stream_tables WHERE pgt_schema = '"'"'upgrade_qual'"'"''
+2
+[exit 0]
+$ docker exec pgt-upgrade-52418817238-1-amd64-direct-2-31-2-to-2-32-1-timescaledb psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres -Atqc 'SELECT source_relid::text || '"'"'|'"'"' || source_stable_name FROM pgtrickle.pgt_change_tracking WHERE source_relid = '"'"'upgrade_qual.h'"'"'::regclass'
+19732|5a788875945a9346
+[exit 0]
+$ docker exec pgt-upgrade-52418817238-1-amd64-direct-2-31-2-to-2-32-1-timescaledb psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres -Atqc 'SELECT count(*) FROM pgtrickle_changes.changes_5a788875945a9346 WHERE action IS DISTINCT FROM '"'"'S'"'"''
+2
+[exit 0]
+$ docker exec pgt-upgrade-52418817238-1-amd64-direct-2-31-2-to-2-32-1-timescaledb psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres -Atqc 'SELECT string_agg(format('"'"'%s|%s|%s|%s|%s|%s|%s'"'"', format('"'"'%I.%I'"'"', chunk_schema, chunk_name)::regclass::oid, chunk_schema, chunk_name, pg_relation_filenode(format('"'"'%I.%I'"'"', chunk_schema, chunk_name)::regclass), range_start, range_end, is_compressed), '"'"';'"'"' ORDER BY range_start) FROM timescaledb_information.chunks WHERE hypertable_schema = '"'"'upgrade_qual'"'"' AND hypertable_name = '"'"'h'"'"''
+19750|_timescaledb_internal|_hyper_1_1_chunk|19776|2025-12-08 00:00:00+00|2026-01-07 00:00:00+00|t;19760|_timescaledb_internal|_hyper_1_2_chunk|19760|2026-02-06 00:00:00+00|2026-03-08 00:00:00+00|f
+[exit 0]
+$ docker exec pgt-upgrade-52418817238-1-amd64-direct-2-31-2-to-2-32-1-timescaledb psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres -Atqc 'WITH RECURSIVE members(oid) AS (SELECT '"'"'upgrade_qual.h'"'"'::regclass::oid UNION ALL SELECT i.inhrelid FROM pg_inherits i JOIN members m ON i.inhparent = m.oid) SELECT string_agg(format('"'"'%s|%s|%s|%s|%s|%s|%s'"'"', t.tgrelid, t.tgname, t.tgfoid, n.nspname, p.proname, t.tgenabled, t.tgtype), '"'"';'"'"' ORDER BY t.tgrelid, t.tgname) FROM members m JOIN pg_trigger t ON t.tgrelid = m.oid AND NOT t.tgisinternal JOIN pg_proc p ON p.oid = t.tgfoid JOIN pg_namespace n ON n.oid = p.pronamespace WHERE t.tgname LIKE '"'"'pg_trickle_cdc_%'"'"''
+19732|pg_trickle_cdc_5a788875945a9346|19815|pgtrickle_changes|pg_trickle_cdc_fn_5a788875945a9346|O|29;19732|pg_trickle_cdc_truncate_5a788875945a9346|19819|pgtrickle_changes|pg_trickle_cdc_truncate_fn_5a788875945a9346|O|32;19750|pg_trickle_cdc_5a788875945a9346|19815|pgtrickle_changes|pg_trickle_cdc_fn_5a788875945a9346|O|29;19760|pg_trickle_cdc_5a788875945a9346|19815|pgtrickle_changes|pg_trickle_cdc_fn_5a788875945a9346|O|29
+[exit 0]
+$ docker exec pgt-upgrade-52418817238-1-amd64-direct-2-31-2-to-2-32-1-timescaledb psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres -Atqc 'SELECT current_setting('"'"'server_version'"'"')'
+18.7 (Debian 18.7-1.pgdg12+2)
+[exit 0]
+$ docker exec pgt-upgrade-52418817238-1-amd64-direct-2-31-2-to-2-32-1-timescaledb psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres -Atqc 'SELECT status FROM pgtrickle.pgt_stream_tables WHERE pgt_schema = '"'"'upgrade_gap'"'"' AND pgt_name = '"'"'full'"'"''
+ACTIVE
+[exit 0]
+$ docker exec pgt-upgrade-52418817238-1-amd64-direct-2-31-2-to-2-32-1-timescaledb psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres -Atqc 'SELECT needs_reinit::text FROM pgtrickle.pgt_stream_tables WHERE pgt_schema = '"'"'upgrade_gap'"'"' AND pgt_name = '"'"'full'"'"''
+false
+[exit 0]
+$ docker exec pgt-upgrade-52418817238-1-amd64-direct-2-31-2-to-2-32-1-timescaledb psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres -Atqc 'SELECT frontier::text FROM pgtrickle.pgt_stream_tables WHERE pgt_schema = '"'"'upgrade_gap'"'"' AND pgt_name = '"'"'full'"'"''
+{"sources": {"19732": {"lsn": "0/2656328", "snapshot_ts": "1798505590Z"}}, "data_timestamp": "1798505590Z"}
+[exit 0]
+$ docker exec pgt-upgrade-52418817238-1-amd64-direct-2-31-2-to-2-32-1-timescaledb psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres -Atqc 'SELECT pgtrickle.refresh_stream_table('"'"'upgrade_qual.fast'"'"')'
+INFO:  Stream table upgrade_qual.fast: needs_reinit is set, performing FULL reinitialization
+NOTICE:  schema "pg_temp" does not exist, skipping
+INFO:  Stream table upgrade_qual.fast refreshed (FULL)
+
+[exit 0]
+$ docker exec pgt-upgrade-52418817238-1-amd64-direct-2-31-2-to-2-32-1-timescaledb psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres -Atqc 'SELECT h.action || '"'"'|'"'"' || h.status || '"'"'|'"'"' || coalesce(h.merge_strategy_used, '"'"'NULL'"'"') || '"'"'|'"'"' || h.was_full_fallback::text || '"'"'|'"'"' || coalesce(h.refresh_reason, '"'"'NULL'"'"') || '"'"'|'"'"' || st.requested_refresh_mode || '"'"'|'"'"' || st.effective_refresh_mode || '"'"'|'"'"' || st.refresh_mode FROM pgtrickle.pgt_refresh_history h JOIN pgtrickle.pgt_stream_tables st USING (pgt_id) WHERE st.pgt_schema || '"'"'.'"'"' || st.pgt_name = '"'"'upgrade_qual.fast'"'"' ORDER BY h.refresh_id DESC LIMIT 1'
+REINITIALIZE|COMPLETED|FULL|false|SCHEMA_CHANGED|DIFFERENTIAL|FULL|DIFFERENTIAL
+[exit 0]
+$ docker exec pgt-upgrade-52418817238-1-amd64-direct-2-31-2-to-2-32-1-timescaledb psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres -Atqc 'SELECT NOT EXISTS ((SELECT bucket, label, samples, total, lo, hi, opening, closing, bins FROM (SELECT time_bucket('"'"'1 day'"'"', h.ts) AS bucket, d.label, count(*) AS samples, sum(h.v) AS total, min(h.v) AS lo, max(h.v) AS hi, first(h.v, h.ts) AS opening, last(h.v, h.ts) AS closing, histogram(h.v, 0, 100, 4) FILTER (WHERE h.v IS NOT NULL) AS bins FROM upgrade_qual.h h JOIN upgrade_qual.devices d ON d.device = h.device GROUP BY 1, 2 HAVING count(*) >= 2) native EXCEPT ALL SELECT bucket, label, samples, total, lo, hi, opening, closing, bins FROM upgrade_qual.fast) UNION ALL (SELECT bucket, label, samples, total, lo, hi, opening, closing, bins FROM upgrade_qual.fast EXCEPT ALL SELECT bucket, label, samples, total, lo, hi, opening, closing, bins FROM (SELECT time_bucket('"'"'1 day'"'"', h.ts) AS bucket, d.label, count(*) AS samples, sum(h.v) AS total, min(h.v) AS lo, max(h.v) AS hi, first(h.v, h.ts) AS opening, last(h.v, h.ts) AS closing, histogram(h.v, 0, 100, 4) FILTER (WHERE h.v IS NOT NULL) AS bins FROM upgrade_qual.h h JOIN upgrade_qual.devices d ON d.device = h.device GROUP BY 1, 2 HAVING count(*) >= 2) native))'
+t
+[exit 0]
+$ docker exec pgt-upgrade-52418817238-1-amd64-direct-2-31-2-to-2-32-1-timescaledb psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres -Atqc 'SELECT string_agg(pgt_name::text || '"'"'|'"'"' || pgt_id::text || '"'"'|'"'"' || pgt_relid::text || '"'"'|'"'"' || md5(defining_query) || '"'"'|'"'"' || status || '"'"'|'"'"' || coalesce(frontier::text, '"'"'NULL'"'"'), '"'"';'"'"' ORDER BY pgt_name) FROM pgtrickle.pgt_stream_tables WHERE pgt_schema = '"'"'upgrade_qual'"'"''
+fast|1|19786|f61d076c2e3b67821df8bf41224f4cf4|ACTIVE|{"sources": {"19732": {"lsn": "0/29F0388", "snapshot_ts": "1798505600Z"}, "19740": {"lsn": "0/29F0388", "snapshot_ts": "1798505600Z"}}, "data_timestamp": "1798505600Z"};slow|2|19849|c01195a37986f43930c1be0306bed35c|ACTIVE|{"sources": {"19732": {"lsn": "0/2643F80", "snapshot_ts": "1798505590Z"}}, "data_timestamp": "1798505590Z"}
+[exit 0]
+$ docker exec pgt-upgrade-52418817238-1-amd64-direct-2-31-2-to-2-32-1-timescaledb psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres -Atqc 'SELECT string_agg(pgt_name::text || '"'"'|'"'"' || needs_reinit::text, '"'"';'"'"' ORDER BY pgt_name) FROM pgtrickle.pgt_stream_tables WHERE pgt_schema = '"'"'upgrade_qual'"'"''
+fast|false;slow|false
+[exit 0]
+$ docker exec pgt-upgrade-52418817238-1-amd64-direct-2-31-2-to-2-32-1-timescaledb psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres -Atqc 'SELECT count(DISTINCT frontier) FROM pgtrickle.pgt_stream_tables WHERE pgt_schema = '"'"'upgrade_qual'"'"''
+2
+[exit 0]
+$ docker exec pgt-upgrade-52418817238-1-amd64-direct-2-31-2-to-2-32-1-timescaledb psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres -Atqc 'SELECT count(frontier) FROM pgtrickle.pgt_stream_tables WHERE pgt_schema = '"'"'upgrade_qual'"'"''
+2
+[exit 0]
+$ docker exec pgt-upgrade-52418817238-1-amd64-direct-2-31-2-to-2-32-1-timescaledb psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres -Atqc 'SELECT source_relid::text || '"'"'|'"'"' || source_stable_name FROM pgtrickle.pgt_change_tracking WHERE source_relid = '"'"'upgrade_qual.h'"'"'::regclass'
+19732|5a788875945a9346
+[exit 0]
+$ docker exec pgt-upgrade-52418817238-1-amd64-direct-2-31-2-to-2-32-1-timescaledb psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres -Atqc 'SELECT count(*) FROM pgtrickle_changes.changes_5a788875945a9346 WHERE action IS DISTINCT FROM '"'"'S'"'"''
+2
+[exit 0]
+$ docker exec pgt-upgrade-52418817238-1-amd64-direct-2-31-2-to-2-32-1-timescaledb psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres -Atqc 'SELECT string_agg(format('"'"'%s|%s|%s|%s|%s|%s|%s'"'"', format('"'"'%I.%I'"'"', chunk_schema, chunk_name)::regclass::oid, chunk_schema, chunk_name, pg_relation_filenode(format('"'"'%I.%I'"'"', chunk_schema, chunk_name)::regclass), range_start, range_end, is_compressed), '"'"';'"'"' ORDER BY range_start) FROM timescaledb_information.chunks WHERE hypertable_schema = '"'"'upgrade_qual'"'"' AND hypertable_name = '"'"'h'"'"''
+19750|_timescaledb_internal|_hyper_1_1_chunk|19776|2025-12-08 00:00:00+00|2026-01-07 00:00:00+00|t;19760|_timescaledb_internal|_hyper_1_2_chunk|19760|2026-02-06 00:00:00+00|2026-03-08 00:00:00+00|f
+[exit 0]
+$ docker exec pgt-upgrade-52418817238-1-amd64-direct-2-31-2-to-2-32-1-timescaledb psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres -Atqc 'WITH RECURSIVE members(oid) AS (SELECT '"'"'upgrade_qual.h'"'"'::regclass::oid UNION ALL SELECT i.inhrelid FROM pg_inherits i JOIN members m ON i.inhparent = m.oid) SELECT string_agg(format('"'"'%s|%s|%s|%s|%s|%s|%s'"'"', t.tgrelid, t.tgname, t.tgfoid, n.nspname, p.proname, t.tgenabled, t.tgtype), '"'"';'"'"' ORDER BY t.tgrelid, t.tgname) FROM members m JOIN pg_trigger t ON t.tgrelid = m.oid AND NOT t.tgisinternal JOIN pg_proc p ON p.oid = t.tgfoid JOIN pg_namespace n ON n.oid = p.pronamespace WHERE t.tgname LIKE '"'"'pg_trickle_cdc_%'"'"''
+19732|pg_trickle_cdc_5a788875945a9346|19815|pgtrickle_changes|pg_trickle_cdc_fn_5a788875945a9346|O|29;19732|pg_trickle_cdc_truncate_5a788875945a9346|19819|pgtrickle_changes|pg_trickle_cdc_truncate_fn_5a788875945a9346|O|32;19750|pg_trickle_cdc_5a788875945a9346|19815|pgtrickle_changes|pg_trickle_cdc_fn_5a788875945a9346|O|29;19760|pg_trickle_cdc_5a788875945a9346|19815|pgtrickle_changes|pg_trickle_cdc_fn_5a788875945a9346|O|29
+[exit 0]
+$ docker exec pgt-upgrade-52418817238-1-amd64-direct-2-31-2-to-2-32-1-timescaledb psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres -Atqc 'SELECT current_setting('"'"'server_version'"'"')'
+18.7 (Debian 18.7-1.pgdg12+2)
+[exit 0]
+$ docker exec pgt-upgrade-52418817238-1-amd64-direct-2-31-2-to-2-32-1-timescaledb psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres -Atqc 'SELECT pgtrickle.refresh_stream_table('"'"'upgrade_qual.slow'"'"')'
+INFO:  Stream table upgrade_qual.slow: needs_reinit is set, performing FULL reinitialization
+INFO:  Stream table upgrade_qual.slow refreshed (FULL)
+
+[exit 0]
+$ docker exec pgt-upgrade-52418817238-1-amd64-direct-2-31-2-to-2-32-1-timescaledb psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres -Atqc 'SELECT h.action || '"'"'|'"'"' || h.status || '"'"'|'"'"' || coalesce(h.merge_strategy_used, '"'"'NULL'"'"') || '"'"'|'"'"' || h.was_full_fallback::text || '"'"'|'"'"' || coalesce(h.refresh_reason, '"'"'NULL'"'"') || '"'"'|'"'"' || st.requested_refresh_mode || '"'"'|'"'"' || st.effective_refresh_mode || '"'"'|'"'"' || st.refresh_mode FROM pgtrickle.pgt_refresh_history h JOIN pgtrickle.pgt_stream_tables st USING (pgt_id) WHERE st.pgt_schema || '"'"'.'"'"' || st.pgt_name = '"'"'upgrade_qual.slow'"'"' ORDER BY h.refresh_id DESC LIMIT 1'
+REINITIALIZE|COMPLETED|FULL|false|SCHEMA_CHANGED|DIFFERENTIAL|FULL|DIFFERENTIAL
+[exit 0]
+$ docker exec pgt-upgrade-52418817238-1-amd64-direct-2-31-2-to-2-32-1-timescaledb psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres -Atqc 'SELECT NOT EXISTS ((SELECT id, ts, device, v FROM (SELECT id, ts, device, v FROM upgrade_qual.h) native EXCEPT ALL SELECT id, ts, device, v FROM upgrade_qual.slow) UNION ALL (SELECT id, ts, device, v FROM upgrade_qual.slow EXCEPT ALL SELECT id, ts, device, v FROM (SELECT id, ts, device, v FROM upgrade_qual.h) native))'
+t
+[exit 0]
+$ docker exec pgt-upgrade-52418817238-1-amd64-direct-2-31-2-to-2-32-1-timescaledb psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres -Atqc 'SELECT string_agg(pgt_name::text || '"'"'|'"'"' || pgt_id::text || '"'"'|'"'"' || pgt_relid::text || '"'"'|'"'"' || md5(defining_query) || '"'"'|'"'"' || status || '"'"'|'"'"' || coalesce(frontier::text, '"'"'NULL'"'"'), '"'"';'"'"' ORDER BY pgt_name) FROM pgtrickle.pgt_stream_tables WHERE pgt_schema = '"'"'upgrade_qual'"'"''
+fast|1|19786|f61d076c2e3b67821df8bf41224f4cf4|ACTIVE|{"sources": {"19732": {"lsn": "0/29F0388", "snapshot_ts": "1798505600Z"}, "19740": {"lsn": "0/29F0388", "snapshot_ts": "1798505600Z"}}, "data_timestamp": "1798505600Z"};slow|2|19849|c01195a37986f43930c1be0306bed35c|ACTIVE|{"sources": {"19732": {"lsn": "0/2A0CDC0", "snapshot_ts": "1798505601Z"}}, "data_timestamp": "1798505601Z"}
+[exit 0]
+$ docker exec pgt-upgrade-52418817238-1-amd64-direct-2-31-2-to-2-32-1-timescaledb psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres -Atqc 'SELECT string_agg(pgt_name::text || '"'"'|'"'"' || needs_reinit::text, '"'"';'"'"' ORDER BY pgt_name) FROM pgtrickle.pgt_stream_tables WHERE pgt_schema = '"'"'upgrade_qual'"'"''
+fast|false;slow|false
+[exit 0]
+$ docker exec pgt-upgrade-52418817238-1-amd64-direct-2-31-2-to-2-32-1-timescaledb psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres -Atqc 'SELECT count(DISTINCT frontier) FROM pgtrickle.pgt_stream_tables WHERE pgt_schema = '"'"'upgrade_qual'"'"''
+2
+[exit 0]
+$ docker exec pgt-upgrade-52418817238-1-amd64-direct-2-31-2-to-2-32-1-timescaledb psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres -Atqc 'SELECT count(frontier) FROM pgtrickle.pgt_stream_tables WHERE pgt_schema = '"'"'upgrade_qual'"'"''
+2
+[exit 0]
+$ docker exec pgt-upgrade-52418817238-1-amd64-direct-2-31-2-to-2-32-1-timescaledb psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres -Atqc 'SELECT source_relid::text || '"'"'|'"'"' || source_stable_name FROM pgtrickle.pgt_change_tracking WHERE source_relid = '"'"'upgrade_qual.h'"'"'::regclass'
+19732|5a788875945a9346
+[exit 0]
+$ docker exec pgt-upgrade-52418817238-1-amd64-direct-2-31-2-to-2-32-1-timescaledb psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres -Atqc 'SELECT count(*) FROM pgtrickle_changes.changes_5a788875945a9346 WHERE action IS DISTINCT FROM '"'"'S'"'"''
+2
+[exit 0]
+$ docker exec pgt-upgrade-52418817238-1-amd64-direct-2-31-2-to-2-32-1-timescaledb psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres -Atqc 'SELECT string_agg(format('"'"'%s|%s|%s|%s|%s|%s|%s'"'"', format('"'"'%I.%I'"'"', chunk_schema, chunk_name)::regclass::oid, chunk_schema, chunk_name, pg_relation_filenode(format('"'"'%I.%I'"'"', chunk_schema, chunk_name)::regclass), range_start, range_end, is_compressed), '"'"';'"'"' ORDER BY range_start) FROM timescaledb_information.chunks WHERE hypertable_schema = '"'"'upgrade_qual'"'"' AND hypertable_name = '"'"'h'"'"''
+19750|_timescaledb_internal|_hyper_1_1_chunk|19776|2025-12-08 00:00:00+00|2026-01-07 00:00:00+00|t;19760|_timescaledb_internal|_hyper_1_2_chunk|19760|2026-02-06 00:00:00+00|2026-03-08 00:00:00+00|f
+[exit 0]
+$ docker exec pgt-upgrade-52418817238-1-amd64-direct-2-31-2-to-2-32-1-timescaledb psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres -Atqc 'WITH RECURSIVE members(oid) AS (SELECT '"'"'upgrade_qual.h'"'"'::regclass::oid UNION ALL SELECT i.inhrelid FROM pg_inherits i JOIN members m ON i.inhparent = m.oid) SELECT string_agg(format('"'"'%s|%s|%s|%s|%s|%s|%s'"'"', t.tgrelid, t.tgname, t.tgfoid, n.nspname, p.proname, t.tgenabled, t.tgtype), '"'"';'"'"' ORDER BY t.tgrelid, t.tgname) FROM members m JOIN pg_trigger t ON t.tgrelid = m.oid AND NOT t.tgisinternal JOIN pg_proc p ON p.oid = t.tgfoid JOIN pg_namespace n ON n.oid = p.pronamespace WHERE t.tgname LIKE '"'"'pg_trickle_cdc_%'"'"''
+19732|pg_trickle_cdc_5a788875945a9346|19815|pgtrickle_changes|pg_trickle_cdc_fn_5a788875945a9346|O|29;19732|pg_trickle_cdc_truncate_5a788875945a9346|19819|pgtrickle_changes|pg_trickle_cdc_truncate_fn_5a788875945a9346|O|32;19750|pg_trickle_cdc_5a788875945a9346|19815|pgtrickle_changes|pg_trickle_cdc_fn_5a788875945a9346|O|29;19760|pg_trickle_cdc_5a788875945a9346|19815|pgtrickle_changes|pg_trickle_cdc_fn_5a788875945a9346|O|29
+[exit 0]
+$ docker exec pgt-upgrade-52418817238-1-amd64-direct-2-31-2-to-2-32-1-timescaledb psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres -Atqc 'SELECT current_setting('"'"'server_version'"'"')'
+18.7 (Debian 18.7-1.pgdg12+2)
+[exit 0]
+$ docker exec pgt-upgrade-52418817238-1-amd64-direct-2-31-2-to-2-32-1-timescaledb psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres -Atqc 'SELECT status FROM pgtrickle.pgt_stream_tables WHERE pgt_schema = '"'"'upgrade_gap'"'"' AND pgt_name = '"'"'full'"'"''
+ACTIVE
+[exit 0]
+$ docker exec pgt-upgrade-52418817238-1-amd64-direct-2-31-2-to-2-32-1-timescaledb psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres -Atqc 'SELECT needs_reinit::text FROM pgtrickle.pgt_stream_tables WHERE pgt_schema = '"'"'upgrade_gap'"'"' AND pgt_name = '"'"'full'"'"''
+false
+[exit 0]
+$ docker exec pgt-upgrade-52418817238-1-amd64-direct-2-31-2-to-2-32-1-timescaledb psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres -Atqc 'SELECT frontier::text FROM pgtrickle.pgt_stream_tables WHERE pgt_schema = '"'"'upgrade_gap'"'"' AND pgt_name = '"'"'full'"'"''
+{"sources": {"19732": {"lsn": "0/2656328", "snapshot_ts": "1798505590Z"}}, "data_timestamp": "1798505590Z"}
+[exit 0]
+$ docker exec pgt-upgrade-52418817238-1-amd64-direct-2-31-2-to-2-32-1-timescaledb psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres -Atqc 'SELECT pgtrickle.refresh_stream_table('"'"'upgrade_gap.full'"'"')'
+INFO:  Stream table upgrade_gap.full: needs_reinit is set, performing FULL reinitialization
+INFO:  Stream table upgrade_gap.full refreshed (FULL)
+
+[exit 0]
+$ docker exec pgt-upgrade-52418817238-1-amd64-direct-2-31-2-to-2-32-1-timescaledb psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres -Atqc 'SELECT h.action || '"'"'|'"'"' || h.status || '"'"'|'"'"' || coalesce(h.merge_strategy_used, '"'"'NULL'"'"') || '"'"'|'"'"' || h.was_full_fallback::text || '"'"'|'"'"' || coalesce(h.refresh_reason, '"'"'NULL'"'"') || '"'"'|'"'"' || st.requested_refresh_mode || '"'"'|'"'"' || st.effective_refresh_mode || '"'"'|'"'"' || st.refresh_mode FROM pgtrickle.pgt_refresh_history h JOIN pgtrickle.pgt_stream_tables st USING (pgt_id) WHERE st.pgt_schema || '"'"'.'"'"' || st.pgt_name = '"'"'upgrade_gap.full'"'"' ORDER BY h.refresh_id DESC LIMIT 1'
+REINITIALIZE|COMPLETED|FULL|false|SCHEMA_CHANGED|AUTO|FULL|FULL
+[exit 0]

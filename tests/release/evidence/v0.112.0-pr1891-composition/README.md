@@ -57,6 +57,38 @@ The initial sandbox-only unit run failed five metrics socket-bind tests with
 The failed sandbox run is an environment limitation and does not replace the
 host result.
 
+## Final strict strategy-oracle witnesses on the dirty worktree
+
+The shared TimescaleDB assertion accepts only concrete incremental executor
+labels with matching effective mode. It pairs `APPEND_ONLY` with effective
+`APPEND_ONLY`; all other accepted labels require effective `DIFFERENTIAL`.
+The generic `DIFFERENTIAL` fallback, NULL, unknown labels, and mode mismatches
+remain rejected. Independent review traced every accepted label to its
+executor and found no omitted concrete differential strategy.
+
+| Installed target | PostgreSQL / TimescaleDB | Platform | Result |
+|---|---|---|---|
+| `e2e_full_join_aggregate_tests` | 18.7 / native | Linux AMD64 | 9/9 passed; includes the prior `agg_fast_path` assertion failures |
+| `e2e_set_operation_tests` | 18.7 / native | Linux AMD64 | 34/34 passed; includes `intersect_private_state` |
+| `e2e_graph_keyless_snapshot_tests` | 18.7 / native | Linux AMD64 | 14/14 passed; includes `reconciliation_delta` |
+| `e2e_timescaledb_composition_tests` | 18.7 / TimescaleDB 2.32.3 | Linux ARM64 | 9/9 passed; six composition cases plus three shared oracle cases |
+
+All four reports used zero retries and had zero skipped cases. Their immutable
+JUnit and invocation metadata are in `local-runs/agg-fast-path-regression/`,
+`local-runs/intersect-strategy-regression/`,
+`local-runs/reconciliation-delta-regression/`, and
+`local-runs/timescaledb-composition-2323-arm64-finaloracle/`. The local
+PostgreSQL 18.7 image ID is
+`sha256:6b0a6d1ed14514a775f1119bbaa5d9c7b61e4f8e418bba80e3fe9d85888a8a33`;
+the TimescaleDB image ID is
+`sha256:b4a301d330ba7589a2cc1e8e1eb38dcd3c611c09843dc0f88b20987bb4ef92e5`.
+The local PostgreSQL 18.7 development package is extension 0.111.0 with
+payload digest `f9c446fde3b85aa1c3d9c7e0d92121d90708aaf75c9d9cac871c54d34441b5e9`
+and installed `pg_trickle.so` SHA-256
+`1a2a642cae182083dde32c706900c9d0429e67cd243c3025ce88fac7234a439c`. Its
+local provenance file has no hosted run ID; these reports demonstrate focused
+behavior, not final clean-candidate qualification.
+
 ## Qualification boundary
 
 The local images were built from a dirty worktree and are not provenance

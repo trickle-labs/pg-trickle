@@ -32,6 +32,23 @@ UPGRADE_PATHS = {
     "direct-2.31.2-to-2.32.3": ("2.32.3",),
     "chained-2.31.2-through-2.32.1-to-2.32.3": ("2.32.1", "2.32.3"),
 }
+INCREMENTAL_STRATEGIES = {
+    "agg_fast_path",
+    "intersect_private_state",
+    "merge",
+    "merge_prepared",
+    "reconciliation_delta",
+    "hash_merge",
+    "delete_insert",
+    "explicit_dml",
+    "explicit_dml_exact_join",
+    "explicit_dml_reconciled",
+    "pipeline",
+    "vector_agg",
+    "centroid_algebraic",
+    "centroid_rebase_group_rescan",
+    "APPEND_ONLY",
+}
 AGGREGATE_QUERY = (
     "SELECT time_bucket('1 day', h.ts) AS bucket, d.label, count(*) AS samples, "
     "sum(h.v) AS total, min(h.v) AS lo, max(h.v) AS hi, "
@@ -332,8 +349,13 @@ class QualificationRun:
         valid_differential = (
             len(fields) == 8
             and fields[0:2] == ["DIFFERENTIAL", "COMPLETED"]
-            and fields[2] not in {"FULL", "TOP_K"}
-            and fields[3:] == ["false", "NULL", "DIFFERENTIAL", "DIFFERENTIAL", "DIFFERENTIAL"]
+            and fields[2] in INCREMENTAL_STRATEGIES
+            and fields[3] == "false"
+            and fields[4] == "NULL"
+            and fields[5] == "DIFFERENTIAL"
+            and fields[6] in {"DIFFERENTIAL", "APPEND_ONLY"}
+            and fields[7] == "DIFFERENTIAL"
+            and ((fields[2] == "APPEND_ONLY") == (fields[6] == "APPEND_ONLY"))
         )
         valid_reinitialize = (
             len(fields) == 8
@@ -590,9 +612,16 @@ class QualificationRun:
             or fields[1] != "COMPLETED"
             or fields[3] != "false"
             or fields[5] != "DIFFERENTIAL"
-            or fields[6] not in {"DIFFERENTIAL", "FULL", "NO_DATA"}
+            or fields[6] not in {"DIFFERENTIAL", "APPEND_ONLY", "FULL", "NO_DATA"}
             or fields[0] not in {"DIFFERENTIAL", "REINITIALIZE", "FULL", "NO_DATA"}
-            or (fields[0] == "DIFFERENTIAL" and fields[2] == "FULL")
+            or (
+                fields[0] == "DIFFERENTIAL"
+                and (
+                    fields[2] not in INCREMENTAL_STRATEGIES
+                    or fields[6] not in {"DIFFERENTIAL", "APPEND_ONLY"}
+                    or ((fields[2] == "APPEND_ONLY") != (fields[6] == "APPEND_ONLY"))
+                )
+            )
             or (fields[0] in {"FULL", "REINITIALIZE"} and fields[2] != "FULL")
             or (fields[0] == "NO_DATA" and fields[2] not in {"NULL", "NO_DATA"})
         ):

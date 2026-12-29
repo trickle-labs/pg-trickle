@@ -474,10 +474,7 @@ async fn test_timescaledb_scheduler_resumes_after_restart_with_pending_cdc() {
     assert_eq!(scheduled.0, "DIFFERENTIAL");
     assert_eq!(scheduled.1, "COMPLETED");
     assert!(
-        scheduled
-            .2
-            .as_deref()
-            .is_some_and(|strategy| strategy != "FULL")
+        e2e::timescaledb::is_incremental_strategy(scheduled.2.as_deref(), scheduled.5.as_deref(),)
             && !scheduled.3,
         "scheduler refresh must apply differentially without a FULL fallback: {scheduled:?}"
     );

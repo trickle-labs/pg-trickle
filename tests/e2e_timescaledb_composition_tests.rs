@@ -29,10 +29,7 @@ async fn refresh_exact(
     let after = ts::assert_refresh(db, stream, requested, effective, &observed_action, None).await;
     if action == "DIFFERENTIAL" {
         assert!(
-            matches!(
-                after.strategy.as_deref(),
-                Some("merge" | "explicit_dml" | "pipeline")
-            ),
+            ts::is_incremental_strategy(after.strategy.as_deref(), after.effective_mode.as_deref()),
             "{stream}: expected an incremental strategy, got {after:?}"
         );
         assert_ne!(
@@ -40,7 +37,7 @@ async fn refresh_exact(
             "{stream}: differential refresh did not advance its consumer frontier"
         );
     }
-    if action == "FULL" {
+    if matches!(action, "FULL" | "REINITIALIZE") {
         assert_eq!(
             after.strategy.as_deref(),
             Some("FULL"),
@@ -60,20 +57,30 @@ async fn refresh_propagated(db: &E2eDb, stream: &str, query: &str) {
     let evidence = ts::refresh_evidence(db, stream).await;
     assert_eq!(evidence.stream_status, "ACTIVE", "{stream}: {evidence:?}");
     assert_eq!(evidence.status, "COMPLETED", "{stream}: {evidence:?}");
+    assert_eq!(
+        evidence.requested_mode, "DIFFERENTIAL",
+        "{stream}: {evidence:?}"
+    );
     assert!(!evidence.full_fallback, "{stream}: {evidence:?}");
     match evidence.action.as_str() {
         "NO_DATA" => assert_eq!(evidence.effective_mode.as_deref(), Some("NO_DATA")),
         "DIFFERENTIAL" => {
-            assert_eq!(evidence.effective_mode.as_deref(), Some("DIFFERENTIAL"));
             assert!(
-                matches!(
+                ts::is_incremental_strategy(
                     evidence.strategy.as_deref(),
-                    Some("merge" | "explicit_dml" | "pipeline")
+                    evidence.effective_mode.as_deref(),
                 ),
                 "{stream}: {evidence:?}"
             );
         }
-        "REINITIALIZE" => assert_eq!(evidence.effective_mode.as_deref(), Some("FULL")),
+        "REINITIALIZE" => {
+            assert_eq!(evidence.effective_mode.as_deref(), Some("FULL"));
+            assert_eq!(
+                evidence.strategy.as_deref(),
+                Some("FULL"),
+                "{stream}: {evidence:?}"
+            );
+        }
         action => panic!("unexpected downstream action {action} for {stream}: {evidence:?}"),
     }
     assert!(!evidence.needs_reinit, "{stream}: {evidence:?}");

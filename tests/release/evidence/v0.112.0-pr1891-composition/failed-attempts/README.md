@@ -1,0 +1,134 @@
+# PR #1891 failed qualification attempts
+
+These reports preserve first-attempt failures from the direct and ordered
+TimescaleDB upgrade witnesses. Each run's full workflow artifact remains
+available from the linked GitHub Actions run; this directory keeps the raw
+upgrade qualification JSON and first failing transcript for both architectures.
+
+| Run | Candidate | Observed failure | Disposition |
+|---|---|---|---|
+| [52406844924](https://github.com/trickle-labs/pg-trickle/actions/runs/52406844924) | `9ab532aa51717947dd2d3f0d22526d1415cb8816` | Matrix cases passed, but the upgrade oracle required a valid AUTO gapfill consumer to be marked `needs_reinit`. The observed active FULL-only consumer retained a valid frontier and did not need reinitialization. | Corrected the protected-recovery expectation to accept the valid FULL-only state and separately qualify its next FULL refresh. |
+| [52412392076](https://github.com/trickle-labs/pg-trickle/actions/runs/52412392076) | `c5b08e635394ca8461407e9842910e9fbdc80ba0` | Matrix cases passed, but the lagging differential consumer was required to continue differentially across an extension boundary. Actual evidence was `REINITIALIZE/COMPLETED/FULL`, requested/effective mode `DIFFERENTIAL`, reason `SCHEMA_CHANGED`. | Corrected the witness to require protected per-consumer reconstruction, preserve the other consumer's pending CDC, then check subsequent maintenance. |
+| [52418817238](https://github.com/trickle-labs/pg-trickle/actions/runs/52418817238) | `d422d7da7f7c9184fd39a2790948726bffc5f3b7` | All 236 matrix cases passed. Both 2.31.2 upgrade-order jobs rejected the valid AUTO gapfill recovery record `REINITIALIZE/COMPLETED/FULL`, effective FULL, persisted compatibility mode FULL. | Corrected the report oracle in `6f96304c587dbd20993da9282a9b76004e01213f` to accept persisted AUTO or FULL only when the actual strategy is FULL and the requested mode is AUTO. |
+| [52422914292](https://github.com/trickle-labs/pg-trickle/actions/runs/52422914292) | `ea8f169` | All 236 SQL/lifecycle matrix cases passed. Both 2.31.2 upgrade-order jobs rejected the valid AUTO gapfill recovery record `REINITIALIZE/COMPLETED/FULL`: the actual requested mode was AUTO and effective mode FULL, while protected recovery persisted the compatibility `refresh_mode` as FULL. | Corrected in `6f96304c587dbd20993da9282a9b76004e01213f` to accept the protected recovery disposition with explicit FULL strategy; the complete matrix and upgrade set remains required on the final candidate. |
+
+The complete per-architecture JSON and first direct-upgrade transcript for
+each attempt are in the corresponding `linux-amd64/upgrade-orders/` and
+`linux-arm64/upgrade-orders/` directories. None of these failure records is
+discarded or reclassified as a passing attempt.
+
+## Superseded runs
+
+These runs have no qualification credit: [52417937579](https://github.com/trickle-labs/pg-trickle/actions/runs/52417937579) and [52422513015](https://github.com/trickle-labs/pg-trickle/actions/runs/52422513015) were cancelled before their required-case step; [52420531219](https://github.com/trickle-labs/pg-trickle/actions/runs/52420531219) was cancelled while pending with no jobs; [52418804312](https://github.com/trickle-labs/pg-trickle/actions/runs/52418804312) was cancelled during exact-case execution and remains an incomplete attempt. Their cancellations were retained as workflow history and were not treated as test passes or test failures.
+
+The first local `just test-light-e2e` invocation used run id
+`light-e2e-17273-1798510094`. The wrapper hit Bash's `set -u` handling of the
+empty `capture_args` array at `scripts/run_light_e2e_tests.sh:607` before
+starting Nextest, then cleaned up and returned success without a case report.
+It has no test credit. A host run through the Cargo fallback is recorded
+separately after it completes.
+
+The first complete broad local run, `full-e2e-19957-1798511552` (Nextest
+`ba93e95f-a619-4258-a1f2-60c7904db089`), used Python 3.9 and no retries. It
+executed 2,934 tests: 2,932 passed and these two failed before their benchmark
+logic ran because Python 3.9 cannot evaluate `Path | None`:
+
+- `test_live_rag_batched_benchmark_compares_equivalent_corpora`
+- `test_live_rag_mixed_benchmark_guards_churn_before_refresh`
+
+The raw output is retained in
+`../local-runs/full-e2e-amd64-pg18.7-python39-first-attempt.log`. The retry
+uses the task-local Python 3.12 executable and has zero retries. A separate
+attempt to start that retry omitted the required report manifest; the report
+tool rejected it before Nextest started, so it has no test-case credit.
+
+The first Python 3.12 broad run, `full-e2e-36116-1798515340`, completed 2,934
+selected tests with
+2,933 passing, one failing, and 219 configured skips. The failure was
+`test_partitioned_st_hash_custom_modulus`. That invocation omitted Nextest's
+`ci` profile, so the report wrapper retained `missing_report` rather than
+JUnit or the test's error detail. The same case passed 1/1 in a targeted
+zero-retry run with `--profile ci` (`full-e2e-partition-repro-20261229`, with
+109 sibling cases filtered). This does not turn the broad first attempt into
+a pass. A complete zero-retry run with `--profile ci` and immutable JUnit
+capture was then started as attempt 3 (`full-e2e-py312-ci-20261229`, Nextest
+`672bdd69-14c6-42a0-b5aa-08f20f53cff6`). It was stopped after 1,087/2,934
+tests: 1,080 passed and seven JUnit failures were recorded; 219 cases were
+reported skipped and 1,847 were not run after interruption. Two tests rejected
+the concrete runtime strategy `agg_fast_path`, which is the executor's
+algebraic aggregate DML path. The strict oracle now accepts that strategy only
+with effective mode `DIFFERENTIAL`, and the Python oracle has a positive
+regression. A separate diagnostics test could not retrieve the container's
+PostgreSQL port before harness timeout; four later tests received SIGINT when
+the run was stopped. None is counted as a pass. The raw JUnit and invocation
+metadata, including the test names and dispositions, are retained under
+`../local-runs/full-e2e-report-py312-ci/invocations/`.
+
+The first post-edit `just check-docs-drift` attempt also used default Python
+3.9 and failed while importing the generator's `Path | None` annotation. The
+unchanged command passed when rerun with the task-local Python 3.12 first on
+`PATH`; generated catalogs were current and the CI suite allocator listed all
+targets successfully.
+
+The upgrade-order strategy unit test also exposed two temporary oracle edits.
+The first `scripts.test_timescaledb_upgrade_orders` run failed one synthetic
+fixture because it still labeled a concrete strategy as the generic
+`DIFFERENTIAL` mode. A following 26/26 run accepted that fallback, but review
+showed it could not prove which executor ran. The fixture now uses `merge`,
+and the final oracle allowlist rejects `DIFFERENTIAL`, NULL, unknown labels,
+and mismatched APPEND_ONLY/effective-mode evidence. The final focused run
+passed 25/25.
+
+After that focused run, the full E2E run exposed one more real strategy label,
+`agg_fast_path`. The allowlist and focused synthetic coverage now include it;
+the focused upgrade-order suite passed 26/26 after this correction.
+
+The first complete script-suite run used
+`PATH=/private/tmp/pg-trickle3-pr1891-tools:$PATH python3 -m unittest discover -s scripts -p 'test_*.py'`
+inside the sandbox. It ran 682 tests with five failures, one error, and one
+skip. All six errors were host-permission failures: macOS denied `ps` in
+`test_real_interruption_stops_descendant_ignoring_term` and denied `/dev/fd`
+in four field-regression subprocess tests; the remaining field-regression
+failure received the same denied process-substitution output. The exact same
+command reran with permitted host execution and passed 681 tests with one
+skip, zero failures, and zero errors. This infrastructure failure remains
+recorded and was not treated as a source failure or silently discarded.
+
+After adding the `agg_fast_path` regression, the complete script suite ran
+again with permitted host execution: 683 tests, 682 passed, one skipped, zero
+failures, zero errors. The focused upgrade-order suite passed 26/26. The
+installed-extension aggregate target containing both broad-run strategy
+failures then passed 9/9 with zero skips and zero retries against the
+task-owned local PG18 image; its raw report is in
+`../local-runs/agg-fast-path-regression/`.
+
+After the independent review added `intersect_private_state` and
+`reconciliation_delta`, the full script suite passed 684/685 tests with one
+skip and zero failures/errors, and the focused upgrade-order suite passed
+28/28. The installed INTERSECT target passed 34/34, and the graph/keyless
+snapshot target passed 14/14; both used the task-owned PostgreSQL 18.7 image,
+zero retries, and no skips. Their immutable reports are in
+`../local-runs/intersect-strategy-regression/` and
+`../local-runs/reconciliation-delta-regression/`.
+
+Two earlier focused E2E launches had no qualification credit. The first
+aggregate-strategy launch lacked the required report manifest and the
+sandbox denied Docker socket access before Nextest; the corrected launch
+initialized an immutable report and used permitted host execution. The first
+2.32.3 composition launch omitted `--profile ci`, so tests printed 9/9 passes
+but the report wrapper recorded `missing_report` and no JUnit. The follow-up
+used `--profile ci` and retained its 9/9 JUnit report. Both first attempts
+remain in their own invocation metadata and are not counted as passing proof.
+
+The first `just test-unit` attempt ran 2,873 tests: 2,868 passed and five
+metrics-server tests failed because sandbox policy denied local socket binds.
+The same command with permitted host execution passed 2,873/2,873 with zero
+failures or skips. This socket-denial attempt is retained as an infrastructure
+failure, not as a code regression.
+
+The pgrx-managed `just test-pgrx` attempt compiled the `pg18 pg_test` target,
+then the macOS loader aborted before running its tests with
+`symbol not found in flat namespace '_CacheMemoryContext'` (SIGABRT). This
+local PostgreSQL/pgrx dynamic-link environment failure is distinct from the
+passing 2,873-case `just test-unit` run; exact-candidate hosted unit evidence
+is still required after publication.
