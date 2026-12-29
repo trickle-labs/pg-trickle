@@ -31,6 +31,9 @@ mod light;
 #[cfg(feature = "light-e2e")]
 pub use light::E2eDb;
 
+#[cfg_attr(feature = "light-e2e", allow(dead_code))]
+#[path = "../common/e2e_image.rs"]
+pub mod image;
 pub mod oracle;
 pub mod property_support;
 pub mod timescaledb;
@@ -51,10 +54,6 @@ use testcontainers::{
     runners::AsyncRunner,
 };
 
-#[cfg(not(feature = "light-e2e"))]
-const IMAGE_NAME: &str = "pg_trickle_e2e";
-#[cfg(not(feature = "light-e2e"))]
-const IMAGE_TAG: &str = "latest";
 #[cfg(not(feature = "light-e2e"))]
 static SHARED_DB_COUNTER: AtomicUsize = AtomicUsize::new(1);
 #[cfg(not(feature = "light-e2e"))]
@@ -184,21 +183,6 @@ async fn drop_database_if_exists(admin_cs: &str, db_name: &str) {
         }
     }
     pool.close().await;
-}
-
-#[cfg(not(feature = "light-e2e"))]
-fn e2e_image() -> (String, String) {
-    match std::env::var("PGS_E2E_IMAGE") {
-        Ok(val) if !val.is_empty() => {
-            // Split "name:tag" — default to "latest" if no colon
-            if let Some((name, tag)) = val.split_once(':') {
-                (name.to_string(), tag.to_string())
-            } else {
-                (val, "latest".to_string())
-            }
-        }
-        _ => (IMAGE_NAME.to_string(), IMAGE_TAG.to_string()),
-    }
 }
 
 #[cfg(not(feature = "light-e2e"))]
@@ -639,7 +623,7 @@ async fn shared_container() -> &'static SharedContainer {
                 };
             }
 
-            let (img_name, img_tag) = e2e_image();
+            let (img_name, img_tag) = image::configured();
             assert_docker_image_exists(&img_name, &img_tag).await;
             let run_id = std::env::var("PGT_E2E_RUN_ID").ok();
             // The official PostgreSQL entrypoint briefly starts a private
@@ -1022,7 +1006,7 @@ impl E2eDb {
         isolation: IsolationLevel,
         extra_postgres_args: Option<&[&str]>,
     ) -> Self {
-        let (img_name, img_tag) = e2e_image();
+        let (img_name, img_tag) = image::configured();
         assert_docker_image_exists(&img_name, &img_tag).await;
         let run_id = std::env::var("PGT_E2E_RUN_ID").ok();
         let ready_log = if img_name.contains("_asan") {
@@ -1091,7 +1075,7 @@ impl E2eDb {
 
     /// Internal: start a bench-specific container with SHM and PG tuning.
     async fn new_with_db_bench(db_name: &str) -> Self {
-        let (img_name, img_tag) = e2e_image();
+        let (img_name, img_tag) = image::configured();
         assert_docker_image_exists(&img_name, &img_tag).await;
         let run_id = std::env::var("PGT_E2E_RUN_ID").ok();
         let mut image = GenericImage::new(img_name, img_tag)
