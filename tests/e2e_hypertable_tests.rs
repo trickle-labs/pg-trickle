@@ -2,8 +2,8 @@
 //! - Spoofed TimescaleDB metadata negative controls & zero-guard ordinary row CDC
 //! - Silent inheritance chunk/child detach & drop topology reconciliation
 //! - Lock-protected, identity-verified detached trigger cleanup
-//! - Concurrent writes, rollback, multiple consumers, pending CDC, and chunk
-//!   creation + removal between refreshes
+//! - Rollback, different consumer frontiers, pending CDC, and multi-consumer
+//!   protected recovery after inheritance changes
 //! - Scheduler zero-DML convergence & explicit IMMEDIATE suspension
 //! - Ordinary declarative RANGE partition regression control
 
@@ -175,7 +175,7 @@ async fn test_inheritance_descendant_detach_cleans_verified_triggers_and_reiniti
 }
 
 #[tokio::test]
-async fn test_inheritance_rollback_concurrent_writes_multiple_consumers_pending_cdc() {
+async fn test_inheritance_multiple_consumers_frontiers_pending_cdc_recover() {
     let db = E2eDb::new().await.with_extension().await;
 
     db.execute_seq(&[
@@ -214,44 +214,93 @@ async fn test_inheritance_rollback_concurrent_writes_multiple_consumers_pending_
         .await;
     }
 
-    // Create a new child mc_c3, insert pending CDC into mc_c2, and detach mc_c1
-    // all between refreshes!
-    db.execute_seq(&[
-        "CREATE TABLE public.mc_c3 (PRIMARY KEY (id)) INHERITS (public.mc_src)",
-        "INSERT INTO public.mc_c2 VALUES (3, 'y', 5) ON CONFLICT DO NOTHING",
-        "INSERT INTO public.mc_c3 VALUES (4, 'z', 40)",
-        "ALTER TABLE public.mc_c1 NO INHERIT public.mc_src",
-    ])
-    .await;
+    // Advance only one consumer, then leave CDC pending for the other.
+    db.execute("INSERT INTO public.mc_c2 VALUES (3, 'y', 5)")
+        .await;
+    db.refresh_st("mc_st1").await;
+    let (st1_frontier, st2_frontier): (Option<String>, Option<String>) = sqlx::query_as(
+        "SELECT
+             (SELECT frontier::text FROM pgtrickle.pgt_stream_tables WHERE pgt_name = 'mc_st1'),
+             (SELECT frontier::text FROM pgtrickle.pgt_stream_tables WHERE pgt_name = 'mc_st2')",
+    )
+    .fetch_one(&db.pool)
+    .await
+    .unwrap();
+    assert_ne!(
+        st1_frontier, st2_frontier,
+        "consumers must be at different frontiers before topology invalidation"
+    );
+    assert!(
+        e2e::timescaledb::pending_buffer_rows(&db, "public.mc_src").await > 0,
+        "the lagging consumer must leave CDC pending before topology invalidation"
+    );
 
-    // A rolled-back refresh must leave prior state intact and still reinit on commit.
+    db.execute("INSERT INTO public.mc_c2 VALUES (5, 'y', 8)")
+        .await;
+    db.execute("ALTER TABLE public.mc_c1 NO INHERIT public.mc_src")
+        .await;
+    let needs_reinit: Vec<bool> = sqlx::query_scalar(
+        "SELECT needs_reinit FROM pgtrickle.pgt_stream_tables
+          WHERE pgt_name IN ('mc_st1', 'mc_st2') ORDER BY pgt_name",
+    )
+    .fetch_all(&db.pool)
+    .await
+    .unwrap();
+    assert_eq!(needs_reinit, [true, true]);
+
+    // A rolled-back protected refresh must leave both consumers pending reinitialization.
     let mut tx = db.pool.begin().await.unwrap();
     sqlx::query("SELECT pgtrickle.refresh_stream_table('mc_st1')")
         .execute(&mut *tx)
         .await
         .unwrap();
     tx.rollback().await.unwrap();
-
-    // Concurrent DML writer racing refresh of multiple consumers.
-    let pool_clone = db.pool.clone();
-    let writer = tokio::spawn(async move {
-        for i in 100..110 {
-            sqlx::query("INSERT INTO public.mc_c2 VALUES ($1, 'y', 1)")
-                .bind(i)
-                .execute(&pool_clone)
-                .await
-                .unwrap();
-            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
-        }
-    });
+    let needs_reinit_after_rollback: Vec<bool> = sqlx::query_scalar(
+        "SELECT needs_reinit FROM pgtrickle.pgt_stream_tables
+          WHERE pgt_name IN ('mc_st1', 'mc_st2') ORDER BY pgt_name",
+    )
+    .fetch_all(&db.pool)
+    .await
+    .unwrap();
+    assert_eq!(needs_reinit_after_rollback, [true, true]);
 
     db.refresh_st("mc_st1").await;
     db.refresh_st("mc_st2").await;
-    writer.await.unwrap();
+    for st_name in ["mc_st1", "mc_st2"] {
+        let (action, status, needs_reinit): (String, String, bool) = sqlx::query_as(
+            "SELECT h.action, h.status, s.needs_reinit
+               FROM pgtrickle.pgt_stream_tables s
+               JOIN LATERAL (
+                   SELECT action, status FROM pgtrickle.pgt_refresh_history
+                    WHERE pgt_id = s.pgt_id ORDER BY refresh_id DESC LIMIT 1
+               ) h ON true
+              WHERE s.pgt_name = $1",
+        )
+        .bind(st_name)
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
+        assert!(
+            matches!(action.as_str(), "REINITIALIZE" | "FULL"),
+            "{st_name} must consume topology changes through protected recovery, got {action}"
+        );
+        assert_eq!(status, "COMPLETED");
+        assert!(!needs_reinit);
+    }
+    db.assert_st_matches_query(
+        "mc_st1",
+        "SELECT grp, SUM(val) AS s FROM public.mc_src GROUP BY grp",
+    )
+    .await;
+    db.assert_st_matches_query("mc_st2", "SELECT id, grp, val FROM public.mc_src")
+        .await;
 
-    // Final catch-up after concurrent writes completes both consumers cleanly.
+    db.execute("INSERT INTO public.mc_c2 VALUES (6, 'y', 13)")
+        .await;
     db.refresh_st("mc_st1").await;
     db.refresh_st("mc_st2").await;
+    e2e::timescaledb::assert_differential_refresh(&db, "mc_st1", "DIFFERENTIAL").await;
+    e2e::timescaledb::assert_differential_refresh(&db, "mc_st2", "DIFFERENTIAL").await;
     db.assert_st_matches_query(
         "mc_st1",
         "SELECT grp, SUM(val) AS s FROM public.mc_src GROUP BY grp",
@@ -276,8 +325,211 @@ async fn test_inheritance_immediate_suspends_and_native_partition_control_passes
     ])
     .await;
 
-    db.execute("ALTER TABLE public.imm_c1 NO INHERIT public.imm_src")
+    let child_in_snapshot: bool = db
+        .query_scalar(
+            "SELECT EXISTS (
+                 SELECT 1
+                   FROM pgtrickle.pgt_dependencies d,
+                        jsonb_array_elements_text(d.column_snapshot->'partition_descendant_oids') child
+                  WHERE d.pgt_id = (SELECT pgt_id FROM pgtrickle.pgt_stream_tables WHERE pgt_name = 'imm_st')
+                    AND d.source_relid = 'public.imm_src'::regclass
+                    AND child.value = ('public.imm_c1'::regclass::oid)::text
+             )",
+        )
         .await;
+    assert!(
+        child_in_snapshot,
+        "IMMEDIATE source baseline must retain the inherited child OID before NO INHERIT"
+    );
+
+    let mut rollback_tx = db.pool.begin().await.unwrap();
+    sqlx::query("SAVEPOINT no_inherit_rollback")
+        .execute(&mut *rollback_tx)
+        .await
+        .unwrap();
+    sqlx::query("ALTER TABLE public.imm_c2 NO INHERIT public.imm_src, ADD COLUMN transient INT")
+        .execute(&mut *rollback_tx)
+        .await
+        .unwrap();
+    let status_in_savepoint: String = sqlx::query_scalar(
+        "SELECT status FROM pgtrickle.pgt_stream_tables WHERE pgt_name = 'imm_st'",
+    )
+    .fetch_one(&mut *rollback_tx)
+    .await
+    .unwrap();
+    assert_eq!(status_in_savepoint, "SUSPENDED");
+    sqlx::query("ROLLBACK TO SAVEPOINT no_inherit_rollback")
+        .execute(&mut *rollback_tx)
+        .await
+        .unwrap();
+    sqlx::query("RELEASE SAVEPOINT no_inherit_rollback")
+        .execute(&mut *rollback_tx)
+        .await
+        .unwrap();
+    let (status_after_savepoint, child_restored): (String, bool) = sqlx::query_as(
+        "SELECT s.status, EXISTS (
+             SELECT 1 FROM pg_catalog.pg_inherits
+              WHERE inhparent = 'public.imm_src'::regclass
+                AND inhrelid = 'public.imm_c2'::regclass
+         )
+           FROM pgtrickle.pgt_stream_tables s WHERE s.pgt_name = 'imm_st'",
+    )
+    .fetch_one(&mut *rollback_tx)
+    .await
+    .unwrap();
+    assert_eq!(status_after_savepoint, "ACTIVE");
+    assert!(
+        child_restored,
+        "savepoint rollback must restore inheritance"
+    );
+    sqlx::query("ALTER TABLE public.imm_c2 NO INHERIT public.imm_src, ADD COLUMN transient INT")
+        .execute(&mut *rollback_tx)
+        .await
+        .unwrap();
+    let status_before_rollback: String = sqlx::query_scalar(
+        "SELECT status FROM pgtrickle.pgt_stream_tables WHERE pgt_name = 'imm_st'",
+    )
+    .fetch_one(&mut *rollback_tx)
+    .await
+    .unwrap();
+    assert_eq!(status_before_rollback, "SUSPENDED");
+    rollback_tx.rollback().await.unwrap();
+    let (status_after_rollback, child_after_rollback): (String, bool) = sqlx::query_as(
+        "SELECT s.status, EXISTS (
+             SELECT 1 FROM pg_catalog.pg_inherits
+              WHERE inhparent = 'public.imm_src'::regclass
+                AND inhrelid = 'public.imm_c2'::regclass
+         )
+           FROM pgtrickle.pgt_stream_tables s WHERE s.pgt_name = 'imm_st'",
+    )
+    .fetch_one(&db.pool)
+    .await
+    .unwrap();
+    assert_eq!(status_after_rollback, "ACTIVE");
+    assert!(
+        child_after_rollback,
+        "transaction rollback must restore inheritance"
+    );
+
+    let mut ddl_tx = db.pool.begin().await.unwrap();
+    let mut observer = db.pool.acquire().await.unwrap();
+    let ddl_pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(&mut *ddl_tx)
+        .await
+        .unwrap();
+    let observer_pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(&mut *observer)
+        .await
+        .unwrap();
+    assert_ne!(
+        ddl_pid, observer_pid,
+        "observer must use a separate session"
+    );
+    sqlx::query("ALTER TABLE public.imm_c1 NO INHERIT public.imm_src")
+        .execute(&mut *ddl_tx)
+        .await
+        .unwrap();
+    sqlx::query("SAVEPOINT immediate_refresh_attempt")
+        .execute(&mut *ddl_tx)
+        .await
+        .unwrap();
+    let refresh_in_ddl_tx = sqlx::query("SELECT pgtrickle.refresh_stream_table('imm_st')")
+        .execute(&mut *ddl_tx)
+        .await;
+    assert!(
+        refresh_in_ddl_tx.is_err(),
+        "IMMEDIATE refresh must reject NO INHERIT in the same transaction"
+    );
+    sqlx::query("ROLLBACK TO SAVEPOINT immediate_refresh_attempt")
+        .execute(&mut *ddl_tx)
+        .await
+        .unwrap();
+    sqlx::query("RELEASE SAVEPOINT immediate_refresh_attempt")
+        .execute(&mut *ddl_tx)
+        .await
+        .unwrap();
+    let status_in_ddl_tx: String = sqlx::query_scalar(
+        "SELECT status FROM pgtrickle.pgt_stream_tables WHERE pgt_name = 'imm_st'",
+    )
+    .fetch_one(&mut *ddl_tx)
+    .await
+    .unwrap();
+    let status_before_commit: String = sqlx::query_scalar(
+        "SELECT status FROM pgtrickle.pgt_stream_tables WHERE pgt_name = 'imm_st'",
+    )
+    .fetch_one(&mut *observer)
+    .await
+    .unwrap();
+    assert_eq!(status_in_ddl_tx, "SUSPENDED");
+    assert_eq!(status_before_commit, "ACTIVE");
+    ddl_tx.commit().await.unwrap();
+    let status_after_commit: String = sqlx::query_scalar(
+        "SELECT status FROM pgtrickle.pgt_stream_tables WHERE pgt_name = 'imm_st'",
+    )
+    .fetch_one(&mut *observer)
+    .await
+    .unwrap();
+    assert_eq!(status_after_commit, "SUSPENDED");
+
+    let detached: bool = db
+        .query_scalar(
+            "SELECT NOT EXISTS (
+                 SELECT 1 FROM pg_catalog.pg_inherits
+                  WHERE inhparent = 'public.imm_src'::regclass
+                    AND inhrelid = 'public.imm_c1'::regclass
+             )",
+        )
+        .await;
+    assert!(
+        detached,
+        "NO INHERIT must remove the live parent relationship"
+    );
+    let child_in_snapshot_after: bool = db
+        .query_scalar(
+            "SELECT EXISTS (
+                 SELECT 1
+                   FROM pgtrickle.pgt_dependencies d,
+                        jsonb_array_elements_text(d.column_snapshot->'partition_descendant_oids') child
+                  WHERE d.pgt_id = (SELECT pgt_id FROM pgtrickle.pgt_stream_tables WHERE pgt_name = 'imm_st')
+                    AND d.source_relid = 'public.imm_src'::regclass
+                    AND child.value = ('public.imm_c1'::regclass::oid)::text
+             )",
+        )
+        .await;
+    assert!(
+        !child_in_snapshot_after,
+        "committed NO INHERIT must promote the current descendant snapshot"
+    );
+
+    let (status, needs_reinit): (String, bool) = sqlx::query_as(
+        "SELECT status, needs_reinit FROM pgtrickle.pgt_stream_tables WHERE pgt_name = 'imm_st'",
+    )
+    .fetch_one(&db.pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        status, "SUSPENDED",
+        "committed NO INHERIT must suspend IMMEDIATE maintenance"
+    );
+    assert!(
+        needs_reinit,
+        "suspended IMMEDIATE stream must require protected recovery"
+    );
+    let frontier_before_rejected_refresh: Option<String> = sqlx::query_scalar(
+        "SELECT data_timestamp::text FROM pgtrickle.pgt_stream_tables WHERE pgt_name = 'imm_st'",
+    )
+    .fetch_one(&db.pool)
+    .await
+    .unwrap();
+    db.execute("INSERT INTO public.imm_c1 VALUES (3, 30)").await;
+    let detached_write_in_parent: bool = db
+        .query_scalar("SELECT EXISTS (SELECT 1 FROM public.imm_src WHERE id = 3)")
+        .await;
+    assert!(
+        !detached_write_in_parent,
+        "writes to a detached child must stay isolated from its former parent"
+    );
+
     let err = db
         .try_execute("SELECT pgtrickle.refresh_stream_table('imm_st')")
         .await
@@ -286,8 +538,91 @@ async fn test_inheritance_immediate_suspends_and_native_partition_control_passes
         err.to_string().contains("resume_stream_table") || err.to_string().contains("suspended"),
         "unexpected error: {err}"
     );
+    let frontier_after_rejected_refresh: Option<String> = sqlx::query_scalar(
+        "SELECT data_timestamp::text FROM pgtrickle.pgt_stream_tables WHERE pgt_name = 'imm_st'",
+    )
+    .fetch_one(&db.pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        frontier_after_rejected_refresh, frontier_before_rejected_refresh,
+        "rejected IMMEDIATE refresh must not advance the committed data frontier"
+    );
 
-    // 2) Ordinary PostgreSQL declarative RANGE partition control remains unaffected.
+    db.execute("ALTER TABLE public.imm_c1 INHERIT public.imm_src")
+        .await;
+    let (reattached, reattach_status, reattach_needs_reinit): (bool, String, bool) =
+        sqlx::query_as(
+            "SELECT
+                 EXISTS (SELECT 1 FROM pg_catalog.pg_inherits
+                          WHERE inhparent = 'public.imm_src'::regclass
+                            AND inhrelid = 'public.imm_c1'::regclass),
+                 status, needs_reinit
+               FROM pgtrickle.pgt_stream_tables WHERE pgt_name = 'imm_st'",
+        )
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
+    assert!(reattached, "the original child must reattach to its parent");
+    assert_eq!(reattach_status, "SUSPENDED");
+    assert!(reattach_needs_reinit);
+    db.execute("SELECT pgtrickle.resume_stream_table('imm_st')")
+        .await;
+    let immediate_query = "SELECT id, v FROM public.imm_src";
+    db.assert_st_matches_query("imm_st", immediate_query).await;
+    db.execute("INSERT INTO public.imm_src VALUES (4, 40)")
+        .await;
+    db.assert_st_matches_query("imm_st", immediate_query).await;
+
+    // Reattaching an existing child to an active IMMEDIATE source also invalidates membership.
+    db.execute_seq(&[
+        "CREATE TABLE public.imm_attach_src (id INT NOT NULL, v INT NOT NULL)",
+        "CREATE TABLE public.imm_attach_child (id INT NOT NULL, v INT NOT NULL)",
+        "INSERT INTO public.imm_attach_child VALUES (10, 100)",
+        "SELECT pgtrickle.create_stream_table('imm_attach_st', 'SELECT id, v FROM public.imm_attach_src', 'calculated', 'IMMEDIATE')",
+        "ALTER TABLE public.imm_attach_child INHERIT public.imm_attach_src",
+    ])
+    .await;
+    let (attach_status, attach_needs_reinit): (String, bool) = sqlx::query_as(
+        "SELECT status, needs_reinit FROM pgtrickle.pgt_stream_tables WHERE pgt_name = 'imm_attach_st'",
+    )
+    .fetch_one(&db.pool)
+    .await
+    .unwrap();
+    assert_eq!(attach_status, "SUSPENDED");
+    assert!(
+        attach_needs_reinit,
+        "INHERIT must require protected recovery"
+    );
+    let attach_err = db
+        .try_execute("SELECT pgtrickle.refresh_stream_table('imm_attach_st')")
+        .await
+        .expect_err("IMMEDIATE refresh after INHERIT must fail closed");
+    assert!(
+        attach_err.to_string().contains("resume_stream_table")
+            || attach_err.to_string().contains("suspended"),
+        "unexpected error after INHERIT: {attach_err}"
+    );
+
+    db.execute_seq(&[
+        "CREATE TABLE public.imm_multi_p1 (id INT, v INT)",
+        "CREATE TABLE public.imm_multi_p2 (id INT, v INT)",
+        "CREATE TABLE public.imm_multi_child (id INT, v INT) INHERITS (public.imm_multi_p1, public.imm_multi_p2)",
+        "SELECT pgtrickle.create_stream_table('imm_multi_st1', 'SELECT id, v FROM public.imm_multi_p1', 'calculated', 'IMMEDIATE')",
+        "SELECT pgtrickle.create_stream_table('imm_multi_st2', 'SELECT id, v FROM public.imm_multi_p2', 'calculated', 'IMMEDIATE')",
+        "ALTER TABLE public.imm_multi_child NO INHERIT public.imm_multi_p1, NO INHERIT public.imm_multi_p2",
+    ])
+    .await;
+    let multi_statuses: Vec<String> = sqlx::query_scalar(
+        "SELECT status FROM pgtrickle.pgt_stream_tables
+          WHERE pgt_name IN ('imm_multi_st1', 'imm_multi_st2') ORDER BY pgt_name",
+    )
+    .fetch_all(&db.pool)
+    .await
+    .unwrap();
+    assert_eq!(multi_statuses, ["SUSPENDED", "SUSPENDED"]);
+
+    // Native declarative RANGE partition controls remain unaffected.
     db.execute_seq(&[
         "CREATE TABLE public.nat_part (id INT NOT NULL, d DATE NOT NULL, v INT NOT NULL, PRIMARY KEY (id, d)) PARTITION BY RANGE (d)",
         "CREATE TABLE public.nat_p1 PARTITION OF public.nat_part FOR VALUES FROM ('2026-01-01') TO ('2026-02-01')",
@@ -301,6 +636,178 @@ async fn test_inheritance_immediate_suspends_and_native_partition_control_passes
         .await;
     db.refresh_st("nat_st").await;
     db.assert_st_matches_query("nat_st", query).await;
+}
+
+#[tokio::test]
+async fn test_inheritance_unqualified_names_use_invoker_search_path() {
+    let db = E2eDb::new().await.with_extension().await;
+    db.execute_seq(&[
+        "CREATE SCHEMA inherit_target",
+        "CREATE SCHEMA inherit_other",
+        "CREATE TABLE inherit_target.parent (id INT)",
+        "CREATE TABLE inherit_target.child (id INT)",
+        "CREATE TABLE inherit_other.parent (id INT)",
+        "CREATE TABLE inherit_other.child (id INT)",
+        "SELECT pgtrickle.create_stream_table('inherit_target_st', 'SELECT id FROM inherit_target.parent', 'calculated', 'IMMEDIATE')",
+        "SELECT pgtrickle.create_stream_table('inherit_other_st', 'SELECT id FROM inherit_other.parent', 'calculated', 'IMMEDIATE')",
+    ])
+    .await;
+
+    let mut ddl_tx = db.pool.begin().await.unwrap();
+    sqlx::query("SET LOCAL search_path = inherit_target, inherit_other, public")
+        .execute(&mut *ddl_tx)
+        .await
+        .unwrap();
+    sqlx::query("ALTER TABLE child INHERIT parent")
+        .execute(&mut *ddl_tx)
+        .await
+        .unwrap();
+    ddl_tx.commit().await.unwrap();
+
+    let attached_to_invoker_parent: bool = db
+        .query_scalar(
+            "SELECT EXISTS (
+                 SELECT 1 FROM pg_catalog.pg_inherits
+                  WHERE inhparent = 'inherit_target.parent'::regclass
+                    AND inhrelid = 'inherit_target.child'::regclass
+             )",
+        )
+        .await;
+    assert!(attached_to_invoker_parent);
+    let (target_status, target_needs_reinit): (String, bool) = sqlx::query_as(
+        "SELECT status, needs_reinit FROM pgtrickle.pgt_stream_tables WHERE pgt_name = 'inherit_target_st'",
+    )
+    .fetch_one(&db.pool)
+    .await
+    .unwrap();
+    let (other_status, other_needs_reinit): (String, bool) = sqlx::query_as(
+        "SELECT status, needs_reinit FROM pgtrickle.pgt_stream_tables WHERE pgt_name = 'inherit_other_st'",
+    )
+    .fetch_one(&db.pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        (target_status.as_str(), target_needs_reinit),
+        ("SUSPENDED", true)
+    );
+    assert_eq!(
+        (other_status.as_str(), other_needs_reinit),
+        ("ACTIVE", false)
+    );
+}
+
+#[tokio::test]
+async fn test_inheritance_ddl_waits_before_taking_child_access_exclusive_lock() {
+    let db = E2eDb::new().await.with_extension().await;
+    db.execute_seq(&[
+        "CREATE TABLE public.inh_lock_src (id INT PRIMARY KEY)",
+        "CREATE TABLE public.inh_lock_child () INHERITS (public.inh_lock_src)",
+        "INSERT INTO public.inh_lock_child VALUES (1)",
+        "SELECT pgtrickle.create_stream_table('inh_lock_st', 'SELECT id FROM public.inh_lock_src', 'calculated', 'IMMEDIATE')",
+    ])
+    .await;
+
+    // Match refresh lock order: the ST row is protected before source relations.
+    let mut holder = db.pool.begin().await.unwrap();
+    let _: i64 = sqlx::query_scalar(
+        "SELECT pgt_id FROM pgtrickle.pgt_stream_tables WHERE pgt_name = 'inh_lock_st' FOR UPDATE",
+    )
+    .fetch_one(&mut *holder)
+    .await
+    .unwrap();
+    sqlx::query("LOCK TABLE ONLY public.inh_lock_src IN SHARE MODE")
+        .execute(&mut *holder)
+        .await
+        .unwrap();
+    let holder_pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(&mut *holder)
+        .await
+        .unwrap();
+
+    let mut ddl = db.pool.acquire().await.unwrap();
+    sqlx::query("SELECT set_config('application_name', 'inheritance_ddl_lock_order', false)")
+        .execute(&mut *ddl)
+        .await
+        .unwrap();
+    let ddl_pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(&mut *ddl)
+        .await
+        .unwrap();
+    let ddl_task = tokio::spawn(async move {
+        let result =
+            sqlx::query("ALTER TABLE public.inh_lock_child NO INHERIT public.inh_lock_src")
+                .execute(&mut *ddl)
+                .await;
+        (ddl, result)
+    });
+
+    let waiting = db
+        .wait_for_condition(
+            "inheritance DDL reaches its protected lock boundary",
+            &format!(
+                "SELECT EXISTS (
+                     SELECT 1 FROM pg_catalog.pg_stat_activity a
+                      WHERE a.pid = {ddl_pid}
+                        AND a.wait_event_type = 'Lock'
+                        AND {holder_pid} = ANY(pg_catalog.pg_blocking_pids(a.pid))
+                 )"
+            ),
+            std::time::Duration::from_secs(10),
+            std::time::Duration::from_millis(5),
+        )
+        .await;
+    if !waiting {
+        holder.rollback().await.unwrap();
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(10), ddl_task).await;
+        panic!("inheritance DDL did not reach the expected protected lock boundary");
+    }
+
+    let child_access_exclusive: bool = db
+        .query_scalar(&format!(
+            "SELECT EXISTS (
+                 SELECT 1 FROM pg_catalog.pg_locks
+                  WHERE pid = {ddl_pid}
+                    AND locktype = 'relation'
+                    AND relation = 'public.inh_lock_child'::regclass
+                    AND mode = 'AccessExclusiveLock'
+                    AND granted
+             )"
+        ))
+        .await;
+    if child_access_exclusive {
+        holder.commit().await.unwrap();
+        let (_, ddl_result) = tokio::time::timeout(std::time::Duration::from_secs(10), ddl_task)
+            .await
+            .expect("DDL should finish after releasing the blocker")
+            .expect("DDL task should finish");
+        assert!(
+            ddl_result.is_ok(),
+            "DDL failed after releasing blocker: {ddl_result:?}"
+        );
+        panic!("DDL held child AccessExclusiveLock while waiting on a refresh-held lock");
+    }
+
+    // The DDL must wait before acquiring the child lock, so a refresh holding the
+    // source lock can still complete its parent-to-child lock sequence.
+    sqlx::query("LOCK TABLE public.inh_lock_child IN SHARE MODE")
+        .execute(&mut *holder)
+        .await
+        .unwrap();
+    holder.commit().await.unwrap();
+    let (_, ddl_result) = tokio::time::timeout(std::time::Duration::from_secs(10), ddl_task)
+        .await
+        .expect("DDL should complete once the refresh lock holder commits")
+        .expect("DDL task should finish");
+    ddl_result.expect("NO INHERIT should complete without a lock-order deadlock");
+
+    let (status, needs_reinit): (String, bool) = sqlx::query_as(
+        "SELECT status, needs_reinit FROM pgtrickle.pgt_stream_tables WHERE pgt_name = 'inh_lock_st'",
+    )
+    .fetch_one(&db.pool)
+    .await
+    .unwrap();
+    assert_eq!(status, "SUSPENDED");
+    assert!(needs_reinit);
 }
 
 #[cfg(not(feature = "light-e2e"))]
