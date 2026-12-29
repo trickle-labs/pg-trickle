@@ -175,9 +175,17 @@ exact-candidate Tier B run
 [52539653876](https://github.com/trickle-labs/pg-trickle/actions/runs/52539653876)
 and broad manual CI run
 [52540080704](https://github.com/trickle-labs/pg-trickle/actions/runs/52540080704)
-are bound to `e5a5df3`; final outcomes and inventory are recorded in the
-current evidence report. The pre-PR 3B 222/222 and earlier 254/254 results
-remain revision-bound. Frozen v0.112.0 qualification is a release gate.
+are bound to `e5a5df3`. Tier B passed 254/254 across AMD64 and ARM64 with zero
+failures, retries, skips, or exclusions. Broad manual CI passed its 2,936-test
+main E2E suite (219 reported configured skips), TPC-H-derived 21/21,
+sequential-refresh 145/145, and all 13 historical upgrade routes. The direct
+v0.106.1 upgrade binary passed 47/47 on both architectures. On PR head
+`3632ed59`, PR correctness, lint, docs drift, release-evidence, integration,
+and selected TimescaleDB/native compatibility jobs passed. Ready-only pgvector
+package/install checks and mandatory merge-group qualification remain pending
+until the draft is marked ready. The pre-PR 3B 222/222 and earlier 254/254
+results remain revision-bound. Frozen v0.112.0 qualification is a release
+gate.
 
 ## Earlier inventories and first-attempt failures
 
@@ -472,10 +480,13 @@ proofs; Stage B2 continues to own public admission and activation.
 
 - The Tier B matrix and upgrade-order witnesses above passed. Broad manual CI
   run [52540080704](https://github.com/trickle-labs/pg-trickle/actions/runs/52540080704)
-  has passed CDC crash/WAL qualification; full E2E remains in progress. Keep
-  #1891 draft until that job and current-head required checks complete, and
-  until ready-only pgvector package/install checks and mandatory merge-group
-  qualification pass.
+  completed successfully: 2,936 main E2E passed with 219 configured skips,
+  TPC-H-derived passed 21/21, sequential refresh passed 145/145, and all 13
+  historical upgrade routes passed. Current head `3632ed59` has passing PR
+  correctness, lint, docs drift, release-evidence, integration, and selected
+  TimescaleDB/native compatibility checks. Keep the PR draft until ready-only
+  pgvector package/install checks pass; then require mandatory merge-group
+  qualification before merge.
 - Reconcile relevant native-topology work in PR #1890. If it merges before
   #1891, update the base and rerun affected native, TimescaleDB, and downstream
   qualification. If #1891 merges first, hand its exact regression and test

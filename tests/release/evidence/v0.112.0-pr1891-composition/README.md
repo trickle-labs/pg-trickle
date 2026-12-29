@@ -240,8 +240,9 @@ Raw outputs and report metadata are retained under `local-runs/`. The local
 installed-extension image was built from a dirty worktree and used development
 package 0.111.0; it is not frozen v0.112.0 package evidence. The prior broad
 local E2E attempts with incomplete runs and strict strategy-oracle failures
-remain recorded under `failed-attempts/`; hosted `PR correctness` must provide
-the current-candidate full-harness E2E result.
+remain recorded under `failed-attempts/`. Current-head PR correctness passed
+in run `52556115455`; the broader exact-candidate manual CI results are in
+`52540080704`.
 
 The independent reviewer rechecked the view-replacement fixture after its
 predicate changed from `IN` to equivalent `OR`: SQL NULL behavior and rows are
@@ -297,8 +298,9 @@ Both named connection-reset cases passed in isolated CI-profile runs with
 `full-e2e-7366-1798499444`, Nextest
 `874b86e9-34b4-422a-b568-6889d666fb24`). Those results support a local
 test-container connection failure, but do not replace a complete broad suite.
-The exact-candidate hosted `PR correctness` run remains required for equivalent
-broad E2E evidence.
+The exact-candidate hosted `PR correctness` run on head
+`3632ed59f568bd9898b2b5a1100dfa74ac400805` passed in
+`52556115455`; the broad manual CI outcome is recorded above.
 # Exact-candidate hosted Tier B qualification
 
 Hosted TimescaleDB compatibility run
@@ -444,8 +446,26 @@ qualification report alongside the pinned base image and platform digest.
 
 Broad manual CI run
 [52540080704](https://github.com/trickle-labs/pg-trickle/actions/runs/52540080704)
-has passed CDC crash/WAL qualification; its full E2E job is still running.
-That run is not yet counted as a complete broad-CI pass. The earlier `d6f9d83`
+completed successfully on source/test candidate `e5a5df3`. Its main E2E suite
+passed 2,936 tests with 219 reported skips; the TPC-H-derived suite passed
+21/21; sequential refresh passed 145/145; and all 13 historical extension
+upgrade routes passed. The report groups these as 3,102 passed, zero failed,
+and zero aggregate skipped. CDC crash/WAL and the other selected manual-CI
+jobs also passed. The separate required Tier B inventory remains 254/254 with
+zero skips; the 219 broad-suite skips are a distinct configured set.
+
+On PR head `3632ed59f568bd9898b2b5a1100dfa74ac400805`, CI run
+[52556115455](https://github.com/trickle-labs/pg-trickle/actions/runs/52556115455)
+passed PR correctness, Linux unit, integration, and release-evidence contract.
+Lint run
+[52556115360](https://github.com/trickle-labs/pg-trickle/actions/runs/52556115360)
+and docs-drift run
+[52556115306](https://github.com/trickle-labs/pg-trickle/actions/runs/52556115306)
+passed. TimescaleDB compatibility run
+[52556115295](https://github.com/trickle-labs/pg-trickle/actions/runs/52556115295)
+passed the selected 2.32.3 AMD64/ARM64 and native PostgreSQL AMD64/ARM64 cells.
+The PR remains draft while ready-only pgvector package/install checks and
+mandatory merge-group qualification are pending. The earlier `d6f9d83`
 254/254 and pre-PR 3B `8281a6c` 222/222 reports remain historical and
 revision-bound.
 

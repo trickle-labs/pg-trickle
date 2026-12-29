@@ -297,3 +297,31 @@ full-harness `PR correctness` evidence.
 ### Legacy 0.108.3 nullable source_xid first attempt
 
 The full 0.108.3→0.111.0 run [52509924949](https://github.com/trickle-labs/pg-trickle/actions/runs/52509924949) ended before the rowwise protected-recovery barrier witness: the ANN index test required a stable physical filenode even though protected recovery can replace index storage. This first failure is retained; it was not retried unchanged. PR #1891 preserves the established ANN eligibility oracle and integrates the two recovery-barrier runtime commits. The stronger legacy witness passed locally 1/1 on exact runtime/test source `e5a5df3`; exact-candidate Tier B and broad manual CI are tracked under runs `52539653876` and `52540080704`.
+
+## Current PR correctness workflow timeout
+
+On documentation/evidence head `a3e84cf428e6da9a94e00ded79f7cdf5b4a9696e`,
+PR correctness run
+[52549681483](https://github.com/trickle-labs/pg-trickle/actions/runs/52549681483)
+attempt 1 timed out at the 20-minute job limit. Checkout consumed about 17
+minutes; the pinned Verus image pull was then cancelled before the contract
+could finish. The preceding release-qualification contract steps had passed.
+This was a hosted infrastructure timeout, not a test assertion failure. After
+checking the job timeline, the failed job was rerun; attempt 2 passed. A later
+current-head PR correctness run `52556115455` also passed. The first attempt
+remains visible in the original workflow history and receives no pass credit.
+
+## Docs-only local preflight interpreter and sandbox attempt
+
+After the final evidence-only edits, the default-path local preflight used
+Python 3.9.6. `just check-docs-drift` failed while evaluating the generator's
+`Path | None` annotation; `just lint` reached `check-fuzz-targets.py` and failed
+because Python 3.9 lacks `tomllib`. The explicit Python 3.12 catalog check had
+already passed. The script suite run in the sandbox completed 685 cases with
+six failures and one error: process inspection was denied for `ps`, shell
+`/dev/fd` access was denied, and a subprocess resolved Python 3.9. No source
+failure was indicated. After adding a task-local `python3`→Python 3.12 shim,
+`just lint` and `just check-docs-drift` passed. The unchanged script suite was
+then rerun with Python 3.12 outside the sandbox and passed 685 tests with one
+skip and zero failures/errors. The original sandbox attempt is not counted as
+passing evidence.
