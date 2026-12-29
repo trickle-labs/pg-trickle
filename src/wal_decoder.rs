@@ -1701,8 +1701,13 @@ pub fn replay_pending_wal_receipts(change_schema: &str) -> Result<(), PgTrickleE
 
             let pk_columns = cdc::resolve_pk_columns(dep.source_relid)?;
             let columns = cdc::resolve_source_column_defs(dep.source_relid)?;
+            let ends = receipt_transaction_ends(&receipts)?;
+            let target = ReplayTarget::new(dep.source_relid, change_schema, &pk_columns, &columns)?;
             let mut start = 0;
-            for end in receipt_transaction_ends(&receipts)? {
+            for end in ends {
+                // Framing proves all messages have the same XID. Never carry
+                // a timestamp across frame, source or replay boundaries.
+                let mut commit = ReplayCommit::default();
                 let commit_lsn = &receipts[end - 1].lsn;
                 for receipt in &receipts[start..end] {
                     if !receipt.source_change {
@@ -1715,14 +1720,12 @@ pub fn replay_pending_wal_receipts(change_schema: &str) -> Result<(), PgTrickleE
                         ))
                     })?;
                     write_decoded_change(
-                        dep.source_relid.to_u32(),
+                        &target,
+                        &mut commit,
                         commit_lsn,
                         receipt.source_xid.as_deref(),
                         &action,
                         &receipt.data,
-                        change_schema,
-                        &pk_columns,
-                        &columns,
                     )?;
                 }
                 start = end;
@@ -2148,27 +2151,109 @@ pub fn parse_test_decoding_old_columns_for_fuzz(
     parse_pgoutput_old_columns(data)
 }
 
+/// Resolve the descriptor and stable (or legacy OID) buffer once per source batch.
+struct ReplayTarget<'a> {
+    source_oid: pg_sys::Oid,
+    buffer: String,
+    columns: &'a [(String, String)],
+    identity_columns: Vec<String>,
+    identity_domain: &'static str,
+    track_commit_timestamp: bool,
+}
+
+impl<'a> ReplayTarget<'a> {
+    fn new(
+        source_oid: pg_sys::Oid,
+        change_schema: &str,
+        pk_columns: &[String],
+        columns: &'a [(String, String)],
+    ) -> Result<Self, PgTrickleError> {
+        let name = cdc::buffer_base_name_for_oid(source_oid);
+        assert_valid_identifier(&name, "change buffer name")?;
+        assert_valid_identifier(change_schema, "change schema")?;
+        let (identity_columns, identity_domain) = if pk_columns.is_empty() {
+            (
+                columns.iter().map(|(name, _)| name.clone()).collect(),
+                "KEYLESS_ROW",
+            )
+        } else {
+            (pk_columns.to_vec(), "SCAN_KEY")
+        };
+        // This setting can only change at server start.
+        let tracking_sql = "SELECT current_setting('track_commit_timestamp', true) = 'on'";
+        let track_commit_timestamp = Spi::get_one::<bool>(tracking_sql)
+            .map_err(|e| PgTrickleError::SpiError(e.to_string()))?
+            .unwrap_or(false);
+        Ok(Self {
+            source_oid,
+            buffer: crate::sql_builder::qualified(change_schema, &name),
+            columns,
+            identity_columns,
+            identity_domain,
+            track_commit_timestamp,
+        })
+    }
+}
+
+/// Cache a missing commit time too. A missing XID must never inherit a
+/// previous message's timestamp, even in the unframed worker path.
+#[derive(Default)]
+struct ReplayCommit {
+    xid: String,
+    timestamp: Option<TimestampWithTimeZone>,
+}
+
+impl ReplayCommit {
+    fn resolve(
+        &mut self,
+        xid: Option<&str>,
+        lookup: impl FnOnce(&str) -> Result<Option<TimestampWithTimeZone>, PgTrickleError>,
+    ) -> Result<Option<TimestampWithTimeZone>, PgTrickleError> {
+        let Some(xid) = xid.filter(|id| !id.is_empty()) else {
+            self.xid.clear();
+            self.timestamp = None;
+            return Ok(None);
+        };
+        if self.xid != xid {
+            self.timestamp = lookup(xid)?;
+            self.xid.clear();
+            self.xid.push_str(xid);
+        }
+        Ok(self.timestamp)
+    }
+}
+
 /// Write a decoded WAL change to the buffer table.
 ///
 /// Maps the parsed pgoutput data into the typed buffer table columns,
 /// matching the same schema used by trigger-based CDC.
-#[allow(clippy::too_many_arguments)]
 fn write_decoded_change(
-    source_oid: u32,
+    target: &ReplayTarget<'_>,
+    commit: &mut ReplayCommit,
     lsn: &str,
     source_xid: Option<&str>,
     action: &char,
     data: &str,
-    change_schema: &str,
-    pk_columns: &[String],
-    columns: &[(String, String)],
 ) -> Result<(), PgTrickleError> {
-    // Handle TRUNCATE specially — mark downstream STs for reinit
     if *action == 'T' {
-        mark_downstream_for_reinit(pg_sys::Oid::from(source_oid))?;
-        return Ok(());
+        return mark_downstream_for_reinit(target.source_oid);
     }
 
+    let committed_at = if target.track_commit_timestamp {
+        commit.resolve(source_xid, |xid| {
+            Spi::get_one_with_args::<TimestampWithTimeZone>(
+                "SELECT pg_catalog.pg_xact_commit_timestamp($1::xid)",
+                &[xid.into()],
+            )
+            .map_err(|e| PgTrickleError::SpiError(e.to_string()))
+        })?
+    } else {
+        None
+    };
+    let columns = target.columns;
+    let identity_columns = &target.identity_columns;
+    let identity_domain = target.identity_domain;
+    let buffer = &target.buffer;
     let parsed = parse_pgoutput_columns(data);
 
     // G2.2: Parse old-tuple values for UPDATE events.
@@ -2180,16 +2265,8 @@ fn write_decoded_change(
         std::collections::HashMap::new()
     };
 
-    let has_pk = !pk_columns.is_empty();
-    let identity_columns: Vec<String> = if has_pk {
-        pk_columns.to_vec()
-    } else {
-        columns.iter().map(|(name, _)| name.clone()).collect()
-    };
-    let identity_domain = if has_pk { "SCAN_KEY" } else { "KEYLESS_ROW" };
-
     // A42-13: Build a fully parameterized INSERT.
-    // All data values are passed as SPI text parameters ($1, $2, ...)
+    // All data values are passed as SPI parameters ($1, $2, ...)
     // instead of being escaped inline. This eliminates the risk of SQL
     // injection via WAL-decoded column values containing quotes, backslashes,
     // or other special characters.
@@ -2197,6 +2274,106 @@ fn write_decoded_change(
     // Column-name identifiers and schema/table identifiers are static
     // (derived from internal catalog / OID lookup) and are not user-controlled
     // at the point they reach this function.
+
+    // Map parsed columns to flat buffer columns (A44-10 D+I schema).
+    // A42-14: Add explicit `::col_type` casts to each placeholder so that
+    // the text-typed SPI parameter datums are cast to the actual column type
+    // at query-plan time. Without explicit casts, PostgreSQL rejects text→integer
+    // (and other non-implicit-coercible) assignments in parameterized queries.
+
+    // A44-10: UPDATE is decomposed into D-row (OLD values) + I-row (NEW values)
+    // emitted as a single multi-row VALUES INSERT for atomicity (single SPI call,
+    // single heap operation). This avoids the risk of a crash between D and I rows.
+    if *action == 'U' {
+        // A44-10 atomicity: single multi-row INSERT for D+I pair.
+        // D-row: OLD values with action='D'. I-row: NEW values with action='I'.
+        // D-row must appear before I-row (change_id ordering invariant).
+        //
+        // Build column list and value lists as Vecs to avoid comma-joining bugs.
+        // $1 is shared for lsn; D-row data starts at $2; I-row data is offset
+        // by the number of D-row params.
+
+        let d_pk_hash_expr =
+            build_identity_from_values(identity_columns, identity_domain, columns, &old_parsed);
+        let i_pk_hash_expr =
+            build_identity_from_values(identity_columns, identity_domain, columns, &parsed);
+
+        let num_columns = columns.len();
+        let row_width = 5 + num_columns;
+
+        // PERF-5: Pre-allocate all column/value Vecs with known capacity to
+        // eliminate incremental heap reallocation per column.
+
+        // col_names: INSERT column list (shared for both rows).
+        let mut col_names_u: Vec<String> = Vec::with_capacity(row_width);
+        col_names_u.push("lsn".to_string());
+        col_names_u.push("action".to_string());
+        col_names_u.push("__pgt_row_id".to_string());
+        col_names_u.push("source_xid".to_string());
+        col_names_u.push("source_commit_at".to_string());
+        for (col_name, _) in columns {
+            let cb_name = crate::cdc::cb_col_name(col_name);
+            col_names_u.push(format!("\"{}\"", cb_name.replace('"', "\"\"")));
+        }
+
+        // D-row params: $1=lsn, $2..=old column values.
+        let mut d_all_params: Vec<Option<String>> = Vec::with_capacity(2 + 2 * num_columns);
+        d_all_params.push(Some(lsn.to_string()));
+        // D-row value expressions.
+        let mut d_vals: Vec<String> = Vec::with_capacity(row_width);
+        d_vals.push("$1::pg_lsn".to_string());
+        d_vals.push("'D'".to_string());
+        d_vals.push(d_pk_hash_expr);
+        let source_xid_idx = 2 + num_columns;
+        let source_xid_expr = format!("NULLIF(${source_xid_idx}, '')::xid");
+        let commit_idx = source_xid_idx + num_columns + 1;
+        let commit_param = format!("${commit_idx}::timestamptz");
+        d_vals.push(source_xid_expr.clone());
+        d_vals.push(commit_param.clone());
+        for (col_name, col_type) in columns {
+            d_all_params.push(old_parsed.get(col_name).cloned());
+            d_vals.push(format!("${}::{}", d_all_params.len(), col_type));
+        }
+
+        d_all_params.push(source_xid.map(str::to_owned));
+
+        // I-row params: offset by d_all_params.len() (they follow D params in the SPI args).
+        let d_len = d_all_params.len();
+        let mut i_all_params: Vec<Option<String>> = Vec::with_capacity(num_columns);
+        // I-row value expressions.
+        let mut i_vals: Vec<String> = Vec::with_capacity(row_width);
+        i_vals.push("$1::pg_lsn".to_string());
+        i_vals.push("'I'".to_string());
+        i_vals.push(i_pk_hash_expr);
+        i_vals.push(source_xid_expr);
+        i_vals.push(commit_param);
+        for (col_name, col_type) in columns {
+            i_all_params.push(parsed.get(col_name).cloned());
+            i_vals.push(format!("${}::{}", d_len + i_all_params.len(), col_type));
+        }
+
+        let sql = format!(
+            // nosemgrep: rust.spi.query.dynamic-format
+            "INSERT INTO {buffer} ({cols}) VALUES ({d_vals}), ({i_vals})",
+            cols = col_names_u.join(", "),
+            d_vals = d_vals.join(", "),
+            i_vals = i_vals.join(", "),
+        );
+
+        let mut all_params = d_all_params;
+        all_params.extend(i_all_params);
+        let mut spi_args: Vec<pgrx::datum::DatumWithOid<'_>> =
+            all_params.into_iter().map(|v| v.into()).collect();
+
+        spi_args.push(committed_at.into());
+        pgrx::Spi::run_with_args(&sql, &spi_args).map_err(|e| {
+            PgTrickleError::WalTransitionError(format!(
+                "Failed to write D+I pair for WAL UPDATE to buffer: {}",
+                e
+            ))
+        })?;
+        return Ok(());
+    }
 
     // param_values: the ordered list of bound values (None = SQL NULL).
     let mut param_values: Vec<Option<String>> = Vec::new();
@@ -2221,122 +2398,13 @@ fn write_decoded_change(
     {
         col_names.push("__pgt_row_id".to_string());
         let pk_hash_expr = build_pk_hash_parameterized(
-            &identity_columns,
+            identity_columns,
             identity_domain,
             columns,
             &parsed,
             &mut param_values,
         );
         placeholders.push(pk_hash_expr);
-    }
-
-    // Map parsed columns to flat buffer columns (A44-10 D+I schema).
-    // A42-14: Add explicit `::col_type` casts to each placeholder so that
-    // the text-typed SPI parameter datums are cast to the actual column type
-    // at query-plan time. Without explicit casts, PostgreSQL rejects text→integer
-    // (and other non-implicit-coercible) assignments in parameterized queries.
-
-    // A44-10: UPDATE is decomposed into D-row (OLD values) + I-row (NEW values)
-    // emitted as a single multi-row VALUES INSERT for atomicity (single SPI call,
-    // single heap operation). This avoids the risk of a crash between D and I rows.
-    if *action == 'U' {
-        // A44-10 atomicity: single multi-row INSERT for D+I pair.
-        // D-row: OLD values with action='D'. I-row: NEW values with action='I'.
-        // D-row must appear before I-row (change_id ordering invariant).
-        //
-        // Build column list and value lists as Vecs to avoid comma-joining bugs.
-        // $1 is shared for lsn; D-row data starts at $2; I-row data is offset
-        // by the number of D-row params.
-
-        let buf_name = cdc::buffer_base_name_for_oid(pg_sys::Oid::from(source_oid));
-        assert_valid_identifier(&buf_name, "change buffer name")?;
-        assert_valid_identifier(change_schema, "change schema")?;
-
-        let d_pk_hash_expr =
-            build_identity_from_values(&identity_columns, identity_domain, columns, &old_parsed);
-        let i_pk_hash_expr =
-            build_identity_from_values(&identity_columns, identity_domain, columns, &parsed);
-
-        let num_columns = columns.len();
-        let pk_extra = 1;
-
-        // PERF-5: Pre-allocate all column/value Vecs with known capacity to
-        // eliminate incremental heap reallocation per column.
-
-        // col_names: INSERT column list (shared for both rows).
-        let mut col_names_u: Vec<String> = Vec::with_capacity(2 + pk_extra + num_columns);
-        col_names_u.push("lsn".to_string());
-        col_names_u.push("action".to_string());
-        col_names_u.push("__pgt_row_id".to_string());
-        col_names_u.push("source_xid".to_string());
-        col_names_u.push("source_commit_at".to_string());
-        for (col_name, _) in columns {
-            let cb_name = crate::cdc::cb_col_name(col_name);
-            col_names_u.push(format!("\"{}\"", cb_name.replace('"', "\"\"")));
-        }
-
-        // D-row params: $1=lsn, $2..=old column values.
-        let mut d_all_params: Vec<Option<String>> = Vec::with_capacity(1 + num_columns);
-        d_all_params.push(Some(lsn.to_string()));
-        // D-row value expressions.
-        let mut d_vals: Vec<String> = Vec::with_capacity(2 + pk_extra + num_columns);
-        d_vals.push("$1::pg_lsn".to_string());
-        d_vals.push("'D'".to_string());
-        d_vals.push(d_pk_hash_expr);
-        let source_xid_idx = 2 + num_columns;
-        let source_xid_expr = format!("NULLIF(${source_xid_idx}, '')::xid");
-        d_vals.push(source_xid_expr.clone());
-        d_vals.push(format!(
-            "CASE WHEN current_setting('track_commit_timestamp', true) = 'on' \
-             THEN pg_xact_commit_timestamp({source_xid_expr}) END"
-        ));
-        for (col_name, col_type) in columns {
-            d_all_params.push(old_parsed.get(col_name).cloned());
-            d_vals.push(format!("${}::{}", d_all_params.len(), col_type));
-        }
-
-        d_all_params.push(source_xid.map(str::to_owned));
-
-        // I-row params: offset by d_all_params.len() (they follow D params in the SPI args).
-        let d_len = d_all_params.len();
-        let mut i_all_params: Vec<Option<String>> = Vec::with_capacity(num_columns);
-        // I-row value expressions.
-        let mut i_vals: Vec<String> = Vec::with_capacity(2 + pk_extra + num_columns);
-        i_vals.push("$1::pg_lsn".to_string());
-        i_vals.push("'I'".to_string());
-        i_vals.push(i_pk_hash_expr);
-        i_vals.push(source_xid_expr.clone());
-        i_vals.push(format!(
-            "CASE WHEN current_setting('track_commit_timestamp', true) = 'on' \
-             THEN pg_xact_commit_timestamp({source_xid_expr}) END"
-        ));
-        for (col_name, col_type) in columns {
-            i_all_params.push(parsed.get(col_name).cloned());
-            i_vals.push(format!("${}::{}", d_len + i_all_params.len(), col_type));
-        }
-
-        let sql = format!(
-            // nosemgrep: rust.spi.query.dynamic-format
-            "INSERT INTO {schema}.{buf_name} ({cols}) VALUES ({d_vals}), ({i_vals})",
-            schema = change_schema,
-            buf_name = buf_name,
-            cols = col_names_u.join(", "),
-            d_vals = d_vals.join(", "),
-            i_vals = i_vals.join(", "),
-        );
-
-        let mut all_params = d_all_params;
-        all_params.extend(i_all_params);
-        let spi_args: Vec<pgrx::datum::DatumWithOid<'_>> =
-            all_params.into_iter().map(|v| v.into()).collect();
-
-        pgrx::Spi::run_with_args(&sql, &spi_args).map_err(|e| {
-            PgTrickleError::WalTransitionError(format!(
-                "Failed to write D+I pair for WAL UPDATE to buffer: {}",
-                e
-            ))
-        })?;
-        return Ok(());
     }
 
     // Logical decoding emits changes only after the source transaction has
@@ -2346,12 +2414,10 @@ fn write_decoded_change(
     let source_xid_idx = param_values.len();
     let source_xid_expr = format!("NULLIF(${source_xid_idx}, '')::xid");
     col_names.push("source_xid".to_string());
-    placeholders.push(source_xid_expr.clone());
+    placeholders.push(source_xid_expr);
     col_names.push("source_commit_at".to_string());
-    placeholders.push(format!(
-        "CASE WHEN current_setting('track_commit_timestamp', true) = 'on' \
-         THEN pg_xact_commit_timestamp({source_xid_expr}) END"
-    ));
+    let commit_idx = param_values.len() + columns.len() + 1;
+    placeholders.push(format!("${commit_idx}::timestamptz"));
 
     for (col_name, col_type) in columns {
         let cb_name = crate::cdc::cb_col_name(col_name);
@@ -2377,18 +2443,9 @@ fn write_decoded_change(
         }
     }
 
-    let buf_name = cdc::buffer_base_name_for_oid(pg_sys::Oid::from(source_oid));
-    // A42-13: Validate the slot-name / buffer-name grammar before use.
-    // Buffer names are generated from OIDs and follow the pattern
-    // `changes_<oid>` — they must contain only alphanumerics and underscores.
-    assert_valid_identifier(&buf_name, "change buffer name")?;
-    assert_valid_identifier(change_schema, "change schema")?;
-
     let sql = format!(
         // nosemgrep: rust.spi.query.dynamic-format
-        "INSERT INTO {schema}.{buf_name} ({cols}) VALUES ({vals})",
-        schema = change_schema,
-        buf_name = buf_name,
+        "INSERT INTO {buffer} ({cols}) VALUES ({vals})",
         cols = col_names.join(", "),
         vals = placeholders.join(", "),
     );
@@ -2396,11 +2453,12 @@ fn write_decoded_change(
     // A42-13: Convert param_values to DatumWithOid args.
     // Option<String> implements IntoDatum (None → SQL NULL) so we can use
     // the standard .into() conversion for each element.
-    let spi_args: Vec<pgrx::datum::DatumWithOid<'_>> =
+    let mut spi_args: Vec<pgrx::datum::DatumWithOid<'_>> =
         param_values.into_iter().map(|v| v.into()).collect();
 
     // A42-13: Use run_with_args so every value is passed as a type-safe
-    // text parameter — no inline string escaping.
+    // parameter — no inline string escaping.
+    spi_args.push(committed_at.into());
     pgrx::Spi::run_with_args(&sql, &spi_args).map_err(|e| {
         PgTrickleError::WalTransitionError(format!(
             "Failed to write decoded WAL change to buffer: {}",
@@ -3956,6 +4014,9 @@ pub fn write_worker_changes_to_buffer(
 
     // COR-5: Pre-resolve canonical names for OID-based filter (same approach as poll_wal_changes).
     let filter_names = resolve_wal_filter_names(source_oid, source_table_name)?;
+    let target = ReplayTarget::new(source_oid, change_schema, pk_columns, columns)?;
+    // Worker rows are not framed. Reuse only adjacent identical XIDs.
+    let mut commit = ReplayCommit::default();
 
     Spi::connect(|client| {
         let result = client
@@ -3994,14 +4055,12 @@ pub fn write_worker_changes_to_buffer(
                 }
 
                 write_decoded_change(
-                    oid_u32,
+                    &target,
+                    &mut commit,
                     &lsn,
                     source_xid.as_deref(),
                     &action,
                     &data,
-                    change_schema,
-                    pk_columns,
-                    columns,
                 )?;
                 count += 1;
             }
@@ -4016,6 +4075,44 @@ pub fn write_worker_changes_to_buffer(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_replay_commit_caches_missing_time_only_for_the_current_xid() {
+        let mut commit = ReplayCommit::default();
+        let mut lookups = Vec::new();
+        let mut resolve = |xid| {
+            commit
+                .resolve(xid, |id| {
+                    lookups.push(id.to_owned());
+                    Ok(None)
+                })
+                .unwrap()
+        };
+        for _ in 0..10_000 {
+            assert!(resolve(Some("42")).is_none());
+        }
+        for xid in [Some("43"), None, Some("43"), Some(""), Some("42")] {
+            assert!(resolve(xid).is_none());
+        }
+        assert_eq!(lookups, ["42", "43", "43", "42"]);
+    }
+
+    #[test]
+    fn test_replay_commit_lookup_error_is_not_cached() {
+        let mut commit = ReplayCommit::default();
+        let error = commit.resolve(Some("42"), |_| {
+            Err(PgTrickleError::SpiError("lookup failed".into()))
+        });
+        assert!(error.is_err());
+        let mut retried = false;
+        commit
+            .resolve(Some("42"), |_| {
+                retried = true;
+                Ok(None)
+            })
+            .unwrap();
+        assert!(retried);
+    }
 
     fn decoded_transaction(index: i64, body: &[(&str, bool)]) -> Vec<WalReceipt> {
         let xid = index.to_string();
