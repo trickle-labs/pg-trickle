@@ -299,6 +299,114 @@ async fn test_timescaledb_sql_rollups() {
     }
 }
 
+#[cfg(feature = "e2e-unsafe-test-hooks")]
+async fn b12a_committed_snapshot(db: &E2eDb, source: &str, consumers: &[&str]) -> Value {
+    let source_oid = db.table_oid(source).await as i64;
+    let mut observer = db.pool.acquire().await.unwrap();
+    let source_rows: Value = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "SELECT coalesce(jsonb_agg(to_jsonb(s) ORDER BY s.ts,s.id), '[]'::jsonb) FROM public.{source} s"
+    )))
+    .fetch_one(&mut *observer)
+    .await
+    .unwrap();
+    let mut consumer_snapshots = serde_json::Map::new();
+    let mut pgt_ids = Vec::new();
+    for name in consumers {
+        let pgt_id: i64 =
+            sqlx::query_scalar("SELECT pgt_id FROM pgtrickle.pgt_stream_tables WHERE pgt_name=$1")
+                .bind(name)
+                .fetch_one(&mut *observer)
+                .await
+                .unwrap();
+        pgt_ids.push(pgt_id);
+        let rows: Value = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            "SELECT coalesce(jsonb_agg(to_jsonb(t) ORDER BY t.bucket,t.n), '[]'::jsonb) FROM public.{name} t"
+        )))
+        .fetch_one(&mut *observer)
+        .await
+        .unwrap();
+        let (status, needs_reinit, effective_mode, frontier): (
+            String,
+            bool,
+            Option<String>,
+            Value,
+        ) = sqlx::query_as(
+            "SELECT status, needs_reinit, effective_refresh_mode, frontier \
+               FROM pgtrickle.pgt_stream_tables WHERE pgt_id=$1",
+        )
+        .bind(pgt_id)
+        .fetch_one(&mut *observer)
+        .await
+        .unwrap();
+        let retention_baseline: Value = sqlx::query_scalar(
+            "SELECT coalesce((SELECT column_snapshot->'hypertable_trim_baseline' \
+                 FROM pgtrickle.pgt_dependencies WHERE pgt_id=$1 AND source_relid=$2::oid), \
+                 'null'::jsonb)",
+        )
+        .bind(pgt_id)
+        .bind(source_oid)
+        .fetch_one(&mut *observer)
+        .await
+        .unwrap();
+        let dependencies: Value = sqlx::query_scalar(
+            "SELECT coalesce(jsonb_agg(jsonb_build_object( \
+                    'source_relid',source_relid,'source_type',source_type, \
+                    'cdc_mode',cdc_mode,'column_snapshot',column_snapshot) \
+                    ORDER BY source_relid), '[]'::jsonb) \
+               FROM pgtrickle.pgt_dependencies WHERE pgt_id=$1",
+        )
+        .bind(pgt_id)
+        .fetch_one(&mut *observer)
+        .await
+        .unwrap();
+        let latest_refresh: Value = sqlx::query_scalar(
+            "SELECT coalesce((SELECT jsonb_build_object( \
+                    'action',action,'status',status,'effective_strategy',merge_strategy_used, \
+                    'full_fallback',was_full_fallback,'refresh_reason',refresh_reason) \
+               FROM pgtrickle.pgt_refresh_history WHERE pgt_id=$1 \
+               ORDER BY refresh_id DESC LIMIT 1), 'null'::jsonb)",
+        )
+        .bind(pgt_id)
+        .fetch_one(&mut *observer)
+        .await
+        .unwrap();
+        consumer_snapshots.insert(
+            (*name).to_string(),
+            json!({
+                "pgt_id": pgt_id,
+                "result": rows,
+                "status": status,
+                "needs_reinit": needs_reinit,
+                "effective_mode": effective_mode,
+                "frontier": frontier,
+                "retention_baseline": retention_baseline,
+                "dependencies": dependencies,
+                "latest_refresh": latest_refresh,
+            }),
+        );
+    }
+    let events = ts::change_buffer_events(db, source_oid, None, None).await;
+    let sentinel = ts::change_buffer_sentinel(db, source_oid).await;
+    let chaos_settings: Value = sqlx::query_scalar(
+        "SELECT jsonb_build_object( \
+             'table',current_setting('pg_trickle.test_chaos_for_table',true), \
+             'phase',current_setting('pg_trickle.test_chaos_phase',true))",
+    )
+    .fetch_one(&mut *observer)
+    .await
+    .unwrap();
+    json!({
+        "source": {"relation": source, "oid": source_oid, "rows": source_rows},
+        "consumers": consumer_snapshots,
+        "shared_cdc": {
+            "events": events,
+            "sentinel": sentinel,
+        },
+        "test_configuration": chaos_settings,
+        "consumer_ids": pgt_ids,
+    })
+}
+
 #[ignore = "requires the TimescaleDB qualification image"]
 #[tokio::test]
 async fn test_timescaledb_sql_boundaries() {
@@ -1142,6 +1250,74 @@ async fn test_timescaledb_retention_alignment() {
 }
 
 #[cfg(feature = "e2e-unsafe-test-hooks")]
+async fn b12a_downstream_snapshot(db: &E2eDb, upstream: &str, downstream: &str) -> Value {
+    let mut observer = db.pool.acquire().await.unwrap();
+    let upstream_id: i64 =
+        sqlx::query_scalar("SELECT pgt_id FROM pgtrickle.pgt_stream_tables WHERE pgt_name=$1")
+            .bind(upstream)
+            .fetch_one(&mut *observer)
+            .await
+            .unwrap();
+    let downstream_id: i64 =
+        sqlx::query_scalar("SELECT pgt_id FROM pgtrickle.pgt_stream_tables WHERE pgt_name=$1")
+            .bind(downstream)
+            .fetch_one(&mut *observer)
+            .await
+            .unwrap();
+    let upstream_rows: Value = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "SELECT coalesce(jsonb_agg(to_jsonb(t) ORDER BY t.bucket,t.n),'[]'::jsonb) FROM public.{upstream} t"
+    )))
+    .fetch_one(&mut *observer)
+    .await
+    .unwrap();
+    let downstream_rows: Value = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "SELECT coalesce(jsonb_agg(to_jsonb(t) ORDER BY t.bucket,t.n),'[]'::jsonb) FROM public.{downstream} t"
+    )))
+    .fetch_one(&mut *observer)
+    .await
+    .unwrap();
+    let upstream_frontier: Value =
+        sqlx::query_scalar("SELECT frontier FROM pgtrickle.pgt_stream_tables WHERE pgt_id=$1")
+            .bind(upstream_id)
+            .fetch_one(&mut *observer)
+            .await
+            .unwrap();
+    let downstream_frontier: Value =
+        sqlx::query_scalar("SELECT frontier FROM pgtrickle.pgt_stream_tables WHERE pgt_id=$1")
+            .bind(downstream_id)
+            .fetch_one(&mut *observer)
+            .await
+            .unwrap();
+    let upstream_buffer: Value = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "SELECT coalesce(jsonb_agg(to_jsonb(c) ORDER BY c.lsn,c.change_id),'[]'::jsonb) \
+           FROM pgtrickle_changes.changes_pgt_{upstream_id} c"
+    )))
+    .fetch_one(&mut *observer)
+    .await
+    .unwrap();
+    let recovery_state: Value = sqlx::query_scalar(
+        "SELECT jsonb_build_object( \
+             'status',status,'needs_reinit',needs_reinit, \
+             'effective_mode',effective_refresh_mode, \
+             'latest_refresh',(SELECT jsonb_build_object('action',action,'status',status, \
+                 'strategy',merge_strategy_used,'full_fallback',was_full_fallback) \
+                 FROM pgtrickle.pgt_refresh_history WHERE pgt_id=$1 \
+                 ORDER BY refresh_id DESC LIMIT 1)) \
+           FROM pgtrickle.pgt_stream_tables WHERE pgt_id=$1",
+    )
+    .bind(downstream_id)
+    .fetch_one(&mut *observer)
+    .await
+    .unwrap();
+    json!({
+        "upstream": {"pgt_id": upstream_id, "result": upstream_rows, "frontier": upstream_frontier},
+        "downstream": {"pgt_id": downstream_id, "result": downstream_rows, "frontier": downstream_frontier,
+                       "recovery_state": recovery_state},
+        "upstream_change_buffer": upstream_buffer,
+    })
+}
+
+#[cfg(feature = "e2e-unsafe-test-hooks")]
 #[ignore = "requires a separate TimescaleDB test-hook build"]
 #[tokio::test]
 async fn test_timescaledb_retention_backend() {
@@ -1246,7 +1422,7 @@ async fn test_timescaledb_protected_trim_reconciliation() {
     let db = measurements().await;
     let query = "SELECT public.time_bucket(interval '1 hour',ts) AS bucket,count(*) AS n \
                  FROM public.readings GROUP BY 1";
-    for name in ["trim_fast", "trim_slow", "trim_without_baseline"] {
+    for name in ["trim_fast", "trim_slow"] {
         create(&db, name, query, "DIFFERENTIAL").await;
     }
     let pgt_ids: Vec<i64> = sqlx::query_scalar(
@@ -1264,6 +1440,17 @@ async fn test_timescaledb_protected_trim_reconciliation() {
             .await
             .unwrap();
     assert!(fast_baseline.ends_with("members=2"), "{fast_baseline}");
+    let slow_initial_baseline: String =
+        sqlx::query_scalar("SELECT pgtrickle.hypertable_trim_baseline_test($1,$2)")
+            .bind(pgt_ids[1])
+            .bind(json!(cutoff))
+            .fetch_one(&db.pool)
+            .await
+            .unwrap();
+    assert!(
+        slow_initial_baseline.ends_with("members=2"),
+        "{slow_initial_baseline}"
+    );
     assert!(
         sqlx::query_scalar::<_, bool>(
             "SELECT column_snapshot ? 'hypertable_trim_baseline' \
@@ -1276,11 +1463,109 @@ async fn test_timescaledb_protected_trim_reconciliation() {
         "the test baseline must be durably present in the consumer dependency snapshot"
     );
 
+    let source_oid = db.table_oid("public.readings").await as i64;
+    let shared_frontier = ts::consumer_source_frontier(&db, pgt_ids[0], source_oid)
+        .await
+        .expect("first consumer source frontier");
+    let slow_shared_frontier = ts::consumer_source_frontier(&db, pgt_ids[1], source_oid)
+        .await
+        .expect("second consumer source frontier");
+    assert_ne!(
+        shared_frontier, slow_shared_frontier,
+        "the real fixture starts with independently committed consumer frontiers"
+    );
+    db.execute("INSERT INTO public.readings VALUES (900003,'2024-03-01 05:15:00+00',900003,17)")
+        .await;
+    let shared_change =
+        ts::change_buffer_events(&db, source_oid, Some(&shared_frontier), None).await;
+    assert_eq!(
+        shared_change.len(),
+        1,
+        "one identifiable shared CDC change: {shared_change:?}"
+    );
+    let shared_identity = shared_change[0].logical_identity();
+    assert_eq!(
+        ts::change_buffer_events(&db, source_oid, Some(&slow_shared_frontier), None)
+            .await
+            .iter()
+            .map(ts::ChangeBufferEvent::logical_identity)
+            .collect::<Vec<_>>(),
+        vec![shared_identity.clone()],
+        "the exact event is pending independently for both consumer frontiers"
+    );
+    db.refresh_st("trim_fast").await;
+    let still_required_by_slow =
+        ts::change_buffer_events(&db, source_oid, Some(&slow_shared_frontier), None).await;
+    assert_eq!(
+        still_required_by_slow
+            .iter()
+            .map(ts::ChangeBufferEvent::logical_identity)
+            .collect::<Vec<_>>(),
+        vec![shared_identity.clone()],
+        "fast consuming the change cannot delete the slow consumer's copy"
+    );
+    db.refresh_st("trim_slow").await;
+    let both_frontiers_pass_event: bool = sqlx::query_scalar(
+        "SELECT bool_and((frontier->'sources'->($2::text)->>'lsn')::pg_lsn >= $3::pg_lsn) \
+           FROM pgtrickle.pgt_stream_tables WHERE pgt_id=ANY($1::bigint[])",
+    )
+    .bind(&pgt_ids[..2])
+    .bind(source_oid.to_string())
+    .bind(shared_change[0].lsn.as_str())
+    .fetch_one(&db.pool)
+    .await
+    .unwrap();
+    assert!(both_frontiers_pass_event);
+    // The differential cleanup runs before applying the consumer's current
+    // window. A following real maintenance call sees both committed frontiers
+    // past the event and performs the now-safe delete.
+    db.refresh_st("trim_fast").await;
+    let after_both_consumed = ts::change_buffer_events(&db, source_oid, None, None).await;
+    assert!(
+        !after_both_consumed
+            .iter()
+            .any(|event| event.logical_identity() == shared_identity),
+        "the shared logical change is removed only after both real frontiers pass it: {after_both_consumed:?}"
+    );
+
+    // Keep the baseline-negative control out of the two-consumer ownership
+    // proof above; it starts from the current real consumer frontier.
+    create(&db, "trim_without_baseline", query, "DIFFERENTIAL").await;
+    let no_baseline_pgt_id: i64 = sqlx::query_scalar(
+        "SELECT pgt_id FROM pgtrickle.pgt_stream_tables WHERE pgt_name='trim_without_baseline'",
+    )
+    .fetch_one(&db.pool)
+    .await
+    .unwrap();
+    let pgt_ids = vec![pgt_ids[0], pgt_ids[1], no_baseline_pgt_id];
+    db.create_st(
+        "trim_downstream",
+        "SELECT bucket,n FROM public.trim_slow",
+        "1h",
+        "DIFFERENTIAL",
+    )
+    .await;
+
     // Give the slow consumer a later committed result and a different logical
     // membership baseline. The fast consumer must not inherit that evidence.
     db.execute("INSERT INTO public.readings VALUES (900002,'2024-03-02 10:15:00+00',900002,42)")
         .await;
+    let march2_change =
+        ts::change_buffer_events(&db, source_oid, Some(&shared_frontier), None).await;
+    assert_eq!(
+        march2_change.len(),
+        1,
+        "one exact CDC event remains pending before the advanced consumer refreshes: {march2_change:?}"
+    );
+    let march2_identity = march2_change[0].logical_identity();
     db.refresh_st("trim_slow").await;
+    assert!(
+        ts::change_buffer_events(&db, source_oid, Some(&shared_frontier), None)
+            .await
+            .iter()
+            .any(|event| event.logical_identity() == march2_identity),
+        "the fast and no-baseline consumers still own the March 2 event after slow advances"
+    );
     ts::assert_matches_query(&db, "trim_slow", query).await;
     let slow_baseline: String =
         sqlx::query_scalar("SELECT pgtrickle.hypertable_trim_baseline_test($1,$2)")
@@ -1311,6 +1596,17 @@ async fn test_timescaledb_protected_trim_reconciliation() {
             .await
             .unwrap();
     assert!(candidate.starts_with("candidate-only "), "{candidate}");
+    let slow_candidate_before_drop: String =
+        sqlx::query_scalar("SELECT pgtrickle.hypertable_retention_candidate_test($1,$2)")
+            .bind(pgt_ids[1])
+            .bind(json!(cutoff))
+            .fetch_one(&db.pool)
+            .await
+            .unwrap();
+    assert!(
+        slow_candidate_before_drop.starts_with("candidate-only "),
+        "{slow_candidate_before_drop}"
+    );
     // Freeze the cutoff-defined result before the independent source policy
     // runs. Comparing only with a query over the post-drop source would prove
     // live-source reconstruction, not equivalence to aligned TRIM semantics.
@@ -1325,6 +1621,19 @@ async fn test_timescaledb_protected_trim_reconciliation() {
     )
     .await;
 
+    let snapshot_before_reconcile = b12a_committed_snapshot(
+        &db,
+        "readings",
+        &[
+            "trim_fast",
+            "trim_slow",
+            "trim_without_baseline",
+            "trim_downstream",
+        ],
+    )
+    .await;
+    let downstream_before_reconcile =
+        b12a_downstream_snapshot(&db, "trim_slow", "trim_downstream").await;
     let fast_frontier_before: serde_json::Value =
         sqlx::query_scalar("SELECT frontier FROM pgtrickle.pgt_stream_tables WHERE pgt_id=$1")
             .bind(pgt_ids[0])
@@ -1337,6 +1646,23 @@ async fn test_timescaledb_protected_trim_reconciliation() {
             .fetch_one(&db.pool)
             .await
             .unwrap();
+    let fast_source_frontier_before = ts::consumer_source_frontier(&db, pgt_ids[0], source_oid)
+        .await
+        .expect("lagging consumer source frontier");
+    let pending_for_fast_before =
+        ts::change_buffer_events(&db, source_oid, Some(&fast_source_frontier_before), None).await;
+    assert!(
+        !pending_for_fast_before.is_empty(),
+        "the intentionally lagging consumer must have exact pending CDC events"
+    );
+    let fast_baseline_before =
+        snapshot_before_reconcile["consumers"]["trim_fast"]["retention_baseline"].clone();
+    let sentinel_before = ts::change_buffer_sentinel(&db, source_oid).await;
+    assert_eq!(
+        sentinel_before.len(),
+        1,
+        "exactly one registered CDC sentinel"
+    );
     let fast_rows_before: Option<serde_json::Value> = sqlx::query_scalar(
         "SELECT pg_catalog.jsonb_agg(pg_catalog.to_jsonb(t) ORDER BY t.bucket) FROM public.trim_fast t",
     )
@@ -1355,6 +1681,21 @@ async fn test_timescaledb_protected_trim_reconciliation() {
         "{rollback_result}"
     );
     rolled_back.rollback().await.unwrap();
+    assert_eq!(
+        snapshot_before_reconcile,
+        b12a_committed_snapshot(
+            &db,
+            "readings",
+            &[
+                "trim_fast",
+                "trim_slow",
+                "trim_without_baseline",
+                "trim_downstream"
+            ],
+        )
+        .await,
+        "full rollback must restore committed source, both consumers, frontiers, baselines, CDC, sentinel, and history"
+    );
     assert!(
         !sqlx::query_scalar::<_, bool>(
             "SELECT needs_reinit FROM pgtrickle.pgt_stream_tables WHERE pgt_id=$1",
@@ -1380,6 +1721,585 @@ async fn test_timescaledb_protected_trim_reconciliation() {
     .unwrap();
     assert_eq!(fast_rows_before, fast_rows_after_rollback);
 
+    // Each production-internal checkpoint is independently faulted from the
+    // same committed state. The successful retry is rolled back so the next
+    // case observes the identical input and ownership obligations.
+    for phase in [
+        "before_protection",
+        "after_protection",
+        "after_revalidation",
+        "during_reconstruction",
+        "after_apply",
+        "after_frontier_store",
+        "before_cdc_cleanup",
+        "after_cdc_cleanup",
+        "before_baseline_promotion",
+        "after_baseline_promotion",
+    ] {
+        let mut failed_tx = db.pool.begin().await.unwrap();
+        let failed_pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+            .fetch_one(&mut *failed_tx)
+            .await
+            .unwrap();
+        sqlx::query("SELECT set_config('pg_trickle.test_chaos_for_table',$1,true)")
+            .bind("trim_slow")
+            .execute(&mut *failed_tx)
+            .await
+            .unwrap();
+        sqlx::query("SELECT set_config('pg_trickle.test_chaos_phase',$1,true)")
+            .bind(phase)
+            .execute(&mut *failed_tx)
+            .await
+            .unwrap();
+        let failure = sqlx::query_scalar::<_, serde_json::Value>(
+            "SELECT pgtrickle.hypertable_trim_reconcile_test($1)",
+        )
+        .bind(pgt_ids[1])
+        .fetch_one(&mut *failed_tx)
+        .await
+        .expect_err("selected protected-refresh failpoint must abort the SQL call");
+        assert!(
+            failure.to_string().contains(&format!("phase={phase}")),
+            "wrong failure for {phase}: {failure}"
+        );
+        failed_tx.rollback().await.unwrap();
+        assert_eq!(
+            snapshot_before_reconcile,
+            b12a_committed_snapshot(
+                &db,
+                "readings",
+                &[
+                    "trim_fast",
+                    "trim_slow",
+                    "trim_without_baseline",
+                    "trim_downstream"
+                ],
+            )
+            .await,
+            "{phase} must roll back result, frontier, baseline, history, dependency, and CDC state"
+        );
+        assert_eq!(
+            downstream_before_reconcile,
+            b12a_downstream_snapshot(&db, "trim_slow", "trim_downstream").await,
+            "{phase} must not publish partial upstream output CDC or downstream state"
+        );
+        assert!(
+            sqlx::query_scalar::<_, bool>(
+                "SELECT NOT EXISTS (SELECT FROM pg_catalog.pg_locks \
+                 WHERE pid=$1 AND relation='public.readings'::regclass AND granted)",
+            )
+            .bind(failed_pid)
+            .fetch_one(&db.pool)
+            .await
+            .unwrap(),
+            "{phase} must release transaction-owned source locks after rollback"
+        );
+        assert_eq!(
+            pending_for_fast_before
+                .iter()
+                .map(ts::ChangeBufferEvent::exact_buffer_identity)
+                .collect::<Vec<_>>(),
+            ts::change_buffer_events(&db, source_oid, Some(&fast_source_frontier_before), None)
+                .await
+                .iter()
+                .map(ts::ChangeBufferEvent::exact_buffer_identity)
+                .collect::<Vec<_>>(),
+            "{phase} must preserve every exact event still required by trim_fast"
+        );
+
+        let mut retry_tx = db.pool.begin().await.unwrap();
+        let retry: serde_json::Value =
+            sqlx::query_scalar("SELECT pgtrickle.hypertable_trim_reconcile_test($1)")
+                .bind(pgt_ids[1])
+                .fetch_one(&mut *retry_tx)
+                .await
+                .unwrap();
+        assert_eq!(
+            retry["trim_reconciliation"]["group_proof"]["status"], "qualified",
+            "valid retry after {phase}: {retry}"
+        );
+        let retry_matches_reference: bool = sqlx::query_scalar(
+            "SELECT NOT EXISTS (SELECT bucket,n FROM public.trim_slow EXCEPT ALL SELECT bucket,n FROM public.trim_expected_reference) \
+             AND NOT EXISTS (SELECT bucket,n FROM public.trim_expected_reference EXCEPT ALL SELECT bucket,n FROM public.trim_slow)",
+        )
+        .fetch_one(&mut *retry_tx)
+        .await
+        .unwrap();
+        assert!(
+            retry_matches_reference,
+            "valid retry after {phase}: {retry}"
+        );
+        retry_tx.rollback().await.unwrap();
+        assert_eq!(
+            snapshot_before_reconcile,
+            b12a_committed_snapshot(
+                &db,
+                "readings",
+                &[
+                    "trim_fast",
+                    "trim_slow",
+                    "trim_without_baseline",
+                    "trim_downstream"
+                ],
+            )
+            .await,
+            "rollback of the successful retry after {phase} must restore the complete committed snapshot"
+        );
+        assert_eq!(
+            downstream_before_reconcile,
+            b12a_downstream_snapshot(&db, "trim_slow", "trim_downstream").await,
+            "full rollback after {phase} must restore upstream-to-downstream CDC and downstream state"
+        );
+    }
+
+    // A source-root lock timeout is observed while the protected call is
+    // blocked, then the exact committed snapshot and downstream buffer are
+    // checked after both transactions release their locks.
+    let mut lock_holder = db.pool.begin().await.unwrap();
+    let holder_pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(&mut *lock_holder)
+        .await
+        .unwrap();
+    sqlx::query("LOCK TABLE ONLY public.readings IN ACCESS EXCLUSIVE MODE")
+        .execute(&mut *lock_holder)
+        .await
+        .unwrap();
+    let timeout_pool = db.pool.clone();
+    let slow_pgt_id = pgt_ids[1];
+    let (timeout_pid_tx, timeout_pid_rx) = tokio::sync::oneshot::channel();
+    let timeout_task = tokio::spawn(async move {
+        let mut tx = timeout_pool.begin().await.unwrap();
+        let pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+            .fetch_one(&mut *tx)
+            .await
+            .unwrap();
+        sqlx::query("SELECT set_config('lock_timeout','250ms',true)")
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        timeout_pid_tx.send(pid).unwrap();
+        let result = sqlx::query_scalar::<_, serde_json::Value>(
+            "SELECT pgtrickle.hypertable_trim_reconcile_test($1)",
+        )
+        .bind(slow_pgt_id)
+        .fetch_one(&mut *tx)
+        .await;
+        let error = result.expect_err("protected reconciliation must hit the held source lock");
+        let rollback = tx.rollback().await;
+        (error.to_string(), rollback)
+    });
+    let timeout_pid = timeout_pid_rx.await.unwrap();
+    assert!(
+        db.wait_for_condition(
+            "protected reconciliation waits on the held source lock",
+            &format!(
+                "SELECT EXISTS (SELECT FROM pg_catalog.pg_stat_activity a \
+                 WHERE a.pid={timeout_pid} AND a.wait_event_type='Lock' \
+                   AND {holder_pid}=ANY(pg_catalog.pg_blocking_pids(a.pid)))"
+            ),
+            Duration::from_secs(5),
+            Duration::from_millis(10),
+        )
+        .await,
+        "lock timeout witness must first observe the actual protected wait"
+    );
+    let (timeout_error, timeout_rollback) =
+        tokio::time::timeout(Duration::from_secs(5), timeout_task)
+            .await
+            .expect("lock-timeout witness did not finish")
+            .unwrap();
+    assert!(timeout_error.contains("lock timeout"), "{timeout_error}");
+    timeout_rollback.unwrap();
+    lock_holder.rollback().await.unwrap();
+    assert_eq!(
+        snapshot_before_reconcile,
+        b12a_committed_snapshot(
+            &db,
+            "readings",
+            &[
+                "trim_fast",
+                "trim_slow",
+                "trim_without_baseline",
+                "trim_downstream"
+            ],
+        )
+        .await
+    );
+    assert_eq!(
+        downstream_before_reconcile,
+        b12a_downstream_snapshot(&db, "trim_slow", "trim_downstream").await
+    );
+
+    // Cancellation is synchronized at the actual post-protection advisory
+    // checkpoint. The failed subtransaction is rolled back before state is
+    // observed independently.
+    let mut barrier_holder = db.pool.begin().await.unwrap();
+    let barrier_holder_pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(&mut *barrier_holder)
+        .await
+        .unwrap();
+    sqlx::query("SELECT pg_advisory_xact_lock($1::int,$2)")
+        .bind(i32::try_from(pgt_ids[1]).unwrap())
+        .bind(11_i32)
+        .execute(&mut *barrier_holder)
+        .await
+        .unwrap();
+    let cancel_pool = db.pool.clone();
+    let slow_pgt_id = pgt_ids[1];
+    let (cancel_pid_tx, cancel_pid_rx) = tokio::sync::oneshot::channel();
+    let cancel_task = tokio::spawn(async move {
+        let mut tx = cancel_pool.begin().await.unwrap();
+        let pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+            .fetch_one(&mut *tx)
+            .await
+            .unwrap();
+        sqlx::query("SELECT set_config('pg_trickle.test_chaos_for_table','trim_slow',true)")
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        sqlx::query("SELECT set_config('pg_trickle.test_chaos_phase','after_protection',true)")
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        cancel_pid_tx.send(pid).unwrap();
+        let result = sqlx::query_scalar::<_, serde_json::Value>(
+            "SELECT pgtrickle.hypertable_trim_reconcile_test($1)",
+        )
+        .bind(slow_pgt_id)
+        .fetch_one(&mut *tx)
+        .await;
+        let error = result.expect_err("cancelled protected reconciliation must fail");
+        let rollback = tx.rollback().await;
+        (error.to_string(), rollback)
+    });
+    let cancel_pid = cancel_pid_rx.await.unwrap();
+    assert!(
+        db.wait_for_condition(
+            "protected reconciliation reaches the synchronized cancellation boundary",
+            &format!(
+                "SELECT EXISTS (SELECT FROM pg_catalog.pg_stat_activity a \
+                 WHERE a.pid={cancel_pid} \
+                   AND a.application_name LIKE 'pgt_atomicity:{0}:after_protection:%' \
+                   AND a.wait_event_type='Lock' \
+                   AND {barrier_holder_pid}=ANY(pg_catalog.pg_blocking_pids(a.pid)))",
+                pgt_ids[1]
+            ),
+            Duration::from_secs(5),
+            Duration::from_millis(10),
+        )
+        .await,
+        "cancellation witness must synchronize on the actual protected boundary"
+    );
+    let cancelled: bool = sqlx::query_scalar("SELECT pg_cancel_backend($1)")
+        .bind(cancel_pid)
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
+    assert!(cancelled);
+    let (cancel_error, cancel_rollback) = tokio::time::timeout(Duration::from_secs(5), cancel_task)
+        .await
+        .expect("cancelled witness did not finish")
+        .unwrap();
+    assert!(
+        cancel_error.contains("canceling statement due to user request"),
+        "{cancel_error}"
+    );
+    cancel_rollback.unwrap();
+    barrier_holder.rollback().await.unwrap();
+    assert_eq!(
+        snapshot_before_reconcile,
+        b12a_committed_snapshot(
+            &db,
+            "readings",
+            &[
+                "trim_fast",
+                "trim_slow",
+                "trim_without_baseline",
+                "trim_downstream"
+            ],
+        )
+        .await
+    );
+    assert_eq!(
+        downstream_before_reconcile,
+        b12a_downstream_snapshot(&db, "trim_slow", "trim_downstream").await
+    );
+
+    // Savepoint rollback is a distinct boundary from ending the outer
+    // transaction. These checkpoints cover protected/revalidated state,
+    // reconstruction writes, baseline work, and frontier finalization.
+    for phase in [
+        "after_revalidation",
+        "during_reconstruction",
+        "after_baseline_promotion",
+        "after_frontier_store",
+    ] {
+        let mut tx = db.pool.begin().await.unwrap();
+        sqlx::query("SAVEPOINT b12a_fault")
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        sqlx::query("SELECT set_config('pg_trickle.test_chaos_for_table',$1,true)")
+            .bind("trim_slow")
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        sqlx::query("SELECT set_config('pg_trickle.test_chaos_phase',$1,true)")
+            .bind(phase)
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        let failure = sqlx::query_scalar::<_, serde_json::Value>(
+            "SELECT pgtrickle.hypertable_trim_reconcile_test($1)",
+        )
+        .bind(pgt_ids[1])
+        .fetch_one(&mut *tx)
+        .await
+        .expect_err("savepoint-selected failpoint must abort only its subtransaction");
+        assert!(failure.to_string().contains(&format!("phase={phase}")));
+        sqlx::query("ROLLBACK TO SAVEPOINT b12a_fault")
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        let settings_reset: bool = sqlx::query_scalar(
+            "SELECT coalesce(current_setting('pg_trickle.test_chaos_for_table',true),'') = '' \
+                 AND coalesce(current_setting('pg_trickle.test_chaos_phase',true),'') IN ('','before_apply')",
+        )
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+        assert!(
+            settings_reset,
+            "{phase} test configuration leaked past savepoint rollback"
+        );
+        let source_locks_released: bool = sqlx::query_scalar(
+            "SELECT NOT EXISTS (SELECT FROM pg_catalog.pg_locks \
+             WHERE pid=pg_backend_pid() AND relation='public.readings'::regclass AND granted)",
+        )
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+        assert!(
+            source_locks_released,
+            "{phase} subtransaction-owned source locks survived rollback"
+        );
+        sqlx::query("SELECT 1").execute(&mut *tx).await.unwrap();
+        tx.commit().await.unwrap();
+        assert_eq!(
+            snapshot_before_reconcile,
+            b12a_committed_snapshot(
+                &db,
+                "readings",
+                &[
+                    "trim_fast",
+                    "trim_slow",
+                    "trim_without_baseline",
+                    "trim_downstream"
+                ],
+            )
+            .await,
+            "savepoint rollback at {phase} must preserve the outer committed state"
+        );
+        assert_eq!(
+            downstream_before_reconcile,
+            b12a_downstream_snapshot(&db, "trim_slow", "trim_downstream").await,
+            "savepoint rollback at {phase} must preserve downstream rows, frontier, and CDC"
+        );
+    }
+
+    // The advanced consumer (slow) reconciles first. The lagging consumer
+    // (fast) remains committed at its own old result/frontier/baseline.
+    let mut enclosing_tx = db.pool.begin().await.unwrap();
+    sqlx::query("SAVEPOINT b12a_recover")
+        .execute(&mut *enclosing_tx)
+        .await
+        .unwrap();
+    sqlx::query("SELECT set_config('pg_trickle.test_chaos_for_table',$1,true)")
+        .bind("trim_slow")
+        .execute(&mut *enclosing_tx)
+        .await
+        .unwrap();
+    sqlx::query("SELECT set_config('pg_trickle.test_chaos_phase',$1,true)")
+        .bind("after_revalidation")
+        .execute(&mut *enclosing_tx)
+        .await
+        .unwrap();
+    let savepoint_failure = sqlx::query_scalar::<_, serde_json::Value>(
+        "SELECT pgtrickle.hypertable_trim_reconcile_test($1)",
+    )
+    .bind(pgt_ids[1])
+    .fetch_one(&mut *enclosing_tx)
+    .await
+    .expect_err("the protected refresh must fail inside the savepoint");
+    assert!(
+        savepoint_failure
+            .to_string()
+            .contains("phase=after_revalidation")
+    );
+    sqlx::query("ROLLBACK TO SAVEPOINT b12a_recover")
+        .execute(&mut *enclosing_tx)
+        .await
+        .unwrap();
+    let slow: serde_json::Value =
+        sqlx::query_scalar("SELECT pgtrickle.hypertable_trim_reconcile_test($1)")
+            .bind(pgt_ids[1])
+            .fetch_one(&mut *enclosing_tx)
+            .await
+            .unwrap();
+    enclosing_tx.commit().await.unwrap();
+    assert_eq!(slow["history_action"], "Reinitialize", "{slow}");
+    assert_eq!(
+        slow["trim_reconciliation"]["strategy"], "PROTECTED_REINITIALIZE",
+        "{slow}"
+    );
+    assert_eq!(
+        slow["trim_reconciliation"]["group_proof"]["status"], "qualified",
+        "{slow}"
+    );
+    assert_eq!(slow["trim_reconciliation"]["baseline_members"], 3, "{slow}");
+    assert_eq!(slow["trim_reconciliation"]["current_members"], 2, "{slow}");
+    assert_eq!(
+        slow["trim_reconciliation"]["cutoff"],
+        json!({"kind": "TIMESTAMPTZ", "value": 8826 * DAY_US}),
+        "{slow}"
+    );
+    assert_eq!(
+        slow["trim_reconciliation"]["previous_ranges"]
+            .as_array()
+            .unwrap()
+            .len(),
+        3,
+        "{slow}"
+    );
+    assert_eq!(
+        slow["trim_reconciliation"]["current_ranges"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2,
+        "{slow}"
+    );
+    assert_eq!(
+        slow["trim_reconciliation"]["transaction_isolation"], "READ COMMITTED",
+        "{slow}"
+    );
+    assert_eq!(
+        slow["trim_reconciliation"]["added"]
+            .as_array()
+            .unwrap()
+            .len(),
+        0,
+        "{slow}"
+    );
+    let advanced_history = ts::refresh_evidence(&db, "trim_slow").await;
+    assert_eq!(
+        advanced_history.action, "REINITIALIZE",
+        "{advanced_history:?}"
+    );
+    assert_eq!(advanced_history.status, "COMPLETED", "{advanced_history:?}");
+    assert_eq!(advanced_history.effective_mode.as_deref(), Some("FULL"));
+    assert!(!advanced_history.full_fallback, "{advanced_history:?}");
+    ts::assert_matches_query(&db, "trim_slow", query).await;
+    ts::assert_matches_query(
+        &db,
+        "trim_slow",
+        "SELECT bucket,n FROM public.trim_expected_reference",
+    )
+    .await;
+
+    let downstream_after_upstream =
+        b12a_downstream_snapshot(&db, "trim_slow", "trim_downstream").await;
+    assert_eq!(
+        downstream_before_reconcile["downstream"]["result"],
+        downstream_after_upstream["downstream"]["result"],
+        "downstream output remains at its committed state until its own maintenance runs"
+    );
+    assert_eq!(
+        downstream_before_reconcile["downstream"]["frontier"],
+        downstream_after_upstream["downstream"]["frontier"],
+        "upstream protected reconciliation cannot advance the downstream frontier"
+    );
+    assert_ne!(
+        downstream_before_reconcile["upstream_change_buffer"],
+        downstream_after_upstream["upstream_change_buffer"],
+        "successful protected reconciliation publishes its upstream output delta transactionally"
+    );
+    db.refresh_st("trim_downstream").await;
+    let downstream_history = ts::refresh_evidence(&db, "trim_downstream").await;
+    assert_eq!(
+        downstream_history.status, "COMPLETED",
+        "{downstream_history:?}"
+    );
+    ts::assert_matches_query(
+        &db,
+        "trim_downstream",
+        "SELECT bucket,n FROM public.trim_expected_reference",
+    )
+    .await;
+    let downstream_after_refresh =
+        b12a_downstream_snapshot(&db, "trim_slow", "trim_downstream").await;
+    assert_ne!(
+        downstream_after_upstream["downstream"]["frontier"],
+        downstream_after_refresh["downstream"]["frontier"],
+        "downstream frontier advances only after downstream maintenance completes"
+    );
+
+    let snapshot_after_slow = b12a_committed_snapshot(
+        &db,
+        "readings",
+        &[
+            "trim_fast",
+            "trim_slow",
+            "trim_without_baseline",
+            "trim_downstream",
+        ],
+    )
+    .await;
+    assert_eq!(
+        snapshot_before_reconcile["consumers"]["trim_fast"],
+        snapshot_after_slow["consumers"]["trim_fast"],
+        "A's successful protected recovery cannot change B's committed result, frontier, baseline, recovery state, dependencies, or history"
+    );
+    let pending_for_fast_after =
+        ts::change_buffer_events(&db, source_oid, Some(&fast_source_frontier_before), None).await;
+    assert_eq!(
+        pending_for_fast_before
+            .iter()
+            .map(ts::ChangeBufferEvent::exact_buffer_identity)
+            .collect::<Vec<_>>(),
+        pending_for_fast_after
+            .iter()
+            .map(ts::ChangeBufferEvent::exact_buffer_identity)
+            .collect::<Vec<_>>(),
+        "A's FULL cleanup must preserve every exact CDC event still required by B"
+    );
+    assert_eq!(
+        ts::change_buffer_sentinel(&db, source_oid).await,
+        sentinel_before,
+        "cleanup must preserve the registered control sentinel"
+    );
+    let slow_frontier_after_slow: serde_json::Value =
+        sqlx::query_scalar("SELECT frontier FROM pgtrickle.pgt_stream_tables WHERE pgt_id=$1")
+            .bind(pgt_ids[1])
+            .fetch_one(&db.pool)
+            .await
+            .unwrap();
+    assert_ne!(slow_frontier_before, slow_frontier_after_slow);
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>(
+            "SELECT jsonb_array_length(column_snapshot->'hypertable_trim_baseline'->'members')::bigint \
+             FROM pgtrickle.pgt_dependencies WHERE pgt_id=$1",
+        )
+        .bind(pgt_ids[1])
+        .fetch_one(&db.pool)
+        .await
+        .unwrap(),
+        2,
+        "qualified retention certification promotes only A's baseline"
+    );
+
+    // B catches up through its own protected FULL. Its older baseline cannot
+    // certify the newly appeared March 2 range and therefore stays unchanged.
     let fast: serde_json::Value =
         sqlx::query_scalar("SELECT pgtrickle.hypertable_trim_reconcile_test($1)")
             .bind(pgt_ids[0])
@@ -1387,39 +2307,24 @@ async fn test_timescaledb_protected_trim_reconciliation() {
             .await
             .unwrap();
     assert_eq!(fast["history_action"], "Reinitialize", "{fast}");
-    assert_eq!(
-        fast["trim_reconciliation"]["strategy"], "PROTECTED_REINITIALIZE",
-        "{fast}"
-    );
+    assert_eq!(fast["trim_reconciliation"]["baseline_members"], 2, "{fast}");
+    assert_eq!(fast["trim_reconciliation"]["current_members"], 2, "{fast}");
     assert_eq!(
         fast["trim_reconciliation"]["group_proof"]["status"], "incomplete",
         "{fast}"
     );
-    assert_eq!(fast["trim_reconciliation"]["baseline_members"], 2, "{fast}");
-    assert_eq!(fast["trim_reconciliation"]["current_members"], 2, "{fast}");
     assert_eq!(
-        fast["trim_reconciliation"]["cutoff"],
+        fast["trim_reconciliation"]["group_proof"]["reason"], "ContradictoryMetadata",
+        "{fast}"
+    );
+    assert_eq!(
+        fast["trim_reconciliation"]["removed"][0]["lower"],
+        json!({"kind": "TIMESTAMPTZ", "value": 8825 * DAY_US}),
+        "{fast}"
+    );
+    assert_eq!(
+        fast["trim_reconciliation"]["removed"][0]["upper"],
         json!({"kind": "TIMESTAMPTZ", "value": 8826 * DAY_US}),
-        "{fast}"
-    );
-    assert_eq!(
-        fast["trim_reconciliation"]["previous_ranges"]
-            .as_array()
-            .unwrap()
-            .len(),
-        2,
-        "{fast}"
-    );
-    assert_eq!(
-        fast["trim_reconciliation"]["current_ranges"]
-            .as_array()
-            .unwrap()
-            .len(),
-        2,
-        "{fast}"
-    );
-    assert_eq!(
-        fast["trim_reconciliation"]["transaction_isolation"], "READ COMMITTED",
         "{fast}"
     );
     assert_eq!(
@@ -1430,17 +2335,14 @@ async fn test_timescaledb_protected_trim_reconciliation() {
         1,
         "{fast}"
     );
+    let lagging_history = ts::refresh_evidence(&db, "trim_fast").await;
     assert_eq!(
-        sqlx::query_scalar::<_, i64>(
-            "SELECT jsonb_array_length(column_snapshot->'hypertable_trim_baseline'->'members')::bigint \
-             FROM pgtrickle.pgt_dependencies WHERE pgt_id=$1",
-        )
-        .bind(pgt_ids[0])
-        .fetch_one(&db.pool)
-        .await
-        .unwrap(),
-        2
+        lagging_history.action, "REINITIALIZE",
+        "{lagging_history:?}"
     );
+    assert_eq!(lagging_history.status, "COMPLETED", "{lagging_history:?}");
+    assert_eq!(lagging_history.effective_mode.as_deref(), Some("FULL"));
+    assert!(!lagging_history.full_fallback, "{lagging_history:?}");
     ts::assert_matches_query(&db, "trim_fast", query).await;
     ts::assert_matches_query(
         &db,
@@ -1448,46 +2350,33 @@ async fn test_timescaledb_protected_trim_reconciliation() {
         "SELECT bucket,n FROM public.trim_expected_reference",
     )
     .await;
-
-    // Baselines are per consumer. Refreshing the fast consumer cannot certify
-    // the slow one's prior membership or advance its frontier.
+    let fast_baseline_after = b12a_committed_snapshot(
+        &db,
+        "readings",
+        &[
+            "trim_fast",
+            "trim_slow",
+            "trim_without_baseline",
+            "trim_downstream",
+        ],
+    )
+    .await["consumers"]["trim_fast"]["retention_baseline"]
+        .clone();
+    assert_eq!(fast_baseline_before, fast_baseline_after);
     let slow_frontier_after_fast: serde_json::Value =
         sqlx::query_scalar("SELECT frontier FROM pgtrickle.pgt_stream_tables WHERE pgt_id=$1")
             .bind(pgt_ids[1])
             .fetch_one(&db.pool)
             .await
             .unwrap();
-    assert_eq!(slow_frontier_before, slow_frontier_after_fast);
-    let slow: serde_json::Value =
-        sqlx::query_scalar("SELECT pgtrickle.hypertable_trim_reconcile_test($1)")
-            .bind(pgt_ids[1])
-            .fetch_one(&db.pool)
+    assert_eq!(slow_frontier_after_slow, slow_frontier_after_fast);
+    assert!(
+        ts::change_buffer_events(&db, source_oid, Some(&fast_source_frontier_before), None)
             .await
-            .unwrap();
-    assert_eq!(slow["history_action"], "Reinitialize", "{slow}");
-    assert_eq!(slow["trim_reconciliation"]["baseline_members"], 3, "{slow}");
-    assert_eq!(slow["trim_reconciliation"]["current_members"], 2, "{slow}");
-    assert_eq!(
-        slow["trim_reconciliation"]["removed"][0]["lower"],
-        json!({"kind": "TIMESTAMPTZ", "value": 8825 * DAY_US}),
-        "{slow}"
+            .iter()
+            .any(|event| event.logical_identity() == march2_identity),
+        "trim_without_baseline still owns the March 2 event after both protected consumers catch up"
     );
-    assert_eq!(
-        slow["trim_reconciliation"]["removed"][0]["upper"],
-        json!({"kind": "TIMESTAMPTZ", "value": 8826 * DAY_US}),
-        "{slow}"
-    );
-    assert_eq!(
-        slow["trim_reconciliation"]["group_proof"]["status"], "qualified",
-        "{slow}"
-    );
-    ts::assert_matches_query(&db, "trim_slow", query).await;
-    ts::assert_matches_query(
-        &db,
-        "trim_slow",
-        "SELECT bucket,n FROM public.trim_expected_reference",
-    )
-    .await;
 
     let legacy: serde_json::Value =
         sqlx::query_scalar("SELECT pgtrickle.hypertable_trim_reconcile_test($1)")
@@ -1498,9 +2387,24 @@ async fn test_timescaledb_protected_trim_reconciliation() {
     assert_eq!(legacy["history_action"], "Reinitialize", "{legacy}");
     assert!(legacy["trim_reconciliation"].is_null(), "{legacy}");
     ts::assert_matches_query(&db, "trim_without_baseline", query).await;
+    assert!(
+        !ts::change_buffer_events(&db, source_oid, None, None)
+            .await
+            .iter()
+            .any(|event| event.logical_identity() == march2_identity),
+        "the March 2 event becomes cleanup-eligible only after the final real consumer catches up"
+    );
 
+    let downstream_before_followup =
+        b12a_downstream_snapshot(&db, "trim_slow", "trim_downstream").await;
     db.execute("INSERT INTO public.readings VALUES (900001,'2024-03-01 10:15:00+00',900001,42)")
         .await;
+    db.execute(
+        "CREATE TABLE public.trim_expected_followup AS \
+         SELECT public.time_bucket(interval '1 hour',ts) AS bucket,count(*) AS n \
+         FROM public.readings WHERE ts >= TIMESTAMPTZ '2024-03-01 00:00:00+00' GROUP BY 1",
+    )
+    .await;
     db.refresh_st("trim_fast").await;
     let action: String = sqlx::query_scalar(
         "SELECT action FROM pgtrickle.pgt_refresh_history WHERE pgt_id=$1 ORDER BY refresh_id DESC LIMIT 1",
@@ -1511,6 +2415,40 @@ async fn test_timescaledb_protected_trim_reconciliation() {
     .unwrap();
     assert_eq!(action, "DIFFERENTIAL");
     ts::assert_matches_query(&db, "trim_fast", query).await;
+    db.refresh_st("trim_slow").await;
+    let slow_action: String = sqlx::query_scalar(
+        "SELECT action FROM pgtrickle.pgt_refresh_history WHERE pgt_id=$1 ORDER BY refresh_id DESC LIMIT 1",
+    )
+    .bind(pgt_ids[1])
+    .fetch_one(&db.pool)
+    .await
+    .unwrap();
+    assert_eq!(slow_action, "DIFFERENTIAL");
+    ts::assert_matches_query(&db, "trim_slow", query).await;
+    let downstream_after_upstream_followup =
+        b12a_downstream_snapshot(&db, "trim_slow", "trim_downstream").await;
+    assert_eq!(
+        downstream_before_followup["downstream"]["result"],
+        downstream_after_upstream_followup["downstream"]["result"]
+    );
+    assert_ne!(
+        downstream_before_followup["upstream_change_buffer"],
+        downstream_after_upstream_followup["upstream_change_buffer"],
+        "ordinary differential maintenance publishes downstream CDC"
+    );
+    db.refresh_st("trim_downstream").await;
+    ts::assert_matches_query(
+        &db,
+        "trim_downstream",
+        "SELECT bucket,n FROM public.trim_expected_followup",
+    )
+    .await;
+    let downstream_after_followup =
+        b12a_downstream_snapshot(&db, "trim_slow", "trim_downstream").await;
+    assert_ne!(
+        downstream_after_upstream_followup["downstream"]["frontier"],
+        downstream_after_followup["downstream"]["frontier"]
+    );
 
     // TimescaleDB removal must wait while protected reinitialization owns
     // the source-root and parent-first topology locks through commit.

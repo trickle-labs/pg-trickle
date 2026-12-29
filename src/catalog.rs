@@ -3465,6 +3465,10 @@ pub(crate) fn reconcile_source_descendants(
         }
     }
 
+    if let Some(message) = crate::refresh::test_atomicity_barrier(&st, "after_protection", 1) {
+        return Err(PgTrickleError::TestAtomicityFailpoint(message));
+    }
+
     let mut invalidated: Vec<(pg_sys::Oid, Vec<u32>, bool, bool)> = Vec::new();
     let mut chunk_additions_only: Vec<pg_sys::Oid> = Vec::new();
 
@@ -3759,6 +3763,11 @@ pub(crate) fn promote_descendant_snapshots_after_reinit(pgt_id: i64) -> Result<(
                     "failed to observe protected hypertable TRIM baseline after recovery: {error}"
                 ))
             })?;
+            if let Some(message) =
+                crate::refresh::test_atomicity_barrier(&st, "before_baseline_promotion", 1)
+            {
+                return Err(PgTrickleError::TestAtomicityFailpoint(message));
+            }
             store_hypertable_trim_baseline(pgt_id, dep.source_relid, &baseline).map_err(
                 |error| {
                     PgTrickleError::InternalError(format!(
@@ -3766,6 +3775,11 @@ pub(crate) fn promote_descendant_snapshots_after_reinit(pgt_id: i64) -> Result<(
                     ))
                 },
             )?;
+            if let Some(message) =
+                crate::refresh::test_atomicity_barrier(&st, "after_baseline_promotion", 1)
+            {
+                return Err(PgTrickleError::TestAtomicityFailpoint(message));
+            }
         }
     }
     Ok(())

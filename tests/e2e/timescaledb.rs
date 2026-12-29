@@ -24,6 +24,47 @@ pub struct RefreshEvidence {
     pub consumer_frontier: Option<String>,
 }
 
+pub type ChangeBufferLogicalIdentity = (
+    Option<String>,
+    String,
+    String,
+    String,
+    serde_json::Value,
+    String,
+    serde_json::Value,
+);
+pub type ExactChangeBufferIdentity = (i64, ChangeBufferLogicalIdentity);
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, sqlx::FromRow)]
+pub struct ChangeBufferEvent {
+    pub change_id: i64,
+    pub lsn: String,
+    pub action: String,
+    pub source_xid: Option<String>,
+    pub row_identity: String,
+    pub changed_cols: serde_json::Value,
+    pub capture_relid: String,
+    pub captured_image: serde_json::Value,
+}
+
+impl ChangeBufferEvent {
+    pub fn logical_identity(&self) -> ChangeBufferLogicalIdentity {
+        (
+            self.source_xid.clone(),
+            self.lsn.clone(),
+            self.action.clone(),
+            self.row_identity.clone(),
+            self.changed_cols.clone(),
+            self.capture_relid.clone(),
+            self.captured_image.clone(),
+        )
+    }
+
+    pub fn exact_buffer_identity(&self) -> ExactChangeBufferIdentity {
+        (self.change_id, self.logical_identity())
+    }
+}
+
 pub async fn setup(db: &E2eDb) -> String {
     db.execute("CREATE EXTENSION IF NOT EXISTS timescaledb CASCADE")
         .await;
@@ -163,6 +204,66 @@ pub async fn pending_buffer_rows(db: &E2eDb, source_relation: &str) -> i64 {
     let buffer = db.change_buffer_table(source_oid).await;
     db.query_scalar(&format!("SELECT count(*) FROM {buffer}"))
         .await
+}
+
+/// Read logical source CDC events, optionally restricted to one consumer's
+/// unconsumed `lsn > frontier` window. `change_id` is retained as physical
+/// ordering evidence; ownership assertions compare `logical_identity()`.
+pub async fn change_buffer_events(
+    db: &E2eDb,
+    source_oid: i64,
+    after_lsn: Option<&str>,
+    through_lsn: Option<&str>,
+) -> Vec<ChangeBufferEvent> {
+    let buffer = db.change_buffer_table(source_oid).await;
+    sqlx::query_as::<_, ChangeBufferEvent>(sqlx::AssertSqlSafe(format!(
+        "SELECT change_id, lsn::text AS lsn, pg_catalog.btrim(action::text) AS action, \
+                source_xid::text AS source_xid, \
+                pg_catalog.encode(__pgt_row_id, 'hex') AS row_identity, \
+                COALESCE(to_jsonb(changed_cols), 'null'::jsonb) AS changed_cols, \
+                capture_relid::text AS capture_relid, \
+                pg_catalog.to_jsonb(c) - ARRAY[\
+                    'change_id','lsn','action','source_xid','source_commit_at',\
+                    '__pgt_row_id','changed_cols','capture_relid','__pgt_trace_context'\
+                ] AS captured_image \
+           FROM {buffer} c \
+          WHERE action IN ('I','D','T') \
+            AND ($1::text IS NULL OR lsn > $1::pg_lsn) \
+            AND ($2::text IS NULL OR lsn <= $2::pg_lsn) \
+          ORDER BY lsn, change_id"
+    )))
+    .bind(after_lsn)
+    .bind(through_lsn)
+    .fetch_all(&db.pool)
+    .await
+    .unwrap_or_else(|error| {
+        panic!("failed to read logical CDC events for source {source_oid}: {error}")
+    })
+}
+
+/// Read the installed crash-recovery sentinel independently of ordinary CDC.
+pub async fn change_buffer_sentinel(db: &E2eDb, source_oid: i64) -> Vec<(i64, String, String)> {
+    let buffer = db.change_buffer_table(source_oid).await;
+    sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        "SELECT change_id, lsn::text, pg_catalog.encode(__pgt_row_id, 'hex') \
+           FROM {buffer} WHERE action = 'S' ORDER BY change_id"
+    )))
+    .fetch_all(&db.pool)
+    .await
+    .unwrap_or_else(|error| panic!("failed to read CDC sentinel for source {source_oid}: {error}"))
+}
+
+pub async fn consumer_source_frontier(db: &E2eDb, pgt_id: i64, source_oid: i64) -> Option<String> {
+    sqlx::query_scalar(
+        "SELECT frontier->'sources'->($2::text)->>'lsn' \
+           FROM pgtrickle.pgt_stream_tables WHERE pgt_id = $1",
+    )
+    .bind(pgt_id)
+    .bind(source_oid.to_string())
+    .fetch_optional(&db.pool)
+    .await
+    .unwrap_or_else(|error| panic!("failed to read source frontier for consumer {pgt_id}: {error}"))
+    .flatten()
 }
 
 pub async fn refresh_evidence(db: &E2eDb, st_name: &str) -> RefreshEvidence {

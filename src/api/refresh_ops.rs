@@ -385,6 +385,9 @@ pub(crate) fn execute_manual_refresh(
     let mut checked = st.clone();
     let mut trim_reconciliation = None;
     if !refresh::is_retention_catchup() {
+        if let Some(message) = refresh::test_atomicity_barrier(st, "before_protection", 1) {
+            return Err(PgTrickleError::TestAtomicityFailpoint(message));
+        }
         match crate::catalog::reconcile_source_descendants(st.pgt_id)? {
             crate::catalog::DescendantReconcileOutcome::NoActionNeeded(evidence) => {
                 trim_reconciliation = evidence;
@@ -397,6 +400,9 @@ pub(crate) fn execute_manual_refresh(
             crate::catalog::DescendantReconcileOutcome::Suspended(reason) => {
                 return Err(PgTrickleError::InvalidArgument(reason));
             }
+        }
+        if let Some(message) = refresh::test_atomicity_barrier(st, "after_revalidation", 1) {
+            return Err(PgTrickleError::TestAtomicityFailpoint(message));
         }
     }
     let st = &checked;
@@ -1018,7 +1024,11 @@ fn execute_manual_full_refresh_target(
     };
     refresh::with_stream_owner(st, || {
         Spi::run(&replacement_sql) // nosemgrep: rust.spi.run.dynamic-format — buffer name is catalog-derived.
-            .map_err(|e| PgTrickleError::SpiError(e.to_string()))
+            .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
+        if let Some(message) = refresh::test_atomicity_barrier(st, "during_reconstruction", 1) {
+            return Err(PgTrickleError::TestAtomicityFailpoint(message));
+        }
+        Ok(())
     })?;
 
     // For aggregate/distinct STs in DIFFERENTIAL mode, inject COUNT(*)
