@@ -2906,7 +2906,10 @@ mod tests {
                 active_bytes + std::mem::size_of_val(entry.source_oids.as_slice())
             );
             let hit = entry.clone();
-            assert!(Arc::ptr_eq(&entry.merge_sql_template, &hit.merge_sql_template));
+            assert!(Arc::ptr_eq(
+                &entry.merge_sql_template,
+                &hit.merge_sql_template
+            ));
             let bound = resolve_lsn_placeholders(
                 &hit.merge_sql_template,
                 &hit.source_oids,
