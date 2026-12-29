@@ -20,15 +20,14 @@ pub static PGS_WATERMARK_HOLDBACK_TIMEOUT: GucSetting<i32> = GucSetting::<i32>::
 
 /// PH-E2: Temp blocks written threshold for spill detection.
 ///
-/// After each differential MERGE, the refresh executor queries
-/// `pg_stat_statements` for `temp_blks_written`. If the value exceeds
+/// Each differential MERGE measures the change in the executing backend's
+/// temporary blocks written. If the value exceeds
 /// this threshold, the refresh is considered a "spill". When
 /// `spill_consecutive_limit` consecutive spills are recorded for the
 /// same stream table, the scheduler forces a FULL refresh on the next
 /// cycle to avoid repeated temp-file overhead.
 ///
 /// Set to 0 to disable spill detection (default).
-/// Requires `pg_stat_statements` extension to be installed.
 pub static PGS_SPILL_THRESHOLD_BLOCKS: GucSetting<i32> = GucSetting::<i32>::new(0);
 
 /// PH-E2: Number of consecutive spills before auto-switching to FULL refresh.
@@ -378,10 +377,10 @@ pub fn register_cdc_gucs() {
     GucRegistry::define_int_guc(
         c"pg_trickle.spill_threshold_blocks",
         c"Temp blocks written threshold for spill detection (0 = disabled).",
-        c"After each differential MERGE, queries pg_stat_statements for temp_blks_written. \
+        c"Measures temporary blocks written by each differential MERGE. \
            If the value exceeds this threshold, the refresh is a spill. After \
            spill_consecutive_limit consecutive spills, forces FULL refresh. \
-           Requires pg_stat_statements. Set to 0 to disable.",
+           Set to 0 to disable.",
         &PGS_SPILL_THRESHOLD_BLOCKS,
         0,           // min (0 = disabled)
         100_000_000, // max
