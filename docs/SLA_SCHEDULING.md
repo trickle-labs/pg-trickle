@@ -74,6 +74,29 @@ SELECT pgtrickle.set_stream_table_tier('public.order_totals', 'hot');
 
 ---
 
+## How interval targets count samples
+
+For an interval `target_freshness`, the scheduler uses up to 128 settled
+refreshes from the current plan within the SLA window. It needs at least
+20 exact observations. A higher settled refresh ID counts once, even if
+several rows settle in one batch. Running the scheduler more often does
+not advance or clear a streak. Older late arrivals can change the reported
+percentiles without adding another vote.
+
+Three consecutive observations above the p95 target move the stream from
+`AT_RISK` to `BREACHING`. Three observations at or below the target clear
+the breach. The controller also checks whether the fastest compatible
+refresh exceeds the target, using at least five duration samples. Three
+consecutive positive checks give `INFEASIBLE` priority over a breach.
+Three new observations without that condition clear infeasibility.
+
+A plan or target change starts a new streak. Missing evidence or expiry
+below 20 samples clears the counters and reports `EVIDENCE_UNAVAILABLE`
+or `INSUFFICIENT_DATA`. The controller remembers the highest settled ID
+for the same plan so an older sample cannot be counted again.
+
+---
+
 ## Schedule recommendations
 
 Once a stream table has accumulated enough refresh history, pg_trickle can
