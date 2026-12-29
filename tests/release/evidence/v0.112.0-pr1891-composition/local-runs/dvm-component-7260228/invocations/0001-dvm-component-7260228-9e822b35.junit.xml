@@ -1,0 +1,125 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuites name="nextest-run" tests="100" skipped="0" failures="0" errors="0" uuid="482ecc3e-5bc2-48f0-9cb2-2c8fa3fae51f" timestamp="2026-12-29T08:35:37.774+01:00" time="10.879">
+    <testsuite name="pg_trickle::dvm_aggregate_execution_tests" tests="36" skipped="0" errors="0" failures="0">
+        <testcase name="cdc_elision::tests::unknown_types_and_unequal_images_retain_changes" classname="pg_trickle::dvm_aggregate_execution_tests" timestamp="2026-12-29T08:35:37.775+01:00" time="0.018"/>
+        <testcase name="join_plan::tests::admits_bytea_equality_and_rejects_unknown_types" classname="pg_trickle::dvm_aggregate_execution_tests" timestamp="2026-12-29T08:35:37.775+01:00" time="0.018"/>
+        <testcase name="cdc_elision::tests::test_cdc_scan_endpoints_require_matching_initial_final_and_event_actions" classname="pg_trickle::dvm_aggregate_execution_tests" timestamp="2026-12-29T08:35:37.775+01:00" time="0.018"/>
+        <testcase name="cdc_elision::tests::fixed_width_cdc_types_skip_binary_serialization" classname="pg_trickle::dvm_aggregate_execution_tests" timestamp="2026-12-29T08:35:37.775+01:00" time="0.018"/>
+        <testcase name="cdc_elision::tests::compaction_prune_decision_matches_endpoint_sql_for_ranked_rows" classname="pg_trickle::dvm_aggregate_execution_tests" timestamp="2026-12-29T08:35:37.775+01:00" time="0.019"/>
+        <testcase name="join_plan::tests::nested_correction_emits_checked_action_polarity" classname="pg_trickle::dvm_aggregate_execution_tests" timestamp="2026-12-29T08:35:37.776+01:00" time="0.019"/>
+        <testcase name="cdc_elision::tests::keyed_action_priority_prefers_the_final_insert_image" classname="pg_trickle::dvm_aggregate_execution_tests" timestamp="2026-12-29T08:35:37.776+01:00" time="0.019"/>
+        <testcase name="join_plan::tests::rejects_mixed_snapshots_wrong_signs_and_occurrences" classname="pg_trickle::dvm_aggregate_execution_tests" timestamp="2026-12-29T08:35:37.775+01:00" time="0.020"/>
+        <testcase name="cdc_elision::tests::compaction_rejects_missing_identity_shared_consumers_and_truncate_barriers" classname="pg_trickle::dvm_aggregate_execution_tests" timestamp="2026-12-29T08:35:37.776+01:00" time="0.027"/>
+        <testcase name="cdc_elision::tests::signed_event_weights_match_complete_image_actions" classname="pg_trickle::dvm_aggregate_execution_tests" timestamp="2026-12-29T08:35:37.776+01:00" time="0.027"/>
+        <testcase name="lifecycle::tests::test_group_plan_separates_rows_arguments_and_global_empty_output" classname="pg_trickle::dvm_aggregate_execution_tests" timestamp="2026-12-29T08:35:37.793+01:00" time="0.018"/>
+        <testcase name="lifecycle::tests::test_visibility_actions_truth_table_payload_and_absent_groups" classname="pg_trickle::dvm_aggregate_execution_tests" timestamp="2026-12-29T08:35:37.794+01:00" time="0.019"/>
+        <testcase name="test_cdc_keyed_weight_uses_complete_images_without_scalar_equality" classname="pg_trickle::dvm_aggregate_execution_tests" timestamp="2026-12-29T08:35:37.795+01:00" time="1.587"/>
+        <testcase name="test_cdc_keyed_weight_matches_multiro_image_bag_oracle" classname="pg_trickle::dvm_aggregate_execution_tests" timestamp="2026-12-29T08:35:37.794+01:00" time="1.624"/>
+        <testcase name="test_diff_aggregate_executes_max_rescan_on_deleted_extremum" classname="pg_trickle::dvm_aggregate_execution_tests" timestamp="2026-12-29T08:35:37.812+01:00" time="1.606"/>
+        <testcase name="test_diff_aggregate_executes_json_object_agg_rescan_update" classname="pg_trickle::dvm_aggregate_execution_tests" timestamp="2026-12-29T08:35:37.803+01:00" time="1.616"/>
+        <testcase name="test_diff_aggregate_executes_jsonb_agg_rescan_update" classname="pg_trickle::dvm_aggregate_execution_tests" timestamp="2026-12-29T08:35:37.803+01:00" time="1.618"/>
+        <testcase name="test_diff_aggregate_executes_count_star_gain_and_loss" classname="pg_trickle::dvm_aggregate_execution_tests" timestamp="2026-12-29T08:35:37.795+01:00" time="1.625"/>
+        <testcase name="test_cdc_image_policy_preserves_native_scalar_observations" classname="pg_trickle::dvm_aggregate_execution_tests" timestamp="2026-12-29T08:35:37.794+01:00" time="1.629"/>
+        <testcase name="test_diff_aggregate_executes_avg_rescan_update" classname="pg_trickle::dvm_aggregate_execution_tests" timestamp="2026-12-29T08:35:37.795+01:00" time="1.629"/>
+        <testcase name="test_diff_aggregate_executes_filtered_count_update" classname="pg_trickle::dvm_aggregate_execution_tests" timestamp="2026-12-29T08:35:37.796+01:00" time="1.628"/>
+        <testcase name="test_diff_aggregate_executes_jsonb_object_agg_rescan_update" classname="pg_trickle::dvm_aggregate_execution_tests" timestamp="2026-12-29T08:35:37.812+01:00" time="1.719"/>
+        <testcase name="test_lifecycle_having_sql_uses_total_truth_tests_and_identity_guards" classname="pg_trickle::dvm_aggregate_execution_tests" timestamp="2026-12-29T08:35:39.531+01:00" time="0.017"/>
+        <testcase name="test_diff_aggregate_executes_min_rescan_on_deleted_extremum" classname="pg_trickle::dvm_aggregate_execution_tests" timestamp="2026-12-29T08:35:39.381+01:00" time="1.188"/>
+        <testcase name="test_lifecycle_visibility_decisions_match_postgresql_bag_differences" classname="pg_trickle::dvm_aggregate_execution_tests" timestamp="2026-12-29T08:35:39.548+01:00" time="1.023"/>
+        <testcase name="test_join_endpoint_sql_preserves_images_retractions_and_bag_duplicates" classname="pg_trickle::dvm_aggregate_execution_tests" timestamp="2026-12-29T08:35:39.424+01:00" time="1.147"/>
+        <testcase name="test_diff_aggregate_executes_multi_group_mixed_family" classname="pg_trickle::dvm_aggregate_execution_tests" timestamp="2026-12-29T08:35:39.419+01:00" time="1.154"/>
+        <testcase name="test_diff_aggregate_executes_percentile_cont_rescan_update" classname="pg_trickle::dvm_aggregate_execution_tests" timestamp="2026-12-29T08:35:39.419+01:00" time="1.155"/>
+        <testcase name="test_diff_aggregate_executes_sum_update_with_balanced_delta" classname="pg_trickle::dvm_aggregate_execution_tests" timestamp="2026-12-29T08:35:39.423+01:00" time="1.152"/>
+        <testcase name="test_diff_aggregate_executes_mode_rescan_update" classname="pg_trickle::dvm_aggregate_execution_tests" timestamp="2026-12-29T08:35:39.419+01:00" time="1.156"/>
+        <testcase name="test_diff_aggregate_executes_percentile_disc_rescan_update" classname="pg_trickle::dvm_aggregate_execution_tests" timestamp="2026-12-29T08:35:39.421+01:00" time="1.154"/>
+        <testcase name="test_lifecycle_group_and_null_plans_match_postgresql_small_bags" classname="pg_trickle::dvm_aggregate_execution_tests" timestamp="2026-12-29T08:35:39.424+01:00" time="1.279"/>
+        <testcase name="test_diff_aggregate_executes_string_agg_rescan_update" classname="pg_trickle::dvm_aggregate_execution_tests" timestamp="2026-12-29T08:35:39.421+01:00" time="1.283"/>
+        <testcase name="test_semantic_ternary_partition_and_plan_variation_preserve_bags" classname="pg_trickle::dvm_aggregate_execution_tests" timestamp="2026-12-29T08:35:40.571+01:00" time="1.159"/>
+        <testcase name="test_semantic_sql_controls_reject_predicate_count_payload_and_join_mutants" classname="pg_trickle::dvm_aggregate_execution_tests" timestamp="2026-12-29T08:35:40.571+01:00" time="1.164"/>
+        <testcase name="test_nonfinite_aggregate_state_uses_frozen_delta_and_restores_avg_auxiliary" classname="pg_trickle::dvm_aggregate_execution_tests" timestamp="2026-12-29T08:35:40.570+01:00" time="1.169"/>
+    </testsuite>
+    <testsuite name="pg_trickle::dvm_full_join_tests" tests="8" skipped="0" errors="0" failures="0">
+        <testcase name="test_diff_full_join_executes_left_delete_matched_row" classname="pg_trickle::dvm_full_join_tests" timestamp="2026-12-29T08:35:40.574+01:00" time="1.163"/>
+        <testcase name="test_diff_full_join_ec01_concurrent_left_delete_right_delete" classname="pg_trickle::dvm_full_join_tests" timestamp="2026-12-29T08:35:40.574+01:00" time="1.164"/>
+        <testcase name="test_diff_full_join_executes_right_delete_unmatched_row" classname="pg_trickle::dvm_full_join_tests" timestamp="2026-12-29T08:35:40.575+01:00" time="1.170"/>
+        <testcase name="test_diff_full_join_executes_left_insert_with_matching_right" classname="pg_trickle::dvm_full_join_tests" timestamp="2026-12-29T08:35:40.575+01:00" time="1.210"/>
+        <testcase name="test_diff_full_join_executes_left_insert_with_no_matching_right" classname="pg_trickle::dvm_full_join_tests" timestamp="2026-12-29T08:35:40.575+01:00" time="1.214"/>
+        <testcase name="test_diff_full_join_executes_right_insert_with_no_matching_left" classname="pg_trickle::dvm_full_join_tests" timestamp="2026-12-29T08:35:40.703+01:00" time="1.165"/>
+        <testcase name="test_diff_full_join_left_delete_restores_null_padded_right" classname="pg_trickle::dvm_full_join_tests" timestamp="2026-12-29T08:35:40.704+01:00" time="1.170"/>
+        <testcase name="test_diff_full_join_left_insert_removes_null_padded_right" classname="pg_trickle::dvm_full_join_tests" timestamp="2026-12-29T08:35:41.730+01:00" time="1.207"/>
+    </testsuite>
+    <testsuite name="pg_trickle::dvm_join_tests" tests="9" skipped="0" errors="0" failures="0">
+        <testcase name="test_diff_inner_join_ec01_left_delete_with_concurrent_right_delete" classname="pg_trickle::dvm_join_tests" timestamp="2026-12-29T08:35:41.736+01:00" time="1.189"/>
+        <testcase name="test_diff_inner_join_executes_right_delete_fans_out_to_left" classname="pg_trickle::dvm_join_tests" timestamp="2026-12-29T08:35:41.739+01:00" time="1.186"/>
+        <testcase name="test_diff_inner_join_executes_left_insert_for_existing_right" classname="pg_trickle::dvm_join_tests" timestamp="2026-12-29T08:35:41.738+01:00" time="1.190"/>
+        <testcase name="test_diff_inner_join_executes_simultaneous_left_and_right_inserts" classname="pg_trickle::dvm_join_tests" timestamp="2026-12-29T08:35:41.745+01:00" time="1.183"/>
+        <testcase name="test_diff_inner_join_executes_left_delete_for_existing_right" classname="pg_trickle::dvm_join_tests" timestamp="2026-12-29T08:35:41.738+01:00" time="1.192"/>
+        <testcase name="test_diff_inner_join_right_insert_with_no_matching_left_emits_nothing" classname="pg_trickle::dvm_join_tests" timestamp="2026-12-29T08:35:41.790+01:00" time="1.188"/>
+        <testcase name="test_diff_inner_join_matches_multiset_oracle_and_rejects_part2_mutant" classname="pg_trickle::dvm_join_tests" timestamp="2026-12-29T08:35:41.786+01:00" time="1.270"/>
+        <testcase name="test_diff_inner_join_three_table_chain_category_delete_fires_part2" classname="pg_trickle::dvm_join_tests" timestamp="2026-12-29T08:35:41.868+01:00" time="1.191"/>
+        <testcase name="test_diff_inner_join_three_table_chain_order_insert_fires_part1" classname="pg_trickle::dvm_join_tests" timestamp="2026-12-29T08:35:41.875+01:00" time="1.186"/>
+    </testsuite>
+    <testsuite name="pg_trickle::dvm_natural_join_tests" tests="5" skipped="0" errors="0" failures="0">
+        <testcase name="test_diff_natural_full_join_department_insert_with_no_employees" classname="pg_trickle::dvm_natural_join_tests" timestamp="2026-12-29T08:35:42.925+01:00" time="1.201"/>
+        <testcase name="test_diff_natural_left_join_employee_insert_with_no_department" classname="pg_trickle::dvm_natural_join_tests" timestamp="2026-12-29T08:35:42.930+01:00" time="1.198"/>
+        <testcase name="test_diff_natural_inner_join_employee_insert_matches_department" classname="pg_trickle::dvm_natural_join_tests" timestamp="2026-12-29T08:35:42.929+01:00" time="1.200"/>
+        <testcase name="test_diff_natural_inner_join_employee_delete_emits_d_row" classname="pg_trickle::dvm_natural_join_tests" timestamp="2026-12-29T08:35:42.928+01:00" time="1.202"/>
+        <testcase name="test_diff_natural_inner_join_department_delete_fans_out" classname="pg_trickle::dvm_natural_join_tests" timestamp="2026-12-29T08:35:42.925+01:00" time="1.205"/>
+    </testsuite>
+    <testsuite name="pg_trickle::dvm_nested_full_join_tests" tests="2" skipped="0" errors="0" failures="0">
+        <testcase name="test_diff_nested_full_join_innermost_insert_fully_matched" classname="pg_trickle::dvm_nested_full_join_tests" timestamp="2026-12-29T08:35:42.937+01:00" time="1.194"/>
+        <testcase name="test_diff_nested_full_join_outermost_right_insert_unmatched" classname="pg_trickle::dvm_nested_full_join_tests" timestamp="2026-12-29T08:35:42.978+01:00" time="1.271"/>
+    </testsuite>
+    <testsuite name="pg_trickle::dvm_nested_left_join_tests" tests="3" skipped="0" errors="0" failures="0">
+        <testcase name="test_diff_nested_left_join_insert_with_no_dept" classname="pg_trickle::dvm_nested_left_join_tests" timestamp="2026-12-29T08:35:43.059+01:00" time="1.185"/>
+        <testcase name="test_diff_nested_left_join_outermost_delete" classname="pg_trickle::dvm_nested_left_join_tests" timestamp="2026-12-29T08:35:43.061+01:00" time="1.195"/>
+        <testcase name="test_diff_nested_left_join_innermost_insert_fully_matched" classname="pg_trickle::dvm_nested_left_join_tests" timestamp="2026-12-29T08:35:43.056+01:00" time="1.228"/>
+    </testsuite>
+    <testsuite name="pg_trickle::dvm_outer_join_tests" tests="7" skipped="0" errors="0" failures="0">
+        <testcase name="test_diff_left_join_executes_left_delete_unmatched_row" classname="pg_trickle::dvm_outer_join_tests" timestamp="2026-12-29T08:35:44.131+01:00" time="1.160"/>
+        <testcase name="test_diff_left_join_executes_left_insert_with_no_matching_right" classname="pg_trickle::dvm_outer_join_tests" timestamp="2026-12-29T08:35:44.245+01:00" time="1.079"/>
+        <testcase name="test_diff_left_join_executes_left_delete_matched_row" classname="pg_trickle::dvm_outer_join_tests" timestamp="2026-12-29T08:35:44.130+01:00" time="1.194"/>
+        <testcase name="test_diff_left_join_ec01_left_delete_with_concurrent_right_delete" classname="pg_trickle::dvm_outer_join_tests" timestamp="2026-12-29T08:35:44.130+01:00" time="1.201"/>
+        <testcase name="test_diff_left_join_executes_left_insert_with_matching_right" classname="pg_trickle::dvm_outer_join_tests" timestamp="2026-12-29T08:35:44.132+01:00" time="1.202"/>
+        <testcase name="test_diff_left_join_right_insert_gains_first_match" classname="pg_trickle::dvm_outer_join_tests" timestamp="2026-12-29T08:35:44.256+01:00" time="1.079"/>
+        <testcase name="test_diff_left_join_right_delete_loses_last_match" classname="pg_trickle::dvm_outer_join_tests" timestamp="2026-12-29T08:35:44.249+01:00" time="1.211"/>
+    </testsuite>
+    <testsuite name="pg_trickle::dvm_nested_natural_join_tests" tests="2" skipped="0" errors="0" failures="0">
+        <testcase name="test_diff_nested_natural_join_innermost_insert_fully_matched" classname="pg_trickle::dvm_nested_natural_join_tests" timestamp="2026-12-29T08:35:44.126+01:00" time="1.196"/>
+        <testcase name="test_diff_nested_natural_join_outermost_delete" classname="pg_trickle::dvm_nested_natural_join_tests" timestamp="2026-12-29T08:35:44.128+01:00" time="1.195"/>
+    </testsuite>
+    <testsuite name="pg_trickle::dvm_semijoin_antijoin_tests" tests="9" skipped="0" errors="0" failures="0">
+        <testcase name="test_diff_anti_join_emits_unmatched_left_insert" classname="pg_trickle::dvm_semijoin_antijoin_tests" timestamp="2026-12-29T08:35:44.284+01:00" time="1.180"/>
+        <testcase name="test_diff_anti_join_executes_simultaneous_left_and_right_deltas" classname="pg_trickle::dvm_semijoin_antijoin_tests" timestamp="2026-12-29T08:35:45.324+01:00" time="1.141"/>
+        <testcase name="test_diff_anti_join_executes_match_gain_and_loss" classname="pg_trickle::dvm_semijoin_antijoin_tests" timestamp="2026-12-29T08:35:45.292+01:00" time="1.189"/>
+        <testcase name="test_diff_semi_join_executes_simultaneous_left_and_right_deltas" classname="pg_trickle::dvm_semijoin_antijoin_tests" timestamp="2026-12-29T08:35:45.334+01:00" time="1.152"/>
+        <testcase name="test_diff_semi_join_executes_nested" classname="pg_trickle::dvm_semijoin_antijoin_tests" timestamp="2026-12-29T08:35:45.331+01:00" time="1.156"/>
+        <testcase name="test_diff_anti_join_executes_nested" classname="pg_trickle::dvm_semijoin_antijoin_tests" timestamp="2026-12-29T08:35:45.322+01:00" time="1.166"/>
+        <testcase name="test_diff_anti_join_null_absence" classname="pg_trickle::dvm_semijoin_antijoin_tests" timestamp="2026-12-29T08:35:45.324+01:00" time="1.164"/>
+        <testcase name="test_diff_semi_join_executes_match_gain_and_loss" classname="pg_trickle::dvm_semijoin_antijoin_tests" timestamp="2026-12-29T08:35:45.324+01:00" time="1.164"/>
+        <testcase name="test_diff_semi_join_ignores_unmatched_left_insert" classname="pg_trickle::dvm_semijoin_antijoin_tests" timestamp="2026-12-29T08:35:45.335+01:00" time="1.240"/>
+    </testsuite>
+    <testsuite name="pg_trickle::dvm_set_multiset_tests" tests="8" skipped="0" errors="0" failures="0">
+        <testcase name="test_diff_distinct_multiplicity_transitions_and_negative_control" classname="pg_trickle::dvm_set_multiset_tests" timestamp="2026-12-29T08:35:45.461+01:00" time="1.261"/>
+        <testcase name="test_diff_except_and_except_all_hidden_state_and_negative_controls" classname="pg_trickle::dvm_set_multiset_tests" timestamp="2026-12-29T08:35:45.464+01:00" time="1.322"/>
+        <testcase name="test_diff_intersect_and_except_read_right_branch_duplicate_columns_by_position" classname="pg_trickle::dvm_set_multiset_tests" timestamp="2026-12-29T08:35:46.465+01:00" time="1.204"/>
+        <testcase name="test_diff_intersect_multi_round_transitions_nulls_and_negative_control" classname="pg_trickle::dvm_set_multiset_tests" timestamp="2026-12-29T08:35:46.481+01:00" time="1.201"/>
+        <testcase name="test_diff_union_all_reads_later_branch_columns_by_position" classname="pg_trickle::dvm_set_multiset_tests" timestamp="2026-12-29T08:35:46.488+01:00" time="1.194"/>
+        <testcase name="test_diff_union_all_preserves_cross_branch_duplicates_and_rejects_prefix_collision_mutant" classname="pg_trickle::dvm_set_multiset_tests" timestamp="2026-12-29T08:35:46.487+01:00" time="1.196"/>
+        <testcase name="test_diff_union_all_reads_later_branch_duplicate_columns_by_position" classname="pg_trickle::dvm_set_multiset_tests" timestamp="2026-12-29T08:35:46.488+01:00" time="1.203"/>
+        <testcase name="test_diff_union_all_pk_hidden_behind_duplicate_alias_keeps_distinct_row_ids" classname="pg_trickle::dvm_set_multiset_tests" timestamp="2026-12-29T08:35:46.486+01:00" time="1.306"/>
+    </testsuite>
+    <testsuite name="pg_trickle::dvm_window_scalar_subquery_tests" tests="11" skipped="0" errors="0" failures="0">
+        <testcase name="test_diff_scalar_subquery_executes_inner_change_recompute" classname="pg_trickle::dvm_window_scalar_subquery_tests" timestamp="2026-12-29T08:35:46.488+01:00" time="1.192"/>
+        <testcase name="test_diff_scalar_subquery_executes_outer_insert_with_current_scalar" classname="pg_trickle::dvm_window_scalar_subquery_tests" timestamp="2026-12-29T08:35:46.576+01:00" time="1.109"/>
+        <testcase name="test_diff_scalar_subquery_executes_shared_source_outer_insert_stable_scalar" classname="pg_trickle::dvm_window_scalar_subquery_tests" timestamp="2026-12-29T08:35:46.722+01:00" time="0.970"/>
+        <testcase name="test_diff_scalar_subquery_executes_simultaneous_outer_and_inner_change" classname="pg_trickle::dvm_window_scalar_subquery_tests" timestamp="2026-12-29T08:35:46.786+01:00" time="1.003"/>
+        <testcase name="test_diff_window_executes_partition_local_row_number_recompute" classname="pg_trickle::dvm_window_scalar_subquery_tests" timestamp="2026-12-29T08:35:47.684+01:00" time="0.934"/>
+        <testcase name="test_diff_scalar_subquery_matches_multiset_oracle_and_rejects_c0_mutant" classname="pg_trickle::dvm_window_scalar_subquery_tests" timestamp="2026-12-29T08:35:47.669+01:00" time="0.949"/>
+        <testcase name="test_diff_window_exact_partition_and_identity_checks_survive_forced_hash_collisions" classname="pg_trickle::dvm_window_scalar_subquery_tests" timestamp="2026-12-29T08:35:47.681+01:00" time="0.938"/>
+        <testcase name="test_diff_window_executes_partition_move_recomputes_both_partitions" classname="pg_trickle::dvm_window_scalar_subquery_tests" timestamp="2026-12-29T08:35:47.685+01:00" time="0.936"/>
+        <testcase name="test_diff_window_executes_unpartitioned_global_recompute" classname="pg_trickle::dvm_window_scalar_subquery_tests" timestamp="2026-12-29T08:35:47.692+01:00" time="0.930"/>
+        <testcase name="test_diff_window_executes_multi_window_expression_recompute" classname="pg_trickle::dvm_window_scalar_subquery_tests" timestamp="2026-12-29T08:35:47.682+01:00" time="0.941"/>
+        <testcase name="test_diff_window_executes_frame_sensitive_running_sum_recompute" classname="pg_trickle::dvm_window_scalar_subquery_tests" timestamp="2026-12-29T08:35:47.682+01:00" time="0.972"/>
+    </testsuite>
+</testsuites>

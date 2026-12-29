@@ -1,0 +1,63 @@
+{
+  "schema": "pg-trickle-test-invocation-v1",
+  "invocation_id": "0003-pr1891-local-full-e2e-py312-ci-672bdd69",
+  "seq": 3,
+  "label": "pr1891-local-full-e2e-py312-ci",
+  "runner": "nextest",
+  "run_id": "full-e2e-py312-ci-20261229",
+  "run_attempt": "3",
+  "commit_sha": "6f96304c587dbd20993da9282a9b76004e01213f",
+  "job_name": "pr1891-local-full-e2e-py312-ci",
+  "command": [
+    "./scripts/run_e2e_tests.sh",
+    "--profile",
+    "ci",
+    "--test",
+    "e2e_*",
+    "--retries",
+    "0",
+    "--no-fail-fast"
+  ],
+  "exit_code": 130,
+  "status": "interrupted_after_failure",
+  "error": "Stopped after investigating seven reported failures; two rejected valid agg_fast_path evidence, one container did not expose PostgreSQL port before startup timeout, and four cases received SIGINT during shutdown.",
+  "expected_targets": [],
+  "expected_cases": [],
+  "missing_expected_cases": [],
+  "allow_zero_tests": false,
+  "attempt": 3,
+  "junit_file": "0003-pr1891-local-full-e2e-py312-ci-672bdd69.junit.xml",
+  "junit_sha256": "14a02127ed3b60a18800d3791450a913fe38e4adb43651c9c031d5dcf061fad9",
+  "counts": {
+    "junit_tests": 1087,
+    "junit_passed": 1080,
+    "junit_failures": 7,
+    "junit_errors": 0,
+    "nextest_skipped": 219,
+    "nextest_not_run_after_interrupt": 1847,
+    "flaky_reruns": 0
+  },
+  "failure_dispositions": [
+    {
+      "case": "e2e_full_join_aggregate_tests::test_aggregate_legacy_count_identity_rebuilds_before_replay",
+      "failure": "Concrete strategy agg_fast_path was absent from the strict incremental strategy allowlist.",
+      "disposition": "Added agg_fast_path to the Rust and Python allowlists and a focused Python regression test."
+    },
+    {
+      "case": "e2e_full_join_aggregate_tests::test_full_join_same_key_siblings_gain_and_lose_matches",
+      "failure": "Concrete strategy agg_fast_path was absent from the strict incremental strategy allowlist.",
+      "disposition": "Added agg_fast_path to the Rust and Python allowlists and a focused Python regression test."
+    },
+    {
+      "case": "e2e_diagnostics_tests::test_diagnostics_validate_query_topk_mode",
+      "failure": "The Docker container did not expose 5432/tcp before the test harness startup timeout; PostgreSQL logs show bootstrap and startup in progress.",
+      "disposition": "Infrastructure failure; no source correction inferred."
+    },
+    {
+      "case": "four e2e_getting_started_tests cases",
+      "failure": "Received SIGINT when the run was stopped after the earlier failures were investigated.",
+      "disposition": "Not treated as test results; rerun only under a corrected candidate if hosted full-E2E evidence does not cover them."
+    }
+  ],
+  "runner_summary": "Nextest reported 1087/2934 run: 1080 passed, 7 failures, 219 skipped; 1847 were not run after interrupt."
+}

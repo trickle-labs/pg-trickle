@@ -86,10 +86,13 @@ pub(crate) fn has_reconciled_baseline(
         return Ok(false);
     }
     let valid = Spi::get_one_with_args::<bool>(
-        "SELECT COALESCE((SELECT contract_generation = $2 AND merge_strategy_used IN \
-         ('explicit_dml_reconciled', 'explicit_dml_exact_join', 'reconciliation_delta') \
+        "SELECT COALESCE((SELECT contract_generation = $2 AND \
+         plan_identity = (SELECT defining_query_hash FROM pgtrickle.pgt_stream_tables WHERE pgt_id = $1) AND \
+         (action = 'REINITIALIZE' OR merge_strategy_used IN \
+         ('explicit_dml_reconciled', 'explicit_dml_exact_join', 'reconciliation_delta')) \
          FROM pgtrickle.pgt_refresh_history \
-         WHERE pgt_id = $1 AND status = 'COMPLETED' ORDER BY refresh_id DESC LIMIT 1), false)",
+         WHERE pgt_id = $1 AND status = 'COMPLETED' AND action <> 'NO_DATA' \
+         ORDER BY refresh_id DESC LIMIT 1), false)",
         &[pgt_id.into(), contract_generation.into()],
     )
     .map_err(|e| {
@@ -100,7 +103,7 @@ pub(crate) fn has_reconciled_baseline(
 
 /// Return `true` when the latest completed refresh for `pgt_id` under the exact
 /// same `contract_generation` established a verified baseline (either via a
-/// `FULL` refresh or an exact/reconciled differential apply). A `NO_DATA`
+/// `FULL`/`REINITIALIZE` refresh or an exact/reconciled differential apply. A `NO_DATA`
 /// refresh leaves the table unchanged, so it neither proves nor voids one.
 pub(crate) fn has_exact_join_baseline(
     pgt_id: i64,
@@ -111,9 +114,11 @@ pub(crate) fn has_exact_join_baseline(
     }
     Spi::connect(|client| {
         let rows = client.select(
-            "SELECT action, merge_strategy_used, contract_generation \
-             FROM pgtrickle.pgt_refresh_history \
-             WHERE pgt_id = $1 AND status = 'COMPLETED' AND action <> 'NO_DATA' \
+            "SELECT h.action, h.merge_strategy_used, h.contract_generation, \
+                    h.plan_identity = st.defining_query_hash \
+             FROM pgtrickle.pgt_refresh_history h \
+             JOIN pgtrickle.pgt_stream_tables st USING (pgt_id) \
+             WHERE h.pgt_id = $1 AND h.status = 'COMPLETED' AND h.action <> 'NO_DATA' \
              ORDER BY refresh_id DESC LIMIT 1",
             None,
             &[pgt_id.into()],
@@ -123,8 +128,10 @@ pub(crate) fn has_exact_join_baseline(
                 let action = row.get::<String>(1)?;
                 let strategy = row.get::<String>(2)?;
                 let recorded_gen = row.get::<i64>(3)?;
+                let identity_matches = row.get::<bool>(4)?.unwrap_or(false);
                 Ok(recorded_gen == Some(contract_generation)
-                    && (action.as_deref() == Some("FULL")
+                    && identity_matches
+                    && (matches!(action.as_deref(), Some("FULL" | "REINITIALIZE"))
                         || matches!(
                             strategy.as_deref(),
                             Some(

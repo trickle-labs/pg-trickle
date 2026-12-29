@@ -1,0 +1,59 @@
+{
+  "schema": "pg-trickle-test-invocation-v1",
+  "invocation_id": "0001-pr1891-candidate-minmax-regression-0bd4fecd",
+  "seq": 1,
+  "label": "pr1891-candidate-minmax-regression",
+  "runner": "nextest",
+  "run_id": "pr1891-candidate-minmax",
+  "run_attempt": "1",
+  "commit_sha": "4ede80479001b58b49e6e128c723908773cb7b83",
+  "job_name": "timescaledb-candidate-minmax",
+  "command": [
+    "cargo",
+    "nextest",
+    "run",
+    "--profile",
+    "ci",
+    "--retries",
+    "0",
+    "--no-fail-fast",
+    "--run-ignored",
+    "all",
+    "--test",
+    "e2e_aggregate_coverage_tests",
+    "--filter-expr",
+    "test(test_agg_having_visible_group_seeds_min_max_from_rescan)"
+  ],
+  "exit_code": 0,
+  "status": "ok",
+  "error": null,
+  "expected_targets": [],
+  "expected_cases": [],
+  "missing_expected_cases": [],
+  "allow_zero_tests": false,
+  "attempt": 1,
+  "junit_file": "0001-pr1891-candidate-minmax-regression-0bd4fecd.junit.xml",
+  "junit_sha256": "7cd433a4fb6d06fecd02e2b263d57070e99ff55c2c496fa03fa7d1b8ba309209",
+  "counts": {
+    "tests": 1,
+    "passed": 1,
+    "failed": 0,
+    "errors": 0,
+    "skipped": 0,
+    "flaky_reruns": 0
+  },
+  "observed_cases": [
+    {
+      "id": "e2e_aggregate_coverage_tests::test_agg_having_visible_group_seeds_min_max_from_rescan",
+      "classname": "pg_trickle::e2e_aggregate_coverage_tests",
+      "name": "test_agg_having_visible_group_seeds_min_max_from_rescan",
+      "status": "passed",
+      "time": 2.642,
+      "attempts": [
+        "passed"
+      ]
+    }
+  ],
+  "started_at": "2026-12-28T22:15:51.323268+00:00",
+  "completed_at": "2026-12-28T22:15:54.703576+00:00"
+}

@@ -1,0 +1,14 @@
+{
+  "calls": [
+    {
+      "kind": "f",
+      "oid": "19418",
+      "owner": "timescaledb",
+      "return": "timestamp with time zone",
+      "signature": "time_bucket(interval,timestamp with time zone)",
+      "volatility": "i"
+    }
+  ],
+  "query": "SELECT id,bucket FROM (SELECT id,time_bucket(interval '1 hour',ts) AS bucket FROM events) b WHERE id>1",
+  "requested": "DIFFERENTIAL"
+}

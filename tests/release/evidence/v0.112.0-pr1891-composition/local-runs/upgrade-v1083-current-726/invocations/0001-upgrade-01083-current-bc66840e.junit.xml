@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuites name="nextest-run" tests="1" skipped="0" failures="1" errors="0" uuid="e88d33f6-0ab2-458e-97e7-b635812a6437" timestamp="2026-12-29T08:36:54.137+01:00" time="8.784">
+    <testsuite name="pg_trickle::e2e_upgrade_tests" tests="1" skipped="0" errors="0" failures="1">
+        <testcase name="test_upgrade_v1083_rowwise_keyless_join_reconciles_legacy_baseline" classname="pg_trickle::e2e_upgrade_tests" timestamp="2026-12-29T08:36:54.138+01:00" time="8.782">
+            <failure message="thread &apos;test_upgrade_v1083_rowwise_keyless_join_reconciles_legacy_baseline&apos; (31929574) panicked at tests/e2e/mod.rs:1643:33" type="test failure with exit code 101">thread &apos;test_upgrade_v1083_rowwise_keyless_join_reconciles_legacy_baseline&apos; (31929574) panicked at tests/e2e/mod.rs:1643:33:
+SQL failed: error returned from database: PGT_EXT_FULL_POLICY: public.upgrade_rowwise_st, manual refresh requires a whole-query FULL refresh at line 48
+SQL: SELECT * FROM pgtrickle.refresh_graph_strict(ARRAY[&apos;public.upgrade_rowwise_st&apos;::regclass], (SELECT graph_digest FROM pgtrickle.graph_contract(ARRAY[&apos;public.upgrade_rowwise_st&apos;::regclass])), &apos;ERROR&apos;)
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace</failure>
+            <system-out>
+running 1 test
+96fb1a197a1e529966b7f52d86de7305da3b06e13efb40c77941764cfd42842d
+96fb1a197a1e529966b7f52d86de7305da3b06e13efb40c77941764cfd42842d
+96fb1a197a1e529966b7f52d86de7305da3b06e13efb40c77941764cfd42842d
+96fb1a197a1e529966b7f52d86de7305da3b06e13efb40c77941764cfd42842d
+test test_upgrade_v1083_rowwise_keyless_join_reconciles_legacy_baseline ... FAILED
+
+failures:
+
+failures:
+    test_upgrade_v1083_rowwise_keyless_join_reconciles_legacy_baseline
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 46 filtered out; finished in 8.77s
+
+</system-out>
+            <system-err>E2E connect attempt 1/30: error communicating with database: Connection reset by peer (os error 54)
+E2E connect attempt 1/30: error communicating with database: Connection reset by peer (os error 54)
+
+thread &apos;test_upgrade_v1083_rowwise_keyless_join_reconciles_legacy_baseline&apos; (31929574) panicked at tests/e2e/mod.rs:1643:33:
+SQL failed: error returned from database: PGT_EXT_FULL_POLICY: public.upgrade_rowwise_st, manual refresh requires a whole-query FULL refresh at line 48
+SQL: SELECT * FROM pgtrickle.refresh_graph_strict(ARRAY[&apos;public.upgrade_rowwise_st&apos;::regclass], (SELECT graph_digest FROM pgtrickle.graph_contract(ARRAY[&apos;public.upgrade_rowwise_st&apos;::regclass])), &apos;ERROR&apos;)
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+</system-err>
+        </testcase>
+    </testsuite>
+</testsuites>

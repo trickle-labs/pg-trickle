@@ -1,0 +1,391 @@
+{
+  "schema_version": 1,
+  "postgres_major": 18,
+  "qualified_at": "2026-12-27",
+  "source_baseline": {
+    "release_tag": "v0.111.0",
+    "runtime_candidate_commit": "23719abd376c4877346dacbae39587e046813286",
+    "accepted_release_commit": "ec724ccff321db9487e401afcbbb2fe47c650443",
+    "linux_amd64_package_sha256": "c19b7dbb477a65f9917857d21c9f643a7acee900f94f2c3125094aaeea54f6da",
+    "linux_arm64_package_sha256": "6c04d181b96debad27c210b5a279e3beb65f2126465700d01359633bd63e3955"
+  },
+  "case_sets": {
+    "timescaledb-safety-and-sql": [
+      "e2e_hypertable_tests::test_timescaledb_hypertable_wal_admission_blocked_and_conversion_recovers",
+      "e2e_hypertable_tests::test_timescaledb_hypertable_immediate_rejected_and_conversion_contained",
+      "e2e_timescaledb_tests::test_timescaledb_repro_1656_auto_row_cdc_rebuild_columnstore_and_heap_control",
+      "e2e_timescaledb_tests::test_timescaledb_repro_1657_drop_detach_zero_dml_and_detached_write_isolation",
+      "e2e_timescaledb_tests::test_timescaledb_scheduled_zero_dml_drop_detach_and_concurrency",
+      "e2e_timescaledb_tests::test_timescaledb_chunk_rollover_differential_vs_uncertain_recovery",
+      "e2e_timescaledb_tests::test_timescaledb_concurrent_chunk_creation_and_refresh_preserve_frontiers",
+      "e2e_timescaledb_tests::test_timescaledb_populated_attach_without_source_dml_reinitializes",
+      "e2e_timescaledb_tests::test_timescaledb_split_merge_replacement_reinitializes_each_consumer",
+      "e2e_timescaledb_tests::test_timescaledb_columnstore_policy_and_conversion_distinguishes_continuity",
+      "e2e_timescaledb_tests::test_timescaledb_autonomous_retention_and_columnstore_policies_recover_consumers",
+      "e2e_timescaledb_tests::test_timescaledb_heap_conversion_rename_move_and_rebuild_preserve_capture",
+      "e2e_timescaledb_tests::test_timescaledb_logical_restore_adopts_and_reinitializes_time_bucket_consumers",
+      "e2e_timescaledb_tests::test_timescaledb_columnstore_mixed_joins_keyless_bulk_and_cascades",
+      "e2e_timescaledb_tests::test_timescaledb_trusted_classification_roles_and_negative_controls",
+      "e2e_timescaledb_tests::test_timescaledb_rollback_concurrency_restart_and_extension_order",
+      "e2e_timescaledb_tests::test_timescaledb_cdc_rebuild_fences_dml_before_function_replacement",
+      "e2e_timescaledb_recovery_tests::test_timescaledb_independent_frontiers_survive_recovery_and_restart",
+      "e2e_timescaledb_recovery_tests::test_timescaledb_topology_metadata_scales_with_chunks_and_consumers",
+      "e2e_timescaledb_tests::test_timescaledb_chunk_rollover_ingest_refresh_smoke",
+      "e2e_timescaledb_sql_tests::test_timescaledb_sql_rollups",
+      "e2e_timescaledb_sql_tests::test_timescaledb_sql_boundaries",
+      "e2e_timescaledb_sql_tests::test_timescaledb_sql_joins_and_cascade",
+      "e2e_timescaledb_sql_tests::test_timescaledb_sql_aggregate_contract",
+      "e2e_timescaledb_sql_tests::test_timescaledb_sql_gapfill",
+      "e2e_timescaledb_sql_tests::test_timescaledb_sql_identity",
+      "e2e_timescaledb_sql_tests::test_timescaledb_sql_smoke",
+      "e2e_timescaledb_sql_tests::test_timescaledb_retention_dimensions",
+      "e2e_timescaledb_sql_tests::test_timescaledb_retention_alignment",
+      "e2e_timescaledb_composition_tests::test_timescaledb_composition_rollups_survive_lifecycle_and_restart",
+      "e2e_timescaledb_composition_tests::test_timescaledb_composition_full_gapfill_tracks_late_data_and_removal",
+      "e2e_timescaledb_composition_tests::test_timescaledb_composition_typed_bucket_boundaries_remain_differential",
+      "e2e_timescaledb_composition_tests::test_timescaledb_composition_storage_and_attachment_recover_aggregates",
+      "e2e_timescaledb_composition_tests::test_timescaledb_composition_non_aligned_removal_recovers_then_diffs",
+      "e2e_timescaledb_composition_tests::test_timescaledb_composition_autonomous_retention_recovers_rollups"
+    ],
+    "native-postgresql-controls": [
+      "e2e_hypertable_tests::test_hypertable_spoofed_metadata_ignored_and_ordinary_row_cdc_has_zero_guard",
+      "e2e_hypertable_tests::test_inheritance_immediate_suspends_and_native_partition_control_passes",
+      "e2e_partition_tests::test_partition_range_differential_refresh",
+      "e2e_stmt_cdc_tests::test_stmt_cdc_default_trigger_is_statement_level",
+      "e2e_stmt_cdc_tests::test_stmt_cdc_pending_changes_and_retention_survive_rebuild",
+      "e2e_partition_tests::test_retention_concurrent_detach_preserves_retained_history"
+    ]
+  },
+  "lifecycle_operation_contract": {
+    "automatic_chunk_creation": {
+      "witness_cases": [
+        "e2e_timescaledb_tests::test_timescaledb_chunk_rollover_differential_vs_uncertain_recovery",
+        "e2e_timescaledb_tests::test_timescaledb_concurrent_chunk_creation_and_refresh_preserve_frontiers",
+        "e2e_timescaledb_tests::test_timescaledb_rollback_concurrency_restart_and_extension_order",
+        "e2e_timescaledb_composition_tests::test_timescaledb_composition_rollups_survive_lifecycle_and_restart",
+        "e2e_timescaledb_composition_tests::test_timescaledb_composition_typed_bucket_boundaries_remain_differential"
+      ]
+    },
+    "populated_attachment_and_reattachment": {
+      "witness_cases": [
+        "e2e_timescaledb_tests::test_timescaledb_populated_attach_without_source_dml_reinitializes",
+        "e2e_timescaledb_tests::test_timescaledb_repro_1657_drop_detach_zero_dml_and_detached_write_isolation",
+        "e2e_timescaledb_composition_tests::test_timescaledb_composition_storage_and_attachment_recover_aggregates"
+      ]
+    },
+    "logical_chunk_removal": {
+      "witness_cases": [
+        "e2e_timescaledb_tests::test_timescaledb_repro_1657_drop_detach_zero_dml_and_detached_write_isolation",
+        "e2e_timescaledb_tests::test_timescaledb_scheduled_zero_dml_drop_detach_and_concurrency",
+        "e2e_timescaledb_composition_tests::test_timescaledb_composition_rollups_survive_lifecycle_and_restart",
+        "e2e_timescaledb_composition_tests::test_timescaledb_composition_full_gapfill_tracks_late_data_and_removal",
+        "e2e_timescaledb_composition_tests::test_timescaledb_composition_non_aligned_removal_recovers_then_diffs"
+      ]
+    },
+    "split_merge_and_replacement": {
+      "witness_cases": [
+        "e2e_timescaledb_tests::test_timescaledb_split_merge_replacement_reinitializes_each_consumer",
+        "e2e_timescaledb_composition_tests::test_timescaledb_composition_rollups_survive_lifecycle_and_restart"
+      ]
+    },
+    "concurrent_chunk_merge": {
+      "witness_cases": [
+        "e2e_timescaledb_tests::test_timescaledb_split_merge_replacement_reinitializes_each_consumer"
+      ]
+    },
+    "replacement_chunk_api": {
+      "condition": "The pinned releases do not expose a public replace_chunk API; supported replacement paths are covered by split/merge and detach/reattach.",
+      "witness_cases": [
+        "e2e_timescaledb_tests::test_timescaledb_split_merge_replacement_reinitializes_each_consumer",
+        "e2e_timescaledb_tests::test_timescaledb_populated_attach_without_source_dml_reinitializes"
+      ]
+    },
+    "bulk_dml_and_direct_child_writes": {
+      "witness_cases": [
+        "e2e_timescaledb_tests::test_timescaledb_columnstore_mixed_joins_keyless_bulk_and_cascades",
+        "e2e_timescaledb_composition_tests::test_timescaledb_composition_rollups_survive_lifecycle_and_restart"
+      ]
+    },
+    "hypertable_and_direct_child_truncate": {
+      "witness_cases": [
+        "e2e_timescaledb_tests::test_timescaledb_columnstore_mixed_joins_keyless_bulk_and_cascades"
+      ]
+    },
+    "columnstore_physical_only_transitions": {
+      "witness_cases": [
+        "e2e_timescaledb_tests::test_timescaledb_columnstore_policy_and_conversion_distinguishes_continuity",
+        "e2e_timescaledb_tests::test_timescaledb_autonomous_retention_and_columnstore_policies_recover_consumers",
+        "e2e_timescaledb_composition_tests::test_timescaledb_composition_storage_and_attachment_recover_aggregates"
+      ]
+    },
+    "columnstore_uncertain_continuity_recovery": {
+      "witness_cases": [
+        "e2e_timescaledb_tests::test_timescaledb_columnstore_policy_and_conversion_distinguishes_continuity",
+        "e2e_timescaledb_tests::test_timescaledb_autonomous_retention_and_columnstore_policies_recover_consumers",
+        "e2e_timescaledb_composition_tests::test_timescaledb_composition_storage_and_attachment_recover_aggregates"
+      ]
+    },
+    "autonomous_retention_policy": {
+      "witness_cases": [
+        "e2e_timescaledb_tests::test_timescaledb_autonomous_retention_and_columnstore_policies_recover_consumers",
+        "e2e_timescaledb_composition_tests::test_timescaledb_composition_autonomous_retention_recovers_rollups"
+      ]
+    },
+    "autonomous_columnstore_policy": {
+      "witness_cases": [
+        "e2e_timescaledb_tests::test_timescaledb_autonomous_retention_and_columnstore_policies_recover_consumers",
+        "e2e_timescaledb_composition_tests::test_timescaledb_composition_storage_and_attachment_recover_aggregates"
+      ]
+    },
+    "recompression_policy_api": {
+      "condition": "TimescaleDB 2.31.2, 2.32.1, and 2.32.3 do not expose add_recompression_policy; the autonomous columnstore policy is the maintained conversion/maintenance interface.",
+      "witness_cases": [
+        "e2e_timescaledb_tests::test_timescaledb_autonomous_retention_and_columnstore_policies_recover_consumers"
+      ]
+    },
+    "tracked_heap_conversion": {
+      "witness_cases": [
+        "e2e_timescaledb_tests::test_timescaledb_heap_conversion_rename_move_and_rebuild_preserve_capture"
+      ]
+    },
+    "hypertable_rename_and_schema_move": {
+      "condition": "The relation OID and dependency remain stable; the stored defining SQL still names the old relation and refresh stays suspended until the query is updated through ALTER STREAM TABLE.",
+      "witness_cases": [
+        "e2e_timescaledb_tests::test_timescaledb_heap_conversion_rename_move_and_rebuild_preserve_capture"
+      ]
+    },
+    "trigger_rebuild_with_pending_cdc": {
+      "witness_cases": [
+        "e2e_timescaledb_tests::test_timescaledb_cdc_rebuild_fences_dml_before_function_replacement",
+        "e2e_timescaledb_tests::test_timescaledb_heap_conversion_rename_move_and_rebuild_preserve_capture"
+      ]
+    },
+    "cross_time_chunk_update": {
+      "condition": "TimescaleDB rejects UPDATEs that move rows between time chunks; the source row must remain unchanged.",
+      "witness_cases": [
+        "e2e_timescaledb_tests::test_timescaledb_scheduled_zero_dml_drop_detach_and_concurrency"
+      ]
+    },
+    "hypertable_wal_and_immediate_modes": {
+      "condition": "pg_trickle rejects WAL CDC and IMMEDIATE refresh for TimescaleDB hypertables; conversion is contained until a supported deferred mode is selected.",
+      "witness_cases": [
+        "e2e_hypertable_tests::test_timescaledb_hypertable_wal_admission_blocked_and_conversion_recovers",
+        "e2e_hypertable_tests::test_timescaledb_hypertable_immediate_rejected_and_conversion_contained"
+      ]
+    },
+    "columnstore_merge_update_and_delete": {
+      "condition": "TimescaleDB rejects MERGE UPDATE and DELETE actions on columnstore hypertables with SQLSTATE 0A000; rowstore MERGE remains qualified separately.",
+      "witness_cases": [
+        "e2e_timescaledb_tests::test_timescaledb_columnstore_mixed_joins_keyless_bulk_and_cascades"
+      ]
+    },
+    "rollback_savepoints_and_multi_consumer_frontiers": {
+      "witness_cases": [
+        "e2e_timescaledb_tests::test_timescaledb_rollback_concurrency_restart_and_extension_order",
+        "e2e_timescaledb_sql_tests::test_timescaledb_sql_boundaries",
+        "e2e_timescaledb_tests::test_timescaledb_populated_attach_without_source_dml_reinitializes",
+        "e2e_timescaledb_composition_tests::test_timescaledb_composition_rollups_survive_lifecycle_and_restart",
+        "e2e_timescaledb_composition_tests::test_timescaledb_composition_storage_and_attachment_recover_aggregates"
+      ]
+    }
+  },
+  "forward_compatibility": {
+    "status": "blocked-by-upstream-availability",
+    "latest_upstream_release": "2.32.3",
+    "reason": "No TimescaleDB release newer than the required 2.32.3 baseline was published as of qualified_at. The owner approved proceeding with three verified releases through 2.32.3; add a newer release when upstream publishes a PostgreSQL 18 compatible image."
+  },
+  "configurations": [
+    {
+      "id": "timescaledb-pg18.7-2.31.2",
+      "release_suite_id": "timescaledb-2.31.2",
+      "kind": "timescaledb",
+      "postgres_version": "18.7",
+      "timescaledb_version": "2.31.2",
+      "base_image": "timescale/timescaledb-ha:pg18.7-ts2.31.2@sha256:e3777b7d120cd448606f32b3e1fd020d9931c32f7a63f3d3dff51cb560b61d6e",
+      "base_image_arch_digests": {
+        "linux/amd64": "sha256:3f6847035899cdb831e764da170032efb5646445a0996677db961d247613c5fb",
+        "linux/arm64": "sha256:6249ba4115d00aaa9c21671e7f58991c7bc83435f391af197e628adb380335bf"
+      },
+      "supported_architectures": [
+        "linux/amd64",
+        "linux/arm64"
+      ],
+      "e2e_image": "pg_trickle_e2e:pr3c-9d17c47-arm64-ts-2.31.2",
+      "case_set": "timescaledb-safety-and-sql",
+      "lifecycle_dispositions": {
+        "automatic_chunk_creation": "supported-differential",
+        "populated_attachment_and_reattachment": "supported-protected-recovery",
+        "logical_chunk_removal": "supported-protected-recovery",
+        "split_merge_and_replacement": "supported-protected-recovery",
+        "concurrent_chunk_merge": "supported-protected-recovery",
+        "replacement_chunk_api": "unavailable-upstream",
+        "bulk_dml_and_direct_child_writes": "supported-differential",
+        "hypertable_and_direct_child_truncate": "supported-protected-recovery",
+        "columnstore_physical_only_transitions": "verified-physical-only",
+        "columnstore_uncertain_continuity_recovery": "supported-protected-recovery",
+        "autonomous_retention_policy": "supported-protected-recovery",
+        "autonomous_columnstore_policy": "supported-protected-recovery",
+        "recompression_policy_api": "unavailable-upstream",
+        "tracked_heap_conversion": "supported-protected-recovery",
+        "hypertable_rename_and_schema_move": "conditionally-supported",
+        "trigger_rebuild_with_pending_cdc": "supported-differential",
+        "cross_time_chunk_update": "rejected-upstream",
+        "hypertable_wal_and_immediate_modes": "rejected-by-pg-trickle",
+        "columnstore_merge_update_and_delete": "rejected-upstream",
+        "rollback_savepoints_and_multi_consumer_frontiers": "supported-differential"
+      },
+      "qualification_tiers": [
+        "A",
+        "B",
+        "C"
+      ],
+      "upstream_capability_differences": [
+        "TimescaleDB 2.31.2 includes the upstream backport required for PostgreSQL 18.7 background workers.",
+        "The safety suite uses the same hypertable, chunk, and columnstore operations as the 2.32.x configurations."
+      ],
+      "expected_upstream_rejections": [
+        "MERGE with UPDATE or DELETE actions against columnstore hypertables is rejected by TimescaleDB; MERGE coverage uses rowstore.",
+        "UPDATEs that move rows between hypertable time chunks are rejected upstream; the source row remains unchanged."
+      ],
+      "package_provenance": "Verify candidate-provenance.json for built candidates or the exact published release archive SHA-256 and release-candidate.json identity; verify every installed pg_trickle payload byte."
+    },
+    {
+      "id": "timescaledb-pg18.7-2.32.1",
+      "release_suite_id": "timescaledb-2.32.1",
+      "kind": "timescaledb",
+      "postgres_version": "18.7",
+      "timescaledb_version": "2.32.1",
+      "base_image": "timescale/timescaledb-ha:pg18.7-ts2.32.1@sha256:8168160432bbbbf89aa6147bb8cf3a6bdb292dad939b22927a60327bb6b067b2",
+      "base_image_arch_digests": {
+        "linux/amd64": "sha256:5f5256bd9c4a4abb5f2f2b4a2b0048d6c6428bef5e39b34e9bafb92515001375",
+        "linux/arm64": "sha256:ae7a4d07308978ee51ced221288d6644fe6193df1159059fb74f86af6b040a17"
+      },
+      "supported_architectures": [
+        "linux/amd64",
+        "linux/arm64"
+      ],
+      "e2e_image": "pg_trickle_e2e:pr3c-9d17c47-arm64-ts-2.32.1",
+      "case_set": "timescaledb-safety-and-sql",
+      "lifecycle_dispositions": {
+        "automatic_chunk_creation": "supported-differential",
+        "populated_attachment_and_reattachment": "supported-protected-recovery",
+        "logical_chunk_removal": "supported-protected-recovery",
+        "split_merge_and_replacement": "supported-protected-recovery",
+        "concurrent_chunk_merge": "supported-protected-recovery",
+        "replacement_chunk_api": "unavailable-upstream",
+        "bulk_dml_and_direct_child_writes": "supported-differential",
+        "hypertable_and_direct_child_truncate": "supported-protected-recovery",
+        "columnstore_physical_only_transitions": "verified-physical-only",
+        "columnstore_uncertain_continuity_recovery": "supported-protected-recovery",
+        "autonomous_retention_policy": "supported-protected-recovery",
+        "autonomous_columnstore_policy": "supported-protected-recovery",
+        "recompression_policy_api": "unavailable-upstream",
+        "tracked_heap_conversion": "supported-protected-recovery",
+        "hypertable_rename_and_schema_move": "conditionally-supported",
+        "trigger_rebuild_with_pending_cdc": "supported-differential",
+        "cross_time_chunk_update": "rejected-upstream",
+        "hypertable_wal_and_immediate_modes": "rejected-by-pg-trickle",
+        "columnstore_merge_update_and_delete": "rejected-upstream",
+        "rollback_savepoints_and_multi_consumer_frontiers": "supported-differential"
+      },
+      "qualification_tiers": [
+        "A",
+        "B",
+        "C"
+      ],
+      "upstream_capability_differences": [
+        "TimescaleDB 2.32.1 adds PostgreSQL 18.7 background-worker compatibility and is backward compatible with earlier PostgreSQL 18 minors.",
+        "This is the first 2.32.x patch in the matrix; 2.32.2 and 2.32.3 include subsequent upstream bug fixes."
+      ],
+      "expected_upstream_rejections": [
+        "MERGE with UPDATE or DELETE actions against columnstore hypertables is rejected by TimescaleDB; MERGE coverage uses rowstore.",
+        "UPDATEs that move rows between hypertable time chunks are rejected upstream; the source row remains unchanged."
+      ],
+      "package_provenance": "Verify candidate-provenance.json for built candidates or the exact published release archive SHA-256 and release-candidate.json identity; verify every installed pg_trickle payload byte."
+    },
+    {
+      "id": "timescaledb-pg18.7-2.32.3",
+      "release_suite_id": "timescaledb-2.32.3",
+      "kind": "timescaledb",
+      "postgres_version": "18.7",
+      "timescaledb_version": "2.32.3",
+      "base_image": "timescale/timescaledb-ha:pg18.7-ts2.32.3@sha256:cc6bd9c12357c7434219f0be607d7731fe19a68e529d1d97ac58077505ab1067",
+      "base_image_arch_digests": {
+        "linux/amd64": "sha256:4f582ce219161eb27749a0429a742ab8d7a80a3c7a0996ac93e090277ad8f35d",
+        "linux/arm64": "sha256:6707b596c7c1f8cd3bb8fad1871ba8234967b26fce9754ba1827bb05c03f403d"
+      },
+      "supported_architectures": [
+        "linux/amd64",
+        "linux/arm64"
+      ],
+      "e2e_image": "pg_trickle_e2e:pr3c-9d17c47-arm64-ts-2.32.3",
+      "case_set": "timescaledb-safety-and-sql",
+      "lifecycle_dispositions": {
+        "automatic_chunk_creation": "supported-differential",
+        "populated_attachment_and_reattachment": "supported-protected-recovery",
+        "logical_chunk_removal": "supported-protected-recovery",
+        "split_merge_and_replacement": "supported-protected-recovery",
+        "concurrent_chunk_merge": "supported-protected-recovery",
+        "replacement_chunk_api": "unavailable-upstream",
+        "bulk_dml_and_direct_child_writes": "supported-differential",
+        "hypertable_and_direct_child_truncate": "supported-protected-recovery",
+        "columnstore_physical_only_transitions": "verified-physical-only",
+        "columnstore_uncertain_continuity_recovery": "supported-protected-recovery",
+        "autonomous_retention_policy": "supported-protected-recovery",
+        "autonomous_columnstore_policy": "supported-protected-recovery",
+        "recompression_policy_api": "unavailable-upstream",
+        "tracked_heap_conversion": "supported-protected-recovery",
+        "hypertable_rename_and_schema_move": "conditionally-supported",
+        "trigger_rebuild_with_pending_cdc": "supported-differential",
+        "cross_time_chunk_update": "rejected-upstream",
+        "hypertable_wal_and_immediate_modes": "rejected-by-pg-trickle",
+        "columnstore_merge_update_and_delete": "rejected-upstream",
+        "rollback_savepoints_and_multi_consumer_frontiers": "supported-differential"
+      },
+      "tier_a_default": true,
+      "qualification_tiers": [
+        "A",
+        "B",
+        "C"
+      ],
+      "upstream_capability_differences": [
+        "This is the published v0.109.0 and v0.111.0 TimescaleDB qualification version and the newest upstream release available on qualified_at.",
+        "2.32.3 includes upstream fixes added after 2.32.1 and is the comparison baseline for this matrix."
+      ],
+      "expected_upstream_rejections": [
+        "MERGE with UPDATE or DELETE actions against columnstore hypertables is rejected by TimescaleDB; MERGE coverage uses rowstore.",
+        "UPDATEs that move rows between hypertable time chunks are rejected upstream; the source row remains unchanged."
+      ],
+      "package_provenance": "Verify candidate-provenance.json for built candidates or the exact published release archive SHA-256 and release-candidate.json identity; verify every installed pg_trickle payload byte."
+    },
+    {
+      "id": "postgres-pg18.7-no-timescaledb",
+      "release_suite_id": "native-postgresql-controls",
+      "kind": "postgres",
+      "postgres_version": "18.7",
+      "timescaledb_version": null,
+      "base_image": "postgres:18.7-bookworm@sha256:ece55f7868da684e400f82f1030a050718adbdd65c23aa500c486f6e2950dc0f",
+      "base_image_arch_digests": {
+        "linux/amd64": "sha256:a197bcc7150b0a7e35796ef0c110693cba6edd41e92b564cc50b976f17532423",
+        "linux/arm64": "sha256:34a90b5d3c95c75a8756202996ae03e73db36ddf9c477a41ddc363cb95327d5a"
+      },
+      "supported_architectures": [
+        "linux/amd64",
+        "linux/arm64"
+      ],
+      "e2e_image": "pg_trickle_e2e:pr3c-9d17c47-arm64-native",
+      "case_set": "native-postgresql-controls",
+      "tier_a_default": true,
+      "qualification_tiers": [
+        "A",
+        "B",
+        "C"
+      ],
+      "upstream_capability_differences": [
+        "TimescaleDB is absent; the selected cases exercise heap tables, declarative partitions, statement CDC, native partition retention, and spoofed TimescaleDB metadata."
+      ],
+      "expected_upstream_rejections": [],
+      "package_provenance": "Verify candidate-provenance.json for built candidates or the exact published release archive SHA-256 and release-candidate.json identity; verify every installed pg_trickle payload byte."
+    }
+  ]
+}

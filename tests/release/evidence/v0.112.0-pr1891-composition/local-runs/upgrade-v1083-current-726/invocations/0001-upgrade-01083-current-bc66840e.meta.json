@@ -1,0 +1,61 @@
+{
+  "schema": "pg-trickle-test-invocation-v1",
+  "invocation_id": "0001-upgrade-01083-current-bc66840e",
+  "seq": 1,
+  "label": "upgrade-01083-current",
+  "runner": "nextest",
+  "run_id": "pr1891-7260228-upgrade-01083-exact",
+  "run_attempt": "1",
+  "commit_sha": "7260228fd091eb27c3ad210650b5fe5dc44cdd60",
+  "job_name": "upgrade-01083-current",
+  "command": [
+    "cargo",
+    "nextest",
+    "run",
+    "--profile",
+    "ci",
+    "--test",
+    "e2e_upgrade_tests",
+    "--run-ignored",
+    "all",
+    "--retries",
+    "0",
+    "--no-fail-fast",
+    "-j",
+    "1",
+    "-E",
+    "test(test_upgrade_v1083_rowwise_keyless_join_reconciles_legacy_baseline)"
+  ],
+  "exit_code": 100,
+  "status": "ok",
+  "error": null,
+  "expected_targets": [],
+  "expected_cases": [],
+  "missing_expected_cases": [],
+  "allow_zero_tests": false,
+  "attempt": 1,
+  "junit_file": "0001-upgrade-01083-current-bc66840e.junit.xml",
+  "junit_sha256": "1522fe7cb50ca2efee9286ff4fdd1d8bffabfe44d08514facc16860220d40c64",
+  "counts": {
+    "tests": 1,
+    "passed": 0,
+    "failed": 1,
+    "errors": 0,
+    "skipped": 0,
+    "flaky_reruns": 0
+  },
+  "observed_cases": [
+    {
+      "id": "e2e_upgrade_tests::test_upgrade_v1083_rowwise_keyless_join_reconciles_legacy_baseline",
+      "classname": "pg_trickle::e2e_upgrade_tests",
+      "name": "test_upgrade_v1083_rowwise_keyless_join_reconciles_legacy_baseline",
+      "status": "failed",
+      "time": 8.782,
+      "attempts": [
+        "failed"
+      ]
+    }
+  ],
+  "started_at": "2026-12-29T07:36:53.248277+00:00",
+  "completed_at": "2026-12-29T07:37:02.929157+00:00"
+}

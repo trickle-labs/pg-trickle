@@ -4552,7 +4552,10 @@ fn dollar_quote_tag(content: &str, default_empty: bool, base_tag: &str) -> Strin
 }
 
 /// Format a stream table's configuration as an executable PostgreSQL DDL script.
-pub(super) fn format_export_definition(st: &StreamTableMeta) -> String {
+pub(super) fn format_export_definition(
+    st: &StreamTableMeta,
+    requested_refresh_mode: &str,
+) -> String {
     let qualified = format!(
         "{}.{}",
         quote_ident(&st.pgt_schema),
@@ -4570,66 +4573,73 @@ pub(super) fn format_export_definition(st: &StreamTableMeta) -> String {
 
     let mut ddl = format!("DO {drop_tag}{drop_body}{drop_tag};\n");
 
-    ddl.push_str(&format!(
-        "SELECT pgtrickle.create_stream_table(\n  '{}'::text,\n  {query_tag}{}{query_tag}::text",
+    let mut create_call = format!(
+        "pgtrickle.create_stream_table(\n  '{}'::text,\n  {query_tag}{}{query_tag}::text",
         escaped_qualified, query,
-    ));
+    );
 
     // Optional parameters
     if let Some(ref schedule) = st.schedule {
-        ddl.push_str(&format!(
+        create_call.push_str(&format!(
             ",\n  schedule => '{}'",
             schedule.replace('\'', "''")
         ));
     }
 
-    ddl.push_str(&format!(
+    create_call.push_str(&format!(
         ",\n  refresh_mode => '{}'",
-        st.refresh_mode.as_str()
+        requested_refresh_mode
     ));
-    ddl.push_str(&format!(
+    create_call.push_str(&format!(
         ",\n  orchestration_mode => '{}'",
         st.orchestration_mode.replace('\'', "''")
     ));
 
     if let Some(ref cdc) = st.requested_cdc_mode {
-        ddl.push_str(&format!(",\n  cdc_mode => '{}'", cdc));
+        create_call.push_str(&format!(",\n  cdc_mode => '{}'", cdc));
     }
 
     if st.is_append_only {
-        ddl.push_str(",\n  append_only => true");
+        create_call.push_str(",\n  append_only => true");
     }
 
     if st.pooler_compatibility_mode {
-        ddl.push_str(",\n  pooler_compatibility_mode => true");
+        create_call.push_str(",\n  pooler_compatibility_mode => true");
     }
 
     if let Some(ref pk) = st.st_partition_key {
-        ddl.push_str(&format!(
+        create_call.push_str(&format!(
             ",\n  partition_by => '{}'",
             pk.replace('\'', "''")
         ));
     }
 
     if let Some(mdj) = st.max_differential_joins {
-        ddl.push_str(&format!(",\n  max_differential_joins => {}", mdj));
+        create_call.push_str(&format!(",\n  max_differential_joins => {}", mdj));
     }
 
     if let Some(mdf) = st.max_delta_fraction {
-        ddl.push_str(&format!(",\n  max_delta_fraction => {}", mdf));
+        create_call.push_str(&format!(",\n  max_delta_fraction => {}", mdf));
     }
 
-    ddl.push_str(&format!(
+    create_call.push_str(&format!(
         ",\n  diamond_consistency => '{}'",
         st.diamond_consistency.as_str()
     ));
 
     let dsp = st.diamond_schedule_policy.as_str();
     if dsp != "fastest" {
-        ddl.push_str(&format!(",\n  diamond_schedule_policy => '{}'", dsp));
+        create_call.push_str(&format!(",\n  diamond_schedule_policy => '{}'", dsp));
     }
 
-    ddl.push_str("\n);\n");
+    create_call.push_str("\n)");
+    let search_path_tag = dollar_quote_tag(&st.defining_search_path, false, "pgt_path");
+    let create_body = format!(
+        " DECLARE prior_search_path text := pg_catalog.current_setting('search_path'); BEGIN PERFORM pg_catalog.set_config('search_path', {search_path_tag}{}{search_path_tag}, true); PERFORM {create_call}; PERFORM pg_catalog.set_config('search_path', prior_search_path, true); END ",
+        st.defining_search_path,
+    );
+    let create_tag = dollar_quote_tag(&create_body, false, "pgt_create");
+    ddl.push_str(&format!("DO {create_tag}{create_body}{create_tag};\n"));
 
     // Post-creation settings via ALTER
     let mut alters = Vec::new();
@@ -4670,7 +4680,13 @@ pub(super) fn format_export_definition(st: &StreamTableMeta) -> String {
 pub(super) fn export_definition(st_name: &str) -> Result<String, PgTrickleError> {
     let (schema, table) = parse_qualified_name(st_name)?;
     let st = StreamTableMeta::get_by_name(&schema, &table)?;
-    Ok(format_export_definition(&st))
+    let requested_refresh_mode = Spi::get_one_with_args::<String>(
+        "SELECT requested_refresh_mode FROM pgtrickle.pgt_stream_tables WHERE pgt_id = $1",
+        &[st.pgt_id.into()],
+    )
+    .map_err(|e| PgTrickleError::SpiError(e.to_string()))?
+    .ok_or_else(|| PgTrickleError::NotFound(format!("Stream table {st_name} not found")))?;
+    Ok(format_export_definition(&st, &requested_refresh_mode))
 }
 
 /// Quote an identifier for safe use in SQL.
@@ -5202,7 +5218,7 @@ mod tests {
     #[test]
     fn test_format_export_definition_topk_and_valid_drop() {
         let meta = sample_export_meta();
-        let ddl = format_export_definition(&meta);
+        let ddl = format_export_definition(&meta, "FULL");
 
         assert!(!ddl.contains("DROP STREAM TABLE"));
         assert!(ddl.contains("diamond_consistency => 'none'"));
@@ -5215,7 +5231,9 @@ mod tests {
 
         let parts: Vec<&str> = ddl.split(";\n").collect();
         assert_eq!(parts.len(), 3);
-        assert!(parts[1].starts_with("SELECT pgtrickle.create_stream_table("));
+        assert!(parts[1].starts_with("DO $pgt_create$ DECLARE prior_search_path"));
+        assert!(parts[1].contains("PERFORM pgtrickle.create_stream_table("));
+        assert!(parts[1].contains("set_config('search_path', $pgt_path$public$pgt_path$, true)"));
     }
 
     #[test]
@@ -5226,7 +5244,7 @@ mod tests {
         meta.topk_order_by = Some("score DESC".to_string());
         meta.topk_offset = Some(1);
 
-        let ddl = format_export_definition(&meta);
+        let ddl = format_export_definition(&meta, "FULL");
         assert!(ddl.contains(
             "$pgt$SELECT id FROM public.audit_src ORDER BY score DESC LIMIT 2 OFFSET 1$pgt$::text"
         ));
@@ -5240,12 +5258,16 @@ mod tests {
         meta.original_query = Some("SELECT $pgt$hi$pgt$ AS label FROM src".to_string());
         meta.topk_limit = None;
         meta.topk_order_by = None;
+        meta.defining_search_path = "\"owner's $pgt_path$ schema\", pg_catalog".to_string();
 
-        let ddl = format_export_definition(&meta);
+        let ddl = format_export_definition(&meta, "FULL");
         assert!(ddl.starts_with(
             "DO $pgt_drop$ BEGIN PERFORM pgtrickle.drop_stream_table('\"MySchema\".\"a''b$$c\"'); EXCEPTION WHEN undefined_table THEN NULL; END $pgt_drop$;\n"
         ));
         assert!(ddl.contains("$pgt_1$SELECT $pgt$hi$pgt$ AS label FROM src$pgt_1$::text"));
+        assert!(ddl.contains(
+            "set_config('search_path', $pgt_path_1$\"owner's $pgt_path$ schema\", pg_catalog$pgt_path_1$, true)"
+        ));
     }
 
     #[test]
@@ -5259,11 +5281,17 @@ mod tests {
         meta.fuse_ceiling = Some(1000);
         meta.fuse_sensitivity = Some(3);
 
-        let ddl = format_export_definition(&meta);
+        let ddl = format_export_definition(&meta, "FULL");
         assert!(ddl.contains("diamond_consistency => 'atomic'"));
         assert!(ddl.contains(
             "SELECT pgtrickle.alter_stream_table('public.audit_top', tier => 'warm', fuse => 'on', fuse_ceiling => 1000, fuse_sensitivity => 3);"
         ));
+    }
+
+    #[test]
+    fn test_format_export_definition_preserves_auto_mode() {
+        let ddl = format_export_definition(&sample_export_meta(), "AUTO");
+        assert!(ddl.contains("refresh_mode => 'AUTO'"));
     }
 
     fn col(name: &str, oid: u32) -> ColumnDef {

@@ -1,0 +1,8 @@
+{
+  "schema": "pg-trickle-test-report-manifest-v1",
+  "commit_sha": "4ede80479001b58b49e6e128c723908773cb7b83",
+  "run_id": "pr1891-base-minmax",
+  "run_attempt": "1",
+  "job_name": "timescaledb-base-minmax",
+  "created_at": "2026-12-28T22:14:44.279905+00:00"
+}

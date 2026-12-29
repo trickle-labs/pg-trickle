@@ -1,0 +1,2369 @@
+  Builder image present (linux/arm64): pg_trickle_builder:pg18
+Packaging Linux extension artifacts in builder image: pg_trickle_builder:pg18
+Checked 222 SQL signatures and 156 migrations for 0.111.0
+Verified provenance emitted: commit=6f96304c587d platform=linux/arm64 max_glibc=2.34 digest=f9c446fde3b8
+Candidate provenance OK: commit=6f96304c587d platform=linux/arm64 pg=18.7 digest=f9c446fde3b8
+Running light-E2E shard 1/1 with 94 test targets
+  e2e_cte_tests
+  e2e_topk_tests
+  e2e_expression_tests
+  e2e_watermark_gating_tests
+  e2e_create_tests
+  e2e_error_tests
+  e2e_window_tests
+  e2e_refresh_tests
+  e2e_ivm_tests
+  e2e_aggregate_coverage_tests
+  e2e_property_tests
+  e2e_phase4_ergonomics_tests
+  e2e_view_tests
+  e2e_lateral_tests
+  e2e_diamond_tests
+  e2e_alter_tests
+  e2e_create_or_replace_tests
+  e2e_cdc_tests
+  e2e_coverage_parser_tests
+  e2e_pipeline_dag_tests
+  e2e_lateral_subquery_tests
+  e2e_all_subquery_tests
+  e2e_smoke_tests
+  e2e_coverage_error_tests
+  e2e_getting_started_tests
+  e2e_drop_tests
+  e2e_lifecycle_tests
+  e2e_dag_topology_tests
+  e2e_stmt_cdc_tests
+  e2e_dag_error_tests
+  e2e_multi_window_tests
+  e2e_having_transition_tests
+  e2e_dag_operations_tests
+  e2e_monitoring_tests
+  e2e_set_operation_tests
+  e2e_keyless_duplicate_tests
+  e2e_full_join_tests
+  e2e_multi_cycle_dag_tests
+  e2e_concurrent_tests
+  e2e_mixed_mode_dag_tests
+  e2e_guard_trigger_tests
+  e2e_rows_from_tests
+  e2e_sublink_or_tests
+  e2e_snapshot_consistency_tests
+  e2e_dag_immediate_tests
+  e2e_dag_concurrent_tests
+  e2e_scalar_subquery_tests
+  e2e_partition_tests
+  e2e_mixed_pg_objects_tests
+  e2e_tier_scheduling_tests
+  e2e_unlogged_buffer_tests
+  e2e_null_group_by_tests
+  e2e_cdc_edge_case_tests
+  e2e_join_tests
+  e2e_alter_query_tests
+  e2e_append_only_tests
+  e2e_diff_full_equivalence_tests
+  e2e_multi_column_in_tests
+  e2e_ddl_event_tests
+  e2e_diagnostics_tests
+  e2e_schema_evolution_tests
+  e2e_differential_gaps_tests
+  e2e_multi_cycle_tests
+  e2e_guc_variation_tests
+  e2e_immediate_concurrency_tests
+  e2e_merge_template_tests
+  e2e_rls_tests
+  e2e_ownership_tests
+  e2e_ec01_property_tests
+  e2e_sensitivity_baseline_tests
+  e2e_sqlancer_tests
+  e2e_dvm_corpus_tests
+  e2e_v0878_security_tests
+  e2e_v08710_security_tests
+  e2e_v08711_snapshot_security_tests
+  e2e_v08712_publication_security_tests
+  e2e_v096_tests
+  e2e_row_id_v2_tests
+  e2e_window_state_catalog_tests
+  e2e_window_incremental_tests
+  e2e_v098_stability_tests
+  e2e_v100_graph_tests
+  e2e_v104_conformance_tests
+  e2e_dvm_composition_tests
+  e2e_failure_recovery_tests
+  e2e_pg_dump_tests
+  e2e_v107_operator_route_tests
+  e2e_dvm_negative_control_tests
+  e2e_v078_tests
+  e2e_lsn_contract_tests
+  e2e_snapshot_refresh_consistency_tests
+  e2e_partitioned_downstream_tests
+  e2e_wake_tests
+  e2e_hypertable_tests
+Light-E2E run id: light-e2e-17498-1798510340
+Creating shared light-E2E PostgreSQL container...
+PGT_ACTUAL_POSTGRESQL_VERSION=18.6 (Debian 18.6-1.pgdg13+2)
+Shared container cbc8ce89a9a9 ready on port 49488 (template: pgt_ext_template_shared)
+
+running 38 tests
+test e2e::oracle::tests::admission_classification_requires_structured_unsupported_reason ... ok
+test e2e::oracle::tests::schema_oracle_checks_names_typmods_and_collations ... ok
+test e2e::oracle::tests::schema_oracle_rejects_type_differences_by_default ... ok
+test test_agg_array_agg_differential ... ok
+test test_agg_avg_differential ... ok
+test test_agg_avg_distinct_numeric_differential ... ok
+test test_agg_bit_and_or_differential ... ok
+test test_agg_bool_and_or_every_differential ... ok
+test test_agg_count_differential ... ok
+test test_agg_count_distinct_differential ... ok
+test test_agg_distinct_bound_exceeded_falls_back_to_full ... ok
+test test_agg_distinct_unsupported_forms_use_full_or_reject_diff ... ok
+test test_agg_expression_group_by_without_distinct_stays_differential ... ok
+test test_agg_having_visible_group_seeds_min_max_from_rescan ... ok
+test test_agg_json_agg_differential ... ok
+test test_agg_json_object_agg_differential ... ok
+test test_agg_jsonb_agg_differential ... ok
+test test_agg_jsonb_object_agg_differential ... ok
+test test_agg_mass_extreme_deletes_rescan_nullable_composite_groups ... ok
+test test_agg_min_max_differential ... ok
+test test_agg_mixed_dml_stress ... ok
+test test_agg_mode_differential ... ok
+test test_agg_nonfinite_sum_avg_return_to_finite_after_deletes ... ok
+test test_agg_percentile_cont_differential ... ok
+test test_agg_percentile_disc_differential ... ok
+test test_agg_quoted_columns_avg_and_filter_differential ... ok
+test test_agg_quoted_columns_immediate_insert_update_delete ... ok
+test test_agg_quoted_identifiers_direct_sum_count_path_differential ... ok
+test test_agg_quoted_joined_aliases_and_compound_group_differential ... ok
+test test_agg_resolved_overloads_differential ... ok
+test test_agg_statistical_special_numeric_rescans_auxiliaries ... ok
+test test_agg_string_agg_differential ... ok
+test test_agg_sum_differential ... ok
+test test_agg_sum_distinct_differential ... ok
+test test_agg_sum_special_numeric_global_and_batched_changes ... ok
+test test_agg_sum_special_numeric_values_rescan_affected_groups ... ok
+test test_vector_aggregate_repeated_commits_bound_backend_cache_growth ... ok
+test test_vector_aggregate_selected_for_bounded_mixed_pages_and_text_key_falls_back ... ok
+
+test result: ok. 38 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 29.83s
+
+
+running 11 tests
+test e2e::oracle::tests::admission_classification_requires_structured_unsupported_reason ... ok
+test e2e::oracle::tests::schema_oracle_checks_names_typmods_and_collations ... ok
+test e2e::oracle::tests::schema_oracle_rejects_type_differences_by_default ... ok
+test test_all_subquery_differential_inner_insert ... ok
+test test_all_subquery_differential_outer_change ... ok
+test test_all_subquery_empty_inner ... ok
+test test_all_subquery_equals_operator ... ok
+test test_all_subquery_full_refresh ... ok
+test test_all_subquery_less_than_differential ... ok
+test test_all_subquery_not_equals_operator ... ok
+test test_all_subquery_null_in_inner ... ok
+
+test result: ok. 11 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.09s
+
+
+running 28 tests
+test e2e::oracle::tests::admission_classification_requires_structured_unsupported_reason ... ok
+test e2e::oracle::tests::schema_oracle_checks_names_typmods_and_collations ... ok
+test e2e::oracle::tests::schema_oracle_rejects_type_differences_by_default ... ok
+test test_alter_query_add_column ... ok
+test test_alter_query_and_partition_keep_public_pgt_lookalikes ... ok
+test test_alter_query_catalog_updated ... ok
+test test_alter_query_change_sources ... ok
+test test_alter_query_cycle_detection ... ok
+test test_alter_query_data_correctness_with_dml_cycle ... ok
+test test_alter_query_invalid_query ... ok
+test test_alter_query_oid_changes_for_semantic_same_schema_change ... ok
+test test_alter_query_pgt_count_transition ... ok
+test test_alter_query_preserves_immediate_cascade_triggers ... ok
+test test_alter_query_rebuilds_stream_change_buffer_schema ... ok
+test test_alter_query_remove_column ... ok
+test test_alter_query_remove_source ... ok
+test test_alter_query_same_schema ... ok
+test test_alter_query_same_schema_differential ... ok
+test test_alter_query_type_change_compatible ... ok
+test test_alter_query_type_change_incompatible ... ok
+test test_alter_query_view_inlining ... ok
+test test_alter_query_with_mode_change ... ok
+test test_explain_alter_is_read_only_and_classifies_changes ... ok
+test test_storage_replacement_preserves_matching_partition_grants ... ok
+test test_storage_replacement_preserves_old_default_grants_only ... ok
+test test_storage_replacement_preserves_table_and_column_grants ... ok
+test test_storage_replacement_rejects_authorization_changes ... ok
+test test_storage_replacement_rejects_individual_authorization_settings ... ok
+
+test result: ok. 28 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 8.61s
+
+
+running 18 tests
+test e2e::oracle::tests::admission_classification_requires_structured_unsupported_reason ... ok
+test e2e::oracle::tests::schema_oracle_checks_names_typmods_and_collations ... ok
+test e2e::oracle::tests::schema_oracle_rejects_type_differences_by_default ... ok
+test test_alter_full_to_differential_uses_saved_search_path ... ok
+test test_alter_nonexistent_fails ... ok
+test test_alter_refresh_mode ... ok
+test test_alter_refresh_mode_auto_from_full_and_differential ... ok
+test test_alter_refresh_mode_full_to_differential_aggregate ... ok
+test test_alter_resume ... ok
+test test_alter_schedule ... ok
+test test_alter_schedule_compound_duration ... ok
+test test_alter_schedule_from_cron_to_duration ... ok
+test test_alter_schedule_invalid_cron_fails ... ok
+test test_alter_schedule_to_cron ... ok
+test test_alter_schedule_to_cron_alias ... ok
+test test_alter_suspend ... ok
+test test_alter_to_immediate_ignores_global_wal_cdc_guc ... ok
+test test_alter_to_immediate_rejects_explicit_wal_cdc_mode ... ok
+
+test result: ok. 18 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 4.69s
+
+
+running 16 tests
+test e2e::oracle::tests::admission_classification_requires_structured_unsupported_reason ... ok
+test e2e::oracle::tests::schema_oracle_checks_names_typmods_and_collations ... ok
+test e2e::oracle::tests::schema_oracle_rejects_type_differences_by_default ... ok
+test test_alter_append_only_rejected_for_full_mode ... ok
+test test_alter_enable_append_only ... ok
+test test_alter_enable_append_only_unbounded_pk_and_reject_keyless ... ok
+test test_append_only_basic_insert_path ... ok
+test test_append_only_data_correctness ... ok
+test test_append_only_fallback_on_delete ... ok
+test test_append_only_fallback_on_update ... ok
+test test_append_only_no_data_cycle ... ok
+test test_append_only_partitioned_unbounded_pk_projection ... ok
+test test_append_only_rejected_for_full_mode ... ok
+test test_append_only_rejected_for_immediate_mode ... ok
+test test_append_only_rejected_for_keyless_source ... ok
+test test_append_only_unbounded_pk_delete_update_fallback ... ok
+
+test result: ok. 16 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 4.20s
+
+
+running 12 tests
+test e2e::oracle::tests::admission_classification_requires_structured_unsupported_reason ... ok
+test e2e::oracle::tests::schema_oracle_checks_names_typmods_and_collations ... ok
+test e2e::oracle::tests::schema_oracle_rejects_type_differences_by_default ... ok
+test test_cdc_composite_pk_aggregate ... ok
+test test_cdc_composite_pk_bulk_operations ... ok
+test test_cdc_composite_pk_insert_update_delete ... ok
+test test_cdc_composite_pk_with_null_aggregate ... ok
+test test_cdc_domain_types ... ok
+test test_cdc_generated_column_aggregate ... ok
+test test_cdc_generated_column_insert_update ... ok
+test test_cdc_null_non_pk_columns ... ok
+test test_cdc_st_buffer_literal_internal_prefix_keeps_public_columns ... ok
+
+test result: ok. 12 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.28s
+
+
+running 26 tests
+test e2e::oracle::tests::admission_classification_requires_structured_unsupported_reason ... ok
+test e2e::oracle::tests::schema_oracle_checks_names_typmods_and_collations ... ok
+test e2e::oracle::tests::schema_oracle_rejects_type_differences_by_default ... ok
+test test_buffer_cleanup_after_refresh ... ok
+test test_cdc_capture_function_replacement_waits_for_refresh_certification ... ok
+test test_cdc_capture_function_search_path_change_recovers_before_frontier ... ok
+test test_cdc_replaced_capture_function_recovers_then_resumes_differential ... ok
+test test_f15_select_star_falls_back_to_full_capture ... ok
+test test_f15_selective_cdc_buffer_expands_for_second_stream_table ... ok
+test test_f15_selective_cdc_buffer_has_only_referenced_columns ... ok
+test test_full_refresh_partitioned_table ... ok
+test test_inv_cache1_change_buffer_sequence_cache_is_one ... ok
+test test_multiple_sources_independent_buffers ... ok
+test test_sec1_unprivileged_dml_captured_by_differential_cdc ... ok
+test test_sec2_unprivileged_dml_captured_by_immediate_cdc ... ok
+test test_sf10_truncate_then_insert_post_truncate_rows_captured ... ok
+test test_t4_truncate_lsn_insert_ordering_regression ... ok
+test test_t4b_truncate_then_insert_separate_transactions ... ok
+test test_trigger_captures_bulk_insert ... ok
+test test_trigger_captures_delete ... ok
+test test_trigger_captures_insert ... ok
+test test_trigger_captures_partitioned_table_dml ... ok
+test test_trigger_captures_update ... ok
+test test_trigger_lsn_ordering ... ok
+test test_trigger_survives_source_insert_delete_cycle ... ok
+test test_trigger_typed_columns_captured ... ok
+
+test result: ok. 26 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 7.92s
+
+
+running 19 tests
+test e2e::oracle::tests::admission_classification_requires_structured_unsupported_reason ... ok
+test e2e::oracle::tests::schema_oracle_checks_names_typmods_and_collations ... ok
+test e2e::oracle::tests::schema_oracle_rejects_type_differences_by_default ... ok
+test test_cleanup_concurrent_writer_preserves_pending_change ... ok
+test test_conc1_alter_while_refresh_no_deadlock ... ok
+test test_conc2_drop_while_refresh_no_orphans ... ok
+test test_conc3_parallel_workers_no_duplicate_pick ... ok
+test test_conc4_canary_promotion_consistent_metadata ... ok
+test test_concurrent_inserts_during_refresh ... ok
+test test_concurrent_refresh_multiple_sts_same_source ... ok
+test test_concurrent_refresh_same_st_no_corruption ... ok
+test test_create_two_sts_simultaneously ... ok
+test test_ddl_during_concurrent_refresh ... ok
+test test_full_refresh_racing_with_dml ... ok
+test test_immediate_aggregate_advisory_lock_timeout_rolls_back_source_write ... ok
+test test_immediate_simple_scan_try_lock_keeps_source_write_nonblocking ... ok
+test test_pb1_concurrent_refresh_skip_locked_no_corruption ... ok
+test test_refresh_and_drop_race ... ok
+test test_write_and_refresh_rejects_lock_skip_and_rolls_back_write ... ok
+
+test result: ok. 19 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 31.24s
+
+
+running 15 tests
+test e2e::oracle::tests::admission_classification_requires_structured_unsupported_reason ... ok
+test e2e::oracle::tests::schema_oracle_checks_names_typmods_and_collations ... ok
+test e2e::oracle::tests::schema_oracle_rejects_type_differences_by_default ... ok
+test test_advisory_lock_blocks_concurrent_refresh ... ok
+test test_alter_source_change_column_type ... ok
+test test_alter_source_drop_column_in_query ... ok
+test test_alter_source_drop_column_not_in_query ... ok
+test test_cycle_detection_st_depending_on_st ... ok
+test test_explain_st_differential_shows_dvm_info ... ok
+test test_explain_st_returns_properties ... ok
+test test_invalid_schedule_below_minimum ... ok
+test test_slot_health_returns_rows ... ok
+test test_slot_health_with_no_sts ... ok
+test test_wb2_wide_table_gt63_cols_differential_refresh ... ok
+test test_wide_output_differential_refresh_over_function_argument_limit ... ok
+
+test result: ok. 15 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.98s
+
+
+running 14 tests
+test e2e::oracle::tests::admission_classification_requires_structured_unsupported_reason ... ok
+test e2e::oracle::tests::schema_oracle_checks_names_typmods_and_collations ... ok
+test e2e::oracle::tests::schema_oracle_rejects_type_differences_by_default ... ok
+test test_aggregate_with_having_differential_mode ... ok
+test test_aggregate_with_having_full_mode ... ok
+test test_case_expression_in_aggregate ... ok
+test test_case_expression_in_defining_query ... ok
+test test_left_join_with_null_handling ... ok
+test test_multi_condition_join ... ok
+test test_subquery_in_from_clause ... ok
+test test_subquery_in_from_with_join ... ok
+test test_window_nth_value ... ok
+test test_window_range_frame ... ok
+test test_window_rows_between_frame ... ok
+
+test result: ok. 14 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.31s
+
+
+running 27 tests
+test e2e::oracle::tests::admission_classification_requires_structured_unsupported_reason ... ok
+test e2e::oracle::tests::schema_oracle_checks_names_typmods_and_collations ... ok
+test e2e::oracle::tests::schema_oracle_rejects_type_differences_by_default ... ok
+test test_cor_alters_config_schedule ... ok
+test test_cor_creates_when_not_exists ... ok
+test test_cor_default_refresh_mode_auto_over_full ... ok
+test test_cor_full_refresh_mode ... ok
+test test_cor_immediate_mode ... ok
+test test_cor_invalid_query_fails ... ok
+test test_cor_literal_whitespace_changes_replace_storage ... ok
+test test_cor_mode_switch_differential_to_full ... ok
+test test_cor_noop_when_identical ... ok
+test test_cor_published_aggregate_preflight_and_guarded_replace ... ok
+test test_cor_refresh_mode_auto_over_full ... ok
+test test_cor_replaces_query_and_config ... ok
+test test_cor_replaces_query_incompatible ... ok
+test test_cor_replaces_query_new_columns ... ok
+test test_cor_replaces_query_preserves_reader_grants ... ok
+test test_cor_replaces_query_same_schema ... ok
+test test_cor_storage_preflight_missing_and_invalid_queries ... ok
+test test_cor_storage_preflight_rejects_non_owner ... ok
+test test_cor_threshold_only_changes_and_validation ... ok
+test test_cor_topk_definition_changes_replace_storage ... ok
+test test_cor_whitespace_noop ... ok
+test test_if_not_exists_creates ... ok
+test test_if_not_exists_noop ... ok
+test test_if_not_exists_resolves_caller_schema ... ok
+
+test result: ok. 27 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 7.72s
+
+
+running 43 tests
+test e2e::oracle::tests::admission_classification_requires_structured_unsupported_reason ... ok
+test e2e::oracle::tests::schema_oracle_checks_names_typmods_and_collations ... ok
+test e2e::oracle::tests::schema_oracle_rejects_type_differences_by_default ... ok
+test test_backward_compat_differential ... ok
+test test_backward_compat_full ... ok
+test test_bulk_create_invalid_target_freshness_rolls_back_batch ... ok
+test test_bulk_create_target_freshness_matches_single_create ... ok
+test test_create_auto_mode_differentiable ... ok
+test test_create_auto_mode_not_differentiable ... ok
+test test_create_cdc_trigger_installed ... ok
+test test_create_change_buffer_exists ... ok
+test test_create_change_tracking_recorded ... ok
+test test_create_custom_schedule ... ok
+test test_create_dependencies_recorded ... ok
+test test_create_differential_mode ... ok
+test test_create_duplicate_name_fails ... ok
+test test_create_explicit_differential_not_differentiable ... ok
+test test_create_full_mode ... ok
+test test_create_ignores_global_wal_cdc_for_immediate ... ok
+test test_create_immediate_rejects_explicit_wal_cdc_mode ... ok
+test test_create_invalid_query_fails ... ok
+test test_create_invalid_refresh_mode_fails ... ok
+test test_create_no_initialize ... ok
+test test_create_no_mode_specified ... ok
+test test_create_null_schedule ... ok
+test test_create_preserves_columns_matching_reserved_prefix_wildcards ... ok
+test test_create_schema_qualified ... ok
+test test_create_simple_select ... ok
+test test_create_with_aggregation ... ok
+test test_create_with_compound_duration ... ok
+test test_create_with_cron_alias ... ok
+test test_create_with_cron_expression ... ok
+test test_create_with_days_duration ... ok
+test test_create_with_filter ... ok
+test test_create_with_hours_duration ... ok
+test test_create_with_invalid_cron_fails ... ok
+test test_create_with_invalid_duration_fails ... ok
+test test_create_with_join ... ok
+test test_create_with_seconds_duration ... ok
+test test_cross_join_differential_mode ... ok
+test test_cross_join_full_mode ... ok
+test test_cross_join_with_where_clause ... ok
+test test_nested_cross_join ... ok
+
+test result: ok. 43 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 13.54s
+
+
+running 104 tests
+test e2e::oracle::tests::admission_classification_requires_structured_unsupported_reason ... ok
+test e2e::oracle::tests::schema_oracle_checks_names_typmods_and_collations ... ok
+test e2e::oracle::tests::schema_oracle_rejects_type_differences_by_default ... ok
+test test_chained_ctes_differential_refresh ... ok
+test test_chained_ctes_full_mode ... ok
+test test_cte_aggregate_join_kinds_handle_simultaneous_dml ... ok
+test test_cte_aggregation_inside_body ... ok
+test test_cte_aliases_survive_group_rescans ... ok
+test test_cte_chained_left_join_rescans_with_pruned_columns_stay_correct ... ok
+test test_cte_differential_matches_full_results ... ok
+test test_cte_differential_mixed_dml ... ok
+test test_cte_differential_refresh_deletes ... ok
+test test_cte_differential_refresh_inserts ... ok
+test test_cte_differential_refresh_updates ... ok
+test test_cte_empty_source ... ok
+test test_cte_idempotent_refresh ... ok
+test test_cte_invalid_query_fails ... ok
+test test_cte_joined_with_base_table ... ok
+test test_cte_large_batch ... ok
+test test_cte_left_join ... ok
+test test_cte_multi_ref_with_different_filters ... ok
+test test_cte_nested_right_join_uses_consistent_old_snapshot ... ok
+test test_cte_referenced_twice_differential ... ok
+test test_cte_referenced_twice_full_mode ... ok
+test test_cte_simple_differential_create ... ok
+test test_cte_simple_full_mode ... ok
+test test_cte_simple_full_refresh ... ok
+test test_cte_single_row_source ... ok
+test test_cte_st_drop_cleans_up ... ok
+test test_cte_st_matches_defining_query_after_refresh ... ok
+test test_cte_with_aggregation_differential ... ok
+test test_cte_with_distinct ... ok
+test test_cte_with_union_all_outside ... ok
+test test_cte_with_where_clause_inside ... ok
+test test_cte_with_where_clause_outside ... ok
+test test_dred_deep_cascade_delete ... ok
+test test_dred_delete_preserves_siblings ... ok
+test test_dred_diamond_rederivation ... ok
+test test_dred_differential_multi_level_path_cascade ... ok
+test test_dred_differential_reparent_updates_depth ... ok
+test test_dred_differential_update_cascades_derived_path ... ok
+test test_dred_sequential_delete_refresh_cycles ... ok
+test test_dred_simultaneous_insert_and_delete ... ok
+test test_dred_update_reparent_via_dred ... ok
+test test_issue_1411_auto_recursive_source_delete ... ok
+test test_issue_1411_differential_alternating_mutation_trace ... ok
+test test_issue_1411_differential_disconnected_cycle_and_root_changes ... ok
+test test_issue_1411_differential_recursive_source_delete ... ok
+test test_issue_1411_differential_union_not_truncated_by_depth_guard ... ok
+test test_issue_1411_immediate_alternating_mutation_trace ... ok
+test test_issue_1411_immediate_cycle_closing_insert ... ok
+test test_issue_1411_immediate_disconnected_cycle_and_root_changes ... ok
+test test_issue_1411_immediate_duplicate_nullable_derivations ... ok
+test test_issue_1411_immediate_recursive_source_delete ... ok
+test test_issue_1411_immediate_transaction_rollback_preserves_result ... ok
+test test_issue_1411_immediate_union_not_truncated_by_depth_guard ... ok
+test test_issue_1411_immediate_uuid_transition_inputs ... ok
+test test_issue_1411_mixed_batch_does_not_expand_from_deleted_path ... ok
+test test_issue_1427_differential_recursive_edge_delete_and_update ... ok
+test test_issue_1427_differential_union_all_duplicate_derivations ... ok
+test test_issue_1427_immediate_recursive_edge_delete_and_update ... ok
+test test_issue_1427_immediate_union_all_duplicate_derivations ... ok
+test test_linear_tc_differential_bridge_components ... ok
+test test_linear_tc_differential_cycle_with_union ... ok
+test test_linear_tc_differential_insert_extends_chain ... ok
+test test_linear_tc_dred_delete_edge ... ok
+test test_linear_tc_sequential_refreshes ... ok
+test test_linear_transitive_closure_differential_create ... ok
+test test_linear_transitive_closure_full_mode ... ok
+test test_multiple_ctes_differential ... ok
+test test_multiple_ctes_full_mode ... ok
+test test_nested_partial_alias_wrappers_match_query_after_mutations ... ok
+test test_overlong_partial_alias_lists_rejected_at_sql_boundary ... ok
+test test_recomp_delete_all_then_reinsert ... ok
+test test_recomp_delete_internal_node_cascades ... ok
+test test_recomp_delete_leaf_node ... ok
+test test_recomp_mixed_insert_and_delete ... ok
+test test_recomp_update_non_join_column ... ok
+test test_recomp_update_reparent_subtree ... ok
+test test_recursive_cte_alter_to_differential ... ok
+test test_recursive_cte_differential_insert_deep_tree ... ok
+test test_recursive_cte_differential_mode_succeeds ... ok
+test test_recursive_cte_differential_update ... ok
+test test_recursive_cte_full_mode_succeeds ... ok
+test test_recursive_cte_full_refresh_picks_up_changes ... ok
+test test_recursive_cte_graph_traversal ... ok
+test test_recursive_cte_immediate_mode_delete_triggers_dred ... ok
+test test_recursive_cte_immediate_mode_depth_guard ... ok
+test test_recursive_cte_immediate_mode_insert_only ... ok
+test test_recursive_cte_non_monotone_agg_subquery_recomputation ... ok
+test test_recursive_cte_non_monotone_except_in_recursive_term ... ok
+test test_seminaive_empty_refresh_noop ... ok
+test test_seminaive_insert_leaves_connecting_to_existing ... ok
+test test_seminaive_insert_new_root_nodes ... ok
+test test_seminaive_insert_orphan_excluded ... ok
+test test_seminaive_insert_whole_subtree ... ok
+test test_seminaive_insert_wide_siblings ... ok
+test test_seminaive_large_batch_binary_tree ... ok
+test test_seminaive_matches_full_reexecution ... ok
+test test_seminaive_sequential_insert_refreshes ... ok
+test test_seminaive_then_recomp_sequence ... ok
+test test_subquery_in_from_differential ... ok
+test test_subquery_in_from_full_mode ... ok
+test test_subquery_with_filter_differential ... ok
+
+test result: ok. 104 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 39.78s
+
+
+running 6 tests
+test e2e::oracle::tests::admission_classification_requires_structured_unsupported_reason ... ok
+test e2e::oracle::tests::schema_oracle_checks_names_typmods_and_collations ... ok
+test e2e::oracle::tests::schema_oracle_rejects_type_differences_by_default ... ok
+test test_concurrent_insert_during_pipeline_refresh ... ok
+test test_dml_between_layer_refreshes ... ok
+test test_rollback_between_refreshes ... ok
+
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.96s
+
+
+running 10 tests
+test e2e::oracle::tests::admission_classification_requires_structured_unsupported_reason ... ok
+test e2e::oracle::tests::schema_oracle_checks_names_typmods_and_collations ... ok
+test e2e::oracle::tests::schema_oracle_rejects_type_differences_by_default ... ok
+test test_consecutive_errors_tracked_and_reset ... ok
+test test_error_in_leaf_does_not_affect_upstream ... ok
+test test_error_in_middle_layer_does_not_corrupt_siblings ... ok
+test test_error_recovery_after_data_fix ... ok
+test test_prop_failure_then_repair_reconverges ... ok
+test test_prop_repeated_failure_sequences_preserve_invariants ... ok
+test test_prop_sibling_failure_does_not_corrupt_healthy_branch ... ok
+
+test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 6.21s
+
+
+running 7 tests
+test e2e::oracle::tests::admission_classification_requires_structured_unsupported_reason ... ok
+test e2e::oracle::tests::schema_oracle_checks_names_typmods_and_collations ... ok
+test e2e::oracle::tests::schema_oracle_rejects_type_differences_by_default ... ok
+test test_immediate_2_layer_explicit_refresh ... ok
+test test_immediate_3_layer_propagation ... ok
+test test_immediate_rollback_no_side_effects ... ok
+test test_immediate_with_differential_downstream ... ok
+
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.51s
+
+
+running 11 tests
+test e2e::oracle::tests::admission_classification_requires_structured_unsupported_reason ... ok
+test e2e::oracle::tests::schema_oracle_checks_names_typmods_and_collations ... ok
+test e2e::oracle::tests::schema_oracle_rejects_type_differences_by_default ... ok
+test test_alter_mode_mid_pipeline_diff_to_full ... ok
+test test_alter_query_mid_pipeline ... ok
+test test_alter_schedule_mid_pipeline ... ok
+test test_drop_leaf_keeps_pipeline_intact ... ok
+test test_drop_middle_layer_cascades ... ok
+test test_suspend_middle_layer_blocks_downstream ... ok
+test test_suspend_resume_cycle_data_consistency ... ok
+test test_suspended_consumers_stop_upstream_buffer_capture_and_reinitialize ... ok
+
+test result: ok. 11 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 5.31s
+
+
+running 10 tests
+test e2e::oracle::tests::admission_classification_requires_structured_unsupported_reason ... ok
+test e2e::oracle::tests::schema_oracle_checks_names_typmods_and_collations ... ok
+test e2e::oracle::tests::schema_oracle_rejects_type_differences_by_default ... ok
+test test_deep_linear_5_layers ... ok
+test test_fanout_4_leaves ... ok
+test test_fanout_then_converge ... ok
+test test_multi_source_diamond ... ok
+test test_prop_deep_chain_small_trace ... ok
+test test_prop_fanout_leaf_independence ... ok
+test test_wide_fanout_deletion_isolation ... ok
+
+test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 10.14s
+
+
+running 34 tests
+test e2e::oracle::tests::admission_classification_requires_structured_unsupported_reason ... ok
+test e2e::oracle::tests::schema_oracle_checks_names_typmods_and_collations ... ok
+test e2e::oracle::tests::schema_oracle_rejects_type_differences_by_default ... ok
+test test_add_column_on_joined_source_st_survives ... ok
+test test_add_column_on_source_st_still_functional ... ok
+test test_add_column_unused_immediate_st_stays_functional ... ok
+test test_add_column_unused_st_survives_refresh ... ok
+test test_add_not_null_constraint_suspends_with_reason_code ... ok
+test test_alter_column_type_suspends_with_reason_code ... ok
+test test_alter_domain_triggers_invalidation ... ok
+test test_alter_policy_suspends_until_repaired ... ok
+test test_alter_source_fires_event_trigger ... ok
+test test_alter_type_enum_triggers_invalidation ... ok
+test test_block_source_ddl_guc_prevents_alter ... ok
+test test_concurrent_consumers_serialize_source_trigger_rebuild ... ok
+test test_create_index_on_source_is_benign ... ok
+test test_ddl_changed_owner_suspends_stream_table ... ok
+test test_ddl_hooks_dependency_lookup_timeout_fail_closed ... ok
+test test_ddl_same_owner_keeps_immediate_stream_table_active ... ok
+test test_disabling_source_capture_suspends_until_reinitialize ... ok
+test test_dml_and_compatible_ddl_interleaved ... ok
+test test_drop_function_marks_st_for_reinit ... ok
+test test_drop_referenced_column_produces_error ... ok
+test test_drop_source_fires_event_trigger ... ok
+test test_drop_source_with_multiple_downstream_sts ... ok
+test test_drop_st_storage_by_sql ... ok
+test test_drop_unused_column_st_survives ... ok
+test test_function_change_marks_st_for_reinit ... ok
+test test_missing_source_capture_rebuilds_before_frontier_advances ... ok
+test test_rename_source_table ... ok
+test test_rename_unused_column_suspends ... ok
+test test_replica_identity_full_keeps_auto_trigger_stream_table_active ... ok
+test test_replica_identity_full_keeps_trigger_stream_table_active ... ok
+test test_widen_varchar_type_suspends ... ok
+
+test result: ok. 34 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 10.74s
+
+
+running 32 tests
+test e2e::oracle::tests::admission_classification_requires_structured_unsupported_reason ... ok
+test e2e::oracle::tests::schema_oracle_checks_names_typmods_and_collations ... ok
+test e2e::oracle::tests::schema_oracle_rejects_type_differences_by_default ... ok
+test test_diagnostics_diagnose_errors_classifies_performance_error ... ok
+test test_diagnostics_diagnose_errors_classifies_schema_error ... ok
+test test_diagnostics_diagnose_errors_classifies_user_error ... ok
+test test_diagnostics_diagnose_errors_empty_for_healthy_st ... ok
+test test_diagnostics_explain_query_rewrite_grouping_sets_fires ... ok
+test test_diagnostics_explain_query_rewrite_simple_select ... ok
+test test_diagnostics_explain_query_rewrite_topk_detected ... ok
+test test_diagnostics_explain_query_rewrite_view_inlining ... ok
+test test_diagnostics_export_definition_basic ... ok
+test test_diagnostics_list_auxiliary_columns_count_for_aggregate ... ok
+test test_diagnostics_list_auxiliary_columns_purpose_not_empty ... ok
+test test_diagnostics_list_auxiliary_columns_row_id_present ... ok
+test test_diagnostics_migrate_is_read_only_on_schema_version_drift ... ok
+test test_diagnostics_migrate_reports_aligned_versions ... ok
+test test_diagnostics_recommend_refresh_mode_all_tables ... ok
+test test_diagnostics_recommend_refresh_mode_signals_jsonb ... ok
+test test_diagnostics_recommend_refresh_mode_single_table ... ok
+test test_diagnostics_recommend_refresh_mode_valid_values ... ok
+test test_diagnostics_refresh_efficiency_basic ... ok
+test test_diagnostics_refresh_efficiency_shows_mode ... ok
+test test_diagnostics_stream_table_spec_quoted_and_dotted_identifiers ... ok
+test test_diagnostics_validate_query_always_has_mode_row ... ok
+test test_diagnostics_validate_query_full_join_warning ... ok
+test test_diagnostics_validate_query_group_rescan_warning ... ok
+test test_diagnostics_validate_query_simple_agg_differential ... ok
+test test_diagnostics_validate_query_syntax_error_returns_error ... ok
+test test_diagnostics_validate_query_topk_mode ... ok
+test test_diagnostics_volatility_uses_resolved_overload ... ok
+test test_st_on_st_manual_refresh_succeeds ... ok
+
+test result: ok. 32 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 8.73s
+
+
+running 19 tests
+test e2e::oracle::tests::admission_classification_requires_structured_unsupported_reason ... ok
+test e2e::oracle::tests::schema_oracle_checks_names_typmods_and_collations ... ok
+test e2e::oracle::tests::schema_oracle_rejects_type_differences_by_default ... ok
+test test_diamond_atomic_all_succeed ... ok
+test test_diamond_consistency_alter ... ok
+test test_diamond_consistency_create_atomic ... ok
+test test_diamond_consistency_default ... ok
+test test_diamond_consistency_in_catalog_view ... ok
+test test_diamond_flow_simultaneous_multi_source_update ... ok
+test test_diamond_groups_shows_schedule_policy ... ok
+test test_diamond_groups_sql_function ... ok
+test test_diamond_linear_unaffected ... ok
+test test_diamond_none_mode_no_groups ... ok
+test test_diamond_schedule_policy_alter ... ok
+test test_diamond_schedule_policy_convergence_override ... ok
+test test_diamond_schedule_policy_create_slowest ... ok
+test test_diamond_schedule_policy_default ... ok
+test test_diamond_schedule_policy_in_catalog_view ... ok
+test test_diamond_schedule_policy_invalid_rejected ... ok
+
+test result: ok. 19 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 5.28s
+
+
+running 32 tests
+test e2e::oracle::tests::admission_classification_requires_structured_unsupported_reason ... ok
+test e2e::oracle::tests::schema_oracle_checks_names_typmods_and_collations ... ok
+test e2e::oracle::tests::schema_oracle_rejects_type_differences_by_default ... ok
+test test_diff_aggregate_filter_above_projected_subquery_with_inner_where ... ok
+test test_diff_aggregate_filter_excluded_arguments_match_native ... ok
+test test_diff_aggregate_filter_included_invalid_arguments_raise_native_error ... ok
+test test_diff_full_equivalence_aggregate_avg_stddev ... ok
+test test_diff_full_equivalence_aggregate_sum_count ... ok
+test test_diff_full_equivalence_count_composite_general ... ok
+test test_diff_full_equivalence_count_composite_p5 ... ok
+test test_diff_full_equivalence_cte_non_recursive ... ok
+test test_diff_full_equivalence_distinct_on ... ok
+test test_diff_full_equivalence_except ... ok
+test test_diff_full_equivalence_exists_and_not_exists_simultaneous_changes ... ok
+test test_diff_full_equivalence_full_join ... ok
+test test_diff_full_equivalence_full_join_old_match_guard_mutation ... ok
+test test_diff_full_equivalence_having_clause ... ok
+test test_diff_full_equivalence_having_unknown_aggregate_shapes ... ok
+test test_diff_full_equivalence_having_unknown_transitions ... ok
+test test_diff_full_equivalence_inner_join ... ok
+test test_diff_full_equivalence_intersect ... ok
+test test_diff_full_equivalence_lateral_subquery ... ok
+test test_diff_full_equivalence_left_join ... ok
+test test_diff_full_equivalence_left_join_l0_snapshot_mutation ... ok
+test test_diff_full_equivalence_three_table_join ... ok
+test test_diff_full_equivalence_topk ... ok
+test test_diff_full_equivalence_window_rank ... ok
+test test_diff_full_equivalence_window_row_number ... ok
+test test_diff_phantom_cleanup_removes_surplus_beyond_batch ... ok
+test test_diff_reinitialize_repairs_one_table_after_committed_source_change ... ok
+test test_issue_1405_grouped_aggregate_probe_preserves_nullable_five_column_keys ... ok
+test test_issue_1405_union_all_small_source_burst_stays_differential ... ok
+
+test result: ok. 32 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 14.81s
+
+
+running 16 tests
+test e2e::oracle::tests::admission_classification_requires_structured_unsupported_reason ... ok
+test e2e::oracle::tests::schema_oracle_checks_names_typmods_and_collations ... ok
+test e2e::oracle::tests::schema_oracle_rejects_type_differences_by_default ... ok
+test test_nested_or_cdc_cycle ... ok
+test test_nested_or_demorgan_and_prefix ... ok
+test test_nested_or_demorgan_not_and ... ok
+test test_nested_or_mixed_and_or_under_or ... ok
+test test_nested_or_two_exists ... ok
+test test_uda_auto_mode_resolves_to_differential ... ok
+test test_uda_combined_with_builtin ... ok
+test test_uda_insert_delete_update_full_cycle ... ok
+test test_uda_multiple_in_same_query ... ok
+test test_uda_schema_qualified ... ok
+test test_uda_simple_differential ... ok
+test test_uda_with_filter_clause ... ok
+test test_uda_with_order_by_in_agg ... ok
+
+test result: ok. 16 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 5.36s
+
+
+running 17 tests
+test e2e::oracle::tests::admission_classification_requires_structured_unsupported_reason ... ok
+test e2e::oracle::tests::schema_oracle_checks_names_typmods_and_collations ... ok
+test e2e::oracle::tests::schema_oracle_rejects_type_differences_by_default ... ok
+test test_create_or_replace_waits_for_share_update_exclusive_and_succeeds ... ok
+test test_drop_nonexistent_fails ... ok
+test test_drop_preserves_source_table ... ok
+test test_drop_preserves_trigger_for_other_st ... ok
+test test_drop_removes_catalog_entry ... ok
+test test_drop_removes_cdc_trigger ... ok
+test test_drop_removes_change_tracking ... ok
+test test_drop_removes_dependencies ... ok
+test test_drop_removes_dml_guard_function_so_schema_can_be_dropped ... ok
+test test_drop_removes_storage_table ... ok
+test test_drop_waits_for_share_update_exclusive_and_succeeds ... ok
+test test_guard_cleanup_preserves_new_generation ... ok
+test test_guard_cleanup_preserves_replaced_body ... ok
+test test_guard_cleanup_preserves_unrelated_function ... ok
+
+test result: ok. 17 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 5.70s
+
+
+running 18 tests
+test dvm_fuzz::coverage::tests::decision_trace_populates_observed_semantic_coverage ... ok
+test dvm_fuzz::coverage::tests::mandatory_matrix_covers_declared_p0_pairs ... ok
+test dvm_fuzz::coverage::tests::mandatory_matrix_has_valid_typed_queries ... ok
+test dvm_fuzz::coverage::tests::semantic_coverage_report_validator_accepts_complete_observation ... ok
+test dvm_fuzz::metamorphic::tests::batching_preserves_model_final_state ... ok
+test dvm_fuzz::metamorphic::tests::inventory_has_at_least_six_families ... ok
+test dvm_fuzz::metamorphic::tests::update_decomposition_preserves_model_final_state ... ok
+test dvm_fuzz::mutation::tests::every_intent_is_effective_and_leaf_buckets_are_selectable ... ok
+test dvm_fuzz::query::tests::count_distinguishes_star_from_nullable_argument ... ok
+test dvm_fuzz::query::tests::invalid_join_arity_is_rejected_before_rendering ... ok
+test dvm_fuzz::query::tests::wave_a_composition_computes_schema_before_rendering ... ok
+test dvm_fuzz::semantic::tests::semantic_domains_are_exhaustive_and_replayable ... ok
+test e2e::oracle::tests::admission_classification_requires_structured_unsupported_reason ... ok
+test e2e::oracle::tests::schema_oracle_checks_names_typmods_and_collations ... ok
+test e2e::oracle::tests::schema_oracle_rejects_type_differences_by_default ... ok
+test test_v0873_generated_queries_have_schemas_and_render_sql ... ok
+test test_v0873_mandatory_composition_matrix ... ok
+test test_v0873_matrix_matches_published_requirements ... ok
+
+test result: ok. 18 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.39s
+
+
+running 19 tests
+test dvm_fuzz::coverage::tests::decision_trace_populates_observed_semantic_coverage ... ok
+test dvm_fuzz::coverage::tests::mandatory_matrix_covers_declared_p0_pairs ... ok
+test dvm_fuzz::coverage::tests::mandatory_matrix_has_valid_typed_queries ... ok
+test dvm_fuzz::coverage::tests::semantic_coverage_report_validator_accepts_complete_observation ... ok
+test dvm_fuzz::metamorphic::tests::batching_preserves_model_final_state ... ok
+test dvm_fuzz::metamorphic::tests::inventory_has_at_least_six_families ... ok
+test dvm_fuzz::metamorphic::tests::update_decomposition_preserves_model_final_state ... ok
+test dvm_fuzz::mutation::tests::every_intent_is_effective_and_leaf_buckets_are_selectable ... ok
+test dvm_fuzz::query::tests::count_distinguishes_star_from_nullable_argument ... ok
+test dvm_fuzz::query::tests::invalid_join_arity_is_rejected_before_rendering ... ok
+test dvm_fuzz::query::tests::wave_a_composition_computes_schema_before_rendering ... ok
+test dvm_fuzz::semantic::tests::semantic_domains_are_exhaustive_and_replayable ... ok
+test e2e::oracle::tests::admission_classification_requires_structured_unsupported_reason ... ok
+test e2e::oracle::tests::schema_oracle_checks_names_typmods_and_collations ... ok
+test e2e::oracle::tests::schema_oracle_rejects_type_differences_by_default ... ok
+test test_dvm_corpus_replays_without_generator ... ok
+test test_dvm_generated_semantic_boundaries_execute_differentially ... ok
+test test_dvm_numeric_scale_python_replay_and_corruption_control ... ok
+test test_dvm_seeded_multi_consumer_savepoint_and_concurrent_writer ... ok
+
+test result: ok. 19 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 13.88s
+
+
+running 17 tests
+test dvm_fuzz::coverage::tests::decision_trace_populates_observed_semantic_coverage ... ok
+test dvm_fuzz::coverage::tests::mandatory_matrix_covers_declared_p0_pairs ... ok
+test dvm_fuzz::coverage::tests::mandatory_matrix_has_valid_typed_queries ... ok
+test dvm_fuzz::coverage::tests::semantic_coverage_report_validator_accepts_complete_observation ... ok
+test dvm_fuzz::metamorphic::tests::batching_preserves_model_final_state ... ok
+test dvm_fuzz::metamorphic::tests::inventory_has_at_least_six_families ... ok
+test dvm_fuzz::metamorphic::tests::update_decomposition_preserves_model_final_state ... ok
+test dvm_fuzz::mutation::tests::every_intent_is_effective_and_leaf_buckets_are_selectable ... ok
+test dvm_fuzz::query::tests::count_distinguishes_star_from_nullable_argument ... ok
+test dvm_fuzz::query::tests::invalid_join_arity_is_rejected_before_rendering ... ok
+test dvm_fuzz::query::tests::wave_a_composition_computes_schema_before_rendering ... ok
+test dvm_fuzz::semantic::tests::semantic_domains_are_exhaustive_and_replayable ... ok
+test e2e::oracle::tests::admission_classification_requires_structured_unsupported_reason ... ok
+test e2e::oracle::tests::schema_oracle_checks_names_typmods_and_collations ... ok
+test e2e::oracle::tests::schema_oracle_rejects_type_differences_by_default ... ok
+test test_negative_control_setup_failure_is_rejected ... ok
+test test_negative_controls_are_detected ... ok
+
+test result: ok. 17 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.31s
+
+
+running 4 tests
+test e2e::oracle::tests::admission_classification_requires_structured_unsupported_reason ... ok
+test e2e::oracle::tests::schema_oracle_checks_names_typmods_and_collations ... ok
+test e2e::oracle::tests::schema_oracle_rejects_type_differences_by_default ... ok
+test test_ec01_join_diff_vs_full_converges_under_random_co_deletes ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 10.10s
+
+
+running 53 tests
+test e2e::oracle::tests::admission_classification_requires_structured_unsupported_reason ... ok
+test e2e::oracle::tests::schema_oracle_checks_names_typmods_and_collations ... ok
+test e2e::oracle::tests::schema_oracle_rejects_type_differences_by_default ... ok
+test test_alter_source_table_add_column ... ok
+test test_concurrent_refresh_safety ... ok
+test test_create_st_transaction_abort_leaves_no_orphans ... ok
+test test_create_with_negative_schedule ... ok
+test test_create_with_zero_schedule ... ok
+test test_cte_with_window_function_full_mode ... ok
+test test_cube_accepted_via_rewrite ... ok
+test test_drop_source_table_with_active_st ... ok
+test test_fetch_first_returns_unsupported_error ... ok
+test test_fetch_next_returns_unsupported_error ... ok
+test test_for_key_share_rejected ... ok
+test test_for_no_key_update_rejected ... ok
+test test_for_share_rejected_with_clear_error ... ok
+test test_for_update_rejected_with_clear_error ... ok
+test test_function_volatility_checks_omitted_default_arguments ... ok
+test test_function_volatility_checks_omitted_window_defaults ... ok
+test test_function_volatility_resolves_exact_time_bucket_like_overload ... ok
+test test_grouping_sets_accepted_via_rewrite ... ok
+test test_grouping_sets_differential_mode_also_rewritten ... ok
+test test_immutable_function_allowed_in_differential_mode ... ok
+test test_invalid_sql_in_defining_query ... ok
+test test_io_cast_checks_destination_input_volatility ... ok
+test test_json_constructor_checks_hidden_conversion_volatility ... ok
+test test_lateral_immutable_srf_uses_differential ... ok
+test test_lateral_volatile_srf_argument_rejected_in_differential ... ok
+test test_lateral_volatile_subquery_rejected_in_differential ... ok
+test test_limit_offset_combined_returns_error ... ok
+test test_limit_returns_unsupported_error ... ok
+test test_native_constraint_details_survive_loaded_extension ... ok
+test test_nested_volatile_where_expression_rejected_in_differential_mode ... ok
+test test_offset_returns_unsupported_error ... ok
+test test_order_by_in_differential_mode_is_accepted ... ok
+test test_order_by_with_limit_accepted_as_topk ... ok
+test test_order_by_without_limit_is_accepted ... ok
+test test_percentile_cont_now_supported_in_differential_mode ... ok
+test test_qualified_volatile_operator_rejected_in_differential ... ok
+test test_refresh_rejected_for_suspended_st ... ok
+test test_resume_stream_table_clears_suspended_status ... ok
+test test_resume_unknown_stream_table_errors ... ok
+test test_rollup_accepted_via_rewrite ... ok
+test test_row_comparison_checks_resolved_operator_volatility ... ok
+test test_self_referencing_query_fails ... ok
+test test_stable_function_falls_back_to_full_in_auto_mode ... ok
+test test_subquery_in_defining_query ... ok
+test test_tablesample_bernoulli_rejected ... ok
+test test_tablesample_system_rejected ... ok
+test test_temporal_volatility_uses_resolved_function_and_operator ... ok
+test test_volatile_function_rejected_in_differential_mode ... ok
+test test_volatile_operator_allowed_in_full_mode ... ok
+test test_volatile_operator_rejected_in_differential ... ok
+
+test result: ok. 53 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 14.38s
+
+
+running 48 tests
+test e2e::oracle::tests::admission_classification_requires_structured_unsupported_reason ... ok
+test e2e::oracle::tests::schema_oracle_checks_names_typmods_and_collations ... ok
+test e2e::oracle::tests::schema_oracle_rejects_type_differences_by_default ... ok
+test test_array_expression_full_mode ... ok
+test test_between_expression_full_mode ... ok
+test test_between_filter_differential_with_inserts ... ok
+test test_boolean_test_expression_full_mode ... ok
+test test_case_when_expression_full_mode ... ok
+test test_case_when_in_select_differential_mode ... ok
+test test_coalesce_expression_full_mode ... ok
+test test_coalesce_in_select_differential_mode ... ok
+test test_combined_case_coalesce_between ... ok
+test test_distinct_on_accepted_via_rewrite ... ok
+test test_exists_subquery_in_where ... ok
+test test_expression_invalid_query_fails ... ok
+test test_filter_clause_supported ... ok
+test test_greatest_least_expression_full_mode ... ok
+test test_ilike_in_where_auto_mode_resolves_to_differential ... ok
+test test_in_list_expression_full_mode ... ok
+test test_in_list_filter_differential_with_inserts ... ok
+test test_is_distinct_from_expression_full_mode ... ok
+test test_is_json_in_where_differential ... ok
+test test_is_json_predicate_full_mode ... ok
+test test_is_json_type_variants_full_mode ... ok
+test test_is_not_true_and_is_unknown ... ok
+test test_json_array_constructor_full_mode ... ok
+test test_json_arrayagg_differential_mode ... ok
+test test_json_arrayagg_full_mode ... ok
+test test_json_constructors_in_differential_mode ... ok
+test test_json_object_constructor_full_mode ... ok
+test test_json_objectagg_differential_mode ... ok
+test test_json_objectagg_full_mode ... ok
+test test_json_table_differential_mode ... ok
+test test_json_table_full_mode ... ok
+test test_like_in_where_auto_mode_resolves_to_differential ... ok
+test test_natural_join_accepted_via_rewrite ... ok
+test test_not_between_expression_full_mode ... ok
+test test_not_in_expression_full_mode ... ok
+test test_nullif_expression_full_mode ... ok
+test test_nullif_in_select_auto_mode_resolves_to_differential ... ok
+test test_plain_distinct_still_works ... ok
+test test_right_join_converted_to_left_join ... ok
+test test_simple_case_expression_full_mode ... ok
+test test_sql_value_function_current_date_full_mode ... ok
+test test_stddev_aggregate_supported_in_differential_mode ... ok
+test test_three_field_column_ref ... ok
+test test_unsupported_aggregate_works_in_full_mode ... ok
+test test_window_frame_rows_between ... ok
+
+test result: ok. 48 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 13.75s
+
+
+running 19 tests
+test e2e::oracle::tests::admission_classification_requires_structured_unsupported_reason ... ok
+test e2e::oracle::tests::schema_oracle_checks_names_typmods_and_collations ... ok
+test e2e::oracle::tests::schema_oracle_rejects_type_differences_by_default ... ok
+test test_cancel_backend_during_refresh_recovers ... ok
+test test_cdc_source_recreation_ignores_pending_old_incarnation_images ... ok
+test test_drop_source_and_reinit_recovery ... ok
+test test_lock_timeout_during_refresh ... ok
+test test_no_resource_leak_after_timeout ... ok
+test test_recovery_after_consecutive_errors_reset ... ok
+test test_recovery_capture_instance_catalog_and_safe_report ... ignored, v0.92 recovery matrix runs in the full E2E recovery job
+test test_recovery_capture_instance_heartbeat_skips_locked_row_then_advances ... ok
+test test_recovery_clone_isolation_requires_explicit_adoption ... ignored, v0.92 recovery matrix runs in the full E2E recovery job
+test test_recovery_frontier_ahead_of_wal_fails_closed ... ignored, v0.92 recovery matrix runs in the full E2E recovery job
+test test_recovery_missing_slot_is_reinitialization_required ... ignored, v0.92 recovery matrix runs in the full E2E recovery job
+test test_recovery_missing_trigger_is_reinitialization_required ... ignored, v0.92 recovery matrix runs in the full E2E recovery job
+test test_recovery_quiesce_and_resume_boundary ... ignored, v0.92 recovery matrix runs in the full E2E recovery job
+test test_refresh_after_repeated_failures_counter_grows ... ok
+test test_refresh_after_source_table_truncate ... ok
+test test_statement_timeout_during_refresh_recovers ... ok
+
+test result: ok. 13 passed; 0 failed; 6 ignored; 0 measured; 0 filtered out; finished in 34.37s
+
+
+running 9 tests
+test e2e::oracle::tests::admission_classification_requires_structured_unsupported_reason ... ok
+test e2e::oracle::tests::schema_oracle_checks_names_typmods_and_collations ... ok
+test e2e::oracle::tests::schema_oracle_rejects_type_differences_by_default ... ok
+test test_full_join_basic_differential ... ok
+test test_full_join_key_update_migration ... ok
+test test_full_join_multi_column_key_differential ... ok
+test test_full_join_multi_event_null_transitions_emit_once ... ok
+test test_full_join_null_keys_differential ... ok
+test test_full_join_with_aggregate_differential ... ok
+
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.76s
+
+
+running 15 tests
+test e2e::oracle::tests::admission_classification_requires_structured_unsupported_reason ... ok
+test e2e::oracle::tests::schema_oracle_checks_names_typmods_and_collations ... ok
+test e2e::oracle::tests::schema_oracle_rejects_type_differences_by_default ... ok
+test test_getting_started_func_call_group_by_differential_against_base_table ... ok
+test test_getting_started_refresh_retry_waits_for_concurrent_lock ... ok
+test test_getting_started_step2_department_tree_initial_data ... ok
+test test_getting_started_step3_department_report_initial_data ... ok
+test test_getting_started_step3_department_stats_initial_data ... ok
+test test_getting_started_step4a_employee_insert_cascades ... ok
+test test_getting_started_step4b_department_insert_cascades_all_layers ... ok
+test test_getting_started_step4c_department_rename_cascades ... ok
+test test_getting_started_step4c_then_4d_combined_regression ... ok
+test test_getting_started_step4c_then_4d_sequential_regression ... ok
+test test_getting_started_step4d_employee_delete_updates_aggregates ... ok
+test test_getting_started_step7_drop_in_order ... ok
+
+test result: ok. 15 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 5.90s
+
+
+running 8 tests
+test e2e::oracle::tests::admission_classification_requires_structured_unsupported_reason ... ok
+test e2e::oracle::tests::schema_oracle_checks_names_typmods_and_collations ... ok
+test e2e::oracle::tests::schema_oracle_rejects_type_differences_by_default ... ok
+test test_guard_trigger_allows_managed_refresh ... ok
+test test_guard_trigger_blocks_direct_delete ... ok
+test test_guard_trigger_blocks_direct_insert ... ok
+test test_guard_trigger_blocks_direct_update ... ok
+test test_guard_trigger_blocks_truncate ... ok
+
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.60s
+
+
+running 16 tests
+test e2e::oracle::tests::admission_classification_requires_structured_unsupported_reason ... ok
+test e2e::oracle::tests::schema_oracle_checks_names_typmods_and_collations ... ok
+test e2e::oracle::tests::schema_oracle_rejects_type_differences_by_default ... ok
+test test_guc_block_source_ddl_on ... ok
+test test_guc_cleanup_use_truncate_off ... ok
+test test_guc_combined_non_default ... ok
+test test_guc_differential_max_change_ratio_zero ... ok
+test test_guc_foreign_table_polling_full_mode_no_guc_needed ... ok
+test test_guc_foreign_table_polling_off_rejects_differential ... ok
+test test_guc_foreign_table_polling_on_allows_differential ... ok
+test test_guc_max_grouping_set_branches_allows_within_limit ... ok
+test test_guc_max_grouping_set_branches_raised_allows_large_cube ... ok
+test test_guc_max_grouping_set_branches_rejects_over_limit ... ok
+test test_guc_merge_planner_hints_off ... ok
+test test_guc_merge_work_mem_mb_custom ... ok
+test test_guc_prepared_statements_off ... ok
+
+test result: ok. 16 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 4.43s
+
+
+running 12 tests
+test e2e::oracle::tests::admission_classification_requires_structured_unsupported_reason ... ok
+test e2e::oracle::tests::schema_oracle_checks_names_typmods_and_collations ... ok
+test e2e::oracle::tests::schema_oracle_rejects_type_differences_by_default ... ok
+test test_having_all_nine_truth_transitions_match_postgresql ... ok
+test test_having_count_threshold ... ok
+test test_having_group_complete_elimination ... ok
+test test_having_group_crosses_threshold_down ... ok
+test test_having_group_crosses_threshold_up ... ok
+test test_having_grouped_and_global_empty_lifecycle_match_postgresql ... ok
+test test_having_multiple_conditions ... ok
+test test_having_row_group_migration ... ok
+test test_having_threshold_oscillation ... ok
+
+test result: ok. 12 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 4.92s
+
+
+running 8 tests
+test e2e::oracle::tests::admission_classification_requires_structured_unsupported_reason ... ok
+test e2e::oracle::tests::schema_oracle_checks_names_typmods_and_collations ... ok
+test e2e::oracle::tests::schema_oracle_rejects_type_differences_by_default ... ok
+test test_hypertable_spoofed_metadata_ignored_and_ordinary_row_cdc_has_zero_guard ... ok
+test test_inheritance_descendant_detach_cleans_verified_triggers_and_reinitializes ... ok
+test test_inheritance_immediate_suspends_and_native_partition_control_passes ... ok
+test test_inheritance_rollback_concurrent_writes_multiple_consumers_pending_cdc ... ok
+test test_spoofed_hypertable_metadata_does_not_block_immediate_mode ... ok
+
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.23s
+
+
+running 8 tests
+test e2e::oracle::tests::admission_classification_requires_structured_unsupported_reason ... ok
+test e2e::oracle::tests::schema_oracle_checks_names_typmods_and_collations ... ok
+test e2e::oracle::tests::schema_oracle_rejects_type_differences_by_default ... ok
+test test_immediate_concurrent_deletes ... ok
+test test_immediate_concurrent_inserts ... ok
+test test_immediate_concurrent_mixed_dml_stress ... ok
+test test_immediate_concurrent_updates_distinct ... ok
+test test_immediate_concurrent_updates_same_row ... ok
+
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.72s
+
+
+running 43 tests
+test e2e::oracle::tests::admission_classification_requires_structured_unsupported_reason ... ok
+test e2e::oracle::tests::schema_oracle_checks_names_typmods_and_collations ... ok
+test e2e::oracle::tests::schema_oracle_rejects_type_differences_by_default ... ok
+test test_full_upstream_refresh_propagates_to_immediate_child_without_buffer ... ok
+test test_immediate_aggregate_captures_public_columns_for_deferred_child ... ok
+test test_ivm_allow_aggregate_in_immediate ... ok
+test test_ivm_allow_join_in_immediate ... ok
+test test_ivm_alter_differential_to_immediate ... ok
+test test_ivm_alter_full_to_immediate ... ok
+test test_ivm_alter_immediate_to_differential ... ok
+test test_ivm_alter_immediate_to_full ... ok
+test test_ivm_alter_stream_table_source_to_immediate ... ok
+test test_ivm_alter_to_immediate_allows_recursive_cte ... ok
+test test_ivm_alter_to_immediate_allows_window ... ok
+test test_ivm_ambiguous_suspension_survives_delta_and_alter_resume ... ok
+test test_ivm_cascading_immediate_sts ... ok
+test test_ivm_churn_counts_keyless_duplicate_mutations ... ok
+test test_ivm_concurrent_inserts_immediate ... ok
+test test_ivm_create_simple_select ... ok
+test test_ivm_delete_propagates_immediately ... ok
+test test_ivm_drop_cleans_up_triggers ... ok
+test test_ivm_full_refresh_preserves_immediate_descendants ... ok
+test test_ivm_insert_propagates_immediately ... ok
+test test_ivm_issue_1762_custom_equality_operator_and_search_path ... ok
+test test_ivm_issue_1762_union_all_nested_uuid_join_computed_projection ... ok
+test test_ivm_lateral_insert_with_mutable_inner_source_is_rejected ... ok
+test test_ivm_lateral_join_with_mutable_inner_source_is_rejected ... ok
+test test_ivm_legacy_delta_skips_suspended_table ... ok
+test test_ivm_manual_refresh_does_full_refresh ... ok
+test test_ivm_mixed_operations_in_sequence ... ok
+test test_ivm_multi_row_insert ... ok
+test test_ivm_recursive_cte_immediate_allowed ... ok
+test test_ivm_replacement_failure_rolls_back_and_recovers ... ok
+test test_ivm_scalar_subquery_create_succeeds ... ok
+test test_ivm_suspended_writes_preserve_state_and_resume_rebuilds ... ok
+test test_ivm_topk_captures_changes_for_deferred_child ... ok
+test test_ivm_topk_immediate_within_threshold ... ok
+test test_ivm_truncate_captures_deferred_changes ... ok
+test test_ivm_truncate_clears_and_repopulates ... ok
+test test_ivm_update_propagates_immediately ... ok
+test test_ivm_window_function_create_succeeds ... ok
+test test_ivm_window_insert_propagates ... ok
+test test_sec002_ivm_trigger_not_shadowed_by_public_pgtrickle ... ok
+
+test result: ok. 43 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 16.45s
+
+
+running 25 tests
+test e2e::oracle::tests::admission_classification_requires_structured_unsupported_reason ... ok
+test e2e::oracle::tests::schema_oracle_checks_names_typmods_and_collations ... ok
+test e2e::oracle::tests::schema_oracle_rejects_type_differences_by_default ... ok
+test test_differential_issue_1762_union_all_nested_uuid_join_and_custom_equality ... ok
+test test_full_join_both_side_update ... ok
+test test_full_join_multi_row_unmatched ... ok
+test test_inner_join_erroring_non_equi_handles_self_and_nested_joins ... ok
+test test_inner_join_erroring_non_equi_uses_coherent_endpoint_snapshots ... ok
+test test_inner_join_simultaneous_both_sides_update_large ... ok
+test test_inner_join_update_propagation ... ok
+test test_issue_1693_agg_over_join_where_having_three_way_and_non_algebraic ... ok
+test test_issue_1693_aggregate_over_join_subquery_and_cte_forms ... ok
+test test_join_endpoint_scope_preserves_throwing_projections_and_unaffected_rows ... ok
+test test_join_r0_key_change_plus_multi_partner_delete ... ok
+test test_join_r0_key_change_plus_partner_delete ... ok
+test test_join_r0_multi_cycle_after_codelete ... ok
+test test_left_join_right_delete_null_transition ... ok
+test test_nested_bytea_equality_keeps_throwing_projection_differential ... ok
+test test_nested_inner_join_correction_in_semijoin_context_matches_postgres ... ok
+test test_nested_join_long_primary_key_matches_snapshot_name ... ok
+test test_nested_join_throwing_projection_avoids_invalid_mixed_pair ... ok
+test test_nested_lateral_identity_cast_projection_stays_differential ... ok
+test test_nested_left_join_projection_preserves_null_extension_and_endpoints ... ok
+test test_nested_semijoin_correction_is_emitted_past_scan_threshold ... ok
+test test_three_table_join_middle_delete ... ok
+
+test result: ok. 25 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 50.97s
+
+
+running 10 tests
+test e2e::oracle::tests::admission_classification_requires_structured_unsupported_reason ... ok
+test e2e::oracle::tests::schema_oracle_checks_names_typmods_and_collations ... ok
+test e2e::oracle::tests::schema_oracle_rejects_type_differences_by_default ... ok
+test test_keyless_aggregate_with_duplicates ... ok
+test test_keyless_delete_all_then_reinsert ... ok
+test test_keyless_delete_one_duplicate ... ok
+test test_keyless_duplicate_rows_basic ... ok
+test test_keyless_mixed_dml_stress ... ok
+test test_keyless_unique_content ... ok
+test test_keyless_update_one_duplicate ... ok
+
+test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.53s
+
+
+running 21 tests
+test e2e::oracle::tests::admission_classification_requires_structured_unsupported_reason ... ok
+test e2e::oracle::tests::schema_oracle_checks_names_typmods_and_collations ... ok
+test e2e::oracle::tests::schema_oracle_rejects_type_differences_by_default ... ok
+test test_lateral_invalid_query_fails ... ok
+test test_lateral_subquery_correlated_agg_full ... ok
+test test_lateral_subquery_differential_initial ... ok
+test test_lateral_subquery_differential_mixed_dml ... ok
+test test_lateral_subquery_differential_outer_delete ... ok
+test test_lateral_subquery_differential_outer_insert ... ok
+test test_lateral_subquery_differential_tracks_nongequality_outer_dependency ... ok
+test test_lateral_subquery_empty_result_cross_join ... ok
+test test_lateral_subquery_explicit_join_on_left_null_extension_and_dml_differential ... ok
+test test_lateral_subquery_full_mode_refresh ... ok
+test test_lateral_subquery_left_join_differential ... ok
+test test_lateral_subquery_left_join_full ... ok
+test test_lateral_subquery_multi_row_result ... ok
+test test_lateral_subquery_self_ref_inner_aggregate_change ... ok
+test test_lateral_subquery_self_ref_multi_cycle ... ok
+test test_lateral_subquery_top_n_full ... ok
+test test_lateral_subquery_with_group_by ... ok
+test test_lateral_with_nulls ... ok
+
+test result: ok. 21 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 7.61s
+
+
+running 24 tests
+test e2e::oracle::tests::admission_classification_requires_structured_unsupported_reason ... ok
+test e2e::oracle::tests::schema_oracle_checks_names_typmods_and_collations ... ok
+test e2e::oracle::tests::schema_oracle_rejects_type_differences_by_default ... ok
+test test_lateral_differential_delete ... ok
+test test_lateral_differential_empty_array ... ok
+test test_lateral_differential_insert ... ok
+test test_lateral_differential_mixed_dml ... ok
+test test_lateral_differential_update_array ... ok
+test test_lateral_explicit_join_on_left_null_extension_and_dml_differential ... ok
+test test_lateral_full_refresh_picks_up_changes ... ok
+test test_lateral_group_projection_preserves_constant_on_insert ... ok
+test test_lateral_immutable_table_function_uses_declared_out_columns_differential ... ok
+test test_lateral_jsonb_array_elements_differential ... ok
+test test_lateral_jsonb_array_elements_full_mode ... ok
+test test_lateral_jsonb_each_differential ... ok
+test test_lateral_jsonb_each_full_mode ... ok
+test test_lateral_multiple_refreshes_converge ... ok
+test test_lateral_unnest_differential ... ok
+test test_lateral_unnest_full_mode ... ok
+test test_lateral_with_aggregation_full ... ok
+test test_lateral_with_custom_ordinality_alias_differential_refresh ... ok
+test test_lateral_with_ordinality_differential_refresh ... ok
+test test_lateral_with_where_clause_differential ... ok
+test test_lateral_with_where_clause_full ... ok
+
+test result: ok. 24 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 7.28s
+
+
+running 12 tests
+test e2e::oracle::tests::admission_classification_requires_structured_unsupported_reason ... ok
+test e2e::oracle::tests::schema_oracle_checks_names_typmods_and_collations ... ok
+test e2e::oracle::tests::schema_oracle_rejects_type_differences_by_default ... ok
+test test_chained_stream_tables ... ok
+test test_empty_source_table ... ok
+test test_full_lifecycle_create_mutate_refresh_drop ... ok
+test test_high_frequency_mutations ... ok
+test test_multiple_st_on_same_source ... ok
+test test_recreate_after_drop ... ok
+test test_source_with_nulls ... ok
+test test_various_data_types ... ok
+test test_wide_table ... ok
+
+test result: ok. 12 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.90s
+
+
+running 9 tests
+test e2e::oracle::tests::admission_classification_requires_structured_unsupported_reason ... ok
+test e2e::oracle::tests::schema_oracle_checks_names_typmods_and_collations ... ok
+test e2e::oracle::tests::schema_oracle_rejects_type_differences_by_default ... ok
+test test_lsn_integrated_callers_preserve_valid_and_invalid_frontiers ... ok
+test test_lsn_manual_refresh_fixed_snapshots_preserve_frontier ... ok
+test test_lsn_manual_refresh_late_commit_preserves_exact_results ... ok
+test test_lsn_manual_refresh_own_writes_visible_in_caller_transaction ... ok
+test test_lsn_manual_refresh_repeated_transaction_preserves_late_commit ... ok
+test test_lsn_manual_refresh_rolled_back_writer_unblocks_later_commit ... ok
+
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.42s
+
+
+running 12 tests
+test e2e::oracle::tests::admission_classification_requires_structured_unsupported_reason ... ok
+test e2e::oracle::tests::schema_oracle_checks_names_typmods_and_collations ... ok
+test e2e::oracle::tests::schema_oracle_rejects_type_differences_by_default ... ok
+test test_merge_template_explain_aggregate ... ok
+test test_merge_template_explain_distinct ... ok
+test test_merge_template_explain_filter ... ok
+test test_merge_template_explain_inner_join ... ok
+test test_merge_template_explain_join_agg ... ok
+test test_merge_template_explain_left_join ... ok
+test test_merge_template_explain_scan ... ok
+test test_merge_template_explain_topk ... ok
+test test_merge_template_explain_union_all ... ok
+
+test result: ok. 12 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.26s
+
+
+running 8 tests
+test e2e::oracle::tests::admission_classification_requires_structured_unsupported_reason ... ok
+test e2e::oracle::tests::schema_oracle_checks_names_typmods_and_collations ... ok
+test e2e::oracle::tests::schema_oracle_rejects_type_differences_by_default ... ok
+test test_mixed_3_layer_full_diff_diff ... ok
+test test_mixed_diff_then_full_2_layer ... ok
+test test_mixed_full_then_diff_2_layer ... ok
+test test_mixed_immediate_leaf ... ok
+test test_mixed_mode_alter_mid_pipeline ... ok
+
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.20s
+
+
+running 36 tests
+test e2e::oracle::tests::admission_classification_requires_structured_unsupported_reason ... ok
+test e2e::oracle::tests::schema_oracle_checks_names_typmods_and_collations ... ok
+test e2e::oracle::tests::schema_oracle_rejects_type_differences_by_default ... ok
+test test_mixed_aggregating_view_upstream ... ok
+test test_mixed_alter_table_add_column_through_view ... ok
+test test_mixed_alter_table_drop_unused_column ... ok
+test test_mixed_bulk_insert_through_view ... ok
+test test_mixed_complex_view_expressions_on_st ... ok
+test test_mixed_diamond_with_view_branch ... ok
+test test_mixed_drop_upstream_view_st_errors ... ok
+test test_mixed_full_chain_table_view_matview_st_st ... ok
+test test_mixed_matview_on_st_stays_stale_until_refreshed ... ok
+test test_mixed_matview_on_stream_table ... ok
+test test_mixed_matview_upstream_full_mode ... ok
+test test_mixed_midstream_view_between_two_sts ... ok
+test test_mixed_multi_schema_tables_and_views ... ok
+test test_mixed_multiple_views_joined_in_st ... ok
+test test_mixed_nested_views_to_st_chain ... ok
+test test_mixed_parallel_sts_from_same_view ... ok
+test test_mixed_partitioned_table_through_view ... ok
+test test_mixed_regular_table_from_stream_table ... ok
+test test_mixed_replace_upstream_view ... ok
+test test_mixed_rolled_back_transaction_no_effect ... ok
+test test_mixed_table_and_view_combined_upstream ... ok
+test test_mixed_three_layer_full_chain_correctness ... ok
+test test_mixed_transaction_atomicity_through_view ... ok
+test test_mixed_truncate_propagation_through_view ... ok
+test test_mixed_two_sts_same_base_view_joins_them ... ok
+test test_mixed_union_all_table_view_matview_full ... ok
+test test_mixed_upsert_on_conflict_do_nothing ... ok
+test test_mixed_upsert_on_conflict_through_view ... ok
+test test_mixed_view_cast_key_with_extra_column_differential ... ok
+test test_mixed_view_joining_st_with_regular_table ... ok
+test test_mixed_view_joining_two_independent_sts ... ok
+test test_mixed_view_on_stream_table ... ok
+test test_mixed_view_upstream_differential_full_dml ... ok
+
+test result: ok. 36 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 13.13s
+
+
+running 14 tests
+test e2e::oracle::tests::admission_classification_requires_structured_unsupported_reason ... ok
+test e2e::oracle::tests::schema_oracle_checks_names_typmods_and_collations ... ok
+test e2e::oracle::tests::schema_oracle_rejects_type_differences_by_default ... ok
+test test_cache_stats_shape_and_monotonicity ... ok
+test test_no_data_refresh_does_not_cause_false_stale ... ok
+test test_pg_stat_stream_tables_nodata_not_stale ... ok
+test test_pg_stat_stream_tables_stale_null_when_never_refreshed ... ok
+test test_pg_stat_stream_tables_view ... ok
+test test_pgt_status_multiple_sts ... ok
+test test_pgt_status_returns_rows ... ok
+test test_refresh_history_records ... ok
+test test_stale_detection ... ok
+test test_staleness_reflects_last_refresh_at_after_refresh ... ok
+test test_stream_tables_info_view ... ok
+
+test result: ok. 14 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.43s
+
+
+running 6 tests
+test e2e::oracle::tests::admission_classification_requires_structured_unsupported_reason ... ok
+test e2e::oracle::tests::schema_oracle_checks_names_typmods_and_collations ... ok
+test e2e::oracle::tests::schema_oracle_rejects_type_differences_by_default ... ok
+test test_multi_column_in_subquery_auto_rewrite ... ok
+test test_multi_column_rewritten_as_exists_works ... ok
+test test_single_column_in_subquery_differential ... ok
+
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.25s
+
+
+running 9 tests
+test e2e::oracle::tests::admission_classification_requires_structured_unsupported_reason ... ok
+test e2e::oracle::tests::schema_oracle_checks_names_typmods_and_collations ... ok
+test e2e::oracle::tests::schema_oracle_rejects_type_differences_by_default ... ok
+test test_mc_dag_bulk_mutation_stress ... ok
+test test_mc_dag_diamond_multi_cycle ... ok
+test test_mc_dag_group_elimination_revival ... ok
+test test_mc_dag_insert_heavy_10_cycles ... ok
+test test_mc_dag_mixed_dml_5_cycles ... ok
+test test_mc_dag_noop_cycle_no_drift ... ok
+
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 5.28s
+
+
+running 22 tests
+test e2e::oracle::tests::admission_classification_requires_structured_unsupported_reason ... ok
+test e2e::oracle::tests::schema_oracle_checks_names_typmods_and_collations ... ok
+test e2e::oracle::tests::schema_oracle_rejects_type_differences_by_default ... ok
+test test_deep_join_chain_4_tables_differential ... ok
+test test_ec16_function_body_change_marks_reinit ... ok
+test test_ec16_function_change_full_refresh_recovery ... ok
+test test_ec16_no_functions_unaffected ... ok
+test test_multi_cycle_aggregate_differential ... ok
+test test_multi_cycle_avg_algebraic ... ok
+test test_multi_cycle_full_join_differential ... ok
+test test_multi_cycle_group_elimination_revival ... ok
+test test_multi_cycle_join_both_sides_changed ... ok
+test test_multi_cycle_join_differential ... ok
+test test_multi_cycle_join_key_update ... ok
+test test_multi_cycle_join_null_key_transitions ... ok
+test test_multi_cycle_lateral_join_differential ... ok
+test test_multi_cycle_left_join_differential ... ok
+test test_multi_cycle_prepared_statement_cache ... ok
+test test_multi_cycle_recursive_cte_differential ... ok
+test test_multi_cycle_right_join_differential ... ok
+test test_multi_cycle_stddev_algebraic ... ok
+test test_multi_cycle_window_differential ... ok
+
+test result: ok. 22 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 9.31s
+
+
+running 11 tests
+test e2e::oracle::tests::admission_classification_requires_structured_unsupported_reason ... ok
+test e2e::oracle::tests::schema_oracle_checks_names_typmods_and_collations ... ok
+test e2e::oracle::tests::schema_oracle_rejects_type_differences_by_default ... ok
+test test_multi_window_different_partitions_differential ... ok
+test test_multi_window_lag_lead_nulls ... ok
+test test_window_frame_range_differential ... ok
+test test_window_frame_rows_differential ... ok
+test test_window_grouped_join_projection_matches_native ... ok
+test test_window_lag_lead_differential ... ok
+test test_window_over_aggregate_differential ... ok
+test test_window_ranking_functions_differential ... ok
+
+test result: ok. 11 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.91s
+
+
+running 10 tests
+test e2e::oracle::tests::admission_classification_requires_structured_unsupported_reason ... ok
+test e2e::oracle::tests::schema_oracle_checks_names_typmods_and_collations ... ok
+test e2e::oracle::tests::schema_oracle_rejects_type_differences_by_default ... ok
+test test_multi_column_null_group_by_delete ... ok
+test test_null_group_by_count_only ... ok
+test test_null_group_by_full_delete ... ok
+test test_null_group_by_having_threshold_down ... ok
+test test_null_group_by_partial_then_full_delete ... ok
+test test_null_group_by_reappear_after_delete ... ok
+test test_null_group_by_update_into_null ... ok
+
+test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.46s
+
+
+running 16 tests
+test e2e::oracle::tests::admission_classification_requires_structured_unsupported_reason ... ok
+test e2e::oracle::tests::schema_oracle_checks_names_typmods_and_collations ... ok
+test e2e::oracle::tests::schema_oracle_rejects_type_differences_by_default ... ok
+test test_distinct_aggregate_refresh_without_private_catalog_grants ... ok
+test test_full_owner_downstream_cast_sum_matches_query ... ok
+test test_full_refresh_non_superuser_owner_with_downstream ... ok
+test test_ownership_mixed_owner_cascade_drop_denied_zero_mutations ... ok
+test test_ownership_nonowner_alter_denied ... ok
+test test_ownership_nonowner_drop_denied ... ok
+test test_ownership_nonsuperuser_create_requires_source_select ... ok
+test test_ownership_nonsuperuser_create_uses_private_infrastructure ... ok
+test test_ownership_nonsuperuser_lifecycle_without_private_grants ... ok
+test test_ownership_superuser_override ... ok
+test test_refresh_resolves_private_dependencies_for_stream_owner ... ok
+test test_reinitialize_cast_sum_expands_old_cdc_buffer ... ok
+test test_reinitialize_expands_cdc_after_trigger_mode_change ... ok
+
+test result: ok. 16 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 5.10s
+
+
+running 107 tests
+test e2e::oracle::tests::admission_classification_requires_structured_unsupported_reason ... ok
+test e2e::oracle::tests::schema_oracle_checks_names_typmods_and_collations ... ok
+test e2e::oracle::tests::schema_oracle_rejects_type_differences_by_default ... ok
+test test_aligned_stream_deletes_with_source_without_trim_policy ... ok
+test test_alter_st_add_partition_key ... ok
+test test_alter_st_change_partition_key_to_list ... ok
+test test_alter_st_partition_by_hash ... ok
+test test_alter_st_partition_by_invalid_column_error ... ok
+test test_alter_st_partition_key_change_and_remove_reject_with_downstream ... ok
+test test_alter_st_partition_key_preserves_dependent_view ... ok
+test test_alter_st_partition_key_rejects_immediate_downstream_without_losing_triggers ... ok
+test test_alter_st_partition_key_serializes_concurrent_downstream_registration ... ok
+test test_alter_st_partition_key_with_downstream_chain_rejects_before_replacement ... ok
+test test_alter_st_remove_partition_key ... ok
+test test_concurrent_retention_detach_with_partitioned_output_and_downstream ... ok
+test test_empty_partition_attach_keeps_auto_trigger_stream_table_active ... ok
+test test_empty_partition_attach_resolves_duplicate_names_by_search_path ... ok
+test test_foreign_table_full_refresh_works ... ok
+test test_legacy_stream_auto_arms_after_a_protected_reinitialization ... ok
+test test_non_range_sources_skip_automatic_retention ... ok
+test test_nullable_partition_keys_and_moves_preserve_differential_rows ... ok
+test test_partition_and_plain_wal_requests_report_eligibility_blockers ... ok
+test test_partition_append_only_pk_survives_insert_only_refresh ... ok
+test test_partition_attach_triggers_reinit ... ok
+test test_partition_concurrent_detach_resolves_caller_search_path ... ok
+test test_partition_concurrent_detach_stays_suspended_until_resume ... ok
+test test_partition_create_child_after_stream_then_direct_drop ... ok
+test test_partition_detach_triggers_reinit ... ok
+test test_partition_differential_with_aggregation ... ok
+test test_partition_direct_drop_marks_parent_reinit_and_rebuilds_differential ... ok
+test test_partition_direct_drop_suspends_immediate_until_protected_resume ... ok
+test test_partition_drop_rollback_preserves_materialization ... ok
+test test_partition_drop_with_misaligned_shared_hour_rebuilds_exact_groups ... ok
+test test_partition_empty_attach_then_drop_updates_ancestry ... ok
+test test_partition_hash_source ... ok
+test test_partition_list_source ... ok
+test test_partition_nested_concurrent_detach_suspends_during_pending_phase ... ok
+test test_partition_nested_detach_rebuilds_root_and_downstream ... ok
+test test_partition_nested_drop_invalidates_grandparent ... ok
+test test_partition_range_differential_refresh ... ok
+test test_partition_range_full_refresh ... ok
+test test_partition_snapshot_decodes_timestamp_bounds_without_session_timezone ... ok
+test test_partition_snapshot_reconciliation_recovers_missed_drop_notification ... ok
+test test_partition_with_aggregation ... ok
+test test_partitioned_not_in_first_rhs_null_hides_all_rows ... ok
+test test_partitioned_st_create_and_initial_refresh ... ok
+test test_partitioned_st_default_partition_warning_no_crash ... ok
+test test_partitioned_st_differential_refresh_inserts ... ok
+test test_partitioned_st_differential_refresh_updates_and_deletes ... ok
+test test_partitioned_st_empty_delta_skips_merge ... ok
+test test_partitioned_st_explicit_partitions_no_warning ... ok
+test test_partitioned_st_hash_create_and_refresh ... ok
+test test_partitioned_st_hash_custom_modulus ... ok
+test test_partitioned_st_hash_differential_refresh ... ok
+test test_partitioned_st_hash_multi_column_rejected ... ok
+test test_partitioned_st_hash_updates_and_deletes ... ok
+test test_partitioned_st_list_create_and_refresh ... ok
+test test_partitioned_st_list_differential_refresh ... ok
+test test_partitioned_st_list_multi_column_rejected ... ok
+test test_partitioned_st_list_with_explicit_partitions ... ok
+test test_partitioned_st_multi_column_create_and_refresh ... ok
+test test_partitioned_st_multi_column_differential_refresh ... ok
+test test_partitioned_st_multi_column_invalid_column_error ... ok
+test test_partitioned_st_partition_key_in_explain_plan ... ok
+test test_partitioned_st_validate_partition_key_error ... ok
+test test_partitioned_stream_downstream_without_retention ... ok
+test test_partitioned_stream_nullable_and_moving_keys_remain_exact ... ok
+test test_protected_downstream_full_retries_locked_upstream_without_deadlock ... ok
+test test_replay_pause_resume_preserves_frontier_for_regular_stream ... ok
+test test_replay_resume_falls_back_after_reinitialization_required ... ok
+test test_retain_aligned_day_key_preserves_expired_computed_groups ... ok
+test test_retain_without_cutoff_seals_source_driven_removal_and_rejects_reattach ... ok
+test test_retained_history_blocks_rebuild_query_change_and_restore ... ok
+test test_retained_history_uses_differential_above_auto_fallback_threshold ... ok
+test test_retained_live_rebuild_preserves_discontiguous_history_and_downstream ... ok
+test test_retained_query_alter_where_rebuilds_live_only_with_sealed_history ... ok
+test test_retention_aligned_day_key_allows_other_time_bucket_constant_and_max ... ok
+test test_retention_catchup_applies_keyless_inserts_updates_and_deletes ... ok
+test test_retention_catchup_updates_filtered_downstream ... ok
+test test_retention_concurrent_detach_as_source_owner ... ok
+test test_retention_concurrent_detach_captures_pending_child_writes ... ok
+test test_retention_concurrent_detach_preserves_retained_history ... ok
+test test_retention_concurrent_nested_range_with_both_policies ... ok
+test test_retention_concurrent_retain_retries_failed_second_phase ... ok
+test test_retention_concurrent_retain_waits_for_live_writer ... ok
+test test_retention_create_omitted_cutoff_uses_source_driven_trim ... ok
+test test_retention_cut_and_multisource_full_refresh_do_not_replay ... ok
+test test_retention_downstream_capture_preserves_null_groups ... ok
+test test_retention_eligibility_diagnostics_report_construct_and_contract_hint ... ok
+test test_retention_partitioned_output_with_different_key_keeps_all_groups ... ok
+test test_retention_preserves_nonfinite_numeric_aggregates ... ok
+test test_retention_rejects_array_group_identity ... ok
+test test_retention_rejects_inexact_floating_sum ... ok
+test test_retention_rejects_nondeterministic_group_collations ... ok
+test test_retention_reordered_aliased_group_keys ... ok
+test test_retention_scoped_capture_preserves_duplicate_occurrences ... ok
+test test_retention_scoped_dml_distinguishes_partition_ctids ... ok
+test test_retention_scoped_dml_preserves_duplicate_multiplicity ... ok
+test test_retention_trim_accepts_keyless_nonunique_identity_index ... ok
+test test_retention_trim_keyless_partitioned_storage_maintains_changes ... ok
+test test_retention_trim_partitioned_stream_storage ... ok
+test test_retention_trim_requires_unique_index_for_keyed_stream ... ok
+test test_retention_utc_hour_fall_back_keeps_distinct_buckets ... ok
+test test_scale1_1000_partitions_trigger_install_and_refresh_within_60s ... ignored, SCALE-1: slow partition-count test — run with --ignored in the scale suite
+test test_scale2_multi_db_worker_pool_hot_tier_refreshes_within_sla ... ignored, SCALE-2: multi-DB worker starvation — run with --ignored in the scale suite
+test test_trim_without_cutoff_deletes_an_aligned_partition_independent_of_age ... ok
+test test_unaligned_stream_without_policy_falls_back_to_reinitialize ... ok
+
+test result: ok. 105 passed; 0 failed; 2 ignored; 0 measured; 0 filtered out; finished in 45.51s
+
+
+running 9 tests
+test e2e::oracle::tests::admission_classification_requires_structured_unsupported_reason ... ok
+test e2e::oracle::tests::schema_oracle_checks_names_typmods_and_collations ... ok
+test e2e::oracle::tests::schema_oracle_rejects_type_differences_by_default ... ok
+test test_partitioned_hash_aggregate_producer_with_downstream_dml ... ok
+test test_partitioned_hash_keyed_producer_with_downstream_dml ... ok
+test test_partitioned_list_aggregate_producer_with_downstream_dml ... ok
+test test_partitioned_list_keyed_producer_with_downstream_dml ... ok
+test test_partitioned_range_aggregate_producer_with_downstream_dml ... ok
+test test_partitioned_range_keyed_producer_with_downstream_dml ... ok
+
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 4.25s
+
+
+running 6 tests
+test e2e::oracle::tests::admission_classification_requires_structured_unsupported_reason ... ok
+test e2e::oracle::tests::schema_oracle_checks_names_typmods_and_collations ... ok
+test e2e::oracle::tests::schema_oracle_rejects_type_differences_by_default ... ok
+test test_definition_exporters_preserve_orchestration_mode ... ok
+test test_dump_restores_cdc_append_only_and_pooler_settings ... ok
+test test_export_definition_psql_gexec_verbatim_and_topk ... ok
+
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.51s
+
+
+running 31 tests
+test e2e::oracle::tests::admission_classification_requires_structured_unsupported_reason ... ok
+test e2e::oracle::tests::schema_oracle_checks_names_typmods_and_collations ... ok
+test e2e::oracle::tests::schema_oracle_rejects_type_differences_by_default ... ok
+test test_canary_diff_column_named_d_returns_complete_row_payloads ... ok
+test test_canary_diff_compatible_integer_and_numeric_columns_return_empty ... ok
+test test_canary_diff_duplicate_multiplicity_preserves_excess_and_null_rows ... ok
+test test_canary_diff_equal_numeric_values_with_different_text_return_empty ... ok
+test test_canary_diff_identical_nonempty_and_empty_outputs_return_empty ... ok
+test test_canary_diff_insert_and_delete_report_only_the_containing_side ... ok
+test test_canary_diff_interface_schema_errors_and_native_json_error ... ok
+test test_canary_diff_internal_columns_do_not_affect_visible_output ... ok
+test test_create_if_not_exists_creates_when_missing ... ok
+test test_create_if_not_exists_ignores_query_difference ... ok
+test test_create_if_not_exists_noop_when_exists ... ok
+test test_erg_t1_alter_to_calculated_schedule ... ok
+test test_erg_t1_calculated_schedule_accepted ... ok
+test test_erg_t1_default_schedule_is_calculated ... ok
+test test_erg_t1_explicit_fixed_schedule_works ... ok
+test test_erg_t1_null_schedule_rejected ... ok
+test test_erg_t2_diamond_consistency_guc_removed ... ok
+test test_erg_t2_diamond_schedule_policy_guc_removed ... ok
+test test_erg_t3_alter_query_emits_warning ... ok
+test test_erg_t3_alter_refresh_mode_emits_warning ... ok
+test test_erg_t3_alter_same_mode_no_warning ... ok
+test test_erg_t4_no_wal_warning_when_wal_level_logical ... ok
+test test_manual_differential_refresh_records_history ... ok
+test test_manual_refresh_records_completed_status ... ok
+test test_manual_refresh_records_initiated_by_manual ... ok
+test test_quick_health_empty_status ... ok
+test test_quick_health_ok_status ... ok
+test test_quick_health_returns_one_row ... ok
+
+test result: ok. 31 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 9.13s
+
+
+running 17 tests
+test e2e::oracle::tests::admission_classification_requires_structured_unsupported_reason ... ok
+test e2e::oracle::tests::schema_oracle_checks_names_typmods_and_collations ... ok
+test e2e::oracle::tests::schema_oracle_rejects_type_differences_by_default ... ok
+test test_ec_pipeline_initial_population ... ok
+test test_ec_pipeline_insert_order_cascades_all_layers ... ok
+test test_ec_pipeline_new_product_without_orders_no_revenue_change ... ok
+test test_ec_pipeline_rename_category_cascades ... ok
+test test_nx_pipeline_delete_bidder_cascades ... ok
+test test_nx_pipeline_initial_population ... ok
+test test_nx_pipeline_insert_new_auction_then_bid ... ok
+test test_nx_pipeline_insert_new_bid_cascades ... ok
+test test_nx_pipeline_update_auction_category_cascades ... ok
+test test_tl_pipeline_delete_all_device_readings ... ok
+test test_tl_pipeline_initial_population ... ok
+test test_tl_pipeline_insert_readings_cascades ... ok
+test test_tl_pipeline_new_sensor_lifecycle ... ok
+test test_tl_pipeline_update_device_location_cascades ... ok
+
+test result: ok. 17 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 14.46s
+
+
+running 23 tests
+test e2e::oracle::tests::admission_classification_requires_structured_unsupported_reason ... ok
+test e2e::oracle::tests::schema_oracle_checks_names_typmods_and_collations ... ok
+test e2e::oracle::tests::schema_oracle_rejects_type_differences_by_default ... ok
+test test_property_aggregate_differential ... ok
+test test_property_composite_pk_differential ... ok
+test test_property_cte_differential ... ok
+test test_property_cte_nonrecursive_differential ... ok
+test test_property_distinct_differential ... ok
+test test_property_except_differential ... ok
+test test_property_filter_aggregate_differential ... ok
+test test_property_filter_differential ... ok
+test test_property_full_mode ... ok
+test test_property_having_differential ... ok
+test test_property_intersect_differential ... ok
+test test_property_join_aggregate_differential ... ok
+test test_property_join_differential ... ok
+test test_property_lateral_join_differential ... ok
+test test_property_left_join_differential ... ok
+test test_property_recursive_cte_full ... ok
+test test_property_scan_differential ... ok
+test test_property_three_table_join_differential ... ok
+test test_property_union_all_differential ... ok
+test test_property_window_function_full ... ok
+
+test result: ok. 23 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 24.02s
+
+
+running 42 tests
+test e2e::oracle::tests::admission_classification_requires_structured_unsupported_reason ... ok
+test e2e::oracle::tests::schema_oracle_checks_names_typmods_and_collations ... ok
+test e2e::oracle::tests::schema_oracle_rejects_type_differences_by_default ... ok
+test test_bit_and_differential_mode ... ok
+test test_bit_or_differential_mode ... ok
+test test_bit_xor_differential_mode ... ok
+test test_cost_model_full_fallback_records_effective_action_and_reason ... ok
+test test_explicit_differential_policy_avoids_elective_full ... ok
+test test_fused_refresh_full_node_excluded ... ok
+test test_fused_refresh_guc_disable ... ok
+test test_fused_refresh_large_delta_excluded ... ok
+test test_fused_refresh_scheduler_audit_trail ... ok
+test test_fused_refresh_tpch_22 ... ok
+test test_json_object_agg_differential_mode ... ok
+test test_jsonb_object_agg_differential_mode ... ok
+test test_mixed_bit_or_with_count_differential ... ok
+test test_mixed_stddev_with_sum_count_differential ... ok
+test test_pure_truncate_preserves_scalar_and_cascade_semantics ... ok
+test test_pure_truncate_with_stream_source_preserves_other_union_branch ... ok
+test test_refresh_aggregate_correctness ... ok
+test test_refresh_cost_evidence_marks_unaccounted_stream_changes ... ok
+test test_refresh_cost_evidence_reports_empty_filtered_output ... ok
+test test_refresh_idempotent ... ok
+test test_refresh_join_after_insert ... ok
+test test_refresh_large_batch ... ok
+test test_refresh_mixed_dml ... ok
+test test_refresh_picks_up_deletes ... ok
+test test_refresh_picks_up_inserts ... ok
+test test_refresh_picks_up_updates ... ok
+test test_refresh_records_history ... ok
+test test_refresh_rejects_unreadable_change_buffer_without_advancing_frontier ... ok
+test test_refresh_resets_consecutive_errors ... ok
+test test_refresh_suspended_st_fails ... ok
+test test_refresh_uninitialized_differential_stream_table_falls_back_to_full ... ok
+test test_refresh_updates_data_timestamp ... ok
+test test_refresh_updates_last_refresh_at ... ok
+test test_stddev_alias_differential_mode ... ok
+test test_stddev_pop_differential_mode ... ok
+test test_stddev_samp_differential_mode ... ok
+test test_var_pop_differential_mode ... ok
+test test_var_samp_differential_mode ... ok
+test test_variance_alias_differential_mode ... ok
+
+test result: ok. 42 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 13.92s
+
+
+running 19 tests
+test e2e::oracle::tests::admission_classification_requires_structured_unsupported_reason ... ok
+test e2e::oracle::tests::schema_oracle_checks_names_typmods_and_collations ... ok
+test e2e::oracle::tests::schema_oracle_rejects_type_differences_by_default ... ok
+test test_all_security_definer_trigger_fns_have_search_path ... ok
+test test_cdc_trigger_functions_security_definer ... ok
+test test_change_buffer_rls_disabled ... ok
+test test_disable_rls_on_source_triggers_reinit ... ok
+test test_enable_rls_on_source_triggers_reinit ... ok
+test test_force_rls_on_source_triggers_reinit ... ok
+test test_ivm_trigger_functions_security_definer ... ok
+test test_rls_bypass_owner_differential_tracks_source_mutations ... ok
+test test_rls_differential_allowed_for_bypassrls_owner_until_revoked ... ok
+test test_rls_differential_allowed_for_superuser_owner ... ok
+test test_rls_enabled_after_immediate_creation_fails_closed ... ok
+test test_rls_on_source_does_not_filter_stream_table ... ok
+test test_rls_on_source_rejects_explicit_differential ... ok
+test test_rls_on_source_rejects_explicit_immediate ... ok
+test test_rls_on_stream_table_filters_reads ... ok
+test test_rls_on_stream_table_immediate_mode ... ok
+
+test result: ok. 19 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 5.02s
+
+
+running 17 tests
+test e2e::oracle::tests::admission_classification_requires_structured_unsupported_reason ... ok
+test e2e::oracle::tests::schema_oracle_checks_names_typmods_and_collations ... ok
+test e2e::oracle::tests::schema_oracle_rejects_type_differences_by_default ... ok
+test test_computed_mdm_source_key_keeps_project_rows_distinct ... ok
+test test_identity_colliding_probes_preserve_merge_and_join_complete_ids ... ok
+test test_identity_scalar_frames_preserve_installed_v2_v3_bytes ... ok
+test test_projected_source_key_differential_update_removes_full_row ... ok
+test test_projected_source_without_pk_preserves_duplicate_values ... ok
+test test_row_id_v2_anonymous_records_keep_exact_bytes ... ok
+test test_row_id_v2_bpchar_identity_matches_postgres_equality ... ok
+test test_row_id_v2_composite_domain_uses_approved_policy ... ok
+test test_row_id_v2_named_composites_keep_exact_bytes ... ok
+test test_row_id_v2_non_composite_inputs_error_and_backend_survives ... ok
+test test_row_id_v2_recreation_preflight_is_read_only_and_requires_ack ... ok
+test test_row_id_v2_sql_entry_point_accepts_supported_scalar_families ... ok
+test test_row_id_v2_sql_entry_points_are_exact_and_bounded ... ok
+test test_row_identity_v2_and_v3_encoders_are_admitted_by_resolved_identity ... ok
+
+test result: ok. 17 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 4.90s
+
+
+running 10 tests
+test e2e::oracle::tests::admission_classification_requires_structured_unsupported_reason ... ok
+test e2e::oracle::tests::schema_oracle_checks_names_typmods_and_collations ... ok
+test e2e::oracle::tests::schema_oracle_rejects_type_differences_by_default ... ok
+test test_rows_from_dual_unnest_differential_delete ... ok
+test test_rows_from_dual_unnest_differential_insert ... ok
+test test_rows_from_dual_unnest_differential_update ... ok
+test test_rows_from_dual_unnest_full ... ok
+test test_rows_from_mixed_srfs_full ... ok
+test test_rows_from_single_function_passthrough ... ok
+test test_rows_from_triple_unnest_full ... ok
+
+test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.21s
+
+
+running 9 tests
+test e2e::oracle::tests::admission_classification_requires_structured_unsupported_reason ... ok
+test e2e::oracle::tests::schema_oracle_checks_names_typmods_and_collations ... ok
+test e2e::oracle::tests::schema_oracle_rejects_type_differences_by_default ... ok
+test test_correlated_scalar_subquery_differential ... ok
+test test_correlated_scalar_subquery_with_limit_auto_mode_resolves_to_differential ... ok
+test test_scalar_subquery_nested_max_from_derived_table_refresh_succeeds ... ok
+test test_scalar_subquery_null_result_differential ... ok
+test test_scalar_subquery_select_list_differential ... ok
+test test_scalar_subquery_where_differential ... ok
+
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.33s
+
+
+running 9 tests
+test e2e::oracle::tests::admission_classification_requires_structured_unsupported_reason ... ok
+test e2e::oracle::tests::schema_oracle_checks_names_typmods_and_collations ... ok
+test e2e::oracle::tests::schema_oracle_rejects_type_differences_by_default ... ok
+test test_cdc_recreated_source_does_not_replay_previous_incarnation ... ok
+test test_schema_evolution_add_column_no_impact ... ok
+test test_schema_evolution_compatible_type_change ... ok
+test test_schema_evolution_recreated_source_uses_new_oid ... ok
+test test_schema_evolution_rename_unused_column_suspends ... ok
+test test_schema_evolution_rename_used_column_detected ... ok
+
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.15s
+
+
+running 21 tests
+test e2e::oracle::tests::admission_classification_requires_structured_unsupported_reason ... ok
+test e2e::oracle::tests::schema_oracle_checks_names_typmods_and_collations ... ok
+test e2e::oracle::tests::schema_oracle_rejects_type_differences_by_default ... ok
+test test_oracle_detects_duplicate_multiplicity_mismatch ... ok
+test test_oracle_detects_incompatible_type_mismatch ... ok
+test test_oracle_detects_missing_user_column ... ok
+test test_oracle_detects_same_count_different_content ... ok
+test test_oracle_detects_schema_mismatch ... ok
+test test_oracle_missing_relation_fails_closed ... ok
+test test_oracle_null_multiplicity_compares_exactly ... ok
+test test_oracle_numeric_scale_observation_detects_equal_value_corruption ... ok
+test test_oracle_public_setop_rows_are_not_reconstructed ... ok
+test test_oracle_query_error_fails_closed ... ok
+test test_oracle_quoted_identifiers_compare_exactly ... ok
+test test_oracle_schema_boundaries_reject_mismatch ... ok
+test test_sensitivity_negative_control_cte_leaf_snapshot ... ok
+test test_sensitivity_negative_control_physical_width ... ok
+test test_sensitivity_reduced_integer_key_variant ... ok
+test test_sensitivity_reproduction_938_939_chained_left_joins_aggregate_ctes ... ok
+test test_sensitivity_simultaneous_two_leaf_changes ... ok
+test test_sensitivity_wide_table_narrow_projection_variant ... ok
+
+test result: ok. 21 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 5.60s
+
+
+running 34 tests
+test e2e::oracle::tests::admission_classification_requires_structured_unsupported_reason ... ok
+test e2e::oracle::tests::schema_oracle_checks_names_typmods_and_collations ... ok
+test e2e::oracle::tests::schema_oracle_rejects_type_differences_by_default ... ok
+test test_except_all_full ... ok
+test test_except_basic_full ... ok
+test test_full_set_operation_legacy_index_excludes_variable_width_columns ... ok
+test test_intersect_admission_rejects_other_forms_and_auto_selects_only_bounded_shape ... ok
+test test_intersect_all_full ... ok
+test test_intersect_and_except_duplicate_right_branch_columns_auto_mode ... ok
+test test_intersect_basic_full ... ok
+test test_intersect_differential_empty_invisible_rows_simultaneous_changes_and_noop ... ok
+test test_intersect_differential_missing_state_falls_back_to_full ... ok
+test test_intersect_differential_multicolumn_null_keys ... ok
+test test_intersect_differential_presence_transitions_and_private_counts ... ok
+test test_intersect_differential_public_failure_rolls_back_private_state ... ok
+test test_intersect_differential_stale_state_binding_falls_back_and_rebuilds ... ok
+test test_intersect_multi_column_full ... ok
+test test_intersect_private_state_rebound_on_alter_query ... ok
+test test_noop_cast_preserves_key_row_id_in_window_aggregate_and_non_noop_casts ... ok
+test test_set_operation_with_nulls ... ok
+test test_set_ops_chain_full ... ok
+test test_setop_private_state_built_for_all_forms ... ok
+test test_setop_private_state_except_tracks_invisible_rows ... ok
+test test_setop_private_state_intersect_counts_and_privacy ... ok
+test test_union_all_differential_duplicate_columns_by_position ... ok
+test test_union_all_differential_uses_first_branch_column_names ... ok
+test test_union_all_full_reinit_diff_row_ids_match_for_view_scalar_agg_and_unnamed_expr ... ok
+test test_union_all_noop_cast_preserves_key_row_id_and_size ... ok
+test test_union_all_numeric_typmod_cross_session_alter_column_type ... ok
+test test_union_all_numeric_typmod_keyless_triggers_and_immediate ... ok
+test test_union_all_numeric_typmod_repro_all_variants ... ok
+test test_union_all_pk_hidden_behind_duplicate_alias_and_commented_with ... ok
+test test_union_all_select_star_filter_aliases_nested_wide_and_immediate ... ok
+test test_union_all_select_star_view_and_subquery_differential ... ok
+
+test result: ok. 34 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 15.57s
+
+
+running 17 tests
+test e2e::oracle::tests::admission_classification_requires_structured_unsupported_reason ... ok
+test e2e::oracle::tests::schema_oracle_checks_names_typmods_and_collations ... ok
+test e2e::oracle::tests::schema_oracle_rejects_type_differences_by_default ... ok
+test test_catalog_tables_created ... ok
+test test_container_starts_with_extension_image ... ok
+test test_create_and_query_stream_table ... ok
+test test_create_extension_succeeds ... ok
+test test_drop_cleans_up ... ok
+test test_event_triggers_installed ... ok
+test test_monitoring_views_exist ... ok
+test test_pg_trickle_schema_created ... ok
+test test_pgt_status_returns_empty_initially ... ok
+test test_refresh_picks_up_new_data ... ok
+test test_shared_sql_guard_rejects_cluster_global_alter_system ... ok
+test test_v104_capabilities_are_stable ... ok
+test test_v104_external_graph_can_change_orchestration_mode ... ok
+test test_v104_graph_contract_rejects_duplicate_roots ... ok
+
+test result: ok. 17 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.66s
+
+
+running 12 tests
+test e2e::oracle::tests::admission_classification_requires_structured_unsupported_reason ... ok
+test e2e::oracle::tests::schema_oracle_checks_names_typmods_and_collations ... ok
+test e2e::oracle::tests::schema_oracle_rejects_type_differences_by_default ... ok
+test test_cross_source_atomic_diamond_snapshot ... ok
+test test_cross_source_diamond_convergence ... ok
+test test_cross_source_interleaved_mutations_converge ... ok
+test test_cross_source_multi_round_no_drift ... ok
+test test_cross_source_two_st_overlapping_sources ... ok
+test test_snapshot_restore_after_cdc_cleanup_reinitializes_from_sources ... ok
+test test_snapshot_restore_behind_frontier_with_retained_cdc_reinitializes ... ok
+test test_snapshot_restore_immediate_rejects_rewind_without_mutating_state ... ok
+test test_snapshot_restore_same_frontier_preserves_join_baseline_and_downstream ... ok
+
+test result: ok. 12 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 7.56s
+
+
+running 4 tests
+test e2e::oracle::tests::admission_classification_requires_structured_unsupported_reason ... ok
+test e2e::oracle::tests::schema_oracle_checks_names_typmods_and_collations ... ok
+test e2e::oracle::tests::schema_oracle_rejects_type_differences_by_default ... ok
+test test_snapshot_refresh_race_keeps_frontier_and_rows_coherent ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.61s
+
+
+running 11 tests
+test e2e::oracle::tests::admission_classification_requires_structured_unsupported_reason ... ok
+test e2e::oracle::tests::schema_oracle_checks_names_typmods_and_collations ... ok
+test e2e::oracle::tests::schema_oracle_rejects_type_differences_by_default ... ok
+test test_sqlancer_ci_combined ... ignored
+test test_sqlancer_crash_oracle ... ignored
+test test_sqlancer_crash_oracle_light ... ok
+test test_sqlancer_diff_vs_full_oracle ... ignored
+test test_sqlancer_equivalence_oracle ... ignored
+test test_sqlancer_equivalence_oracle_light ... ok
+test test_sqlancer_literal_domains_reach_semantic_boundaries ... ok
+test test_sqlancer_stateful_dml ... ignored
+
+test result: ok. 6 passed; 0 failed; 5 ignored; 0 measured; 0 filtered out; finished in 6.08s
+
+
+running 17 tests
+test e2e::oracle::tests::admission_classification_requires_structured_unsupported_reason ... ok
+test e2e::oracle::tests::schema_oracle_checks_names_typmods_and_collations ... ok
+test e2e::oracle::tests::schema_oracle_rejects_type_differences_by_default ... ok
+test test_stmt_cdc_bulk_delete_keyed_table ... ok
+test test_stmt_cdc_bulk_insert_all_rows_captured ... ok
+test test_stmt_cdc_bulk_update_keyed_table ... ok
+test test_stmt_cdc_default_trigger_is_statement_level ... ok
+test test_stmt_cdc_ignores_spoofed_timescaledb_metadata ... ok
+test test_stmt_cdc_keyless_update_captured_as_delete_plus_insert ... ok
+test test_stmt_cdc_mixed_dml_in_transaction ... ok
+test test_stmt_cdc_numeric_scale_changes_reach_shared_consumers ... ok
+test test_stmt_cdc_numeric_scale_changes_survive_trigger_rebuild ... ok
+test test_stmt_cdc_pending_changes_and_retention_survive_rebuild ... ok
+test test_stmt_cdc_primary_key_change_captured_as_delete_insert ... ok
+test test_stmt_cdc_rebuild_cdc_triggers_migrates_to_statement ... ok
+test test_stmt_cdc_row_mode_guc_creates_row_level_trigger ... ok
+test test_stmt_cdc_unrelated_feature_not_supported_propagates_and_preserves_prior_state ... ok
+
+test result: ok. 17 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 8.85s
+
+
+running 7 tests
+test e2e::oracle::tests::admission_classification_requires_structured_unsupported_reason ... ok
+test e2e::oracle::tests::schema_oracle_checks_names_typmods_and_collations ... ok
+test e2e::oracle::tests::schema_oracle_rejects_type_differences_by_default ... ok
+test test_exists_or_column_differential ... ok
+test test_exists_with_having_in_subquery_differential ... ok
+test test_in_or_column_differential ... ok
+test test_not_exists_or_exists_differential ... ok
+
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.83s
+
+
+running 11 tests
+test e2e::oracle::tests::admission_classification_requires_structured_unsupported_reason ... ok
+test e2e::oracle::tests::schema_oracle_checks_names_typmods_and_collations ... ok
+test e2e::oracle::tests::schema_oracle_rejects_type_differences_by_default ... ok
+test test_tier_alter_to_cold ... ok
+test test_tier_alter_to_frozen ... ok
+test test_tier_alter_to_warm ... ok
+test test_tier_case_insensitive ... ok
+test test_tier_default_is_hot ... ok
+test test_tier_invalid_name_rejected ... ok
+test test_tier_promote_cold_to_hot ... ok
+test test_tier_visible_in_info_view ... ok
+
+test result: ok. 11 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.34s
+
+
+running 53 tests
+test e2e::oracle::tests::admission_classification_requires_structured_unsupported_reason ... ok
+test e2e::oracle::tests::schema_oracle_checks_names_typmods_and_collations ... ok
+test e2e::oracle::tests::schema_oracle_rejects_type_differences_by_default ... ok
+test test_subquery_offset_with_order_by_no_warning ... ok
+test test_subquery_offset_without_order_by_accepted_with_warning ... ok
+test test_topk_alter_rebuild_materializes_submitted_ranking ... ok
+test test_topk_alter_schedule_works ... ok
+test test_topk_catalog_fields_populated ... ok
+test test_topk_create_basic ... ok
+test test_topk_create_differential_mode ... ok
+test test_topk_drop_stream_table ... ok
+test test_topk_export_definition_offset_differential_verbatim_replay ... ok
+test test_topk_export_definition_verbatim_replay_preserves_limit ... ok
+test test_topk_fetch_first_syntax_accepted ... ok
+test test_topk_fetch_next_syntax ... ok
+test test_topk_fewer_rows_than_limit ... ok
+test test_topk_full_refresh_matches_differential ... ok
+test test_topk_full_refresh_preserves_ranking_clauses ... ok
+test test_topk_immediate_basic_creation ... ok
+test test_topk_immediate_delete_expands_window ... ok
+test test_topk_immediate_insert_below_threshold_no_change ... ok
+test test_topk_immediate_insert_enters_top_n ... ok
+test test_topk_immediate_mode_switch_from_differential ... ok
+test test_topk_immediate_multiple_dml_in_transaction ... ok
+test test_topk_immediate_refresh_preserves_ranking_clauses ... ok
+test test_topk_immediate_threshold_rejection ... ok
+test test_topk_immediate_update_changes_ranking ... ok
+test test_topk_immediate_with_aggregate ... ok
+test test_topk_immediate_with_offset ... ok
+test test_topk_limit_all_no_topk ... ok
+test test_topk_limit_zero_rejected ... ok
+test test_topk_monitoring_view_shows_is_topk ... ok
+test test_topk_multiple_refreshes ... ok
+test test_topk_no_change_skips_refresh ... ok
+test test_topk_non_constant_limit_rejected ... ok
+test test_topk_offset_catalog_metadata ... ok
+test test_topk_offset_create_basic ... ok
+test test_topk_offset_differential_mode ... ok
+test test_topk_offset_non_constant_rejected ... ok
+test test_topk_offset_refresh_page_shifts ... ok
+test test_topk_offset_with_aggregates ... ok
+test test_topk_offset_without_limit_rejected ... ok
+test test_topk_offset_without_order_by_rejected ... ok
+test test_topk_offset_zero_is_no_offset ... ok
+test test_topk_refresh_delete_top_row ... ok
+test test_topk_refresh_new_row_below_cutoff ... ok
+test test_topk_refresh_new_row_enters_top_n ... ok
+test test_topk_refresh_update_changes_ranking ... ok
+test test_topk_unicode_literal_preserved_on_create_and_refresh ... ok
+test test_topk_volatility_uses_resolved_overload ... ok
+test test_topk_with_aggregate ... ok
+test test_topk_with_join ... ok
+test test_topk_with_where ... ok
+
+test result: ok. 53 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 15.19s
+
+
+running 12 tests
+test e2e::oracle::tests::admission_classification_requires_structured_unsupported_reason ... ok
+test e2e::oracle::tests::schema_oracle_checks_names_typmods_and_collations ... ok
+test e2e::oracle::tests::schema_oracle_rejects_type_differences_by_default ... ok
+test test_change_buffer_durability_logged ... ok
+test test_change_buffer_durability_unlogged ... ok
+test test_convert_buffers_idempotent ... ok
+test test_convert_buffers_to_unlogged ... ok
+test test_full_mode_no_change_buffer ... ok
+test test_logged_buffer_when_guc_off ... ok
+test test_unlogged_buffer_when_guc_on ... ok
+test test_unlogged_buffers_guc_default_off ... ok
+test test_unlogged_buffers_legacy_shim_still_creates_unlogged_buffer ... ok
+
+test result: ok. 12 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.65s
+
+
+running 8 tests
+test e2e::oracle::tests::admission_classification_requires_structured_unsupported_reason ... ok
+test e2e::oracle::tests::schema_oracle_checks_names_typmods_and_collations ... ok
+test e2e::oracle::tests::schema_oracle_rejects_type_differences_by_default ... ok
+test test_dvm1_case_in_list_append_only_differential ... ok
+test test_dvm1_case_in_list_mutable_full_fallback ... ok
+test test_dvm2_correlated_aggregate_cte_rewrite ... ok
+test test_p2_complexity_class_backfill ... ok
+test test_p4_placeholder_cache_correctness ... ok
+
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.84s
+
+
+running 6 tests
+test e2e::oracle::tests::admission_classification_requires_structured_unsupported_reason ... ok
+test e2e::oracle::tests::schema_oracle_checks_names_typmods_and_collations ... ok
+test e2e::oracle::tests::schema_oracle_rejects_type_differences_by_default ... ok
+test test_v08710_bulk_lifecycle_authorizes_all_targets_before_mutation ... ok
+test test_v08710_lifecycle_preflight_reports_exact_missing_grants ... ok
+test test_v08710_owner_lifecycle_enforces_caller_owner ... ok
+
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.04s
+
+
+running 6 tests
+test e2e::oracle::tests::admission_classification_requires_structured_unsupported_reason ... ok
+test e2e::oracle::tests::schema_oracle_checks_names_typmods_and_collations ... ok
+test e2e::oracle::tests::schema_oracle_rejects_type_differences_by_default ... ok
+test test_v08711_snapshot_name_reuse_rejected_without_dropping_lookalike ... ok
+test test_v08711_snapshot_restore_select_and_transfer_policy ... ok
+test test_v08711_snapshot_target_schema_and_owner_policy ... ok
+
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.01s
+
+
+running 11 tests
+test e2e::oracle::tests::admission_classification_requires_structured_unsupported_reason ... ok
+test e2e::oracle::tests::schema_oracle_checks_names_typmods_and_collations ... ok
+test e2e::oracle::tests::schema_oracle_rejects_type_differences_by_default ... ok
+test test_v08712_bulk_drop_prevalidates_all_bindings_before_mutation ... ok
+test test_v08712_publication_binding_catalog_shape_is_compatible ... ok
+test test_v08712_publication_functions_pin_definer_boundary ... ok
+test test_v08712_publication_requires_database_create_and_leaves_no_partial_state ... ok
+test test_v08712_publication_uses_caller_privileges_and_owner ... ok
+test test_v08712_renamed_publication_is_not_dropped_by_name ... ok
+test test_v08712_same_name_recreation_is_not_dropped ... ok
+test test_v08712_stream_drop_and_repair_reject_stale_binding ... ok
+
+test result: ok. 11 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.40s
+
+
+running 8 tests
+test e2e::oracle::tests::admission_classification_requires_structured_unsupported_reason ... ok
+test e2e::oracle::tests::schema_oracle_checks_names_typmods_and_collations ... ok
+test e2e::oracle::tests::schema_oracle_rejects_type_differences_by_default ... ok
+test test_v0878_private_buffer_probe_rolls_back_refresh ... ok
+test test_v0878_refresh_paths_run_as_stream_owner ... ok
+test test_v0878_reinitialize_uses_stream_owner ... ok
+test test_v0878_revoked_source_preserves_state_and_stages ... ok
+test test_v0878_source_rls_uses_stream_owner ... ok
+
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.13s
+
+
+running 4 tests
+test e2e::oracle::tests::admission_classification_requires_structured_unsupported_reason ... ok
+test e2e::oracle::tests::schema_oracle_checks_names_typmods_and_collations ... ok
+test e2e::oracle::tests::schema_oracle_rejects_type_differences_by_default ... ok
+test test_v096_diagnostics_and_roles_have_stable_contracts ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.30s
+
+
+running 5 tests
+test e2e::oracle::tests::admission_classification_requires_structured_unsupported_reason ... ok
+test e2e::oracle::tests::schema_oracle_checks_names_typmods_and_collations ... ok
+test e2e::oracle::tests::schema_oracle_rejects_type_differences_by_default ... ok
+test test_v103_wal_admission_is_receipt_backed ... ok
+test test_v104_integration_capabilities_are_stable ... ok
+
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.59s
+
+
+running 4 tests
+test e2e::oracle::tests::admission_classification_requires_structured_unsupported_reason ... ok
+test e2e::oracle::tests::schema_oracle_checks_names_typmods_and_collations ... ok
+test e2e::oracle::tests::schema_oracle_rejects_type_differences_by_default ... ok
+test test_v104_graph_v1_is_stable_by_default ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.30s
+
+
+running 18 tests
+test e2e::oracle::tests::admission_classification_requires_structured_unsupported_reason ... ok
+test e2e::oracle::tests::schema_oracle_checks_names_typmods_and_collations ... ok
+test e2e::oracle::tests::schema_oracle_rejects_type_differences_by_default ... ok
+test test_graph_buffer_schema_checks_reject_wrong_type_and_nullable_identity ... ok
+test test_graph_endpoint_locks_registered_buffers_partitions_and_upstream_storage ... ok
+test test_graph_no_data_reconciliation_repairs_stale_missing_and_surplus_rows ... ok
+test test_graph_reconciliation_preserves_duplicate_null_rows ... ok
+test test_graph_refresh_propagates_same_pass_through_distinct_self_join ... ok
+test test_graph_refresh_rechecks_volatility_without_output_schema_ddl ... ok
+test test_graph_refresh_scopes_nested_join_snapshots_and_empty_stages ... ok
+test test_graph_small_delta_jit_scope_preserves_caller_setting_and_hint_opt_out ... ok
+test test_manual_refresh_nested_key_filter_prunes_unused_identity ... ok
+test test_refresh_source_commit_timestamp_tracks_base_and_stream_dependencies ... ok
+test test_v104_capabilities_are_stable_by_default ... ok
+test test_v104_delta_reference_consumer_reads_and_acknowledges ... ok
+test test_v104_graph_reference_coordinator_commits_publication ... ok
+test test_v104_graph_source_owner_can_delegate_coordinator ... ok
+test test_v106_graph_refresh_propagates_same_pass_with_active_consumer ... ok
+
+test result: ok. 18 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 10.04s
+
+
+running 4 tests
+test e2e::oracle::tests::admission_classification_requires_structured_unsupported_reason ... ok
+test e2e::oracle::tests::schema_oracle_checks_names_typmods_and_collations ... ok
+test e2e::oracle::tests::schema_oracle_rejects_type_differences_by_default ... ok
+test test_v107_operator_route_preserves_captured_changes ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.49s
+
+
+running 30 tests
+test e2e::oracle::tests::admission_classification_requires_structured_unsupported_reason ... ok
+test e2e::oracle::tests::schema_oracle_checks_names_typmods_and_collations ... ok
+test e2e::oracle::tests::schema_oracle_rejects_type_differences_by_default ... ok
+test test_view_inline_alter_query_nested_view_registers_all_views ... ok
+test test_view_inline_chained_inner_using_proves_merged_key ... ok
+test test_view_inline_column_renamed ... ok
+test test_view_inline_dependency_registered ... ok
+test test_view_inline_diff_basic ... ok
+test test_view_inline_diff_two_views ... ok
+test test_view_inline_diff_update_delete ... ok
+test test_view_inline_diff_with_aggregation ... ok
+test test_view_inline_diff_with_filter ... ok
+test test_view_inline_diff_with_join ... ok
+test test_view_inline_full_mode ... ok
+test test_view_inline_matview_allowed_in_full ... ok
+test test_view_inline_matview_rejected ... ok
+test test_view_inline_nested_view ... ok
+test test_view_inline_nested_view_dependency_registered ... ok
+test test_view_inline_nested_view_dropped_cascade ... ok
+test test_view_inline_nested_view_preexisting_catalog_detected ... ok
+test test_view_inline_nested_view_replaced ... ok
+test test_view_inline_non_superuser_reinit_without_catalog_select ... ok
+test test_view_inline_original_query_stored ... ok
+test test_view_inline_outer_view_swaps_inner_view_syncs_deps ... ok
+test test_view_inline_sublink_nested_view_replaced ... ok
+test test_view_inline_truncate_base ... ok
+test test_view_inline_using_preserves_results_privileges_and_rollback ... ok
+test test_view_inline_using_quoted_key_preserves_outer_join_results ... ok
+test test_view_inline_view_dropped ... ok
+test test_view_inline_view_replaced ... ok
+
+test result: ok. 30 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 10.08s
+
+
+running 6 tests
+test e2e::oracle::tests::admission_classification_requires_structured_unsupported_reason ... ok
+test e2e::oracle::tests::schema_oracle_checks_names_typmods_and_collations ... ok
+test e2e::oracle::tests::schema_oracle_rejects_type_differences_by_default ... ok
+test test_wake_rebuild_removes_legacy_notifications ... ok
+test test_wake_row_cdc_triggers_do_not_notify ... ok
+test test_wake_statement_cdc_triggers_do_not_notify ... ok
+
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.96s
+
+
+running 29 tests
+test e2e::oracle::tests::admission_classification_requires_structured_unsupported_reason ... ok
+test e2e::oracle::tests::schema_oracle_checks_names_typmods_and_collations ... ok
+test e2e::oracle::tests::schema_oracle_rejects_type_differences_by_default ... ok
+test test_advance_watermark_forward ... ok
+test test_advance_watermark_idempotent ... ok
+test test_advance_watermark_monotonic ... ok
+test test_advance_watermark_nonexistent_table_errors ... ok
+test test_advance_watermark_records_user ... ok
+test test_advance_watermark_stores_value ... ok
+test test_advance_watermark_stores_wal_lsn ... ok
+test test_create_watermark_group ... ok
+test test_create_watermark_group_rejects_duplicate ... ok
+test test_create_watermark_group_rejects_negative_tolerance ... ok
+test test_create_watermark_group_requires_two_sources ... ok
+test test_create_watermark_group_returns_id ... ok
+test test_create_watermark_group_with_tolerance ... ok
+test test_drop_watermark_group ... ok
+test test_drop_watermark_group_nonexistent_errors ... ok
+test test_holdback_timeout_zero_disabled ... ok
+test test_manual_refresh_not_blocked_by_watermark ... ok
+test test_st_without_watermark_group_refreshes_freely ... ok
+test test_watermark_aligned_st_refreshes ... ok
+test test_watermark_groups_empty_by_default ... ok
+test test_watermark_intermediate_refreshes_freely ... ok
+test test_watermark_status_alignment_with_tolerance ... ok
+test test_watermark_status_shows_alignment ... ok
+test test_watermark_status_shows_misalignment ... ok
+test test_watermark_status_source_counts ... ok
+test test_watermarks_empty_by_default ... ok
+
+test result: ok. 29 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 7.13s
+
+
+running 5 tests
+test bench_row_number_state_vs_partition_recompute ... ignored
+test e2e::oracle::tests::admission_classification_requires_structured_unsupported_reason ... ok
+test e2e::oracle::tests::schema_oracle_checks_names_typmods_and_collations ... ok
+test e2e::oracle::tests::schema_oracle_rejects_type_differences_by_default ... ok
+test test_row_number_rejected_candidate_converges_via_partition_recompute ... ok
+
+test result: ok. 4 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 1.60s
+
+
+running 9 tests
+test e2e::oracle::tests::admission_classification_requires_structured_unsupported_reason ... ok
+test e2e::oracle::tests::schema_oracle_checks_names_typmods_and_collations ... ok
+test e2e::oracle::tests::schema_oracle_rejects_type_differences_by_default ... ok
+test test_window_rejected_runtime_plan_is_persisted_and_explained ... ok
+test test_window_state_build_sync_reinitialize_and_repair_lifecycle ... ok
+test test_window_state_catalog_is_logged_private_and_fail_closed ... ok
+test test_window_state_full_build_over_budget_keeps_target_and_falls_back ... ok
+test test_window_unsupported_frame_and_stale_version_fail_closed ... ok
+test test_window_v088_null_strategy_is_lazily_replanned ... ok
+
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.15s
+
+
+running 36 tests
+test bench_window_partition_matching_1676 ... ignored, explicit 100k-row installed-extension performance matrix
+test e2e::oracle::tests::admission_classification_requires_structured_unsupported_reason ... ok
+test e2e::oracle::tests::schema_oracle_checks_names_typmods_and_collations ... ok
+test e2e::oracle::tests::schema_oracle_rejects_type_differences_by_default ... ok
+test test_ec03_arithmetic_window_data_correctness ... ok
+test test_ec03_case_window_data_correctness ... ok
+test test_ec03_coalesce_window_data_correctness ... ok
+test test_top_level_window_still_works ... ok
+test test_window_deeply_nested_rejected ... ok
+test test_window_dense_rank ... ok
+test test_window_dense_rank_differential ... ok
+test test_window_differential_1676_collated_partition_falls_back_safely ... ok
+test test_window_differential_1676_duplicate_rows_ties_and_aggregate_child ... ok
+test test_window_differential_1676_nullable_composite_moves_identity_and_downstream ... ok
+test test_window_differential_delete ... ok
+test test_window_differential_insert ... ok
+test test_window_differential_multiple_partitions_changed ... ok
+test test_window_differential_partition_key_change ... ok
+test test_window_differential_partition_key_change_sum ... ok
+test test_window_differential_renamed_group_key_preserves_rank ... ok
+test test_window_differential_sum_over ... ok
+test test_window_differential_update ... ok
+test test_window_full_refresh_after_delete ... ok
+test test_window_full_refresh_after_insert ... ok
+test test_window_grouped_projection_preserves_partition_changes ... ok
+test test_window_in_arithmetic_rejected ... ok
+test test_window_in_case_expression_rejected ... ok
+test test_window_in_cast_rejected ... ok
+test test_window_in_coalesce_rejected ... ok
+test test_window_lag_differential ... ok
+test test_window_lead_differential ... ok
+test test_window_rank_full_refresh ... ok
+test test_window_row_number_full_refresh ... ok
+test test_window_sum_over_full_refresh ... ok
+test test_window_with_nulls ... ok
+test test_window_with_where_clause ... ok
+
+test result: ok. 35 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 12.80s
+
+Cleaning up light-E2E containers for run light-e2e-17498-1798510340

@@ -1,0 +1,134 @@
+Full E2E run id: full-e2e-77282-1798460891
+warning: pgrx-pg-sys@0.18.0: In file included from /Users/grove/projects/pg-trickle3/target/debug/build/pgrx-pg-sys/709c2c67096657d0/out/pgrx-cshim.c:15:
+warning: pgrx-pg-sys@0.18.0: In file included from /Users/grove/projects/pg-trickle3/target/debug/build/pgrx-pg-sys/709c2c67096657d0/out/pgrx-cshim-static-pg18.c:1:
+warning: pgrx-pg-sys@0.18.0: In file included from /Users/grove/projects/pg-trickle3/vendor/pgrx-pg-sys/include/pg18.h:14:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/funcapi.h:21:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/executor/executor.h:17:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/executor/execdesc.h:18:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/nodes/execnodes.h:32:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/access/tupconvert.h:20:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/executor/tuptable.h:18:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/access/htup_details.h:21:
+warning: pgrx-pg-sys@0.18.0: /opt/homebrew/include/postgresql@18/server/storage/bufpage.h:329:44: warning: unused parameter 'page' [-Wunused-parameter]
+warning: pgrx-pg-sys@0.18.0:   329 | PageValidateSpecialPointer(const PageData *page)
+warning: pgrx-pg-sys@0.18.0:       |                                            ^
+warning: pgrx-pg-sys@0.18.0: In file included from /Users/grove/projects/pg-trickle3/target/debug/build/pgrx-pg-sys/709c2c67096657d0/out/pgrx-cshim.c:15:
+warning: pgrx-pg-sys@0.18.0: In file included from /Users/grove/projects/pg-trickle3/target/debug/build/pgrx-pg-sys/709c2c67096657d0/out/pgrx-cshim-static-pg18.c:1:
+warning: pgrx-pg-sys@0.18.0: In file included from /Users/grove/projects/pg-trickle3/vendor/pgrx-pg-sys/include/pg18.h:14:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/funcapi.h:21:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/executor/executor.h:17:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/executor/execdesc.h:18:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/nodes/execnodes.h:35:
+warning: pgrx-pg-sys@0.18.0: /opt/homebrew/include/postgresql@18/server/lib/ilist.h:537:29: warning: unused parameter 'head' [-Wunused-parameter]
+warning: pgrx-pg-sys@0.18.0:   537 | dlist_next_node(dlist_head *head, dlist_node *node)
+warning: pgrx-pg-sys@0.18.0:       |                             ^
+warning: pgrx-pg-sys@0.18.0: /opt/homebrew/include/postgresql@18/server/lib/ilist.h:547:29: warning: unused parameter 'head' [-Wunused-parameter]
+warning: pgrx-pg-sys@0.18.0:   547 | dlist_prev_node(dlist_head *head, dlist_node *node)
+warning: pgrx-pg-sys@0.18.0:       |                             ^
+warning: pgrx-pg-sys@0.18.0: /opt/homebrew/include/postgresql@18/server/lib/ilist.h:1054:29: warning: unused parameter 'head' [-Wunused-parameter]
+warning: pgrx-pg-sys@0.18.0:  1054 | slist_next_node(slist_head *head, slist_node *node)
+warning: pgrx-pg-sys@0.18.0:       |                             ^
+warning: pgrx-pg-sys@0.18.0: In file included from /Users/grove/projects/pg-trickle3/target/debug/build/pgrx-pg-sys/709c2c67096657d0/out/pgrx-cshim.c:15:
+warning: pgrx-pg-sys@0.18.0: In file included from /Users/grove/projects/pg-trickle3/target/debug/build/pgrx-pg-sys/709c2c67096657d0/out/pgrx-cshim-static-pg18.c:1:
+warning: pgrx-pg-sys@0.18.0: In file included from /Users/grove/projects/pg-trickle3/vendor/pgrx-pg-sys/include/pg18.h:25:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/access/heapam.h:23:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/access/tableam.h:24:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/storage/read_stream.h:17:
+warning: pgrx-pg-sys@0.18.0: /opt/homebrew/include/postgresql@18/server/storage/bufmgr.h:406:26: warning: unused parameter 'buffer' [-Wunused-parameter]
+warning: pgrx-pg-sys@0.18.0:   406 | BufferGetPageSize(Buffer buffer)
+warning: pgrx-pg-sys@0.18.0:       |                          ^
+warning: pgrx-pg-sys@0.18.0: 5 warnings generated.
+   Compiling pg_trickle v0.111.0 (/Users/grove/projects/pg-trickle3)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 3.01s
+────────────
+ Nextest run ID 90328ef3-f5db-494a-969c-f48d18aff5aa with nextest profile: default
+    Starting 8 tests across 1 binary
+       START [         ] (1/8) pg_trickle::e2e_timescaledb_composition_tests e2e::oracle::tests::admission_classification_requires_structured_unsupported_reason
+
+running 1 test
+test e2e::oracle::tests::admission_classification_requires_structured_unsupported_reason ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 7 filtered out; finished in 0.00s
+
+        PASS [   0.014s] (1/8) pg_trickle::e2e_timescaledb_composition_tests e2e::oracle::tests::admission_classification_requires_structured_unsupported_reason
+       START [         ] (2/8) pg_trickle::e2e_timescaledb_composition_tests e2e::oracle::tests::schema_oracle_checks_names_typmods_and_collations
+
+running 1 test
+test e2e::oracle::tests::schema_oracle_checks_names_typmods_and_collations ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 7 filtered out; finished in 0.00s
+
+        PASS [   0.013s] (2/8) pg_trickle::e2e_timescaledb_composition_tests e2e::oracle::tests::schema_oracle_checks_names_typmods_and_collations
+       START [         ] (3/8) pg_trickle::e2e_timescaledb_composition_tests e2e::oracle::tests::schema_oracle_rejects_type_differences_by_default
+
+running 1 test
+test e2e::oracle::tests::schema_oracle_rejects_type_differences_by_default ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 7 filtered out; finished in 0.00s
+
+        PASS [   0.013s] (3/8) pg_trickle::e2e_timescaledb_composition_tests e2e::oracle::tests::schema_oracle_rejects_type_differences_by_default
+       START [         ] (4/8) pg_trickle::e2e_timescaledb_composition_tests test_timescaledb_composition_full_gapfill_tracks_late_data_and_removal
+
+running 1 test
+test test_timescaledb_composition_full_gapfill_tracks_late_data_and_removal ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 7 filtered out; finished in 9.16s
+
+        PASS [   9.400s] (4/8) pg_trickle::e2e_timescaledb_composition_tests test_timescaledb_composition_full_gapfill_tracks_late_data_and_removal
+       START [         ] (5/8) pg_trickle::e2e_timescaledb_composition_tests test_timescaledb_composition_non_aligned_removal_recovers_then_diffs
+
+running 1 test
+test test_timescaledb_composition_non_aligned_removal_recovers_then_diffs ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 7 filtered out; finished in 5.52s
+
+        PASS [   5.739s] (5/8) pg_trickle::e2e_timescaledb_composition_tests test_timescaledb_composition_non_aligned_removal_recovers_then_diffs
+       START [         ] (6/8) pg_trickle::e2e_timescaledb_composition_tests test_timescaledb_composition_rollups_survive_lifecycle_and_restart
+
+running 1 test
+
+thread 'test_timescaledb_composition_rollups_survive_lifecycle_and_restart' (26558840) panicked at tests/e2e/oracle.rs:782:9:
+EXACT ORACLE INVARIANT VIOLATION in TimescaleDB compatibility:
+ST: compose.roll_fast
+Query: SELECT time_bucket(interval '1 hour', r.ts) AS bucket,
+        r.device, d.region, count(*) AS samples, sum(r.v) AS total, avg(r.v) AS mean,
+        min(r.v) AS lo, max(r.v) AS hi
+        FROM compose.readings r JOIN compose.devices d ON d.id=r.device
+        WHERE d.enabled GROUP BY 1,2,3 HAVING count(*) >= 2 ORDER BY 1,2,3
+Counts: actual=1, expected=1, extra=1, missing=1
+Extra rows in ST (sample up to 10):
+  + {"bucket":"2024-03-02T10:00:00+00:00","device":1,"region":10,"samples":2,"total":135,"mean":67.5000000000000000,"lo":80,"hi":80}
+Missing rows from ST (sample up to 10):
+  - {"bucket":"2024-03-02T10:00:00+00:00","device":1,"region":10,"samples":2,"total":135,"mean":67.5000000000000000,"lo":55,"hi":80}
+
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+test test_timescaledb_composition_rollups_survive_lifecycle_and_restart ... FAILED
+
+failures:
+
+failures:
+    test_timescaledb_composition_rollups_survive_lifecycle_and_restart
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 7 filtered out; finished in 7.08s
+
+        FAIL [   7.094s] (6/8) pg_trickle::e2e_timescaledb_composition_tests test_timescaledb_composition_rollups_survive_lifecycle_and_restart
+       START [         ] (7/8) pg_trickle::e2e_timescaledb_composition_tests test_timescaledb_composition_storage_and_attachment_recover_aggregates
+
+running 1 test
+test test_timescaledb_composition_storage_and_attachment_recover_aggregates ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 7 filtered out; finished in 19.87s
+
+        PASS [  20.673s] (7/8) pg_trickle::e2e_timescaledb_composition_tests test_timescaledb_composition_storage_and_attachment_recover_aggregates
+       START [         ] (8/8) pg_trickle::e2e_timescaledb_composition_tests test_timescaledb_composition_typed_bucket_boundaries_remain_differential
+
+running 1 test
+test test_timescaledb_composition_typed_bucket_boundaries_remain_differential ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 7 filtered out; finished in 6.28s
+
+        PASS [   6.583s] (8/8) pg_trickle::e2e_timescaledb_composition_tests test_timescaledb_composition_typed_bucket_boundaries_remain_differential
+────────────
+     Summary [  49.531s] 8 tests run: 7 passed, 1 failed, 0 skipped
+        FAIL [   7.094s] (6/8) pg_trickle::e2e_timescaledb_composition_tests test_timescaledb_composition_rollups_survive_lifecycle_and_restart
+error: test run failed

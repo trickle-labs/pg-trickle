@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuites name="nextest-run" tests="9" skipped="0" failures="0" errors="0" uuid="349b876b-9af0-45b3-8ce7-dcb75368b117" timestamp="2026-12-29T06:08:53.608+01:00" time="13.469">
+    <testsuite name="pg_trickle::e2e_full_join_aggregate_tests" tests="9" skipped="0" errors="0" failures="0">
+        <testcase name="e2e::oracle::tests::admission_classification_requires_structured_unsupported_reason" classname="pg_trickle::e2e_full_join_aggregate_tests" timestamp="2026-12-29T06:08:53.609+01:00" time="0.014"/>
+        <testcase name="e2e::oracle::tests::schema_oracle_rejects_type_differences_by_default" classname="pg_trickle::e2e_full_join_aggregate_tests" timestamp="2026-12-29T06:08:53.609+01:00" time="0.014"/>
+        <testcase name="e2e::oracle::tests::schema_oracle_checks_names_typmods_and_collations" classname="pg_trickle::e2e_full_join_aggregate_tests" timestamp="2026-12-29T06:08:53.609+01:00" time="0.014"/>
+        <testcase name="test_full_join_aggregate_sum_both_sides_same_cycle" classname="pg_trickle::e2e_full_join_aggregate_tests" timestamp="2026-12-29T06:08:53.624+01:00" time="6.478"/>
+        <testcase name="test_full_join_aggregate_count_multi_cycle" classname="pg_trickle::e2e_full_join_aggregate_tests" timestamp="2026-12-29T06:08:53.624+01:00" time="6.553"/>
+        <testcase name="test_aggregate_legacy_count_identity_rebuilds_before_replay" classname="pg_trickle::e2e_full_join_aggregate_tests" timestamp="2026-12-29T06:08:53.609+01:00" time="6.595"/>
+        <testcase name="test_full_join_diff_vs_full_property_10_cycles" classname="pg_trickle::e2e_full_join_aggregate_tests" timestamp="2026-12-29T06:08:53.624+01:00" time="6.989"/>
+        <testcase name="test_full_join_nested_aggregate_multi_cycle" classname="pg_trickle::e2e_full_join_aggregate_tests" timestamp="2026-12-29T06:09:00.102+01:00" time="5.717"/>
+        <testcase name="test_full_join_same_key_siblings_gain_and_lose_matches" classname="pg_trickle::e2e_full_join_aggregate_tests" timestamp="2026-12-29T06:09:00.177+01:00" time="6.900"/>
+    </testsuite>
+</testsuites>

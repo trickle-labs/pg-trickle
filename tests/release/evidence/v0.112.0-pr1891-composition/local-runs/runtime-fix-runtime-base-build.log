@@ -1,0 +1,60 @@
+#0 building with "desktop-linux" instance using docker driver
+
+#1 [internal] load build definition from Dockerfile.e2e
+#1 transferring dockerfile: 9.30kB done
+#1 DONE 0.0s
+
+#2 resolve image config for docker-image://docker.io/docker/dockerfile:1
+#2 DONE 0.8s
+
+#3 docker-image://docker.io/docker/dockerfile:1@sha256:572cebbc2b15e6f84c077742952674889cb63cd5e9b80abdffcbe587b6f19183
+#3 resolve docker.io/docker/dockerfile:1@sha256:572cebbc2b15e6f84c077742952674889cb63cd5e9b80abdffcbe587b6f19183 done
+#3 CACHED
+
+#4 [internal] load metadata for docker.io/library/postgres:18.7-bookworm@sha256:ece55f7868da684e400f82f1030a050718adbdd65c23aa500c486f6e2950dc0f
+#4 DONE 0.7s
+
+#5 [internal] load metadata for docker.io/pgvector/pgvector:0.8.7-pg18@sha256:c29f30688a9ad961691bdf0ec1650717cc132a5814619d80f80463d6e4c42e47
+#5 DONE 1.2s
+
+#6 [internal] load .dockerignore
+#6 transferring context: 904B done
+#6 DONE 0.0s
+
+#7 [pgvector-pinned 1/1] FROM docker.io/pgvector/pgvector:0.8.7-pg18@sha256:c29f30688a9ad961691bdf0ec1650717cc132a5814619d80f80463d6e4c42e47
+#7 resolve docker.io/pgvector/pgvector:0.8.7-pg18@sha256:c29f30688a9ad961691bdf0ec1650717cc132a5814619d80f80463d6e4c42e47 done
+#7 DONE 0.0s
+
+#8 [runtime-base 1/7] FROM docker.io/library/postgres:18.7-bookworm@sha256:ece55f7868da684e400f82f1030a050718adbdd65c23aa500c486f6e2950dc0f
+#8 resolve docker.io/library/postgres:18.7-bookworm@sha256:ece55f7868da684e400f82f1030a050718adbdd65c23aa500c486f6e2950dc0f done
+#8 DONE 0.0s
+
+#9 [internal] load build context
+#9 transferring context: 1.73kB 0.0s done
+#9 DONE 0.0s
+
+#10 [runtime-base 4/7] RUN grep -Eq "^[[:space:]]*default_version[[:space:]]*=[[:space:]]*'0[.]8[.]7'[[:space:]]*$" /usr/share/postgresql/18/extension/vector.control &&     test -s /usr/share/postgresql/18/extension/vector--0.8.7.sql &&     test -s /usr/lib/postgresql/18/lib/vector.so
+#10 CACHED
+
+#11 [runtime-base 5/7] COPY tests/pg_tide.control     tests/pg_tide--0.46.0.sql     tests/pg_tide--0.54.0.sql     tests/pg_tide--0.53.0.sql     /usr/share/postgresql/18/extension/
+#11 CACHED
+
+#12 [runtime-base 6/7] RUN echo "" >> /usr/share/postgresql/postgresql.conf.sample &&     echo "# pg_trickle E2E test configuration" >> /usr/share/postgresql/postgresql.conf.sample &&     echo "shared_preload_libraries = 'pg_trickle'" >> /usr/share/postgresql/postgresql.conf.sample &&     echo "pg_trickle.enable_output_delta_qualification = on" >> /usr/share/postgresql/postgresql.conf.sample &&     echo "track_commit_timestamp = on" >> /usr/share/postgresql/postgresql.conf.sample &&     echo "wal_level = logical" >> /usr/share/postgresql/postgresql.conf.sample &&     echo "max_prepared_transactions = 10" >> /usr/share/postgresql/postgresql.conf.sample &&     echo "max_replication_slots = 10" >> /usr/share/postgresql/postgresql.conf.sample &&     echo "# Each test database spawns one pg_trickle scheduler BGW via the launcher." >> /usr/share/postgresql/postgresql.conf.sample &&     echo "# Default max_worker_processes=8 is too tight when many test databases run" >> /usr/share/postgresql/postgresql.conf.sample &&     echo "# concurrently. The full E2E suite runs ~55 test binaries in parallel, each" >> /usr/share/postgresql/postgresql.conf.sample &&     echo "# with its own scheduler BGW (e.g. 1 launcher + 55 scheduler workers +  " >> /usr/share/postgresql/postgresql.conf.sample &&     echo "# autovacuum workers). 32 was too low, causing load_dynamic() failures for" >> /usr/share/postgresql/postgresql.conf.sample &&     echo "# the shared 'postgres' DB scheduler used by bgworker/cascade tests." >> /usr/share/postgresql/postgresql.conf.sample &&     echo "max_worker_processes = 128" >> /usr/share/postgresql/postgresql.conf.sample
+#12 CACHED
+
+#13 [runtime-base 2/7] COPY --from=pgvector-pinned /usr/share/postgresql/18/extension/vector* /usr/share/postgresql/18/extension/
+#13 CACHED
+
+#14 [runtime-base 3/7] COPY --from=pgvector-pinned /usr/lib/postgresql/18/lib/vector.so /usr/lib/postgresql/18/lib/vector.so
+#14 CACHED
+
+#15 [runtime-base 7/7] RUN echo "CREATE EXTENSION IF NOT EXISTS pg_trickle CASCADE;"     > /docker-entrypoint-initdb.d/00-create-pg-trickle.sql
+#15 CACHED
+
+#16 exporting to image
+#16 exporting layers done
+#16 exporting manifest sha256:a33aa943a29b011f1d2952308c64512f6cde0a10cb66d238a0cd8d9be2372c1e done
+#16 exporting config sha256:1d77ced70e574fe7a6ee4f0b944028f86afb10c2df4a8524e81c288e025ff735 done
+#16 naming to docker.io/library/pg_trickle_e2e:pr1891-726-runtimefix-runtime-base
+#16 naming to docker.io/library/pg_trickle_e2e:pr1891-726-runtimefix-runtime-base done
+#16 DONE 0.0s

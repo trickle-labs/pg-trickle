@@ -41,15 +41,25 @@
       "e2e_timescaledb_sql_tests::test_timescaledb_retention_dimensions",
       "e2e_timescaledb_sql_tests::test_timescaledb_retention_alignment",
       "e2e_timescaledb_recovery_tests::test_timescaledb_scheduler_resumes_after_restart_with_pending_cdc",
-      "e2e_timescaledb_recovery_tests::test_timescaledb_pg_trickle_upgrade_from_v01100_preserves_pending_cdc"
+      "e2e_timescaledb_recovery_tests::test_timescaledb_pg_trickle_upgrade_from_v01100_preserves_pending_cdc",
+      "e2e_timescaledb_composition_tests::test_timescaledb_composition_rollups_survive_lifecycle_and_restart",
+      "e2e_timescaledb_composition_tests::test_timescaledb_composition_full_gapfill_tracks_late_data_and_removal",
+      "e2e_timescaledb_composition_tests::test_timescaledb_composition_typed_bucket_boundaries_remain_differential",
+      "e2e_timescaledb_composition_tests::test_timescaledb_composition_storage_and_attachment_recover_aggregates",
+      "e2e_timescaledb_composition_tests::test_timescaledb_composition_non_aligned_removal_recovers_then_diffs",
+      "e2e_timescaledb_composition_tests::test_timescaledb_composition_autonomous_retention_recovers_rollups"
     ],
     "native-postgresql-controls": [
+      "e2e_aggregate_coverage_tests::test_agg_having_visible_group_seeds_min_max_from_rescan",
       "e2e_hypertable_tests::test_hypertable_spoofed_metadata_ignored_and_ordinary_row_cdc_has_zero_guard",
       "e2e_hypertable_tests::test_inheritance_immediate_suspends_and_native_partition_control_passes",
       "e2e_partition_tests::test_partition_range_differential_refresh",
       "e2e_stmt_cdc_tests::test_stmt_cdc_default_trigger_is_statement_level",
       "e2e_stmt_cdc_tests::test_stmt_cdc_pending_changes_and_retention_survive_rebuild",
-      "e2e_partition_tests::test_retention_concurrent_detach_preserves_retained_history"
+      "e2e_partition_tests::test_retention_concurrent_detach_preserves_retained_history",
+      "e2e_view_tests::test_view_reinitialize_rejects_changed_source_before_full_refresh",
+      "e2e_view_tests::test_view_reinitialize_uses_persisted_search_path",
+      "e2e_view_tests::test_view_inline_sublink_nested_view_replace_rejects_uncaptured_column"
     ]
   },
   "lifecycle_operation_contract": {
@@ -57,24 +67,31 @@
       "witness_cases": [
         "e2e_timescaledb_tests::test_timescaledb_chunk_rollover_differential_vs_uncertain_recovery",
         "e2e_timescaledb_tests::test_timescaledb_concurrent_chunk_creation_and_refresh_preserve_frontiers",
-        "e2e_timescaledb_tests::test_timescaledb_rollback_concurrency_restart_and_extension_order"
+        "e2e_timescaledb_tests::test_timescaledb_rollback_concurrency_restart_and_extension_order",
+        "e2e_timescaledb_composition_tests::test_timescaledb_composition_rollups_survive_lifecycle_and_restart",
+        "e2e_timescaledb_composition_tests::test_timescaledb_composition_typed_bucket_boundaries_remain_differential"
       ]
     },
     "populated_attachment_and_reattachment": {
       "witness_cases": [
         "e2e_timescaledb_tests::test_timescaledb_populated_attach_without_source_dml_reinitializes",
-        "e2e_timescaledb_tests::test_timescaledb_repro_1657_drop_detach_zero_dml_and_detached_write_isolation"
+        "e2e_timescaledb_tests::test_timescaledb_repro_1657_drop_detach_zero_dml_and_detached_write_isolation",
+        "e2e_timescaledb_composition_tests::test_timescaledb_composition_storage_and_attachment_recover_aggregates"
       ]
     },
     "logical_chunk_removal": {
       "witness_cases": [
         "e2e_timescaledb_tests::test_timescaledb_repro_1657_drop_detach_zero_dml_and_detached_write_isolation",
-        "e2e_timescaledb_tests::test_timescaledb_scheduled_zero_dml_drop_detach_and_concurrency"
+        "e2e_timescaledb_tests::test_timescaledb_scheduled_zero_dml_drop_detach_and_concurrency",
+        "e2e_timescaledb_composition_tests::test_timescaledb_composition_rollups_survive_lifecycle_and_restart",
+        "e2e_timescaledb_composition_tests::test_timescaledb_composition_full_gapfill_tracks_late_data_and_removal",
+        "e2e_timescaledb_composition_tests::test_timescaledb_composition_non_aligned_removal_recovers_then_diffs"
       ]
     },
     "split_merge_and_replacement": {
       "witness_cases": [
-        "e2e_timescaledb_tests::test_timescaledb_split_merge_replacement_reinitializes_each_consumer"
+        "e2e_timescaledb_tests::test_timescaledb_split_merge_replacement_reinitializes_each_consumer",
+        "e2e_timescaledb_composition_tests::test_timescaledb_composition_rollups_survive_lifecycle_and_restart"
       ]
     },
     "concurrent_chunk_merge": {
@@ -91,7 +108,8 @@
     },
     "bulk_dml_and_direct_child_writes": {
       "witness_cases": [
-        "e2e_timescaledb_tests::test_timescaledb_columnstore_mixed_joins_keyless_bulk_and_cascades"
+        "e2e_timescaledb_tests::test_timescaledb_columnstore_mixed_joins_keyless_bulk_and_cascades",
+        "e2e_timescaledb_composition_tests::test_timescaledb_composition_rollups_survive_lifecycle_and_restart"
       ]
     },
     "hypertable_and_direct_child_truncate": {
@@ -102,23 +120,27 @@
     "columnstore_physical_only_transitions": {
       "witness_cases": [
         "e2e_timescaledb_tests::test_timescaledb_columnstore_policy_and_conversion_distinguishes_continuity",
-        "e2e_timescaledb_tests::test_timescaledb_autonomous_retention_and_columnstore_policies_recover_consumers"
+        "e2e_timescaledb_tests::test_timescaledb_autonomous_retention_and_columnstore_policies_recover_consumers",
+        "e2e_timescaledb_composition_tests::test_timescaledb_composition_storage_and_attachment_recover_aggregates"
       ]
     },
     "columnstore_uncertain_continuity_recovery": {
       "witness_cases": [
         "e2e_timescaledb_tests::test_timescaledb_columnstore_policy_and_conversion_distinguishes_continuity",
-        "e2e_timescaledb_tests::test_timescaledb_autonomous_retention_and_columnstore_policies_recover_consumers"
+        "e2e_timescaledb_tests::test_timescaledb_autonomous_retention_and_columnstore_policies_recover_consumers",
+        "e2e_timescaledb_composition_tests::test_timescaledb_composition_storage_and_attachment_recover_aggregates"
       ]
     },
     "autonomous_retention_policy": {
       "witness_cases": [
-        "e2e_timescaledb_tests::test_timescaledb_autonomous_retention_and_columnstore_policies_recover_consumers"
+        "e2e_timescaledb_tests::test_timescaledb_autonomous_retention_and_columnstore_policies_recover_consumers",
+        "e2e_timescaledb_composition_tests::test_timescaledb_composition_autonomous_retention_recovers_rollups"
       ]
     },
     "autonomous_columnstore_policy": {
       "witness_cases": [
-        "e2e_timescaledb_tests::test_timescaledb_autonomous_retention_and_columnstore_policies_recover_consumers"
+        "e2e_timescaledb_tests::test_timescaledb_autonomous_retention_and_columnstore_policies_recover_consumers",
+        "e2e_timescaledb_composition_tests::test_timescaledb_composition_storage_and_attachment_recover_aggregates"
       ]
     },
     "recompression_policy_api": {
@@ -167,7 +189,9 @@
       "witness_cases": [
         "e2e_timescaledb_tests::test_timescaledb_rollback_concurrency_restart_and_extension_order",
         "e2e_timescaledb_sql_tests::test_timescaledb_sql_boundaries",
-        "e2e_timescaledb_tests::test_timescaledb_populated_attach_without_source_dml_reinitializes"
+        "e2e_timescaledb_tests::test_timescaledb_populated_attach_without_source_dml_reinitializes",
+        "e2e_timescaledb_composition_tests::test_timescaledb_composition_rollups_survive_lifecycle_and_restart",
+        "e2e_timescaledb_composition_tests::test_timescaledb_composition_storage_and_attachment_recover_aggregates"
       ]
     }
   },
