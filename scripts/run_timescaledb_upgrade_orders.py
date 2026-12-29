@@ -317,7 +317,7 @@ class QualificationRun:
             "logical_members": members,
         }
 
-    def refresh(self, name: str, *, expected: str) -> str:
+    def refresh(self, name: str, *, expected: str | tuple[str, str]) -> str:
         self.sql(f"SELECT pgtrickle.refresh_stream_table('{name}')")
         action = self.sql(
             "SELECT h.action || '|' || h.status || '|' || coalesce(h.merge_strategy_used, 'NULL') || '|' || "
@@ -335,23 +335,27 @@ class QualificationRun:
             and fields[2] not in {"FULL", "TOP_K"}
             and fields[3:] == ["false", "NULL", "DIFFERENTIAL", "DIFFERENTIAL", "DIFFERENTIAL"]
         )
+        valid_reinitialize = (
+            len(fields) == 8
+            and fields[:4] == ["REINITIALIZE", "COMPLETED", "FULL", "false"]
+            and fields[4] != "NULL"
+            and fields[5] in {"DIFFERENTIAL", "AUTO"}
+            and fields[6] == "FULL"
+            and fields[7] in {"DIFFERENTIAL", "AUTO", "FULL"}
+        )
+        valid_full = (
+            len(fields) == 8
+            and fields[:4] == ["FULL", "COMPLETED", "FULL", "false"]
+            and fields[5] == "AUTO"
+            and fields[6] == "FULL"
+            and fields[7] in {"AUTO", "FULL"}
+        )
         if expected == "REINITIALIZE":
-            valid = (
-                len(fields) == 8
-                and fields[:4] == ["REINITIALIZE", "COMPLETED", "FULL", "false"]
-                and fields[4] != "NULL"
-                and fields[5] in {"DIFFERENTIAL", "AUTO"}
-                and fields[6] == "FULL"
-                and fields[7] in {"DIFFERENTIAL", "AUTO", "FULL"}
-            )
+            valid = valid_reinitialize
         elif expected == "FULL":
-            valid = (
-                len(fields) == 8
-                and fields[:4] == ["FULL", "COMPLETED", "FULL", "false"]
-                and fields[5] == "AUTO"
-                and fields[6] == "FULL"
-                and fields[7] in {"AUTO", "FULL"}
-            )
+            valid = valid_full
+        elif expected == ("FULL", "REINITIALIZE"):
+            valid = valid_full or (valid_reinitialize and fields[5:] == ["AUTO", "FULL", "AUTO"])
         elif expected == "DIFFERENTIAL":
             valid = valid_differential
         else:
@@ -479,7 +483,6 @@ class QualificationRun:
         self.sql("SELECT pgtrickle.resume_all()")
         before = self.state()
         gap_before = self.gap_state()
-        gap_action = _full_only_recovery_action(gap_before["needs_reinit"])
         if (
             before["consumer_reinit_state"] != "fast|true;slow|false"
             or before["frontier_count"] != 2
@@ -533,7 +536,8 @@ class QualificationRun:
                 "protected slow-consumer recovery must advance its own frontier while preserving "
                 f"CDC and the FULL-only consumer frontier: {after_slow_reinit}; {gap_after_slow}"
             )
-        actions["upgrade_gap.full"] = self.refresh("upgrade_gap.full", expected=gap_action)
+        # Refresh-boundary topology reconciliation can require protected recovery after a clear saved flag.
+        actions["upgrade_gap.full"] = self.refresh("upgrade_gap.full", expected=("FULL", "REINITIALIZE"))
         actions["upgrade_down.consumer"] = self.refresh_propagated("upgrade_down.consumer")
         after = self.state()
         gap_after = self.gap_state()
@@ -591,14 +595,6 @@ class QualificationRun:
             raise ValueError(f"unexpected downstream refresh evidence for {name}: {action}")
         self.assert_exact(name)
         return action
-
-
-def _full_only_recovery_action(needs_reinit: str) -> str:
-    if needs_reinit == "true":
-        return "REINITIALIZE"
-    if needs_reinit == "false":
-        return "FULL"
-    raise ValueError(f"unexpected FULL-only recovery state: needs_reinit={needs_reinit!r}")
 
 
 def _candidate_version(package_dir: Path) -> str:

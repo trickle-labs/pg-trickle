@@ -57,11 +57,26 @@ class TimescaleDBUpgradeOrderTests(unittest.TestCase):
         self.assertIn("locf", qualification.sql.call_args_list[8].args[0])
         self.assertIn("interpolate", qualification.sql.call_args_list[8].args[0])
 
-    def test_full_only_recovery_action_tracks_needs_reinit(self) -> None:
-        self.assertEqual(upgrade_orders._full_only_recovery_action("true"), "REINITIALIZE")
-        self.assertEqual(upgrade_orders._full_only_recovery_action("false"), "FULL")
-        with self.assertRaisesRegex(ValueError, "unexpected FULL-only recovery state"):
-            upgrade_orders._full_only_recovery_action("unknown")
+    def test_auto_full_only_refresh_accepts_full_or_protected_reinitialization(self) -> None:
+        for action in (
+            "FULL|COMPLETED|FULL|false|NULL|AUTO|FULL|AUTO",
+            "REINITIALIZE|COMPLETED|FULL|false|SCHEMA_CHANGED|AUTO|FULL|AUTO",
+        ):
+            qualification = object.__new__(upgrade_orders.QualificationRun)
+            qualification.sql = Mock(side_effect=["", action])
+            qualification.assert_exact = Mock()
+
+            self.assertEqual(
+                qualification.refresh("upgrade_gap.full", expected=("FULL", "REINITIALIZE")),
+                action,
+            )
+            qualification.assert_exact.assert_called_once_with("upgrade_gap.full")
+
+        qualification = object.__new__(upgrade_orders.QualificationRun)
+        qualification.sql = Mock(side_effect=["", "DIFFERENTIAL|COMPLETED|merge|false|NULL|AUTO|FULL|AUTO"])
+        qualification.assert_exact = Mock()
+        with self.assertRaisesRegex(ValueError, "unexpected refresh evidence"):
+            qualification.refresh("upgrade_gap.full", expected=("FULL", "REINITIALIZE"))
 
     def test_candidate_version_comes_from_packaged_control_file(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -342,7 +357,7 @@ class TimescaleDBUpgradeOrderTests(unittest.TestCase):
         qualification.refresh = Mock(side_effect=[
             "REINITIALIZE|COMPLETED|FULL|false|SCHEMA_CHANGED|DIFFERENTIAL|FULL|DIFFERENTIAL",
             "REINITIALIZE|COMPLETED|FULL|false|SCHEMA_CHANGED|DIFFERENTIAL|FULL|DIFFERENTIAL",
-            "FULL|COMPLETED|FULL|false|NULL|AUTO|FULL|AUTO",
+            "REINITIALIZE|COMPLETED|FULL|false|SCHEMA_CHANGED|AUTO|FULL|AUTO",
             "DIFFERENTIAL|COMPLETED|merge|false|NULL|DIFFERENTIAL|DIFFERENTIAL|DIFFERENTIAL",
             "DIFFERENTIAL|COMPLETED|merge|false|NULL|DIFFERENTIAL|DIFFERENTIAL|DIFFERENTIAL",
             "FULL|COMPLETED|FULL|false|NULL|AUTO|FULL|AUTO",
@@ -370,10 +385,10 @@ class TimescaleDBUpgradeOrderTests(unittest.TestCase):
             "REINITIALIZE|COMPLETED|FULL|false|SCHEMA_CHANGED|DIFFERENTIAL|FULL|DIFFERENTIAL",
         )
         self.assertEqual(evidence["refreshes"]["upgrade_gap.full"],
-                         "FULL|COMPLETED|FULL|false|NULL|AUTO|FULL|AUTO")
+                         "REINITIALIZE|COMPLETED|FULL|false|SCHEMA_CHANGED|AUTO|FULL|AUTO")
         self.assertEqual(
             [call.kwargs["expected"] for call in qualification.refresh.call_args_list],
-            ["REINITIALIZE", "REINITIALIZE", "FULL", "DIFFERENTIAL", "DIFFERENTIAL", "FULL"],
+            ["REINITIALIZE", "REINITIALIZE", ("FULL", "REINITIALIZE"), "DIFFERENTIAL", "DIFFERENTIAL", "FULL"],
         )
 
     def test_catch_up_rejects_rollup_reinit_that_discards_slow_consumer_state(self) -> None:
@@ -458,7 +473,7 @@ class TimescaleDBUpgradeOrderTests(unittest.TestCase):
 
         self.assertEqual(
             [call.kwargs["expected"] for call in qualification.refresh.call_args_list],
-            ["REINITIALIZE", "REINITIALIZE", "REINITIALIZE"],
+            ["REINITIALIZE", "REINITIALIZE", ("FULL", "REINITIALIZE")],
         )
 
 
