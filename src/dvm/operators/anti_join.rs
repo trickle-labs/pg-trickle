@@ -20,7 +20,7 @@
 
 use crate::dvm::diff::{DiffContext, DiffResult, quote_ident};
 use crate::dvm::operators::join_common::{
-    build_snapshot_sql, extract_equijoin_keys_aliased, make_null_aware_condition,
+    build_snapshot_sql, make_null_aware_condition, membership_key_filters,
     rewrite_join_condition,
 };
 use crate::dvm::parser::OpTree;
@@ -107,38 +107,13 @@ pub fn diff_anti_join(ctx: &mut DiffContext, op: &OpTree) -> Result<DiffResult, 
     // Same approach as semi_join.rs — restricts R_old to rows whose join
     // key appears in delta_left or delta_right, reducing materialization
     // volume for high-cardinality right tables.
-    let r_old_equi_keys = extract_equijoin_keys_aliased(condition, left, "dl", right, right_alias);
-    let r_old_key_filter = {
-        let valid_keys: Vec<_> = r_old_equi_keys
-            .iter()
-            .filter(|(lk, rk)| {
-                lk.starts_with(&format!("{}.", quote_ident("dl")))
-                    && rk.starts_with(&format!("{}.", quote_ident(right_alias)))
-            })
-            .collect();
-        if valid_keys.is_empty() {
-            String::new()
-        } else {
-            let filters: Vec<String> = valid_keys
-                .iter()
-                .map(|(left_key, right_key)| {
-                    format!(
-                        "({right_key} IN (\
-                         SELECT {left_key} FROM {delta_left} dl \
-                         UNION ALL \
-                         SELECT {right_key} FROM {delta_right} dr){null_key})",
-                        delta_left = left_result.cte_name,
-                        delta_right = right_result.cte_name,
-                        null_key = null_aware_keys
-                            .as_ref()
-                            .map(|_| format!(" OR {right_key} IS NULL"))
-                            .unwrap_or_default(),
-                    )
-                })
-                .collect();
-            format!(" WHERE {}", filters.join(" AND "))
-        }
-    };
+    let (r_old_key_filter, left_key_filter) = membership_key_filters(
+        &match_condition,
+        left,
+        right,
+        &left_result.cte_name,
+        &right_result.cte_name,
+    );
 
     let r_old_cte_name = ctx.next_cte_name("r_old");
     let r_old_sql = format!(
@@ -152,18 +127,6 @@ pub fn diff_anti_join(ctx: &mut DiffContext, op: &OpTree) -> Result<DiffResult, 
     );
     ctx.add_materialized_cte(r_old_cte_name.clone(), r_old_sql);
 
-    // ── Delta-key pre-filtering for Part 2 ──────────────────────────
-    // Same approach as semi_join.rs: extract equi-join keys to build a
-    // WHERE ... IN (SELECT DISTINCT ... FROM delta_right) filter on the
-    // left snapshot, reducing the Part 2 scan from O(|L|) to O(|ΔR|).
-    let equi_keys_raw = extract_equijoin_keys_aliased(condition, left, "__pgt_pre", right, "dr");
-    let equi_keys: Vec<_> = equi_keys_raw
-        .into_iter()
-        .filter(|(lk, rk)| {
-            lk.starts_with(&format!("{}.", quote_ident("__pgt_pre")))
-                && rk.starts_with(&format!("{}.", quote_ident("dr")))
-        })
-        .collect();
     let left_snapshot_raw = build_snapshot_sql(left);
     let left_user_cols: Vec<&String> = left_cols.iter().filter(|c| *c != "__pgt_count").collect();
     let left_col_list: String = left_user_cols
@@ -173,54 +136,14 @@ pub fn diff_anti_join(ctx: &mut DiffContext, op: &OpTree) -> Result<DiffResult, 
         .join(", ");
     // Part 2 handles only left rows unchanged in this cycle. Remove INSERTs
     // from the live snapshot; deleted rows are absent and Part 1 handles them.
-    let left_unchanged_snapshot = format!(
-        "(SELECT {left_col_list} FROM {left_snapshot_raw} __left_current \
+    // Prune before EXCEPT ALL. Subtracting unrelated inserts from a
+    // restricted snapshot cannot introduce rows into the difference.
+    let left_snapshot_filtered = format!(
+        "(SELECT {left_col_list} FROM {left_snapshot_raw} __left_current{left_key_filter} \
          EXCEPT ALL \
          SELECT {left_col_list} FROM {delta_left} WHERE __pgt_action = 'I')",
         delta_left = left_result.cte_name,
     );
-    let left_snapshot_filtered = if let Some((left_key, right_key)) = null_aware_keys {
-        let left_key = rewrite_join_condition(left_key, left, "__pgt_pre", right, "dr");
-        let right_key = rewrite_join_condition(right_key, left, "__pgt_pre", right, "dr");
-        let null_delta = format!(
-            "EXISTS (SELECT 1 FROM {} dr WHERE {right_key} IS NULL)",
-            right_result.cte_name
-        );
-        let null_left = format!("{left_key} IS NULL");
-        let regular = equi_keys
-            .iter()
-            .map(|(lk, rk)| {
-                format!(
-                    "{lk} IN (SELECT DISTINCT {rk} FROM {} dr)",
-                    right_result.cte_name
-                )
-            })
-            .collect::<Vec<_>>();
-        let regular = if regular.is_empty() {
-            "FALSE".to_string()
-        } else {
-            regular.join(" AND ")
-        };
-        format!(
-            "(SELECT * FROM {left_unchanged_snapshot} \"__pgt_pre\" WHERE ({regular}) OR ({null_delta}) OR ({null_left}))",
-        )
-    } else if equi_keys.is_empty() {
-        left_unchanged_snapshot.clone()
-    } else {
-        let filters: Vec<String> = equi_keys
-            .iter()
-            .map(|(left_key, right_key)| {
-                format!(
-                    "{left_key} IN (SELECT DISTINCT {right_key} FROM {} dr)",
-                    right_result.cte_name
-                )
-            })
-            .collect();
-        format!(
-            "(SELECT * FROM {left_unchanged_snapshot} \"__pgt_pre\" WHERE {filters})",
-            filters = filters.join(" AND "),
-        )
-    };
 
     let cte_name = ctx.next_cte_name("anti_join");
 
@@ -486,6 +409,25 @@ mod tests {
             sql.contains("EXCEPT ALL"),
             "R_old reconstruction requires EXCEPT ALL"
         );
+        assert!(sql.contains(r#"WHERE ("c"."order_id") IN (SELECT "dl"."id" FROM"#));
+        assert!(sql.contains(r#"UNION ALL SELECT "dr"."order_id" FROM"#));
+        assert!(sql.contains(r#"WHERE ("__left_current"."id") IN (SELECT "dr"."order_id" FROM"#));
+    }
+
+    #[test]
+    fn test_null_aware_anti_join_keeps_global_matches() {
+        let mut ctx = test_ctx();
+        let tree = OpTree::AntiJoin {
+            null_aware_keys: Some((qcolref("o", "id"), qcolref("c", "order_id"))),
+            condition: eq_cond("o", "id", "c", "order_id"),
+            left: Box::new(scan(1, "orders", "public", "o", &["id"])),
+            right: Box::new(scan(2, "cancelled", "public", "c", &["order_id"])),
+        };
+        let result = diff_anti_join(&mut ctx, &tree).unwrap();
+        let sql = ctx.build_with_query(&result.cte_name);
+        assert!(sql.contains("IS NULL"));
+        assert!(!sql.contains(r#"WHERE ("c"."order_id") IN"#));
+        assert!(!sql.contains("__left_current WHERE"));
     }
 
     /// Semi-join and anti-join semantics are complementary: given the same
