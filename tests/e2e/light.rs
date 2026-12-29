@@ -304,7 +304,10 @@ async fn shared_container() -> &'static SharedContainer {
 
             let container = image.start().await.unwrap_or_else(|error| {
                 let detail = format!("{error:?}");
-                panic!("{}", super::container_start_error("shared light-e2e", &detail))
+                panic!(
+                    "{}",
+                    super::container_start_error("shared light-e2e", &detail)
+                )
             });
 
             container

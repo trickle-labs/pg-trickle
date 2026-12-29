@@ -31,7 +31,10 @@ fn test_container_start_error_preserves_first_failure() {
 
     let other = "Docker HTTP 500: mount denied";
     let message = e2e::container_start_error("bench", other);
-    assert_eq!(message, format!("bench: Container startup failed.\n{other}"));
+    assert_eq!(
+        message,
+        format!("bench: Container startup failed.\n{other}")
+    );
 }
 
 #[tokio::test]
