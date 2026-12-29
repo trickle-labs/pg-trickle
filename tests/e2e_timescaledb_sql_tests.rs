@@ -1789,6 +1789,14 @@ async fn test_timescaledb_protected_trim_reconciliation() {
         partial_baseline.ends_with("members=3"),
         "{partial_baseline}"
     );
+    let partial_baseline_before: serde_json::Value = sqlx::query_scalar(
+        "SELECT column_snapshot->'hypertable_trim_baseline' \
+         FROM pgtrickle.pgt_dependencies WHERE pgt_id=$1",
+    )
+    .bind(partial_id)
+    .fetch_one(&db.pool)
+    .await
+    .unwrap();
     db.execute(
         "CREATE TABLE public.trim_partial_expected AS \
          SELECT public.time_bucket(interval '1 hour',ts) AS bucket,count(*) AS n \
@@ -1816,6 +1824,18 @@ async fn test_timescaledb_protected_trim_reconciliation() {
     assert_eq!(
         partial_result["trim_reconciliation"]["group_proof"]["reason"], "ExpiredRangeRemains",
         "{partial_result}"
+    );
+    let partial_baseline_after: serde_json::Value = sqlx::query_scalar(
+        "SELECT column_snapshot->'hypertable_trim_baseline' \
+         FROM pgtrickle.pgt_dependencies WHERE pgt_id=$1",
+    )
+    .bind(partial_id)
+    .fetch_one(&db.pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        partial_baseline_before, partial_baseline_after,
+        "ordinary protected recovery must not promote a retention baseline when an expired range survives"
     );
     let matches_cutoff_reference: bool = sqlx::query_scalar(
         "SELECT NOT EXISTS (SELECT bucket,n FROM public.trim_partial EXCEPT ALL SELECT bucket,n FROM public.trim_partial_expected) \

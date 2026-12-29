@@ -3736,6 +3736,16 @@ pub(crate) fn promote_descendant_snapshots_after_reinit(pgt_id: i64) -> Result<(
                         .into(),
                 ));
             }
+            // Do not promote TRIM metadata after an ordinary live-source rebuild.
+            let proof = protected_hypertable_trim_check(&st, dep.source_relid)?;
+            if proof
+                .as_ref()
+                .and_then(|evidence| evidence.pointer("/group_proof/status"))
+                .and_then(serde_json::Value::as_str)
+                != Some("qualified")
+            {
+                continue;
+            }
             let (baseline, _) = crate::refresh::with_stream_owner(&st, || {
                 let (_, layout, _) =
                     crate::dvm::retention::hypertable::backend::observe_current_protected(
