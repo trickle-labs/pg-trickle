@@ -11,6 +11,29 @@ use e2e::E2eDb;
 
 // ── Container & Extension Loading ──────────────────────────────────────────
 
+#[test]
+fn test_container_start_error_preserves_first_failure() {
+    for detail in [
+        "Docker HTTP 500: failed to bind host port 0.0.0.0:59227/tcp: address already in use",
+        "Bind for 0.0.0.0:59247 failed: port is already allocated",
+        "Ports are not available: exposing port TCP 0.0.0.0:59274",
+    ] {
+        let message = e2e::container_start_error("shared", detail);
+        assert!(message.contains("could not publish the host port"));
+        assert!(!message.contains("image"));
+        assert!(message.ends_with(detail));
+    }
+
+    let missing = "Docker HTTP 404: No such image: pg_trickle_e2e:task";
+    let message = e2e::container_start_error("dedicated", missing);
+    assert!(message.contains("Docker image missing"));
+    assert!(message.ends_with(missing));
+
+    let other = "Docker HTTP 500: mount denied";
+    let message = e2e::container_start_error("bench", other);
+    assert_eq!(message, format!("bench: Container startup failed.\n{other}"));
+}
+
 #[tokio::test]
 async fn test_container_starts_with_extension_image() {
     let db = E2eDb::new().await;

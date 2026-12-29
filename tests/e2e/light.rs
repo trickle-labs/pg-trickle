@@ -302,10 +302,10 @@ async fn shared_container() -> &'static SharedContainer {
                 image = image.with_label("com.pgtrickle.run-id", run_id);
             }
 
-            let container = image.start().await.expect(
-                "Failed to start shared light-e2e container.\n\
-                     Ensure Docker is running and postgres:18.6 is available.",
-            );
+            let container = image.start().await.unwrap_or_else(|error| {
+                let detail = format!("{error:?}");
+                panic!("{}", super::container_start_error("shared light-e2e", &detail))
+            });
 
             container
                 .exec(ExecCommand::new(vec![

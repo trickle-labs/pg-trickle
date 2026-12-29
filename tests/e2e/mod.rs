@@ -299,6 +299,12 @@ async fn assert_docker_image_exists(name: &str, tag: &str) {
         .output()
         .await
         .expect("Failed to run `docker image ls` — is Docker running?");
+    assert!(
+        output.status.success(),
+        "Failed to list Docker image {name}:{tag} ({}): {}",
+        output.status,
+        String::from_utf8_lossy(&output.stderr)
+    );
     let found = std::str::from_utf8(&output.stdout)
         .unwrap_or("")
         .lines()
@@ -313,14 +319,36 @@ async fn assert_docker_image_exists(name: &str, tag: &str) {
     }
 }
 
+// Keep the first testcontainers error intact, including nested Docker response details.
+pub(super) fn container_start_error(context: &str, detail: &str) -> String {
+    let lower = detail.to_ascii_lowercase();
+    let hint = if lower.contains("failed to bind host port")
+        || lower.contains("port is already allocated")
+        || lower.contains("ports are not available")
+        || (lower.contains("listen tcp") && lower.contains("bind: address already in use"))
+    {
+        "Docker could not publish the host port. Check Docker port mappings and host listeners."
+    } else if lower.contains("no such image") || lower.contains("manifest unknown") {
+        "Docker image missing. Check the selected image name and tag."
+    } else {
+        "Container startup failed."
+    };
+    format!("{context}: {hint}\n{detail}")
+}
+
 #[cfg(not(feature = "light-e2e"))]
 async fn start_e2e_image(
     image: ContainerRequest<GenericImage>,
-) -> testcontainers::core::error::Result<ContainerAsync<GenericImage>> {
+    context: &str,
+) -> ContainerAsync<GenericImage> {
     match std::env::var("PGS_E2E_PLATFORM") {
         Ok(platform) if !platform.is_empty() => image.with_platform(platform).start().await,
         _ => image.start().await,
     }
+    .unwrap_or_else(|error| {
+        let detail = format!("{error:?}");
+        panic!("{}", container_start_error(context, &detail))
+    })
 }
 
 #[cfg(not(feature = "light-e2e"))]
@@ -678,10 +706,8 @@ async fn shared_container() -> &'static SharedContainer {
                 ]);
             }
 
-            let container = start_e2e_image(with_mutation_package(image)).await.expect(
-                "Failed to start shared pg_trickle E2E container. \
-                 Did you run ./tests/build_e2e_image.sh first?",
-            );
+            let container =
+                start_e2e_image(with_mutation_package(image), "shared pg_trickle E2E").await;
 
             // Register an atexit handler to stop+remove the shared container
             // when the test binary exits.  This complements Ryuk in case Ryuk
@@ -1059,10 +1085,8 @@ impl E2eDb {
             ]);
         }
 
-        let container = start_e2e_image(with_mutation_package(image)).await.expect(
-            "Failed to start pg_trickle E2E container. \
-                     Did you run ./tests/build_e2e_image.sh first?",
-        );
+        let container =
+            start_e2e_image(with_mutation_package(image), "dedicated pg_trickle E2E").await;
 
         let port = mapped_postgres_port(&container).await;
 
@@ -1116,10 +1140,7 @@ impl E2eDb {
             image = image.with_mount(mount);
         }
 
-        let container = start_e2e_image(with_mutation_package(image)).await.expect(
-            "Failed to start bench container. \
-             Did you run ./tests/build_e2e_image.sh first?",
-        );
+        let container = start_e2e_image(with_mutation_package(image), "bench").await;
 
         let port = mapped_postgres_port(&container).await;
 
