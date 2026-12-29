@@ -3424,9 +3424,13 @@ async fn test_timescaledb_logical_restore_adopts_and_reinitializes_time_bucket_c
     .execute(&restored_pool)
     .await
     .expect("remove stale stream-table relation identities");
+    let mut replay_conn = restored_pool
+        .acquire()
+        .await
+        .expect("acquire one restored connection for exported-definition replay");
     let caller_search_path_before_replay: String =
         sqlx::query_scalar("SELECT current_setting('search_path')")
-            .fetch_one(&restored_pool)
+            .fetch_one(&mut *replay_conn)
             .await
             .expect("read caller search_path before replaying exported definitions");
     for ddl in [
@@ -3436,7 +3440,7 @@ async fn test_timescaledb_logical_restore_adopts_and_reinitializes_time_bucket_c
         restored_downstream_ddl,
     ] {
         sqlx::raw_sql(sqlx::AssertSqlSafe(ddl))
-            .execute(&restored_pool)
+            .execute(&mut *replay_conn)
             .await
             .expect("recreate stream-table definition against restored hypertable");
     }
@@ -3444,7 +3448,7 @@ async fn test_timescaledb_logical_restore_adopts_and_reinitializes_time_bucket_c
         "SELECT defining_search_path, current_setting('search_path')
          FROM pgtrickle.pgt_stream_tables WHERE pgt_schema = 'rr' AND pgt_name = 'rollup'",
     )
-    .fetch_one(&restored_pool)
+    .fetch_one(&mut *replay_conn)
     .await
     .expect("verify exported DDL restored query identity and caller path");
     assert_eq!(replayed_search_path, "pg_catalog, public");
@@ -3452,6 +3456,7 @@ async fn test_timescaledb_logical_restore_adopts_and_reinitializes_time_bucket_c
         caller_search_path_after_replay,
         caller_search_path_before_replay
     );
+    drop(replay_conn);
     sqlx::query("SELECT pgtrickle.rebuild_cdc_triggers()")
         .execute(&restored_pool)
         .await

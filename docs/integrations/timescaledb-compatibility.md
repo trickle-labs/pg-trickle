@@ -278,9 +278,13 @@ reconciles that revision in merge commit `4ede80479001b58b49e6e128c723908773cb7b
 The integrated expected inventory is 37 cases for each TimescaleDB version
 (2.31.2, 2.32.1, 2.32.3) and seven native PostgreSQL controls: 118 per
 architecture, 236 total. The three direct/chained TimescaleDB paths in both
-pg_trickle extension orders add six upgrade-order scenarios per architecture.
-The exact-candidate AMD64 and ARM64 reports remain pending; no old 222/222
-result is carried forward.
+pg_trickle extension orders add six upgrade-order scenarios per architecture,
+for 248 expected cases. The exact-candidate Tier B run
+[52457591710](https://github.com/trickle-labs/pg-trickle/actions/runs/52457591710)
+and manual CI run
+[52457589290](https://github.com/trickle-labs/pg-trickle/actions/runs/52457589290)
+were dispatched on candidate `c694561667cde2c47c5acf7282d53f10baec2a9e`;
+both are in progress. No old 222/222 result is carried forward.
 
 The reconciled branch expands the shared restore fixture with grouped
 time_bucket, dimension joins, bookends, filtered histogram, AUTO gapfill,
@@ -309,6 +313,17 @@ automatic delete-with-source, and managed source removal remain disabled.
 TimescaleDB TRIM, RETAIN and automatic delete-with-source remain disabled.
 Successful split, merge, compression or conversion qualification does not
 establish historical retention safety.
+
+The PR 3C handoff to Stage B1 (#1889) is limited to ordinary lifecycle/SQL
+compatibility: complete-group bucket-aligned removal, partial-group non-aligned
+removal, late historical writes, populated reattachment, two consumers at
+different frontiers, pending CDC, exact downstream propagation, and persisted
+SQL/function identity through restart and logical restore. The shared restore
+path and TimescaleDB hooks are reusable infrastructure. No PR 3C case executes
+the Stage B1 retention-specific per-consumer baseline or action-boundary
+protocol; ordinary recovery does not prove that retention-enabled state
+survives restart or restore. Stage B1 owns those retention proofs, while Stage
+B2 owns public admission and activation.
 
 The logical restore witness backs up the entire database while a compressed
 hypertable has pending CDC. Before restore it removes pg_trickle from the
@@ -701,14 +716,16 @@ validator reports the disabled capability explicitly, and negative tests
 check that rejected creation leaves no stream table or retention state.
 Hypertable RETAIN and automatic delete-with-source remain disabled.
 
-Stage B is blocked. PR #1871 supplies representative lifecycle, rowstore
-upgrade and restart witnesses, but its retention-job case runs without an
-active TRIM policy and demonstrates ordinary reinitialization. Its report
-leaves PR 3A lifecycle/concurrency, 3B restore/upgrade, 3C SQL/lifecycle
-composition and 3D performance/scaling open; no corresponding open PR was
-present at base `76ef6c2`. Compression-triggered consumer reinitialization is
-also unresolved. None of these results proves that a TimescaleDB membership
-change is blocked by locks used for native declarative partitions.
+Stage B remains blocked. PRs #1889 (Stage B1) and #1890 (native inheritance
+invalidation) are open on base `2e377eebfa3f510d3ffde0b08761b8f6b8f101f1`;
+PR #1891 is the open PR 3C composition candidate. None has enabled public
+hypertable TRIM or RETAIN. The ordinary lifecycle and recovery witnesses in
+PR #1891 do not qualify Stage B1's per-consumer retention baseline or
+action-boundary protection, and they do not show retention-enabled state
+surviving operational recovery. Compression-triggered consumer reinitialization
+and native-topology integration remain separately tracked. No existing result
+proves a TimescaleDB membership change is protected by native declarative
+partition locks.
 
 Before Stage B, the owning work must establish and test a lock order for
 stream consumers, source writes and TimescaleDB topology changes; re-read

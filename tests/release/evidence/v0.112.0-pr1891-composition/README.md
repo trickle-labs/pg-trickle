@@ -89,6 +89,30 @@ and installed `pg_trickle.so` SHA-256
 local provenance file has no hosted run ID; these reports demonstrate focused
 behavior, not final clean-candidate qualification.
 
+## Corrected restore-path witness
+
+The first hosted exact-head Tier B run
+[52457591710](https://github.com/trickle-labs/pg-trickle/actions/runs/52457591710)
+targets `c694561667cde2c47c5acf7282d53f10baec2a9e`. Its six completed
+TimescaleDB version/architecture cells each executed 37 cases: 36 passed and
+the logical-restore witness failed its caller `search_path` assertion. Across
+those cells, 216 cases passed and six failed, with zero skips, retries, and
+exclusions. The before/after queries used separate pool acquisitions even
+though the GUC is session-local. The native controls were still running; the
+upgrade-order steps were skipped by the failed required-case step. The
+independent reviewer confirmed the one-connection test correction preserves
+the exact persisted path and TimescaleDB function-identity assertions.
+
+The corrected witness passed 1/1 in a local Linux AMD64 PostgreSQL 18.7 /
+TimescaleDB 2.31.2 installed-extension run, zero retries. Its task-owned image
+ID is `sha256:affc88d664f764f653ff984026470a1a2fc98257ba2a895a18ef78690d45ef2e`
+and installed library SHA-256 is
+`2face6a21363ed60db62b36c3e190c632c6986181af50bc2806a1c135065d8e5`. The
+report invocation is `local-runs/restore-searchpath-replay-2312-amd64/`.
+It uses a development image built from the dirty worktree and is not exact
+hosted qualification. The old 222/222 result is unrelated and remains
+revision-bound.
+
 ## Qualification boundary
 
 The local images were built from a dirty worktree and are not provenance

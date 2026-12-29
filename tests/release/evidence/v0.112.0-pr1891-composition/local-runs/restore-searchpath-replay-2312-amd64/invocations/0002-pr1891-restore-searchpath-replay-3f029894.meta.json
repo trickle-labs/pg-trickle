@@ -1,0 +1,58 @@
+{
+  "schema": "pg-trickle-test-invocation-v1",
+  "invocation_id": "0002-pr1891-restore-searchpath-replay-3f029894",
+  "seq": 2,
+  "label": "pr1891-restore-searchpath-replay",
+  "runner": "nextest",
+  "run_id": "pr1891-searchpath-replay-amd64-20261229",
+  "run_attempt": "1",
+  "commit_sha": "c694561667cde2c47c5acf7282d53f10baec2a9e",
+  "job_name": "restore-searchpath-replay",
+  "command": [
+    "cargo",
+    "nextest",
+    "run",
+    "--profile",
+    "ci",
+    "--test",
+    "e2e_timescaledb_tests",
+    "--run-ignored",
+    "all",
+    "--retries",
+    "0",
+    "--no-fail-fast",
+    "test_timescaledb_logical_restore_adopts_and_reinitializes_time_bucket_consumers"
+  ],
+  "exit_code": 0,
+  "status": "ok",
+  "error": null,
+  "expected_targets": [],
+  "expected_cases": [],
+  "missing_expected_cases": [],
+  "allow_zero_tests": false,
+  "attempt": 2,
+  "junit_file": "0002-pr1891-restore-searchpath-replay-3f029894.junit.xml",
+  "junit_sha256": "505f0f82ed521078594dbadcf08d4a454d559347161e39ea766538d5a33401c3",
+  "counts": {
+    "tests": 1,
+    "passed": 1,
+    "failed": 0,
+    "errors": 0,
+    "skipped": 0,
+    "flaky_reruns": 0
+  },
+  "observed_cases": [
+    {
+      "id": "e2e_timescaledb_tests::test_timescaledb_logical_restore_adopts_and_reinitializes_time_bucket_consumers",
+      "classname": "pg_trickle::e2e_timescaledb_tests",
+      "name": "test_timescaledb_logical_restore_adopts_and_reinitializes_time_bucket_consumers",
+      "status": "passed",
+      "time": 14.442,
+      "attempts": [
+        "passed"
+      ]
+    }
+  ],
+  "started_at": "2026-12-29T05:59:48.426653+00:00",
+  "completed_at": "2026-12-29T06:00:03.648509+00:00"
+}

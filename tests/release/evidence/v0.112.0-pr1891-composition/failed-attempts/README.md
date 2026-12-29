@@ -132,3 +132,41 @@ then the macOS loader aborted before running its tests with
 local PostgreSQL/pgrx dynamic-link environment failure is distinct from the
 passing 2,873-case `just test-unit` run; exact-candidate hosted unit evidence
 is still required after publication.
+
+After the PR 3C compatibility documentation edit, `python3 scripts/gen_catalogs.py --check`
+was also attempted with the default Python 3.9 and failed while evaluating the
+generator's `Path | None` annotation. The same catalog and CI-allocation checks
+passed with the task-local Python 3.12 first on `PATH`. This repeats the known
+interpreter limitation; it is not a generated-catalog or allocation failure.
+
+Exact-candidate Tier B run [52457591710](https://github.com/trickle-labs/pg-trickle/actions/runs/52457591710),
+source `c694561667cde2c47c5acf7282d53f10baec2a9e`, first failed the ARM64
+TimescaleDB 2.31.2 configuration at `test_timescaledb_logical_restore_adopts_and_reinitializes_time_bucket_consumers`.
+That configuration executed 37 required cases: 36 passed, one failed, zero
+skipped, zero retries, and zero exclusions. The failure compared caller
+`search_path` before and after exported-definition replay using separate
+`Pool` acquisitions (`"postgres", public` versus `$user, public`), so the
+session-local values were not a valid paired oracle. The fix holds one
+connection for the before query, four DDL replays, and after query; the exact
+persisted defining-path and extension-function identity assertions remain.
+The independent reviewer found no blocker in this test-only correction. The
+raw report, execution log, package provenance, and image identity are retained
+under `../hosted-runs/52457591710/first-attempt/`. All six TimescaleDB
+configuration/architecture cells (2.31.2, 2.32.1, 2.32.3 on AMD64 and ARM64)
+reproduced this same failure, each with 36/37 passing, one failing, zero
+skips, zero retries, and zero exclusions. The native controls were still
+running at the time of this update; the direct and ordered upgrade witness
+steps were skipped because the required TimescaleDB case step failed. This
+run is not counted as a pass.
+
+While reproducing that failure locally, an initial `scripts/run_e2e_tests.sh
+--help` invocation ran the wrapper instead of displaying help and was blocked
+by the sandbox's Docker-socket denial before tests started. A first focused
+nextest invocation also omitted `--run-ignored all`; it selected zero tests
+and failed closed with `no tests to run`. Neither invocation has test credit.
+The attempt to assemble an image from `target/light-e2e/pg_trickle-pg18`
+failed before container creation because that package's `pg_trickle.so` was
+not an ELF executable in the requested Linux image. The corrected local run
+used a task-owned Docker-built image from the source and the required ignored
+test selection; it passed 1/1 with zero retries. All hosted first-attempt
+failures remain recorded separately.
