@@ -1575,7 +1575,10 @@ mod tests {
             assert_eq!(emitted, 0);
         }
         let first = vec![Some(ScalarValue::Int4(1))];
-        assert_eq!((map[&first].inserted_rows, map[&first].deleted_rows), (1, 1));
+        assert_eq!(
+            (map[&first].inserted_rows, map[&first].deleted_rows),
+            (1, 1)
+        );
         let emitted = accumulate_group(&plan, &mut map, 2, group(3, 1), |groups| {
             assert_eq!(groups.len(), 2);
             groups.clear();
