@@ -788,12 +788,30 @@ development package, not release-package qualification. Image IDs, package
 hashes, commands and raw logs are in the [B1 foundations evidence
 record](../../tests/release/evidence/v0.112.0-stageb1-foundations-803bb1f/README.md).
 
-The B1.0–B1.2 status remains **partial**. These six runs repeat the one
-cutoff/lock fixture; they do not cover the required attachment, reattachment,
-split/merge, compression, autonomous policy, capture-function change, three
-execution-window, shared-CDC ownership, injected-failure, savepoint, and
-downstream matrices. No independent foundational review has been completed.
-Keep PR #1889 draft and all public hypertable retention capabilities disabled.
+The exact-release package workflow on current PR head
+`aedb884da3dc12e971fd725e91b3a580158dd374`, run
+[52472738157](https://github.com/trickle-labs/pg-trickle/actions/runs/52472738157),
+also passed 31/31 selected cases for PostgreSQL 18.7 / TimescaleDB 2.32.3 on
+each architecture and 6/6 native PostgreSQL controls on each architecture
+(74/74 total; zero failures, skips, exclusions or retries). Its ordinary
+lifecycle inventory includes attachment, split/merge, rollover, columnstore,
+capture replacement and autonomous retention/columnstore policy witnesses.
+The retained policy artifact shows autonomous TimescaleDB jobs succeeded,
+consumer frontiers differed, and pending CDC remained for the slow consumer.
+This adjacent general lifecycle evidence does not prove those operations
+interleaving with B1 protected action-boundary revalidation, or exact shared
+CDC cleanup by change identity. Package digests, installed-library hashes,
+image IDs, container IDs and qualification JSON are retained as workflow
+artifacts and summarized in the [B1 foundations evidence
+record](../../tests/release/evidence/v0.112.0-stageb1-foundations-803bb1f/README.md).
+
+The B1.0–B1.2 status remains **partial**. The six feature-hook runs repeat one
+cutoff/lock fixture. Required B1-specific attachment/reattachment,
+split/merge, compression, autonomous-policy and capture-function action
+interleavings, all three execution windows, shared-CDC ownership/cleanup,
+injected-failure, savepoint and downstream matrices remain incomplete. No
+independent foundational review has been completed. Keep PR #1889 draft and
+all public hypertable retention capabilities disabled.
 
 Independent review found a false-qualification case where partial source
 removal left a complete but still-expired logical range. The current proof

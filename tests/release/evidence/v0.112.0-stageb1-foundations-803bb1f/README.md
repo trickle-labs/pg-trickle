@@ -22,6 +22,15 @@ The fixture freezes an independent reference result before source removal and
 compares the protected result with it. Ordinary current-source equality by
 itself does not establish cutoff equivalence.
 
+The cutoff is an explicit typed bound in this proof. PostgreSQL applies the
+source type's comparison (`DATE`, naive `TIMESTAMP`, or absolute-instant
+`TIMESTAMPTZ`); the latter is frozen with an explicit UTC offset in the
+fixture. A moving expression such as `now()` is not part of the qualified
+proof. Logical ranges are half-open `[lower, upper)`: rows at the cutoff remain
+eligible, and a removed range whose upper bound equals the cutoff ends exactly
+before those rows. The protected action must reread the typed cutoff with the
+current membership, not reuse an advisory observation.
+
 Protected FULL reconstruction is only a candidate for certification when the
 source and dimension identities match, the per-consumer prior membership is
 known and valid, the protected current membership and typed finite half-open
@@ -32,6 +41,14 @@ cutoff must be re-read at the protected action boundary. This exact installed
 evidence does not establish all of those obligations across every shape or
 interleaving. Missing, malformed, stale, or incompatible metadata remains
 unknown and cannot authorize certification.
+
+The Stage A analyzer recognizes a direct raw time key or a supported
+two-argument `time_bucket(constant interval, key)` shape, but this positive
+installed witness proves only a one-source TIMESTAMPTZ query with one-hour
+`time_bucket` and `count(*)`. DATE, naive TIMESTAMP, day buckets, alternate
+aggregates, and local-time/DST-aware bucket shapes have not been installed
+and compared to the independent oracle in this candidate. Structural
+eligibility is not equivalent to B1 retention certification.
 
 | Witness | Observed disposition |
 |---|---|
@@ -103,14 +120,14 @@ Required concurrency-case inventory for B1.1:
 | B: source INSERT after protected revalidation, before transaction commit | It waited on the held relation lock, resumed after commit, and wrote one CDC row. |
 | C: `drop_chunks()` after protected result/reference evaluation, before commit | It waited on the pending AccessExclusive relation lock and resumed after commit. |
 | Logical chunk removal | Executed `drop_chunks()`; observed wait in the protected transaction. |
-| Populated attachment or reattachment | Not run. |
-| Supported replacement, split, or merge | Not run. |
-| Ordinary first-write rollover | No dedicated witness. |
-| Late historical chunk creation | Ordinary post-removal write is tested, but not a concurrent topology-creation interleaving. |
-| Compression/decompression or columnstore conversion | Not run; no logical-continuity inference. |
-| Autonomous retention or columnstore policy | Not run through TimescaleDB job scheduling. |
-| Capture-function replacement, attributes, shadowing, trigger rebuild | Not run. |
-| Concurrent second consumer refresh or lagging-consumer refresh | Consumers are exercised sequentially; simultaneous refresh lock ordering is not tested. |
+| Populated attachment or reattachment | The current-head ordinary lifecycle suite passes the populated-attach witness on PostgreSQL 18.7 / TimescaleDB 2.32.3 on both architectures; no B1 protected-action interleaving is established. |
+| Supported replacement, split, or merge | The current-head ordinary lifecycle suite passes the split/merge/replacement witness on 2.32.3 on both architectures; no B1 protected-action interleaving is established. |
+| Ordinary first-write rollover | Current-head ordinary rollover witnesses pass on 2.32.3 on both architectures; this does not authorize retention certification. |
+| Late historical chunk creation | Ordinary post-removal write is tested; a concurrent topology-creation interleaving inside the B1 protection windows is not. |
+| Compression/decompression or columnstore conversion | Current-head ordinary conversion/policy witnesses pass on 2.32.3 on both architectures; no B1 protected-action continuity proof is established. |
+| Autonomous retention or columnstore policy | Current-head exact-package witness confirms both jobs ran autonomously and succeeded on 2.32.3 on both architectures; no deterministic interleaving with B1 protected action is established. |
+| Capture-function replacement, attributes, shadowing, trigger rebuild | Current-head ordinary function-replacement witness passes on 2.32.3 on both architectures; no B1-specific action-window proof is established. |
+| Concurrent second consumer refresh or lagging-consumer refresh | Current-head autonomous-policy evidence observes different consumer frontiers and pending CDC preserved for the slow consumer; simultaneous B1 refresh lock ordering and exact cleanup ownership remain unqualified. |
 | Concurrent insert | One insert is observed waiting then committing with CDC. |
 | Concurrent update/delete or writes into a surviving expired range | Not run. |
 | Unsupported isolation, lock timeout, cancellation, opposing lock order | Not run in this matrix. |
@@ -136,7 +153,7 @@ Required transactional-case inventory for B1.2:
 |---|---|
 | Two independent consumer frontiers/baselines | Existing fixture observes different consumer baselines/frontiers and one consumer's refresh does not advance the other. |
 | Consumer refresh order reversed | Not run. |
-| Shared CDC changes still required by lagging consumer | No exact change-identity cleanup assertion in this candidate; not qualified. |
+| Shared CDC changes still required by lagging consumer | Current-head autonomous-policy artifact reports pending CDC preserved for the slow consumer; no exact change-identity cleanup assertion in this candidate. |
 | Shared cleanup after all consumers safely advance | Not qualified. |
 | Failure after advisory observation/protection/revalidation | No failure hooks at these boundaries; not run. |
 | Failure during protected reconstruction or after result changes | Existing full transaction rollback witness leaves result/frontier unchanged; not a systematic injected-failure matrix. |
@@ -195,6 +212,45 @@ env PGS_E2E_IMAGE=pg_trickle_e2e_timescaledb:b1-803bb1f-<arch>-<version> \
   -E 'test(test_timescaledb_protected_trim_reconciliation)' \
   --retries 0 --no-fail-fast > <matching-log-path> 2>&1
 ```
+
+## Adjacent current-head compatibility evidence
+
+After the six test-hook runs, hosted current-head Tier A run
+[`52472738157`](https://github.com/trickle-labs/pg-trickle/actions/runs/52472738157)
+qualified the exact default-release packages built from PR head
+`aedb884da3dc12e971fd725e91b3a580158dd374`. It passed 31/31 selected cases on
+PostgreSQL 18.7 / TimescaleDB 2.32.3 on AMD64 and 31/31 on ARM64, plus 6/6
+native PostgreSQL 18.7 controls on each architecture: 74/74 total, zero
+failures, skips, exclusions or retries. The workflow command set `--retries
+0`; qualification JSON has empty `excluded_cases`. It is current-candidate
+compatibility evidence, not proof of the missing B1-specific interleavings.
+
+The exact-release installed library SHA-256 values were
+`a9b984198db1d05a9e2c9e3e7bc3328ae3167cee6bb5371e4b6530056c67b2de` on
+AMD64 and `6a495228a2bc49a3db3ab0611706f2beadc2642ac3c7bdcdae0324ffedd14b40`
+on ARM64. The AMD64 and ARM64 package payload digests were respectively
+`1d2c2057c909cb17f9598c1e7ddaefac279697caad984d023dd32f8be1703b43` and
+`1b1fa2334780d55c9b32fbe17e2a5b31e647871461d66362808e387569b5454b`. The
+TimescaleDB image IDs were
+`sha256:e0282c33b967a0e97ae9c3e7ce2e7dfccc34cf29cedd51de20818805ecf33b72`
+(AMD64) and
+`sha256:94015689edbba86c9c1d7e853d5afbc56c7d14e3092530b3b88b870a8d602db6`
+(ARM64). The native image IDs were
+`sha256:f1b511da84528daa2cf5c66612277b0b12badd3181f8865d9cc9d1043692fa9a`
+(AMD64) and
+`sha256:823ce4c133ede56c6018ef7400c29d059099ae4d34f06c219494605766e146ad`
+(ARM64). The workflow artifacts retain each qualification and installation
+attestation, including container IDs and per-case output.
+
+This suite includes ordinary lifecycle cases for populated attach,
+split/merge/replacement, rollover, columnstore conversion, capture-function
+replacement and autonomous retention/columnstore policies. The autonomous
+policy artifact records `scheduler_invocation=autonomous`,
+`manual_run_job_called=false`, both job statuses `Success`, consumers at
+different frontiers, and `pending_cdc_preserved_for_slow_consumer=true`. These
+are useful existing lifecycle and CDC observations, but they do not show those
+operations interleaving with Stage B1 protected action-boundary revalidation
+or prove shared-buffer cleanup by exact change identity.
 
 Native PostgreSQL 18.7 controls are not part of this six-row focused matrix.
 The existing PR check `postgres-pg18.7-no-timescaledb (arm64)` passed in run
