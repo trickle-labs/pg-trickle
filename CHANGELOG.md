@@ -171,6 +171,8 @@ follows [Semantic Versioning](https://semver.org/) (see
 
 - **Filter NULLs in TimescaleDB histograms.** A NULL reading can change bins when the scan order changes. Stream definitions now require `histogram(v, 0, 100, 4) FILTER (WHERE v IS NOT NULL)` or the same filter with your column and bounds. Review and rebuild affected definitions before trusting stored counts. See the [time-series SQL checks](docs/integrations/timescaledb-compatibility.md#time-series-sql-qualification-1665).
 
+- **Avoid rewriting unchanged rows in ranked results.** When a source change leaves the same rows at the top of an ordered list, eligible keyed `IMMEDIATE` stream tables now keep those rows in place. Tables with application triggers still fire their updates.
+
 ### Fixed
 
 - **Keep outer join counts accurate when both tables change.** A refresh could double-count or drop rows when a key gained its first match or lost its last match while another row with that key arrived. Grouped queries now distinguish keys with the same name and aggregate aliases that reuse a key name. Compare existing results with the original query and [reinitialize](docs/SQL_REFERENCE.md#pgtricklereinitialize_stream_table) affected streams only if the source still contains the required history.

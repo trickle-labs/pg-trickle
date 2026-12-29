@@ -1143,17 +1143,25 @@ async fn test_topk_immediate_insert_enters_top_n() {
 async fn test_topk_immediate_insert_below_threshold_no_change() {
     let db = E2eDb::new().await.with_extension().await;
 
-    db.execute("CREATE TABLE topk_imm_lo (id INT PRIMARY KEY, score INT)")
+    db.execute("CREATE TABLE topk_imm_lo (id INT PRIMARY KEY, score INT, amount NUMERIC)")
         .await;
-    db.execute("INSERT INTO topk_imm_lo VALUES (1,100),(2,200),(3,300)")
+    db.execute("CREATE INDEX ON topk_imm_lo (score DESC, id)")
+        .await;
+    db.execute("INSERT INTO topk_imm_lo VALUES (1,100,0),(2,200,NULL),(3,300,1.0)")
         .await;
 
-    create_immediate_st(
-        &db,
-        "topk_imm_lo_st",
-        "SELECT id, score FROM topk_imm_lo ORDER BY score DESC LIMIT 2",
-    )
-    .await;
+    let query = "SELECT id, score, amount FROM topk_imm_lo ORDER BY score DESC, id LIMIT 2";
+    create_immediate_st(&db, "topk_imm_lo_st", query).await;
+    let keyed: bool = db
+        .query_scalar(
+            "SELECT NOT has_keyless_source AND topk_limit = 2 \
+             FROM pgtrickle.pgt_stream_tables WHERE pgt_name = 'topk_imm_lo_st'",
+        )
+        .await;
+    assert!(keyed);
+    let versions = "SELECT string_agg(ctid::text || '/' || xmin::text, ',' ORDER BY id) \
+                    FROM topk_imm_lo_st";
+    let before: String = db.query_scalar(versions).await;
 
     // Top-2: 300, 200
     let min_before: i32 = db
@@ -1162,7 +1170,11 @@ async fn test_topk_immediate_insert_below_threshold_no_change() {
     assert_eq!(min_before, 200);
 
     // Insert a row below the top-2 threshold — should not change the ST
-    db.execute("INSERT INTO topk_imm_lo VALUES (4, 50)").await;
+    db.execute("INSERT INTO topk_imm_lo VALUES (4, 50, NULL)")
+        .await;
+    db.execute("INSERT INTO topk_imm_lo VALUES (5, 200, 9)")
+        .await;
+    assert_eq!(db.query_scalar::<String>(versions).await, before);
 
     assert_eq!(db.count("public.topk_imm_lo_st").await, 2);
 
@@ -1170,6 +1182,36 @@ async fn test_topk_immediate_insert_below_threshold_no_change() {
         .query_scalar("SELECT MIN(score) FROM public.topk_imm_lo_st")
         .await;
     assert_eq!(min_after, 200, "Top-2 unchanged by below-threshold insert");
+
+    // SQL equality alone misses the new numeric scale at the same rank.
+    db.execute("UPDATE topk_imm_lo SET amount = 1.00 WHERE id = 3")
+        .await;
+    let amount: String = db
+        .query_scalar("SELECT amount::text FROM topk_imm_lo_st WHERE id = 3")
+        .await;
+    assert_eq!(amount, "1.00");
+    db.execute("UPDATE topk_imm_lo SET amount = 7 WHERE id = 2")
+        .await;
+    db.assert_st_matches_query("topk_imm_lo_st", query).await;
+
+    // An application trigger can observe even equal OLD and NEW images.
+    db.execute("CREATE TABLE winner_updates (id int)").await;
+    db.execute(
+        "CREATE FUNCTION log_winner() RETURNS trigger LANGUAGE plpgsql AS $$ \
+         BEGIN INSERT INTO winner_updates VALUES (NEW.id); RETURN NEW; END $$",
+    )
+    .await;
+    db.execute(
+        "CREATE TRIGGER audit_winner AFTER UPDATE ON topk_imm_lo_st \
+         FOR EACH ROW EXECUTE FUNCTION log_winner()",
+    )
+    .await;
+    db.execute("INSERT INTO topk_imm_lo VALUES (6, 0, NULL)")
+        .await;
+    let updated: Vec<i32> = db
+        .query_scalar("SELECT array_agg(id ORDER BY id) FROM winner_updates")
+        .await;
+    assert_eq!(updated, vec![2, 3]);
 }
 
 #[tokio::test]
