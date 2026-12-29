@@ -1219,9 +1219,8 @@ async fn test_upgrade_preserves_existing_vector_expression_index() {
     tx.rollback().await.expect("end upgraded plan check");
 }
 
-/// A real catalog upgrade must leave old join history unbound so it cannot
-/// authorize reuse of the current rowwise baseline. The first post-upgrade
-/// differential refresh reconciles that baseline; the next may use exact join.
+/// A legacy topology upgrade requires protected reinitialization before the
+/// rowwise baseline can resume differential maintenance.
 #[cfg(not(feature = "light-e2e"))]
 #[tokio::test]
 #[ignore]
@@ -1254,14 +1253,17 @@ async fn test_upgrade_v1083_rowwise_keyless_join_reconciles_legacy_baseline() {
         );
     }
 
-    async fn refresh_without_full(db: &E2eDb) {
-        db.execute(
+    async fn refresh_with_policy(db: &E2eDb, policy: &str) -> Result<(), sqlx::Error> {
+        sqlx::query(
             "SELECT * FROM pgtrickle.refresh_graph_strict(\
                  ARRAY['public.upgrade_rowwise_st'::regclass], \
                  (SELECT graph_digest FROM pgtrickle.graph_contract(\
-                     ARRAY['public.upgrade_rowwise_st'::regclass])), 'ERROR')",
+                     ARRAY['public.upgrade_rowwise_st'::regclass])), $1::text)",
         )
-        .await;
+        .bind(policy)
+        .execute(&db.pool)
+        .await
+        .map(|_| ())
     }
 
     async fn source_frontier_advanced(db: &E2eDb, previous: &str) -> bool {
@@ -1309,22 +1311,24 @@ async fn test_upgrade_v1083_rowwise_keyless_join_reconciles_legacy_baseline() {
         "expected the published v0.108.3 binary and catalog"
     );
     db.execute_seq(&[
-        "CREATE TABLE upgrade_rowwise_left (id INT NOT NULL, value INT NOT NULL)",
-        "CREATE TABLE upgrade_rowwise_right (id INT NOT NULL, label TEXT NOT NULL)",
-        "INSERT INTO upgrade_rowwise_left VALUES (1, 7), (1, 7), (2, 8)",
-        "INSERT INTO upgrade_rowwise_right VALUES (1, 'old'), (2, 'untouched')",
+        "CREATE TABLE upgrade_rowwise_left (row_key INT PRIMARY KEY, id INT NOT NULL, value INT NOT NULL)",
+        "CREATE TABLE upgrade_rowwise_right (row_key INT PRIMARY KEY, id INT NOT NULL, label TEXT NOT NULL)",
+        "INSERT INTO upgrade_rowwise_left VALUES (101, 1, 7), (102, 1, 7), (103, 2, 8)",
+        "INSERT INTO upgrade_rowwise_right VALUES (201, 1, 'old'), (202, 2, 'untouched')",
         "SELECT pgtrickle.create_stream_table(\
              name => 'upgrade_rowwise_st', \
              query => 'SELECT l.id, l.value, r.label \
                       FROM upgrade_rowwise_left l \
-                      JOIN upgrade_rowwise_right r ON r.id = l.id', \
+                      JOIN upgrade_rowwise_right r ON r.id = l.id \
+                      WHERE l.row_key > 0 AND r.row_key > 0', \
              schedule => '1h', refresh_mode => 'DIFFERENTIAL', \
              initialize => false, orchestration_mode => 'EXTERNAL')",
     ])
     .await;
     let query = "SELECT l.id, l.value, r.label \
                  FROM upgrade_rowwise_left l \
-                 JOIN upgrade_rowwise_right r ON r.id = l.id";
+                 JOIN upgrade_rowwise_right r ON r.id = l.id \
+                 WHERE l.row_key > 0 AND r.row_key > 0";
     refresh_identity_graph(&db, "upgrade_rowwise_st").await;
     assert_row_images_match_query(&db, query).await;
     let initial_rows: i64 = db
@@ -1351,7 +1355,6 @@ async fn test_upgrade_v1083_rowwise_keyless_join_reconciles_legacy_baseline() {
              WHERE pgt_name = 'upgrade_rowwise_st'",
         )
         .await;
-
     install_candidate(&mut db, true).await;
     db.execute(UPDATE_TO_CURRENT).await;
     db.execute("SELECT pgtrickle.resume_all()").await;
@@ -1376,40 +1379,132 @@ async fn test_upgrade_v1083_rowwise_keyless_join_reconciles_legacy_baseline() {
         !needs_reinit,
         "this non-aggregate join must reach history-based baseline invalidation"
     );
-
     let frontier_sql = "SELECT frontier::text FROM pgtrickle.pgt_stream_tables \
                         WHERE pgt_name = 'upgrade_rowwise_st'";
     sqlx::query("UPDATE upgrade_rowwise_right SET label = 'warm' WHERE id = 1")
         .execute(&db.pool)
         .await
         .expect("mutate source after upgrade");
-    refresh_without_full(&db).await;
-    let (first_strategy, first_generation) = latest_completed_strategy_and_generation(&db).await;
-    assert_eq!(first_strategy, "explicit_dml_reconciled");
-    assert_eq!(first_generation, Some(generation));
+
+    let frontier_before_rejected_refresh: String = db.query_scalar(frontier_sql).await;
+    let rows_before_rejected_refresh: Vec<(i32, i32, String)> =
+        sqlx::query_as("SELECT id, value, label FROM upgrade_rowwise_st ORDER BY id, value, label")
+            .fetch_all(&db.pool)
+            .await
+            .expect("snapshot stream rows before strict-policy rejection");
+    let history_before_rejected_refresh: i64 = db
+        .query_scalar(
+            "SELECT COALESCE(max(h.refresh_id), 0) \
+             FROM pgtrickle.pgt_refresh_history h \
+             JOIN pgtrickle.pgt_stream_tables s USING (pgt_id) \
+             WHERE s.pgt_name = 'upgrade_rowwise_st'",
+        )
+        .await;
+    let strict_error = refresh_with_policy(&db, "ERROR")
+        .await
+        .expect_err("strict policy must reject legacy-topology protected recovery");
+    assert!(
+        strict_error.to_string().contains("PGT_EXT_FULL_POLICY"),
+        "strict policy rejected for the wrong reason: {strict_error}"
+    );
+    let frontier_after_rejected_refresh: String = db.query_scalar(frontier_sql).await;
+    let rows_after_rejected_refresh: Vec<(i32, i32, String)> =
+        sqlx::query_as("SELECT id, value, label FROM upgrade_rowwise_st ORDER BY id, value, label")
+            .fetch_all(&db.pool)
+            .await
+            .expect("read stream rows after strict-policy rejection");
+    let (history_after_rejected_refresh, needs_reinit_after_rejection): (i64, bool) =
+        sqlx::query_as(
+            "SELECT COALESCE(max(h.refresh_id), 0), s.needs_reinit \
+             FROM pgtrickle.pgt_stream_tables s \
+             LEFT JOIN pgtrickle.pgt_refresh_history h USING (pgt_id) \
+             WHERE s.pgt_name = 'upgrade_rowwise_st' \
+             GROUP BY s.needs_reinit",
+        )
+        .fetch_one(&db.pool)
+        .await
+        .expect("verify strict-policy rejection rolled back refresh state");
+    assert_eq!(
+        frontier_after_rejected_refresh,
+        frontier_before_rejected_refresh
+    );
+    assert_eq!(rows_after_rejected_refresh, rows_before_rejected_refresh);
+    assert_eq!(
+        history_after_rejected_refresh,
+        history_before_rejected_refresh
+    );
+    assert!(
+        !needs_reinit_after_rejection,
+        "rejected graph refresh must not commit reinitialization state"
+    );
+
+    refresh_with_policy(&db, "ALLOW")
+        .await
+        .expect("allow protected recovery for legacy topology metadata");
+    let (
+        recovery_id,
+        recovery_action,
+        recovery_status,
+        recovery_strategy,
+        recovery_mode,
+        needs_reinit,
+        recovery_generation,
+    ): (i64, String, String, String, String, bool, i64) = sqlx::query_as(
+        "SELECT h.refresh_id, h.action, h.status, h.merge_strategy_used, \
+                s.effective_refresh_mode, s.needs_reinit, s.contract_generation \
+         FROM pgtrickle.pgt_refresh_history h \
+         JOIN pgtrickle.pgt_stream_tables s USING (pgt_id) \
+         WHERE s.pgt_name = 'upgrade_rowwise_st' ORDER BY h.refresh_id DESC LIMIT 1",
+    )
+    .fetch_one(&db.pool)
+    .await
+    .expect("inspect protected legacy-topology recovery");
+    assert!(
+        recovery_id > history_before_rejected_refresh,
+        "protected topology recovery did not complete"
+    );
+    assert_eq!(
+        (
+            recovery_action.as_str(),
+            recovery_status.as_str(),
+            recovery_strategy.as_str(),
+            recovery_mode.as_str(),
+            needs_reinit
+        ),
+        ("REINITIALIZE", "COMPLETED", "FULL", "FULL", false),
+        "unknown legacy topology must use protected reinitialization before differential maintenance"
+    );
+    assert!(
+        recovery_generation > generation,
+        "protected reinitialization must establish a new contract generation"
+    );
     assert_row_images_match_query(&db, query).await;
     let first_rows: i64 = db
         .query_scalar("SELECT count(*) FROM upgrade_rowwise_st")
         .await;
     assert_eq!(
         first_rows, 3,
-        "reconciliation preserves duplicate multiplicity"
+        "protected recovery preserves duplicate multiplicity"
     );
     let first_frontier: String = db.query_scalar(frontier_sql).await;
     assert!(
         source_frontier_advanced(&db, &previous_frontier).await,
-        "first refresh must advance the source frontier"
+        "protected recovery must advance the source frontier"
     );
-
-    sqlx::query("UPDATE upgrade_rowwise_right SET label = 'exact' WHERE id = 1")
+    sqlx::query("UPDATE upgrade_rowwise_right SET label = 'reconciled' WHERE id = 1")
         .execute(&db.pool)
         .await
-        .expect("mutate source after reconciled baseline");
-    refresh_without_full(&db).await;
+        .expect("mutate source after protected reinitialization");
+    refresh_with_policy(&db, "ERROR")
+        .await
+        .expect("first differential maintenance must not reuse a stale truncate barrier");
     let (resumed_strategy, resumed_generation) =
         latest_completed_strategy_and_generation(&db).await;
-    assert_eq!(resumed_strategy, "explicit_dml_exact_join");
-    assert_eq!(resumed_generation, Some(generation));
+    assert_eq!(
+        resumed_strategy, "explicit_dml_reconciled",
+        "the first differential refresh must reconcile the protected baseline"
+    );
+    assert_eq!(resumed_generation, Some(recovery_generation));
     assert_row_images_match_query(&db, query).await;
     let resumed_rows: i64 = db
         .query_scalar("SELECT count(*) FROM upgrade_rowwise_st")
@@ -1420,7 +1515,28 @@ async fn test_upgrade_v1083_rowwise_keyless_join_reconciles_legacy_baseline() {
     );
     assert!(
         source_frontier_advanced(&db, &first_frontier).await,
-        "resumed exact refresh must advance the source frontier"
+        "baseline reconciliation must advance the source frontier"
+    );
+
+    let reconciled_frontier: String = db.query_scalar(frontier_sql).await;
+    sqlx::query("UPDATE upgrade_rowwise_right SET label = 'exact' WHERE id = 1")
+        .execute(&db.pool)
+        .await
+        .expect("mutate source after differential reconciliation");
+    refresh_with_policy(&db, "ERROR")
+        .await
+        .expect("subsequent exact differential maintenance completes");
+    let (exact_strategy, exact_generation) = latest_completed_strategy_and_generation(&db).await;
+    assert_eq!(exact_strategy, "explicit_dml_exact_join");
+    assert_eq!(exact_generation, Some(recovery_generation));
+    assert_row_images_match_query(&db, query).await;
+    let exact_rows: i64 = db
+        .query_scalar("SELECT count(*) FROM upgrade_rowwise_st")
+        .await;
+    assert_eq!(exact_rows, 3, "exact join preserves duplicate multiplicity");
+    assert!(
+        source_frontier_advanced(&db, &reconciled_frontier).await,
+        "subsequent exact differential refresh must advance the source frontier"
     );
 }
 
