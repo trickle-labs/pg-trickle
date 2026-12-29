@@ -300,7 +300,101 @@ async fn test_ivm_delete_propagates_immediately() {
     assert_eq!(has_b, 0, "Deleted row should not be in ST");
 }
 
-// ── TRUNCATE Handling ──────────────────────────────────────────────────
+#[tokio::test]
+async fn test_ivm_keyless_delete_preserves_numeric_images() {
+    let db = E2eDb::new().await.with_extension().await;
+    disable_scheduler(&db).await;
+    db.execute("CREATE TABLE imm_bag (k int, n numeric)").await;
+    create_immediate_st(&db, "imm_copy", "SELECT k, n FROM imm_bag").await;
+    db.create_st(
+        "imm_child",
+        "SELECT k, n FROM imm_copy",
+        "24h",
+        "DIFFERENTIAL",
+    )
+    .await;
+    let id: i64 = db.query_scalar(
+        "SELECT pgt_id FROM pgtrickle.pgt_stream_tables WHERE pgt_name = 'imm_copy' AND has_keyless_source",
+    ).await;
+    let buffer = format!("pgtrickle_changes.changes_pgt_{id}");
+
+    // Opposite insertion orders, with two copies of each representation.
+    for _ in 0..2 {
+        db.execute("INSERT INTO imm_bag VALUES (1,1.0),(2,1.00)")
+            .await;
+        db.execute("INSERT INTO imm_bag VALUES (1,1.00),(2,1.0)")
+            .await;
+    }
+    let initial: String = db
+        .query_scalar(
+            "SELECT string_agg(scales, ',' ORDER BY k) FROM (
+           SELECT k, string_agg(scale(n)::text, '' ORDER BY ctid) AS scales
+           FROM imm_copy GROUP BY k HAVING count(DISTINCT __pgt_row_id) = 1
+         ) groups_by_key",
+        )
+        .await;
+    assert_eq!(initial, "1212,2121");
+
+    db.execute("CREATE TABLE nested_delete (k int)").await;
+    db.execute(
+        "CREATE FUNCTION remove_scale_one() RETURNS trigger LANGUAGE plpgsql AS $$
+         BEGIN DELETE FROM imm_bag WHERE k = NEW.k AND scale(n) = 1; RETURN NEW; END $$",
+    )
+    .await;
+    db.execute(
+        "CREATE TRIGGER nested_write AFTER INSERT ON nested_delete
+         FOR EACH ROW EXECUTE FUNCTION remove_scale_one()",
+    )
+    .await;
+
+    let cursor_sql = format!("SELECT COALESCE(max(change_id), 0) FROM {buffer}");
+    for (statement, expected) in [
+        (
+            "DELETE FROM imm_bag WHERE ctid IN (
+               SELECT DISTINCT ON (k) ctid FROM imm_bag WHERE scale(n) = 3 - k ORDER BY k, ctid
+             )",
+            "D:1:1.00,D:2:1.0",
+        ),
+        (
+            "UPDATE imm_bag SET n = 1.000 WHERE scale(n) = 3 - k",
+            "D:1:1.00,D:2:1.0,I:1:1.000,I:2:1.000",
+        ),
+        ("INSERT INTO nested_delete VALUES (1)", "D:1:1.0,D:1:1.0"),
+    ] {
+        let cursor: i64 = db.query_scalar(&cursor_sql).await;
+        db.execute(statement).await;
+        let events: String = db
+            .query_scalar(&format!(
+                "SELECT COALESCE(string_agg(format('%s:%s:%s', action, k, n), ','
+                     ORDER BY action, k, scale(n)), '') FROM {buffer}
+             WHERE change_id > {cursor} AND action IN ('D','I')"
+            ))
+            .await;
+        assert_eq!(events, expected, "{statement}");
+        db.assert_st_matches_query("imm_copy", "SELECT k, n FROM imm_bag")
+            .await;
+    }
+
+    let cursor: i64 = db.query_scalar(&cursor_sql).await;
+    let mut tx = db.pool.begin().await.expect("begin rollback");
+    sqlx::query("DELETE FROM imm_bag WHERE scale(n) = 3")
+        .execute(&mut *tx)
+        .await
+        .expect("delete both three-place values");
+    let remaining: i64 = sqlx::query_scalar("SELECT count(*) FROM imm_copy WHERE scale(n) = 3")
+        .fetch_one(&mut *tx)
+        .await
+        .expect("read uncommitted stream");
+    assert_eq!(remaining, 0);
+    tx.rollback().await.expect("roll back delete");
+    assert_eq!(db.query_scalar::<i64>(&cursor_sql).await, cursor);
+    let scales: String = db.query_scalar(
+        "SELECT string_agg(format('%s:%s', k, scale(n)), ',' ORDER BY k, scale(n)) FROM imm_copy",
+    ).await;
+    assert_eq!(scales, "1:3,2:2,2:2,2:3");
+    db.assert_st_matches_query("imm_copy", "SELECT k, n FROM imm_bag")
+        .await;
+}
 
 #[tokio::test]
 async fn test_ivm_churn_counts_keyless_duplicate_mutations() {
@@ -345,6 +439,8 @@ async fn test_ivm_churn_counts_keyless_duplicate_mutations() {
     db.assert_st_matches_query("ivm_churn_keyless_stream", query)
         .await;
 }
+
+// ── TRUNCATE Handling ──────────────────────────────────────────────────
 
 #[tokio::test]
 async fn test_ivm_truncate_clears_and_repopulates() {

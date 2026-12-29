@@ -1186,6 +1186,16 @@ pub(crate) fn retention_scoped_rows_sql(
     )
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CaptureScope {
+    Full,
+    Delta,
+    // Both of these snapshots contain only affected identities. Compare
+    // complete images so removing one occurrence cannot shift other pairs.
+    Retention,
+    ImmediateBag,
+}
+
 /// Shared pre/post diff logic for capturing D+I pairs into a target table.
 ///
 /// Used by persistent ST change-buffer capture paths.
@@ -1198,15 +1208,13 @@ pub(crate) fn retention_scoped_rows_sql(
 /// `lsn_override`: when present, the given LSN is used instead of
 /// `pg_current_wal_insert_lsn()`. Graph V1 needs the override so later
 /// members can consume deltas produced earlier in the same graph pass.
-/// `retention_pre_scoped` requires a pre-snapshot containing only delta identities.
-pub(crate) fn capture_diff_to_table(
+fn capture_diff_to_table(
     st: &StreamTableMeta,
     user_cols: &[String],
     target_table: &str,
     pgt_id: i64,
     lsn_override: Option<&str>,
-    delta_scoped: bool,
-    retention_pre_scoped: bool,
+    scope: CaptureScope,
 ) -> Result<i64, PgTrickleError> {
     if user_cols.is_empty() {
         return Ok(0);
@@ -1279,6 +1287,7 @@ pub(crate) fn capture_diff_to_table(
         "{} AND pre.__pgt_occurrence = post.__pgt_occurrence",
         build_row_id_match("pre.__pgt_row_id", "post.__pgt_row_id")
     );
+    let delta_scoped = scope != CaptureScope::Full;
     let pre_delta_filter = if delta_scoped {
         format!(
             "WHERE EXISTS (SELECT 1 FROM pg_temp.__pgt_delta_{pgt_id} delta WHERE {})",
@@ -1317,8 +1326,8 @@ pub(crate) fn capture_diff_to_table(
     // Preserve the explicit shared graph bound when supplied.
     let lsn_expr = change_capture_lsn_expr(lsn_override);
 
-    if retention_pre_scoped {
-        if !vector_senders.is_empty() {
+    if matches!(scope, CaptureScope::Retention | CaptureScope::ImmediateBag) {
+        if scope == CaptureScope::Retention && !vector_senders.is_empty() {
             return Err(PgTrickleError::InvalidArgument(
                 "retention capture does not support vector output columns".into(),
             ));
@@ -1411,7 +1420,7 @@ pub(crate) fn capture_diff_to_table(
     Ok(total)
 }
 
-/// Capture the effective delta from a DIFFERENTIAL refresh into the ST's
+/// Capture the effective delta from a DIFFERENTIAL or IMMEDIATE refresh into the ST's
 /// change buffer using a pre/post snapshot comparison.
 ///
 /// Called after the explicit DML (DELETE + UPDATE + INSERT) when the ST has
@@ -1420,6 +1429,7 @@ pub(crate) fn capture_diff_to_table(
 pub(crate) fn capture_incremental_diff_to_st_buffer(
     st: &StreamTableMeta,
     user_cols: &[String],
+    immediate_bag: bool,
 ) -> Result<i64, PgTrickleError> {
     let raw_change_schema = crate::config::pg_trickle_change_buffer_schema();
     let pgt_id = st.pgt_id;
@@ -1432,8 +1442,13 @@ pub(crate) fn capture_incremental_diff_to_st_buffer(
         &target_table,
         pgt_id,
         graph_lsn.as_deref(),
-        true,
-        crate::refresh::is_retention_catchup(),
+        if crate::refresh::is_retention_catchup() {
+            CaptureScope::Retention
+        } else if immediate_bag {
+            CaptureScope::ImmediateBag
+        } else {
+            CaptureScope::Delta
+        },
     )?;
     if total > 0 {
         pgrx::debug1!(
@@ -1459,8 +1474,7 @@ fn retention_capture_multiset_test(pgt_id: i64) -> i64 {
         "pg_temp.__pgt_capture_test",
         pgt_id,
         None,
-        true,
-        true,
+        CaptureScope::Retention,
     )
     .unwrap_or_else(|error| pgrx::error!("test capture: {}", error))
 }
@@ -1485,8 +1499,7 @@ pub(crate) fn capture_full_refresh_diff_to_st_buffer(
         &target_table,
         pgt_id,
         graph_lsn.as_deref(),
-        false,
-        false,
+        CaptureScope::Full,
     )
 }
 

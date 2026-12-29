@@ -685,6 +685,11 @@ fn apply_ivm_owner_delta(
         st.pgt_schema.replace('"', "\"\""),
         st.pgt_name.replace('"', "\"\""),
     );
+    let signed_multiset = crate::refresh::uses_signed_multiset_apply(
+        st.has_keyless_source,
+        is_deduplicated,
+        user_columns,
+    );
     let capture_columns = if crate::refresh::has_downstream_st_consumers_checked(st.pgt_id)? {
         crate::refresh::get_st_user_columns(st)
     } else {
@@ -748,7 +753,13 @@ fn apply_ivm_owner_delta(
                 Ok(())
             };
             apply(
-                build_ivm_delete_sql(&st_qualified, delta_table, st.has_keyless_source),
+                build_ivm_delete_sql(
+                    &st_qualified,
+                    st.pgt_id,
+                    st.has_keyless_source,
+                    signed_multiset,
+                    user_columns,
+                ),
                 "DELETE",
             )?;
             if st.has_keyless_source && is_deduplicated {
@@ -777,7 +788,11 @@ fn apply_ivm_owner_delta(
     });
     let result = result.and_then(|(delta_count, operations)| {
         if delta_count > 0 && !capture_columns.is_empty() {
-            crate::refresh::capture_incremental_diff_to_st_buffer(st, &capture_columns)?;
+            crate::refresh::capture_incremental_diff_to_st_buffer(
+                st,
+                &capture_columns,
+                signed_multiset,
+            )?;
         }
         Ok((delta_count, operations))
     });
@@ -1576,50 +1591,19 @@ fn pgt_ivm_handle_truncate(pgt_id: i64) -> Result<(), PgTrickleError> {
 
 /// Build the DELETE SQL for IVM delta application.
 ///
-/// Keyless sources use counted-DELETE (ROW_NUMBER matching) to avoid
-/// deleting ALL duplicates when only a subset should be removed.
-fn build_ivm_delete_sql(st_qualified: &str, delta_table: &str, has_keyless_source: bool) -> String {
-    if has_keyless_source {
-        format!(
-            "DELETE FROM {st_qualified} \
-             WHERE ctid IN (\
-               SELECT numbered_st.st_ctid \
-               FROM (\
-                 SELECT st2.ctid AS st_ctid, \
-                        st2.__pgt_row_id, \
-                        ROW_NUMBER() OVER (\
-                          PARTITION BY st2.__pgt_row_id ORDER BY st2.ctid\
-                        ) AS st_rn \
-                 FROM {st_qualified} st2 \
-                 WHERE EXISTS (\
-                   SELECT 1 FROM (\
-                     SELECT DISTINCT __pgt_row_id \
-                     FROM {delta_table} \
-                     WHERE __pgt_action = 'D'\
-                   ) d \
-                   WHERE pgtrickle.row_probe_v1(st2.__pgt_row_id) = pgtrickle.row_probe_v1(d.__pgt_row_id) \
-                     AND st2.__pgt_row_id = d.__pgt_row_id\
-                 )\
-               ) numbered_st \
-               JOIN (\
-                 SELECT __pgt_row_id, \
-                        COUNT(*)::INT AS del_count \
-                 FROM {delta_table} \
-                 WHERE __pgt_action = 'D' \
-                 GROUP BY __pgt_row_id\
-               ) dc ON pgtrickle.row_probe_v1(numbered_st.__pgt_row_id) = pgtrickle.row_probe_v1(dc.__pgt_row_id) \
-                         AND numbered_st.__pgt_row_id = dc.__pgt_row_id \
-               WHERE numbered_st.st_rn <= dc.del_count\
-             )"
-        )
+/// Only a signed bag supplies complete old images. Grouped and deduplicated
+/// results must still match by identity when their values change.
+fn build_ivm_delete_sql(
+    st_qualified: &str,
+    pgt_id: i64,
+    has_keyless_source: bool,
+    signed_multiset: bool,
+    user_columns: &[String],
+) -> String {
+    if signed_multiset {
+        crate::refresh::build_keyless_image_delete_template(st_qualified, pgt_id, user_columns)
     } else {
-        format!(
-            "DELETE FROM {st_qualified} AS t
-                 USING {delta_table} AS d
-                 WHERE d.__pgt_action = 'D'
-                   AND pgtrickle.row_probe_v1(t.__pgt_row_id) = pgtrickle.row_probe_v1(d.__pgt_row_id)
-                   AND t.__pgt_row_id = d.__pgt_row_id"
-        )
+        crate::refresh::build_trigger_delete_sql(st_qualified, pgt_id, has_keyless_source)
     }
 }
 
@@ -1934,7 +1918,7 @@ mod tests {
 
     #[test]
     fn test_keyed_delete_uses_simple_join() {
-        let sql = build_ivm_delete_sql(r#""public"."my_st""#, "__delta_1", false);
+        let sql = build_ivm_delete_sql(r#""public"."my_st""#, 1, false, false, &[]);
         assert!(sql.contains("USING"), "keyed DELETE should use USING");
         assert!(
             sql.contains("__pgt_action = 'D'"),
@@ -1947,8 +1931,19 @@ mod tests {
     }
 
     #[test]
-    fn test_keyless_delete_uses_row_number() {
-        let sql = build_ivm_delete_sql(r#""public"."my_st""#, "__delta_1", true);
+    fn test_keyless_bag_delete_matches_exact_old_image() {
+        let columns = vec!["k".to_string(), "n".to_string()];
+        let sql = build_ivm_delete_sql("target", 1, true, true, &columns);
+        assert!(sql.contains("FROM __pgt_delta_1 WHERE __pgt_action = 'D'"));
+        assert!(sql.contains("pgtrickle.row_probe_v1(st2.__pgt_row_id)"));
+        assert!(sql.contains("st2.__pgt_row_id = d.__pgt_row_id"));
+        assert!(sql.contains("pg_catalog.record_image_eq"));
+        assert!(sql.contains("LIMIT d.__pgt_del_image_count"));
+    }
+
+    #[test]
+    fn test_deduplicated_keyless_delete_uses_row_number() {
+        let sql = build_ivm_delete_sql(r#""public"."my_st""#, 1, true, false, &[]);
         assert!(
             sql.contains("ROW_NUMBER"),
             "keyless DELETE should use ROW_NUMBER"
@@ -1965,9 +1960,9 @@ mod tests {
 
     #[test]
     fn test_delete_sql_includes_table_names() {
-        let sql = build_ivm_delete_sql(r#""myschema"."orders_st""#, "__delta_42", false);
+        let sql = build_ivm_delete_sql(r#""myschema"."orders_st""#, 42, false, false, &[]);
         assert!(sql.contains(r#""myschema"."orders_st""#));
-        assert!(sql.contains("__delta_42"));
+        assert!(sql.contains("__pgt_delta_42"));
     }
 
     // ── build_ivm_insert_sql tests ──────────────────────────────────
