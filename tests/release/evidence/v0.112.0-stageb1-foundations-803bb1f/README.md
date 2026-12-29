@@ -286,10 +286,14 @@ above.
 |---|---|---|---|
 | B1.0 | Partial | Independent cutoff fixture on all six installed configurations; counterexample retained; retention baseline no longer advances on unqualified ordinary recovery. | Full typed boundary/DST and semantic matrix, metadata corruption matrix, and general sufficient-condition proof are incomplete. |
 | B1.1 | Partial | Real-path INSERT and `drop_chunks()` lock interleavings on six installed configurations. | Required lifecycle/policy/function/consumer matrix, three execution windows, snapshot/isolation edges, timeout/cancel and deadlock coverage remain. |
-| B1.2 | Partial | Existing rollback and consumer fixture plus baseline non-promotion assertion. | Complete shared CDC ownership/cleanup, deterministic failure hooks, savepoints, downstream rollback and all boundary injections remain. |
+| B1.2 | Partial | B1.2a exact shared-CDC ownership, protected baseline/frontier isolation, ten injected failure boundaries, savepoint/full rollback, timeout/cancel and D1–D5 downstream assertions. Six PostgreSQL 18.7 / TimescaleDB installed-extension combinations passed the integrated witness. The bounded native controls passed on AMD64 and ARM64; details are in the [B1.2a results](../v0.112.0-b1.2a/RESULTS.md). | Reversed protected-consumer order; lagging-first protected recovery; `ExpiredRangeRemains` paired with another consumer's valid baseline; independent maintenance during an aborted peer reconciliation; and per-failure committed retry plus subsequent maintenance remain. |
 
-No independent foundational B1 review has been completed. Prior narrow reviews
-of the cutoff guard are not a substitute. Stage B1.3–B1.6 remain separate,
-Stage B2 is blocked, and PR #1889 must remain draft. Public hypertable TRIM,
-RETAIN, historical reconstruction, automatic delete-with-source, and managed
-source removal remain disabled.
+An independent read-only agent reviewed the B1.2a CDC ownership oracle,
+frontier and baseline isolation, transaction boundaries, cleanup eligibility,
+failure-hook placement, savepoints, timeout/cancellation and downstream state.
+It found no production correctness defect in the inspected paths and listed
+the remaining B1.2 evidence gaps in the linked results record. The review did
+not execute the witnesses and is not GitHub PR review approval. B1.2 remains
+Partial; Stage B1.3–B1.6 remain separate, Stage B2 is blocked, and PR #1889
+must remain draft. Public hypertable TRIM, RETAIN, historical reconstruction,
+automatic delete-with-source, and managed source removal remain disabled.
