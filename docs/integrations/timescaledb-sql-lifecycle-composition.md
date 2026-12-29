@@ -476,7 +476,7 @@ baseline or action-boundary protection, and it does not show
 retention-enabled state surviving restart or restore. PR #1889 owns those
 proofs; Stage B2 continues to own public admission and activation.
 
-## Remaining qualification gates
+## Ready-stage checkpoint (historical; superseded by the merged evidence below)
 
 - **Current PR head:** `b7ca6b777ed010bbfb80817de7e77cfde370e6e6`, based on
   `2e377eebfa3f510d3ffde0b08761b8f6b8f101f1`. The ready-stage CI tested
@@ -530,3 +530,47 @@ proofs; Stage B2 continues to own public admission and activation.
 - Obtain independent review and mandatory merge-group qualification. The
   frozen exact v0.112.0 release-package gate remains separate from this
   development-package PR.
+
+## Final merged qualification — PR #1891
+
+PR #1891 merged through the mandatory squash merge queue on 2026-12-29.
+Examined base: `2e377eebfa3f510d3ffde0b08761b8f6b8f101f1`. Exact PR head:
+`1aa54206ddfdd539a5b8d8e869091c696ac9542a`. Integrated candidate and resulting
+main: `f437d76dc7d88d138dc7aa374224337092db7961`.
+
+The source/test candidate remains `e5a5df3ad8363e55d1bde41887fe1ea50b162779`.
+Its installed-extension Tier B run [52539653876](https://github.com/trickle-labs/pg-trickle/actions/runs/52539653876)
+passed 254/254: PostgreSQL 18.7 with TimescaleDB 2.31.2, 2.32.1 and 2.32.3
+passed 37/37 on each architecture and native PostgreSQL passed 10/10 on each
+architecture. Six direct/chained upgrade-order cases passed on each
+architecture. The supported pg_trickle v0.106.1→0.111.0 direct upgrade passed
+47/47 on AMD64 and ARM64.
+
+On final PR head `1aa5420`, selected TimescaleDB 2.32.3 cells passed 37/37 on
+AMD64 and ARM64 and native PG18.7 passed 10/10 per architecture (94/94 total).
+CI [52576258142](https://github.com/trickle-labs/pg-trickle/actions/runs/52576258142)
+passed unit 2,893/2,893, integration 237/237, light E2E 1,461/1,461, and
+sensitive installed-extension E2E 1,102/1,102 plus two recovery repetitions.
+The current-head pgvector verdict [52576258011](https://github.com/trickle-labs/pg-trickle/actions/runs/52576258011)
+passed package provenance and installed PostgreSQL 18 tests for pgvector
+0.8.7 and 1.0.0. The approved ARM64 S1 run [52576258085](https://github.com/trickle-labs/pg-trickle/actions/runs/52576258085)
+passed its 300-admission candidate at 41.76 cases/minute against the approved
+35/minute merge floor. This supersedes the earlier 60.02/minute ready-stage
+run; the workflow’s paired-current-main comparison step was skipped by its
+merge-mode selector.
+
+Mandatory merge-group CI [52585179824](https://github.com/trickle-labs/pg-trickle/actions/runs/52585179824)
+and pgvector compatibility [52585179659](https://github.com/trickle-labs/pg-trickle/actions/runs/52585179659)
+both passed on integrated candidate `f437d76d`. Independent review found no
+blocking finding. The recorded nonblocking limits remain that a legacy
+post-frontier marker count can be vacuous after cleanup and the two-consumer
+witness does not directly exercise the current-XID-above-bound branch.
+
+Stage B1 receives ordinary SQL/lifecycle compatibility evidence and reusable
+restore/upgrade fixtures. #1891 did not execute a retention-specific TRIM
+witness and does not prove retention-enabled state survives restart or
+restore. PR #1889 retains ownership of its per-consumer retention baseline
+and action-boundary proof. Public hypertable retention stays disabled; Stage
+B2 owns public admission and activation. The frozen exact v0.112.0 release
+package remains a separate mandatory release gate. Post-merge push workflows
+are tracked separately from merge-group qualification.
