@@ -278,6 +278,101 @@ macro_rules! pg_deref {
     }};
 }
 
+/// DVM-1 is local to a SELECT. Track the roots of the relevant subtrees
+/// rather than treating a function's FILTER, ORDER BY or OVER as arguments.
+#[derive(Clone, Copy, Default)]
+struct CaseInScope {
+    predicate: *mut pg_sys::Node,
+    arguments: *mut pg_sys::Node,
+    list: *mut pg_sys::Node,
+    in_arguments: bool,
+    in_predicate: bool,
+    in_list: bool,
+    has_case: bool,
+    has_string_list: bool,
+}
+
+/// # Safety
+/// PostgreSQL supplies live raw nodes. The context points to the immediate
+/// parent's stack frame and is borrowed only during this synchronous walk.
+unsafe extern "C-unwind" fn case_in_walker(
+    node: *mut pg_sys::Node,
+    context: *mut std::ffi::c_void,
+) -> bool {
+    if node.is_null() {
+        return false;
+    }
+    // SAFETY: The caller passes a distinct live scope for each recursion level.
+    let parent = unsafe { &mut *context.cast::<CaseInScope>() };
+    let select = cast_node!(node, T_SelectStmt, pg_sys::SelectStmt);
+    let mut scope = match select {
+        Some(stmt) => CaseInScope {
+            predicate: stmt.whereClause,
+            ..Default::default()
+        },
+        None => *parent,
+    };
+    scope.in_arguments |= node == scope.arguments;
+    scope.in_predicate |= node == scope.predicate;
+    scope.in_list |= node == scope.list;
+
+    if let Some(call) = cast_node!(node, T_FuncCall, pg_sys::FuncCall) {
+        let Ok(name) = safe_extract_func_name(call.funcname) else {
+            return true;
+        };
+        if matches!(name.rsplit('.').next(), Some("sum" | "count")) {
+            scope.arguments = call.args.cast();
+        }
+    } else if scope.in_arguments && is_node_type!(node, T_CaseExpr) {
+        scope.has_case = true;
+        // The v0.78 regressions also guard IN inside the aggregate CASE.
+        scope.in_predicate = true;
+    } else if scope.in_predicate
+        && let Some(expr) = cast_node!(node, T_A_Expr, pg_sys::A_Expr)
+        && expr.kind == pg_sys::A_Expr_Kind::AEXPR_IN
+    {
+        scope.list = expr.rexpr;
+    } else if scope.in_list
+        && let Some(value) = cast_node!(node, T_A_Const, pg_sys::A_Const)
+        && !value.isnull
+    {
+        // Every non-null ValUnion member starts with its NodeTag.
+        let literal = std::ptr::from_ref(&value.val).cast::<pg_sys::Node>();
+        scope.has_string_list |= is_node_type!(literal.cast_mut(), T_String);
+    }
+
+    // SAFETY: The parser owns the tree for the entire synchronous traversal.
+    // Only the local scope is passed to the callback, never the parent borrow.
+    let found = unsafe {
+        pg_sys::raw_expression_tree_walker_impl(
+            node,
+            Some(case_in_walker),
+            std::ptr::from_mut(&mut scope).cast(),
+        )
+    };
+    if select.is_none() {
+        parent.has_case |= scope.has_case;
+        parent.has_string_list |= scope.has_string_list;
+    }
+    found || (scope.has_case && scope.has_string_list)
+}
+
+/// Keep unsupported input on the conservative path. Only a complete pair
+/// crosses a SELECT boundary, including in CTEs and set-operation branches.
+pub(crate) fn has_case_in_list_aggregate(sql: &str) -> bool {
+    let Ok(Some(select)) = parse_first_select(sql) else {
+        return true;
+    };
+    let mut root = CaseInScope::default();
+    // SAFETY: The root is a live raw SelectStmt and the walker reads it only.
+    unsafe {
+        case_in_walker(
+            select.cast_mut().cast(),
+            std::ptr::from_mut(&mut root).cast(),
+        )
+    }
+}
+
 // Sub-modules (declared after `cast_node!` / `is_node_type!` / `pg_deref!`
 // macros so they are in scope).
 mod rewrites;
@@ -652,8 +747,7 @@ fn query_has_cte_inner(query: &str) -> Result<bool, PgTrickleError> {
         Some(s) => s,
         None => return Ok(false),
     };
-    // SAFETY: pointer is valid for the duration of the current memory context.
-    let select = unsafe { &*select_ptr };
+    let select = pg_deref!(select_ptr);
     Ok(!select.withClause.is_null())
 }
 
@@ -662,14 +756,12 @@ fn query_has_recursive_cte_inner(query: &str) -> Result<bool, PgTrickleError> {
         Some(s) => s,
         None => return Ok(false),
     };
-    // SAFETY: pointer is valid for the duration of the current memory context.
-    let select = unsafe { &*select_ptr };
+    let select = pg_deref!(select_ptr);
     if select.withClause.is_null() {
         return Ok(false);
     }
 
-    // SAFETY: Pointer verified non-null; parse-tree node allocated by raw_parser in a valid memory context.
-    let wc = unsafe { &*select.withClause };
+    let wc = pg_deref!(select.withClause);
     Ok(wc.recursive)
 }
 

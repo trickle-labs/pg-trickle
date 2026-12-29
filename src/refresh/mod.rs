@@ -1382,25 +1382,13 @@ pub(crate) fn classify_query_complexity_optree(defining_query: &str) -> &'static
     }
 }
 
-/// C-3/DVM-1: Detect CASE aggregate with IN-list WHERE predicate (q12-like).
-///
-/// Queries with this pattern have known DVM drift: the incremental delta
-/// for CASE aggregates combined with IN-list predicates in WHERE can produce
-/// non-deterministic results. Force FULL refresh until the root-cause
-/// delta rule is fixed in v0.78.0.
-///
-/// Detection criteria: query has both a CASE expression inside an aggregate
-/// function (SUM or COUNT) AND an IN-list predicate with string literals.
+/// CASE and IN are required keywords. This cheap negative check avoids
+/// parsing ordinary queries and never selects a fallback on its own.
 pub(crate) fn classify_case_in_list_aggregate_drift(defining_query: &str) -> bool {
     let upper = defining_query.to_ascii_uppercase();
-    // Aggregate function containing a CASE expression
-    let has_agg_case = upper.contains("SUM(CASE")
-        || upper.contains("SUM( CASE")
-        || upper.contains("COUNT(CASE")
-        || upper.contains("COUNT( CASE");
-    // IN-list predicate with string literals (e.g. col IN ('A', 'B'))
-    let has_in_list = upper.contains("IN ('") || upper.contains("IN ( '");
-    has_agg_case && has_in_list
+    upper.contains("CASE")
+        && upper.contains("IN")
+        && crate::dvm::parser::has_case_in_list_aggregate(defining_query)
 }
 
 /// O-1 (v0.80.0): Detect CASE aggregate with subquery predicate — classifier uncertain.
@@ -1695,6 +1683,98 @@ mod tests {
     use super::*;
     use crate::catalog::StreamTableMeta;
     use pgrx::prelude::*;
+
+    /// T-1a: Canonical q12-like patterns MUST be detected.
+    #[pg_test]
+    fn test_t1a_case_in_list_drift_detects_q12_canonical() {
+        // q12: SUM(CASE WHEN ... THEN 1 ELSE 0 END) + IN ('MAIL', 'SHIP')
+        let q12_like = "SELECT l_shipmode, \
+            SUM(CASE WHEN o_orderpriority = '1-URGENT' THEN 1 ELSE 0 END) AS high_cnt \
+            FROM orders JOIN lineitem ON o_orderkey = l_orderkey \
+            WHERE l_shipmode IN ('MAIL', 'SHIP') \
+            GROUP BY l_shipmode ORDER BY l_shipmode";
+        assert!(
+            classify_case_in_list_aggregate_drift(q12_like),
+            "T-1a: q12-like CASE aggregate + IN-list must be detected as drift"
+        );
+    }
+
+    /// T-1b: Lowercase variants are also detected (case-insensitive matching).
+    #[pg_test]
+    fn test_t1b_case_in_list_drift_case_insensitive() {
+        let lower = "select sum(case when status = 'a' then 1 else 0 end) \
+                     from t where mode in ('x', 'y')";
+        assert!(
+            classify_case_in_list_aggregate_drift(lower),
+            "T-1b: lowercase SQL must also be detected"
+        );
+    }
+
+    /// T-1c: COUNT(CASE...) + IN-list is also detected.
+    #[pg_test]
+    fn test_t1c_count_case_in_list_detected() {
+        let q = "SELECT COUNT(CASE WHEN x > 0 THEN 1 END) FROM t WHERE mode IN ('A', 'B')";
+        assert!(
+            classify_case_in_list_aggregate_drift(q),
+            "T-1c: COUNT(CASE...) + IN-list must be detected"
+        );
+    }
+
+    /// T-1d: Benign queries (aggregate without IN-list) are NOT detected.
+    #[pg_test]
+    fn test_t1d_case_agg_no_in_list_not_detected() {
+        let q = "SELECT SUM(CASE WHEN val > 0 THEN 1 ELSE 0 END) FROM t WHERE status = 'A'";
+        assert!(
+            !classify_case_in_list_aggregate_drift(q),
+            "T-1d: CASE aggregate without IN-list must NOT be flagged as drift"
+        );
+    }
+
+    /// T-1e: Plain IN-list without CASE aggregate is NOT detected.
+    #[pg_test]
+    fn test_t1e_in_list_no_case_agg_not_detected() {
+        let q = "SELECT count(*) FROM orders WHERE status IN ('A', 'B', 'C')";
+        assert!(
+            !classify_case_in_list_aggregate_drift(q),
+            "T-1e: plain IN-list without CASE aggregate must NOT be flagged"
+        );
+    }
+
+    /// T-1f: Simple scan query is NOT detected.
+    #[pg_test]
+    fn test_t1f_scan_not_detected_by_case_in_list() {
+        let q = "SELECT id, val FROM source_table WHERE id > 5";
+        assert!(
+            !classify_case_in_list_aggregate_drift(q),
+            "T-1f: simple scan must not trigger CASE/IN-list detection"
+        );
+    }
+
+    #[pg_test]
+    fn test_case_in_list_query_boundaries() {
+        for sql in [
+            "SELECT sum(  case when paid then amount else 0 end) FROM t WHERE region IN('NO','SE')",
+            "SELECT pg_catalog.count(/*x*/ CASE WHEN ok THEN 1 END) FROM t WHERE r IN ( 'x')",
+            "SELECT sum((CASE WHEN r NOT IN('a','b') THEN x END)::int) FROM t",
+            "WITH q AS (SELECT sum(CASE WHEN ok THEN x END) FROM t WHERE r IN ('a')) SELECT * FROM q",
+            "SELECT sum(\nCASE WHEN ok THEN x END) FROM t WHERE r IN /*x*/ ('a'::text, 'b')",
+        ] {
+            assert!(classify_case_in_list_aggregate_drift(sql), "{sql}");
+        }
+        for sql in [
+            "SELECT sum(CASE WHEN ok THEN x END) FROM t /* r IN ('a') */",
+            "SELECT sum(CASE WHEN ok THEN x END), $$IN ('a')$$ FROM t",
+            "SELECT sum(CASE WHEN ok THEN x END) AS \"IN ('a')\" FROM t",
+            "SELECT sum(CASE WHEN ok THEN x END), bool_or(r IN ('a')) FROM t",
+            "SELECT sum(x), CASE WHEN true THEN 1 END FROM t WHERE r IN ('a')",
+            "SELECT sum(CASE WHEN ok THEN x END) FROM t WHERE r IN (1, 2)",
+            "SELECT sum(CASE WHEN ok THEN x END) FROM (SELECT * FROM t WHERE r IN ('a')) s",
+            "SELECT sum(CASE WHEN ok THEN x END) FROM t WHERE r IN (SELECT 'a')",
+            "SELECT sum(CASE WHEN ok THEN x END) FROM t UNION ALL SELECT x FROM u WHERE r IN ('a')",
+        ] {
+            assert!(!classify_case_in_list_aggregate_drift(sql), "{sql}");
+        }
+    }
 
     #[pg_test]
     fn test_execute_differential_refresh_success() {

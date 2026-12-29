@@ -172,25 +172,116 @@ async fn test_dvm1_case_in_list_mutable_full_fallback() {
         "DVM-1b: MAIL revenue should be 150 after FULL refresh"
     );
 
-    // The second refresh (after the UPDATE) should have been FULL.
-    let last_mode: Option<String> = db
-        .query_scalar_opt(
-            "SELECT action FROM pgtrickle.pgt_refresh_history
-             WHERE pgt_id = (SELECT pgt_id FROM pgtrickle.pgt_stream_tables
-                             WHERE pgt_name = 'st_mut_casein')
-               AND action = 'FULL'
-             ORDER BY refresh_id DESC LIMIT 1",
-        )
-        .await;
-    assert_eq!(
-        last_mode.as_deref(),
-        Some("FULL"),
-        "DVM-1b: mutable CASE/IN-list should produce at least one FULL refresh"
-    );
+    assert_case_strategy(&db, "st_mut_casein", true).await;
 
     db.execute("SELECT pgtrickle.drop_stream_table('st_mut_casein')")
         .await;
     db.execute("DROP TABLE src_mut_casein").await;
+
+    // Keep the CASE, membership and grouping columns independent. The
+    // second stream has the same apparent predicate only in a comment.
+    db.execute(
+        "CREATE TABLE case_src (id int PRIMARY KEY, bucket int, paid bool, region text, amount int)",
+    )
+    .await;
+    db.execute(
+        "INSERT INTO case_src SELECT i, i % 10, true, 'NO', i FROM generate_series(1, 1000) i",
+    )
+    .await;
+    let guarded = "SELECT bucket, sum(  /* argument */ CASE WHEN paid THEN amount ELSE 0 END) AS n \
+                   FROM case_src WHERE region IN('NO','SE') GROUP BY bucket";
+    let control = "SELECT bucket, sum(CASE WHEN paid THEN amount ELSE 0 END) AS n \
+                   FROM case_src /* region IN ('NO','SE') */ GROUP BY bucket";
+    let nested = "SELECT bucket, sum(CASE WHEN paid THEN amount ELSE 0 END) AS n \
+                  FROM (SELECT * FROM case_src WHERE region IN ('NO','SE')) filtered \
+                  GROUP BY bucket";
+    let quoted = "SELECT bucket, sum(CASE WHEN paid THEN amount ELSE 0 END) AS n \
+                  FROM case_src WHERE region <> $text$IN ('NO','SE')$text$ GROUP BY bucket";
+    let streams = [
+        ("st_guard", guarded, true),
+        ("st_control", control, false),
+        ("st_nested", nested, false),
+        ("st_quoted", quoted, false),
+    ];
+    for (name, query, _) in streams {
+        db.create_st(name, query, "1h", "DIFFERENTIAL").await;
+    }
+    for update in [
+        "bucket = 7",
+        "paid = false",
+        "region = 'DK'",
+        "paid = true, region = 'SE', bucket = 3",
+    ] {
+        db.execute(&format!("UPDATE case_src SET {update} WHERE id = 1"))
+            .await;
+        for (name, query, fallback) in streams {
+            db.refresh_st(name).await;
+            db.assert_st_matches_query(name, query).await;
+            assert_case_strategy(&db, name, fallback).await;
+        }
+    }
+
+    // Test the comment-only control with FULL explicitly forbidden. Keep the
+    // bulk load and native oracle outside the timed single-row refresh.
+    db.execute("SELECT pgtrickle.set_orchestration_mode('st_control'::regclass, 'EXTERNAL')")
+        .await;
+    let mut previous = 1000;
+    for size in [1000, 10_000, 100_000] {
+        if size > previous {
+            db.execute(&format!(
+                "INSERT INTO case_src SELECT i, i % 10, true, 'NO', i \
+                 FROM generate_series({previous} + 1, {size}) i"
+            ))
+            .await;
+            refresh_control_graph(&db, "ALLOW").await;
+        }
+        db.execute("UPDATE case_src SET amount = amount + 1 WHERE id = 1")
+            .await;
+        let start = std::time::Instant::now();
+        refresh_control_graph(&db, "ERROR").await;
+        let elapsed = start.elapsed();
+        eprintln!("comment-only CASE, rows={size}, elapsed={elapsed:?}");
+        db.assert_st_matches_query("st_control", control).await;
+        previous = size;
+    }
+}
+
+async fn refresh_control_graph(db: &E2eDb, policy: &str) {
+    sqlx::query(
+        "SELECT * FROM pgtrickle.refresh_graph_strict(\
+             ARRAY['public.st_control'::regclass], \
+             (SELECT graph_digest FROM pgtrickle.graph_contract(\
+                 ARRAY['public.st_control'::regclass])), $1)",
+    )
+    .bind(policy)
+    .execute(&db.pool)
+    .await
+    .unwrap();
+}
+
+async fn assert_case_strategy(db: &E2eDb, name: &str, fallback: bool) {
+    let (query, action, reason, fell_back): (String, String, Option<String>, bool) = sqlx::query_as(
+        "SELECT st.defining_query, h.action, h.refresh_reason, h.was_full_fallback \
+         FROM pgtrickle.pgt_stream_tables st JOIN pgtrickle.pgt_refresh_history h USING (pgt_id) \
+         WHERE st.pgt_name = $1 AND h.status = 'COMPLETED' AND h.initiated_by = 'MANUAL' \
+         ORDER BY h.refresh_id DESC LIMIT 1",
+    )
+    .bind(name)
+    .fetch_one(&db.pool)
+    .await
+    .unwrap();
+    eprintln!("{name}: {query} -> {action}, reason={reason:?}, fallback={fell_back}");
+    assert_eq!(fell_back, fallback, "{query}");
+    if fallback {
+        assert_eq!(action, "FULL", "{query}");
+        assert_eq!(
+            reason.as_deref(),
+            Some("CASE_IN_LIST_DVM_DRIFT_FULL_FALLBACK")
+        );
+    } else {
+        assert_eq!(action, "DIFFERENTIAL", "{query}");
+        assert_eq!(reason, None, "{query}");
+    }
 }
 
 // ═══════════════════════════════════════════════════════════════════════
