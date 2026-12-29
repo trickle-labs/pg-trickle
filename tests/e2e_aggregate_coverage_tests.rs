@@ -586,7 +586,8 @@ async fn test_sql_aggregate_preserves_hidden_changes_without_publishing_them() {
     // Swap the two values. Both the visible result and the accumulators match.
     let row = "SELECT ctid::text FROM aux_st WHERE g = 1";
     let previous = db.query_scalar::<String>(row).await;
-    db.execute("UPDATE aux_src SET v = 30 - v WHERE g = 1").await;
+    db.execute("UPDATE aux_src SET v = 30 - v WHERE g = 1")
+        .await;
     refresh_sql_aggregate(&db, "aux_st").await;
     assert_eq!(db.query_scalar::<String>(row).await, previous);
 }

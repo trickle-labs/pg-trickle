@@ -4894,7 +4894,11 @@ mod tests {
         let sql = ctx.build_with_query(&result.cte_name);
 
         assert_sql_contains(&sql, "m.new_count IS DISTINCT FROM m.old_count");
-        for col in result.columns.iter().filter(|c| c.starts_with("__pgt_aux_")) {
+        for col in result
+            .columns
+            .iter()
+            .filter(|c| c.starts_with("__pgt_aux_"))
+        {
             assert_sql_contains(&sql, &format!(r#"st."{col}" AS "old_{col}""#));
             assert_sql_contains(
                 &sql,
