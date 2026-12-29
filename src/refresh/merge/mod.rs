@@ -2441,11 +2441,9 @@ fn execute_differential_refresh_inner(
         let t_full_start = Instant::now();
         let result = execute_full_refresh(st);
         let full_ms = t_full_start.elapsed().as_secs_f64() * 1000.0;
-        if let Err(e) = StreamTableMeta::update_adaptive_threshold(
-            st.pgt_id,
-            st.auto_threshold,
-            Some(full_ms),
-        ) {
+        if let Err(e) =
+            StreamTableMeta::update_adaptive_threshold(st.pgt_id, st.auto_threshold, Some(full_ms))
+        {
             pgrx::debug1!("[pg_trickle] Failed to update last_full_ms: {}", e);
         }
         return result;
