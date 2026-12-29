@@ -153,6 +153,50 @@ direct 2.31.2→2.32.1, direct 2.31.2→2.32.3, and chained
 development-package evidence; exact frozen v0.112.0 release-package
 qualification remains a release gate.
 
+## Hosted manual CI and upgrade run
+
+Manual workflow [52509507891](https://github.com/trickle-labs/pg-trickle/actions/runs/52509507891)
+ran on runtime/test candidate `d6f9d83cba5e83f02271071b56af4c4f6698f5c1`.
+The broad E2E stages completed with zero test failures or retries:
+
+| Job | Result |
+|---|---|
+| Main E2E suite | 2,936 passed, 219 skipped |
+| TPC-H-derived correctness | 21/21 passed |
+| Sequential-refresh E2E | 145/145 passed |
+| Historical pg_trickle upgrade routes | 13/13 passed, including 0.106.1→0.107.0 and 0.108.3→0.111.0 |
+
+Other completed jobs passed: the release-evidence contract, Linux unit and
+integration tests, upgrade E2E slice, shipping image upgrade, CDC crash/WAL,
+benchmarks, dbt, ASan, Phase 0, checked-LSN controls and all three light-E2E
+shards. The manual workflow conclusion is `failure` only because the
+supplemental macOS ARM64 unit job was cancelled before runner assignment and
+executed no steps. Exact-source Darwin ARM64 `just test-unit` passed 2,874
+tests locally. The cancellation was not retried. `PR correctness` was skipped
+by the manual-dispatch event and passed separately on current PR head
+`81514ae` in run `52523607277`. The draft pgvector verdict is green, but its
+package and installed tests remain skipped until the PR is ready.
+
+The broad E2E report records 219 skipped tests; that count is not part of the
+named 254-case Tier B inventory, whose required and observed case sets match
+with zero skips. The manual run uses zero Nextest retries. Its job logs and
+reports remain available in the linked workflow run.
+
+## Adjacent protected-recovery barrier boundary
+
+Separate draft PR #1894 demonstrates that a legacy 0.108.3 upgrade can write a
+same-transaction capture-discontinuity marker above the graph's earlier safe
+frontier when the migrated `source_xid` column has no default. Its isolated
+paired installed-extension regression passed on that PR's candidate, but the
+full 0.108.3→0.111.0 upgrade workflow `52509924949` did not qualify: the first
+attempt failed in the pre-existing ANN index test because its filenode
+assertion expected physical storage identity even though the test comment
+allows protected recovery to replace index storage. The upgrade run then
+skipped 13 tests, including the new rowwise barrier witness. The full failure
+log is retained by GitHub Actions. This boundary is not counted in PR #1891's
+254-case inventory; resolve and requalify it before claiming that specific
+legacy-buffer path.
+
 ## Independent review
 
 A separate reviewer inspected the exact source/test diff that became candidate

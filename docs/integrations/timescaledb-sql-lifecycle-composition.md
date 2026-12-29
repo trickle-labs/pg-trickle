@@ -111,6 +111,43 @@ transcripts per architecture are retained under
 The separate v0.112.0 frozen release-package gate remains required after this
 development-package qualification.
 
+## Additional exact-source manual CI
+
+Manual CI run
+[52509507891](https://github.com/trickle-labs/pg-trickle/actions/runs/52509507891)
+ran on the same runtime/test candidate `d6f9d83cba5e83f02271071b56af4c4f6698f5c1`;
+the later PR head `81514ae49d0dc2e3a0d1a4f0b8ef89773037161a` changes only
+documentation and retained evidence. Its main E2E suite passed 2,936 tests
+with 219 reported skips; the TPC-H-derived suite passed 21/21; sequential
+refresh passed 145/145; and all 13 historical extension-upgrade routes passed.
+These suites had zero failures and retries. The job-level reports are in the
+linked GitHub run.
+
+The workflow aggregate concluded `failure` because its supplemental macOS
+ARM64 scheduled/manual unit job was cancelled before runner assignment and
+executed no steps. Exact-source Darwin ARM64 `just test-unit` passed 2,874
+tests locally; the hosted cancellation was preserved and not retried. The
+manual-dispatch `PR correctness` and sensitive E2E gates were skipped by their
+event conditions; current PR-head `PR correctness` passed separately in run
+`52523607277`. The draft pgvector verdict passed, but its package and installed
+tests were skipped; they remain pending ready-PR qualification. The 219 skips
+in the broad suite are separate from the required Tier B inventory, where all
+254 required cases passed with zero skips.
+
+## Adjacent legacy recovery boundary
+
+Separate draft PR #1894 found that a legacy 0.108.3 upgrade may create
+same-transaction discontinuity markers above the earlier safe frontier when
+the migrated `source_xid` column has no default. Its isolated installed
+regression passed, but the full 0.108.3→0.111.0 workflow `52509924949` did not
+qualify: the first attempt failed in the ANN index test because it asserted
+the physical filenode stayed constant across protected recovery, despite the
+test comment allowing index storage replacement. That failure stopped the
+job before 13 tests, including the new barrier witness, ran. PR #1891 does not
+count this legacy-buffer case in its 254-case inventory. Keep that limitation
+explicit until the test oracle is corrected and the barrier witness is
+qualified on the integrated candidate.
+
 ## Earlier inventories and first-attempt failures
 
 The preceding development-package matrix passed 248/248 on candidate

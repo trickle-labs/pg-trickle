@@ -291,6 +291,18 @@ reports and upgrade command transcripts are retained in the
 [current composition evidence](../../tests/release/evidence/v0.112.0-pr1891-composition/hosted-runs/52508443244/final/)
 and summarized in the [composition report](timescaledb-sql-lifecycle-composition.md).
 
+Supplemental manual CI run
+[52509507891](https://github.com/trickle-labs/pg-trickle/actions/runs/52509507891)
+passed the broad E2E suite (2,936 passed, 219 skipped), TPC-H-derived
+correctness (21/21), sequential-refresh E2E (145/145) and all 13 historical
+pg_trickle upgrade routes on the same runtime/test candidate. Its overall
+workflow result was `failure` only because a supplemental macOS ARM64 unit
+job was cancelled before runner assignment; exact-source Darwin ARM64 unit
+tests passed locally. The 254-case Tier B reports remain the required matrix
+evidence and contain zero skips. The detailed job disposition and the
+unqualified adjacent legacy-buffer barrier boundary are recorded in the
+[composition report](timescaledb-sql-lifecycle-composition.md).
+
 This development-package result is not frozen v0.112.0 release qualification.
 The preceding 248/248 run on candidate
 `7260228fd091eb27c3ad210650b5fe5dc44cdd60` remains historical for its original

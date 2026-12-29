@@ -148,6 +148,13 @@ generator's `Path | None` annotation. The same catalog and CI-allocation checks
 passed with the task-local Python 3.12 first on `PATH`. This repeats the known
 interpreter limitation; it is not a generated-catalog or allocation failure.
 
+After the final manual-CI evidence update, `just check-docs-drift` again ran
+through system Python 3.9 and stopped at the same `Path | None` annotation.
+Rerunning the unchanged recipe with
+`PATH=/private/tmp/pgtrickle-pr1891-tools:$PATH` selected Python 3.12 and passed.
+The failed interpreter attempt is retained here; it is not a documentation
+drift failure.
+
 Exact-candidate Tier B run [52457591710](https://github.com/trickle-labs/pg-trickle/actions/runs/52457591710),
 source `c694561667cde2c47c5acf7282d53f10baec2a9e`, first failed the ARM64
 TimescaleDB 2.31.2 configuration at `test_timescaledb_logical_restore_adopts_and_reinitializes_time_bucket_consumers`.
