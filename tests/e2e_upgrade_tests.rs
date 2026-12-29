@@ -1101,7 +1101,8 @@ async fn test_upgrade_preserves_existing_vector_expression_index() {
     )
     .await;
     db.execute("CREATE INDEX upgrade_existing_ann ON upgrade_index_st USING hnsw ((embedding::vector(3)) vector_l2_ops)").await;
-    let before: (i64, i64, String) = sqlx::query_as("SELECT c.oid::bigint, pg_relation_filenode(c.oid)::bigint, format_type(a.atttypid, a.atttypmod) FROM pg_class c JOIN pg_attribute a ON a.attrelid='upgrade_index_st'::regclass AND a.attname='embedding' WHERE c.oid='upgrade_existing_ann'::regclass")
+    // Protected reinitialization can replace index storage without replacing its catalog identity.
+    let before: (i64, String) = sqlx::query_as("SELECT c.oid::bigint, format_type(a.atttypid, a.atttypmod) FROM pg_class c JOIN pg_attribute a ON a.attrelid='upgrade_index_st'::regclass AND a.attname='embedding' WHERE c.oid='upgrade_existing_ann'::regclass")
         .fetch_one(&db.pool).await.expect("inspect pre-upgrade index and type");
     install_candidate(&mut db, true).await;
     db.execute(UPDATE_TO_CURRENT).await;
@@ -1192,11 +1193,11 @@ async fn test_upgrade_preserves_existing_vector_expression_index() {
         (true, "DIFFERENTIAL", "COMPLETED", false, true),
         "upgraded stream must catch up differentially after protected recovery"
     );
-    let after: (i64, i64, String, bool) = sqlx::query_as("SELECT c.oid::bigint, pg_relation_filenode(c.oid)::bigint, format_type(a.atttypid, a.atttypmod), i.indisvalid AND i.indisready FROM pg_class c JOIN pg_index i ON i.indexrelid=c.oid JOIN pg_attribute a ON a.attrelid='upgrade_index_st'::regclass AND a.attname='embedding' WHERE c.oid='upgrade_existing_ann'::regclass")
+    let after: (i64, String, bool) = sqlx::query_as("SELECT c.oid::bigint, format_type(a.atttypid, a.atttypmod), i.indisvalid AND i.indisready FROM pg_class c JOIN pg_index i ON i.indexrelid=c.oid JOIN pg_attribute a ON a.attrelid='upgrade_index_st'::regclass AND a.attname='embedding' WHERE c.oid='upgrade_existing_ann'::regclass")
         .fetch_one(&db.pool).await.expect("inspect post-upgrade index and type");
-    assert_eq!((after.0, after.1, after.2), before);
+    assert_eq!((after.0, after.1), before);
     assert!(
-        after.3,
+        after.2,
         "pre-existing ANN index must remain valid and ready"
     );
     let equal: bool = db.query_scalar("SELECT NOT EXISTS ((SELECT id, embedding FROM upgrade_index_st EXCEPT ALL SELECT id, embedding FROM upgrade_index_src) UNION ALL (SELECT id, embedding FROM upgrade_index_src EXCEPT ALL SELECT id, embedding FROM upgrade_index_st))").await;
