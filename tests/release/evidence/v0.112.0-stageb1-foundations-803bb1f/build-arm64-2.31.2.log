@@ -1,0 +1,77 @@
+#0 building with "desktop-linux" instance using docker driver
+
+#1 [internal] load build definition from Dockerfile.e2e-timescaledb
+#1 transferring dockerfile: 1.29kB 0.0s done
+#1 WARN: InvalidDefaultArgInFrom: Default value for ARG ${TIMESCALEDB_IMAGE} results in empty or invalid base image name (line 6)
+#1 DONE 0.0s
+
+#2 [internal] load metadata for docker.io/library/pg_trickle_e2e:b1-803bb1f-arm64-hooks
+#2 DONE 0.0s
+
+#3 [internal] load metadata for docker.io/timescale/timescaledb-ha:pg18.7-ts2.31.2@sha256:e3777b7d120cd448606f32b3e1fd020d9931c32f7a63f3d3dff51cb560b61d6e
+#3 DONE 1.3s
+
+#4 [internal] load .dockerignore
+#4 transferring context: 904B done
+#4 DONE 0.0s
+
+#5 [stage-1 1/4] FROM docker.io/library/pg_trickle_e2e:b1-803bb1f-arm64-hooks@sha256:7adfcd03bcc9c6350fc2186d6aec59d0b0e17933b54127454a6d472c7852223f
+#5 resolve docker.io/library/pg_trickle_e2e:b1-803bb1f-arm64-hooks@sha256:7adfcd03bcc9c6350fc2186d6aec59d0b0e17933b54127454a6d472c7852223f done
+#5 DONE 0.2s
+
+#6 [timescaledb 1/1] FROM docker.io/timescale/timescaledb-ha:pg18.7-ts2.31.2@sha256:e3777b7d120cd448606f32b3e1fd020d9931c32f7a63f3d3dff51cb560b61d6e
+#6 resolve docker.io/timescale/timescaledb-ha:pg18.7-ts2.31.2@sha256:e3777b7d120cd448606f32b3e1fd020d9931c32f7a63f3d3dff51cb560b61d6e done
+#6 sha256:f61f663dd4e30c8b8611b30ddf0fe4eb23df914bc205484f165bdc1c697b2421 0B / 674.22MB 0.2s
+#6 sha256:f61f663dd4e30c8b8611b30ddf0fe4eb23df914bc205484f165bdc1c697b2421 37.75MB / 674.22MB 1.4s
+#6 sha256:f61f663dd4e30c8b8611b30ddf0fe4eb23df914bc205484f165bdc1c697b2421 74.45MB / 674.22MB 2.7s
+#6 sha256:f61f663dd4e30c8b8611b30ddf0fe4eb23df914bc205484f165bdc1c697b2421 113.25MB / 674.22MB 3.9s
+#6 sha256:f61f663dd4e30c8b8611b30ddf0fe4eb23df914bc205484f165bdc1c697b2421 150.99MB / 674.22MB 5.1s
+#6 sha256:f61f663dd4e30c8b8611b30ddf0fe4eb23df914bc205484f165bdc1c697b2421 186.65MB / 674.22MB 6.3s
+#6 sha256:f61f663dd4e30c8b8611b30ddf0fe4eb23df914bc205484f165bdc1c697b2421 225.44MB / 674.22MB 7.5s
+#6 sha256:f61f663dd4e30c8b8611b30ddf0fe4eb23df914bc205484f165bdc1c697b2421 260.05MB / 674.22MB 8.6s
+#6 sha256:f61f663dd4e30c8b8611b30ddf0fe4eb23df914bc205484f165bdc1c697b2421 298.84MB / 674.22MB 9.8s
+#6 sha256:f61f663dd4e30c8b8611b30ddf0fe4eb23df914bc205484f165bdc1c697b2421 334.50MB / 674.22MB 11.1s
+#6 sha256:f61f663dd4e30c8b8611b30ddf0fe4eb23df914bc205484f165bdc1c697b2421 370.15MB / 674.22MB 12.6s
+#6 sha256:f61f663dd4e30c8b8611b30ddf0fe4eb23df914bc205484f165bdc1c697b2421 404.75MB / 674.22MB 14.1s
+#6 sha256:f61f663dd4e30c8b8611b30ddf0fe4eb23df914bc205484f165bdc1c697b2421 440.40MB / 674.22MB 15.6s
+#6 sha256:f61f663dd4e30c8b8611b30ddf0fe4eb23df914bc205484f165bdc1c697b2421 478.15MB / 674.22MB 17.0s
+#6 sha256:f61f663dd4e30c8b8611b30ddf0fe4eb23df914bc205484f165bdc1c697b2421 515.90MB / 674.22MB 18.2s
+#6 sha256:f61f663dd4e30c8b8611b30ddf0fe4eb23df914bc205484f165bdc1c697b2421 553.65MB / 674.22MB 19.4s
+#6 sha256:f61f663dd4e30c8b8611b30ddf0fe4eb23df914bc205484f165bdc1c697b2421 591.40MB / 674.22MB 21.2s
+#6 sha256:f61f663dd4e30c8b8611b30ddf0fe4eb23df914bc205484f165bdc1c697b2421 629.15MB / 674.22MB 22.4s
+#6 sha256:f61f663dd4e30c8b8611b30ddf0fe4eb23df914bc205484f165bdc1c697b2421 663.75MB / 674.22MB 23.4s
+#6 sha256:f61f663dd4e30c8b8611b30ddf0fe4eb23df914bc205484f165bdc1c697b2421 674.22MB / 674.22MB 24.0s done
+#6 extracting sha256:f61f663dd4e30c8b8611b30ddf0fe4eb23df914bc205484f165bdc1c697b2421
+#6 extracting sha256:f61f663dd4e30c8b8611b30ddf0fe4eb23df914bc205484f165bdc1c697b2421 10.5s done
+#6 DONE 34.5s
+
+#6 [timescaledb 1/1] FROM docker.io/timescale/timescaledb-ha:pg18.7-ts2.31.2@sha256:e3777b7d120cd448606f32b3e1fd020d9931c32f7a63f3d3dff51cb560b61d6e
+#6 extracting sha256:4f4fb700ef54461cfa02571ae0db9a0dc1e0cdb5577484a6d75e68dc38e8acc1 done
+#6 DONE 34.6s
+
+#7 [stage-1 2/4] COPY --from=timescaledb /usr/share/postgresql/18/extension/timescaledb* /usr/share/postgresql/18/extension/
+#7 DONE 1.1s
+
+#8 [stage-1 3/4] COPY --from=timescaledb /usr/lib/postgresql/18/lib/timescaledb* /usr/lib/postgresql/18/lib/
+#8 DONE 1.5s
+
+#9 [stage-1 4/4] RUN sed -i "s/^shared_preload_libraries = 'pg_trickle'/shared_preload_libraries = 'timescaledb,pg_trickle'/"       /usr/share/postgresql/postgresql.conf.sample &&     grep -Fqx "shared_preload_libraries = 'timescaledb,pg_trickle'"       /usr/share/postgresql/postgresql.conf.sample &&     printf '%s\n'       "timescaledb.telemetry_level = 'off'"       "max_locks_per_transaction = 128"       >> /usr/share/postgresql/postgresql.conf.sample &&     ldd /usr/lib/postgresql/18/lib/timescaledb.so
+#9 0.186 	linux-vdso.so.1 (0x0000ffff89f58000)
+#9 0.186 	libc.so.6 => /lib/aarch64-linux-gnu/libc.so.6 (0x0000ffff89d40000)
+#9 0.186 	/lib/ld-linux-aarch64.so.1 (0x0000ffff89f10000)
+#9 DONE 0.2s
+
+#10 exporting to image
+#10 exporting layers
+#10 exporting layers 24.8s done
+#10 exporting manifest sha256:088ca3d14879e919b9a3563faa2fdf4340c9bd05a4acce92c816f4ca4907c82d done
+#10 exporting config sha256:943c3e24219b99e3fccc640d79405e10b2f45e62e327f4f9d85b3c426fd3d20e done
+#10 exporting attestation manifest sha256:74d81ef9f7838e077a1db56bb5266d120d640730547cd6e616e24ac9993351ba done
+#10 exporting manifest list sha256:62acac7bb5ddbe67d0f0c0125888884df6a15434dc2782d43f8ef69d10f86498 done
+#10 naming to docker.io/library/pg_trickle_e2e_timescaledb:b1-803bb1f-arm64-2.31.2 done
+#10 unpacking to docker.io/library/pg_trickle_e2e_timescaledb:b1-803bb1f-arm64-2.31.2
+#10 unpacking to docker.io/library/pg_trickle_e2e_timescaledb:b1-803bb1f-arm64-2.31.2 5.1s done
+#10 DONE 30.0s
+
+ [33m1 warning found (use docker --debug to expand):
+[0m - InvalidDefaultArgInFrom: Default value for ARG ${TIMESCALEDB_IMAGE} results in empty or invalid base image name (line 6)

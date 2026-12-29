@@ -655,8 +655,11 @@ current logical chunk membership after PR 2's source and topology locks are
 acquired. The baseline stores source, hypertable, dimension, grouping-query
 and typed range identity in the existing dependency JSON; it is not a new
 catalog column or a public retention setting. Missing or malformed baseline
-metadata cannot authorize an incremental removal. Baseline promotion after
-protected recovery is in the same result-state transaction.
+metadata cannot authorize an incremental removal. Ordinary protected recovery
+and retention certification are separate outcomes. The retention-specific
+baseline is promoted in the result-state transaction only when protected
+evidence is qualified; a normal FULL rebuild does not by itself certify or
+replace that baseline.
 
 Protected reads require READ COMMITTED. The reused PR 2 order pins source
 roots in ACCESS SHARE, takes source-root and descendant SHARE UPDATE EXCLUSIVE
@@ -690,7 +693,9 @@ select incremental deletion because source-driven removal has no pre-removal
 CDC catch-up witness. Each consumer keeps its own baseline and reinitializes
 independently. A rebuild from surviving rows is not generally equivalent to a
 cutoff-defined TRIM result: each eligible case needs an independent oracle
-that incorporates cutoff, grouping and alignment semantics. The proof is constructed in the shared
+that incorporates cutoff, grouping and alignment semantics. Retention baseline
+promotion requires qualified protected evidence; ordinary recovery cannot
+promote it. The proof is constructed in the shared
 `reconcile_source_descendants` path after topology and capture-function locks,
 so both manual refresh and scheduler-triggered reinitialization use the same
 check. An ordinary source refresh without retention metadata continues to use
@@ -768,6 +773,27 @@ compares each protected result with the applicable cutoff reference in both
 directions. This verifies the observed removals against cutoff semantics for
 this fixture, including a group that must remain and a later group that must
 expire.
+
+Candidate `803bb1f0ef790fe0887531fdc8b603e5d5b70c1b` adds a regression for
+retention-baseline isolation. The March 2/March 3 `ExpiredRangeRemains` case
+still recovers from current source data, but its per-consumer retention
+baseline is asserted unchanged. Inspection had found that protected FULL
+reinitialization could otherwise promote retention metadata even when only
+ordinary recovery had succeeded. Promotion now requires qualified protected
+evidence. The exact candidate's installed-extension witness passed once with
+zero retries on AMD64 and ARM64, PostgreSQL 18.7, and TimescaleDB 2.31.2,
+2.32.1 and 2.32.3 (six selected runs, one test passed per run, 13 sibling
+tests filtered in each run). The package used the test-hook feature and is a
+development package, not release-package qualification. Image IDs, package
+hashes, commands and raw logs are in the [B1 foundations evidence
+record](../../tests/release/evidence/v0.112.0-stageb1-foundations-803bb1f/README.md).
+
+The B1.0–B1.2 status remains **partial**. These six runs repeat the one
+cutoff/lock fixture; they do not cover the required attachment, reattachment,
+split/merge, compression, autonomous policy, capture-function change, three
+execution-window, shared-CDC ownership, injected-failure, savepoint, and
+downstream matrices. No independent foundational review has been completed.
+Keep PR #1889 draft and all public hypertable retention capabilities disabled.
 
 Independent review found a false-qualification case where partial source
 removal left a complete but still-expired logical range. The current proof
