@@ -1386,7 +1386,6 @@ async fn test_upgrade_v1083_rowwise_keyless_join_reconciles_legacy_baseline() {
             "legacy change buffer should regain nullable source_xid without a default"
         );
     }
-
     let (legacy_history_unbound, needs_reinit, generation): (bool, bool, i64) = sqlx::query_as(
         "SELECT count(h.refresh_id) > 0 AND bool_and(h.contract_generation IS NULL), \
                     s.needs_reinit, s.contract_generation \
@@ -1405,6 +1404,22 @@ async fn test_upgrade_v1083_rowwise_keyless_join_reconciles_legacy_baseline() {
     assert!(
         !needs_reinit,
         "this non-aggregate join must reach history-based baseline invalidation"
+    );
+    let legacy_topology_unknown: bool = sqlx::query_scalar(
+        "SELECT bool_and(\
+             NOT (d.column_snapshot ? 'source_kind') \
+             AND NOT (d.column_snapshot ? 'is_hypertable') \
+             AND NOT (d.column_snapshot ? 'partition_descendant_oids')) \
+         FROM pgtrickle.pgt_dependencies d \
+         JOIN pgtrickle.pgt_stream_tables s USING (pgt_id) \
+         WHERE s.pgt_name = 'upgrade_rowwise_st' AND d.source_type = 'TABLE'",
+    )
+    .fetch_one(&db.pool)
+    .await
+    .expect("inspect legacy topology metadata");
+    assert!(
+        legacy_topology_unknown,
+        "the 0.108.3 source snapshots must route recovery through conservative CDC rebuild"
     );
     let frontier_sql = "SELECT frontier::text FROM pgtrickle.pgt_stream_tables \
                         WHERE pgt_name = 'upgrade_rowwise_st'";
