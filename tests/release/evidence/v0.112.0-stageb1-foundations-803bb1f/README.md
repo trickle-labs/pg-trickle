@@ -42,6 +42,31 @@ unknown and cannot authorize certification.
 | Post-removal live-source equality without cutoff reference | Insufficient proof of TRIM equivalence. |
 | Other range, timezone/DST, query-shape, topology, or late-write cases | Not qualified by this focused witness; retain conservative rejection or ordinary recovery. |
 
+Required semantic-case inventory for B1.0:
+
+| Case | Evidence/disposition |
+|---|---|
+| One removed complete expired group | Installed positive fixture matches its independent cutoff oracle; this exact fixture only. |
+| Multiple removed complete expired groups | Pure range proof covers unions; no installed exact-result witness in this candidate. Not qualified. |
+| Surviving group starts at cutoff | March 3 cutoff reference keeps the boundary group in the installed witness. |
+| Removed range ends at cutoff | Exact half-open boundary is exercised by the complete-group fixture; broader typed matrix remains outstanding. |
+| Surviving expired range | Installed March 2/March 3 counterexample rejects certification as `ExpiredRangeRemains`. |
+| Surviving range crosses cutoff | Not exercised in installed SQL; conservative non-certification required. |
+| Non-aligned cutoff | Pure group proof rejects partial alignment; no installed matrix. |
+| Partial-group removal | Pure proof rejects; installed incomplete-group path performs ordinary recovery without certification. |
+| Removed range outside expected expiry interval | Not exercised; lifecycle recovery may proceed, but no TRIM certification is established. |
+| Newly created historical chunk | A post-removal old-time insert is covered by ordinary maintenance only; it does not establish retention certification. |
+| Late write into a surviving expired range | Not qualified; do not certify. |
+| Empty source after complete removal | Pure no-member range proof exists; no installed empty-source exact-result case. |
+| Missing prior baseline | Installed ordinary recovery does not infer prior empty membership. |
+| Stale source/dimension/query identity | Pure identity checks reject mismatch; installed identity matrix remains incomplete. |
+| Malformed/contradictory range metadata | Pure checks reject malformed and contradictory fixtures; installed corruption matrix remains incomplete. |
+| Unsupported time dimension or grouping | Pure dimension/bucket rejection exists; full installed unsupported-shape matrix remains incomplete. |
+| Physical storage change without logical removal | No retention expiry may be inferred; physical-only lifecycle witness is not in this candidate matrix. |
+
+The pure decision tests support conservative disposition but do not replace
+installed-extension evidence for the unqualified rows.
+
 The `ExpiredRangeRemains` guard and March 2/March 3 counterexample are
 preserved. A defect was found in the existing baseline transition: any
 protected FULL reinitialization could promote a new TRIM baseline, including
@@ -70,6 +95,29 @@ consumers, all DML shapes, all three requested execution windows, lock-order
 deadlock freedom, cancellation/timeout cleanup, or protection against every
 catalog snapshot/isolation interaction. Those are B1.1 blockers.
 
+Required concurrency-case inventory for B1.1:
+
+| Operation/window | Observed disposition |
+|---|---|
+| A: `drop_chunks()` after candidate/advisory observation, before protected action | It completed before authoritative action; protected execution reread current topology and reconciled it. |
+| B: source INSERT after protected revalidation, before transaction commit | It waited on the held relation lock, resumed after commit, and wrote one CDC row. |
+| C: `drop_chunks()` after protected result/reference evaluation, before commit | It waited on the pending AccessExclusive relation lock and resumed after commit. |
+| Logical chunk removal | Executed `drop_chunks()`; observed wait in the protected transaction. |
+| Populated attachment or reattachment | Not run. |
+| Supported replacement, split, or merge | Not run. |
+| Ordinary first-write rollover | No dedicated witness. |
+| Late historical chunk creation | Ordinary post-removal write is tested, but not a concurrent topology-creation interleaving. |
+| Compression/decompression or columnstore conversion | Not run; no logical-continuity inference. |
+| Autonomous retention or columnstore policy | Not run through TimescaleDB job scheduling. |
+| Capture-function replacement, attributes, shadowing, trigger rebuild | Not run. |
+| Concurrent second consumer refresh or lagging-consumer refresh | Consumers are exercised sequentially; simultaneous refresh lock ordering is not tested. |
+| Concurrent insert | One insert is observed waiting then committing with CDC. |
+| Concurrent update/delete or writes into a surviving expired range | Not run. |
+| Unsupported isolation, lock timeout, cancellation, opposing lock order | Not run in this matrix. |
+
+The lock fixture asserts current lock modes and target relations with bounded
+activity/lock-state polling; it is not a test of unlisted operations.
+
 ## Transactional observations and gaps
 
 The existing focused fixture covers separate consumer baselines, a prior and
@@ -81,6 +129,23 @@ or failure-injection qualification. Exact CDC row ownership and cleanup with a
 lagging consumer, refresh order reversal, savepoint rollback, injected failures
 at each internal boundary, cancellation, and downstream rollback/catch-up are
 not all established by these runs. Those are B1.2 blockers.
+
+Required transactional-case inventory for B1.2:
+
+| Invariant/case | Observed disposition |
+|---|---|
+| Two independent consumer frontiers/baselines | Existing fixture observes different consumer baselines/frontiers and one consumer's refresh does not advance the other. |
+| Consumer refresh order reversed | Not run. |
+| Shared CDC changes still required by lagging consumer | No exact change-identity cleanup assertion in this candidate; not qualified. |
+| Shared cleanup after all consumers safely advance | Not qualified. |
+| Failure after advisory observation/protection/revalidation | No failure hooks at these boundaries; not run. |
+| Failure during protected reconstruction or after result changes | Existing full transaction rollback witness leaves result/frontier unchanged; not a systematic injected-failure matrix. |
+| Failure before frontier finalization/around CDC cleanup/baseline promotion | Not injected. Counterexample separately asserts retention baseline is not promoted. |
+| Savepoint rollback | Not run. |
+| Full transaction rollback and retry | Full rollback witness passes; a subsequent ordinary maintenance call is exercised. |
+| Consumer refresh rollback while another consumer remains active | Not run. |
+| Downstream stream table result/frontier | Not run in this retention-specific fixture. |
+| Independent session verification of all result/frontier/CDC/baseline/configuration state after rollback | Result/frontier and retention baseline are checked; complete state comparison is not present. |
 
 ## Installed-extension matrix
 
