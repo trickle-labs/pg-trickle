@@ -182,22 +182,19 @@ named 254-case Tier B inventory, whose required and observed case sets match
 with zero skips. The manual run uses zero Nextest retries. Its job logs and
 reports remain available in the linked workflow run.
 
-## Adjacent protected-recovery barrier boundary
+## Historical adjacent protected-recovery barrier attempt
 
-Separate draft PR #1894 demonstrates that a legacy 0.108.3 upgrade can write a
-same-transaction capture-discontinuity marker above the graph's earlier safe
-frontier when the migrated `source_xid` column has no default. Its isolated
-paired installed-extension regression passed on that PR's candidate, but the
-full 0.108.3→0.111.0 upgrade workflow `52509924949` did not qualify: the first
-attempt failed in the pre-existing ANN index test because its filenode
-assertion expected physical storage identity even though the test comment
-allows protected recovery to replace index storage. The upgrade run then
-skipped 13 tests, including the new rowwise barrier witness. The full failure
-log is retained by GitHub Actions. This boundary is not counted in PR #1891's
-254-case inventory; resolve and requalify it before claiming that specific
-legacy-buffer path.
+Before integration into #1891, separate draft PR #1894 showed that a legacy
+0.108.3 upgrade could place a same-transaction capture-discontinuity marker
+above the graph earlier safe frontier when migrated `source_xid` had no
+default. Its full workflow `52509924949` first failed in the ANN index test
+because the assertion required physical filenode identity across protected
+recovery. The failure stopped the job before the rowwise barrier witness ran.
+This failed attempt is retained and is not counted as qualification. The
+corrected ANN eligibility oracle, runtime fix and stronger witness are
+recorded in the current-candidate follow-up at the end of this report.
 
-## Independent review
+## Independent review of prior candidate `d6f9d83`
 
 A separate reviewer inspected the exact source/test diff that became candidate
 `d6f9d83`. The review focused on MIN/MAX and HAVING, persisted function
@@ -209,8 +206,9 @@ reviews.
 
 ## Qualification boundary
 
-The local images and dirty-worktree focused runs remain diagnostic evidence;
-they do not replace the exact-candidate hosted run above. The 248/248 run
+The local images and dirty-worktree focused runs for earlier candidates remain
+diagnostic evidence; they do not replace their exact-candidate hosted runs.
+The 248/248 run
 predates the three native controls, and the pre-PR 3B 222/222 run has its own
 base/runtime revision. Both results remain historical. Public hypertable
 TRIM, RETAIN, automatic delete-with-source, and managed source removal remain
@@ -357,3 +355,131 @@ sessions. Candidate 7260228 holds one connection for the paired check while
 keeping persisted defining-path and TimescaleDB function identity checks. The
 corrected exact-candidate run above passes all six cells. The historical
 APPEND_ONLY assertion failure remains preserved in the older PR 3C report.
+
+## Current integrated recovery-barrier follow-up
+
+Current runtime/test candidate: `e5a5df3ad8363e55d1bde41887fe1ea50b162779`.
+Base and integrated PR 3B revision: `2e377eebfa3f510d3ffde0b08761b8f6b8f101f1`.
+The branch carries runtime commits `bd70dc82` and `02c6dd2c` and test commit
+`e5a5df3`. The runtime explicitly tags native and hypertable T barriers with
+the source transaction XID. Only protected FULL/REINITIALIZE may include that
+current-XID barrier above its earlier shared tick; ordinary differential
+visibility remains capped. No release version or upgrade support floor changed.
+
+The legacy 0.108.3 upgrade witness drops `source_xid` defaults before
+extension upgrade and verifies nullable/no-default migration, unknown legacy
+topology, pending CDC, error-policy rollback, protected `REINITIALIZE/FULL`
+under configured `DIFFERENTIAL`, exact row images, contract identity, and two
+subsequent explicit-DML differential refreshes. The focused installed test
+passed 1/1 with zero retries. Command:
+
+```sh
+env PGS_E2E_IMAGE=pg_trickle_upgrade_e2e:latest PGS_UPGRADE_FROM=0.108.3 PGS_UPGRADE_TO=0.111.0 PGS_UPGRADE_HISTORICAL_DIR=/private/tmp/pr1891-historical-0.108.3-amd64 PGT_EXTENSION_DIR=/private/tmp/pr1891-local-candidate scripts/run_e2e_tests.sh --test e2e_upgrade_tests --run-ignored all --retries 0 --no-fail-fast -E 'test(test_upgrade_v1083_rowwise_keyless_join_reconciles_legacy_baseline)'
+```
+
+The supported v0.106.1 direct-upgrade floor also passed the complete upgrade
+binary: 47/47, zero skipped, zero retries. Nextest run ID was
+`51bbd4d1-80d1-4df7-9096-e5fb3c74e98a`; harness run ID was
+`full-e2e-76270-1798554836`.
+
+```sh
+env PGS_E2E_IMAGE=pg_trickle_upgrade_e2e:latest PGS_UPGRADE_FROM=0.106.1 PGS_UPGRADE_TO=0.111.0 PGT_EXTENSION_DIR=/private/tmp/pr1891-local-candidate scripts/run_e2e_tests.sh --test e2e_upgrade_tests --run-ignored all --retries 0 --no-fail-fast
+```
+
+Local image ID: `sha256:2b41ff1d1aaf45c3108b1e1e769c06c06351ba74b095d0b0fd37b0137cbc5836`.
+Candidate 0.111.0 package files used by the focused test:
+
+| File | SHA-256 |
+|---|---|
+| `pg_trickle.so` | `b4a3845976e9e978ff12451106c9f7e5f9be136a9c6c32f6a16d6e17be477cd8` |
+| `pg_trickle--0.111.0.sql` | `095073526dc95fe5b772ea32247f6977b3272f8297d14910721c20ece7c7ddd0` |
+| Historical 0.108.3 `pg_trickle.so` | `9f0939804ff2b2114b92874ec71be5172ad0e6705cd28d66990a66505562e8d1` |
+
+The focused upgrade image uses the pinned PostgreSQL 18.7 base
+`sha256:ece55f7868da684e400f82f1030a050718adbdd65c23aa500c486f6e2950dc0f`,
+pgvector 0.8.7 base `sha256:c29f30688a9ad961691bdf0ec1650717cc132a5814619d80f80463d6e4c42e47`,
+and builder `sha256:bcd955f0be91920f9080d1efc4399dc5376341fd1db0fa175a96544545d5fd92`.
+
+The exact-candidate Tier B run
+[52539653876](https://github.com/trickle-labs/pg-trickle/actions/runs/52539653876)
+completed successfully on source/test candidate
+`e5a5df3ad8363e55d1bde41887fe1ea50b162779`, base
+`2e377eebfa3f510d3ffde0b08761b8f6b8f101f1`, PostgreSQL 18.7, and development
+package 0.111.0. All expected case IDs exactly matched observed IDs.
+
+| Configuration | AMD64 | ARM64 | Total |
+|---|---:|---:|---:|
+| TimescaleDB 2.31.2 | 37/37 | 37/37 | 74/74 |
+| TimescaleDB 2.32.1 | 37/37 | 37/37 | 74/74 |
+| TimescaleDB 2.32.3 | 37/37 | 37/37 | 74/74 |
+| Native PostgreSQL | 10/10 | 10/10 | 20/20 |
+| Upgrade orders | 6/6 | 6/6 | 12/12 |
+| **Total** | **127/127** | **127/127** | **254/254** |
+
+The 35-case TimescaleDB baseline is unchanged in the current required sets;
+the two additions are scheduler resumption after restart with pending CDC and
+pg_trickle upgrade with pending CDC. Native controls retain the previous six
+and add four witnesses for MIN/MAX after HAVING, changed-source rejection,
+persisted search-path resolution, and nested-view uncaptured-column rejection.
+The 12 upgrade witnesses cover direct TimescaleDB 2.31.2→2.32.1 and
+2.31.2→2.32.3 plus the 2.31.2→2.32.1→2.32.3 chain, each with TimescaleDB-first
+and pg_trickle-first extension order.
+
+There were zero failures, retries, skips, or unexplained exclusions. The
+per-cell `qualification.json` files retain required and observed case IDs,
+the development-package payload and installed-library hashes, and image IDs.
+Per-case SQL/strategy logs and the upgrade-order report files are under
+[`hosted-runs/52539653876/`](hosted-runs/52539653876/). Extracted package
+payload copies were removed after their exact hashes were preserved in the
+reports.
+
+The candidate package payload SHA-256 is
+`602a1fd5dd662ac94eec0c667c4dbc4d015829e5940537a58f16f8b546d998c5` on AMD64
+and `ad12d67f7d4adc30df05d40882a7d6c40859936ea3e0eae1f92891f69489034d` on
+ARM64. The installed `pg_trickle.so` hashes are
+`65b6787aaf86f1b2e296835b4fd9dfdcfaf0853a412822c5fb0963b3271bde28` and
+`e7d0de692b07353d91549d6d7bc1975a1972fed32d94df7cb35ff49ba0569b06`,
+respectively. PostgreSQL/TimescaleDB image IDs by cell are recorded in each
+qualification report alongside the pinned base image and platform digest.
+
+Broad manual CI run
+[52540080704](https://github.com/trickle-labs/pg-trickle/actions/runs/52540080704)
+has passed CDC crash/WAL qualification; its full E2E job is still running.
+That run is not yet counted as a complete broad-CI pass. The earlier `d6f9d83`
+254/254 and pre-PR 3B `8281a6c` 222/222 reports remain historical and
+revision-bound.
+
+The local AMD64 v0.106.1→0.111.0 upgrade binary passed 47/47 with zero retries
+or skips. A separate local ARM64 attempt ran 27/47 tests before all DB-backed
+cases failed because Testcontainers tried to pull the task-local image tag
+`pg_trickle_upgrade_e2e_e5_arm64:latest`; it is not counted as upgrade
+qualification. The exact-candidate hosted matrix above does qualify the
+TimescaleDB upgrade-order witnesses on both architectures.
+
+Independent review of exact candidate `e5a5df3` found no blocking runtime
+issue. It confirmed the group rescan covers hidden HAVING rows and deleted
+current extrema, with exact output and downstream checks across protected
+recovery and restart; exact bag comparisons are symmetric `EXCEPT ALL`, and
+differential assertions require concrete strategy/effective-mode agreement.
+The persisted defining path and Timescale function identities are checked
+after restore; REINITIALIZE remains identity-bound and excludes an unrelated
+fresh FULL. The reviewer noted that the post-frontier T count can be vacuous
+if cleanup already removed the marker. The two-consumer recovery witness
+observes the barrier before recovery and after the faster consumer recovers,
+then checks both consumers and subsequent differential maintenance. It covers
+shared cleanup safety but does not directly exercise the current-XID-above-
+bound branch. The old broad 0.108.3 workflow `52509924949` failed first on
+an overstrict ANN filenode assertion before the barrier test ran. That attempt
+is preserved and was not blindly retried; the corrected ANN eligibility oracle
+remains in the current candidate.
+
+The shared PR 3B test allocations and workflow paths were retained while PR
+3C composition IDs were added. The #1894 test conflict was resolved by keeping
+#1891’s stronger exact-multiset, actual-strategy, identity and frontier
+assertions and adding only nullable/no-default legacy-buffer assertions. Stage
+B1 receives ordinary SQL/lifecycle evidence and reusable restore/upgrade
+infrastructure, not retention-specific proof. #1889 owns its cutoff baseline
+and action-boundary witness; public hypertable retention remains disabled.
+
+Frozen v0.112.0 release-package qualification remains a release gate, separate
+from this development-package PR proof.

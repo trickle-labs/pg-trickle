@@ -68,7 +68,7 @@ The native PostgreSQL matrix includes the focused MIN/MAX/HAVING control.
 Unsupported upstream operations remain explicitly unavailable or rejected in
 the shared compatibility matrix rather than being simulated as supported.
 
-## Final expanded inventory and exact-candidate qualification
+## Prior expanded inventory (`d6f9d83`; revision-bound)
 
 Hosted Tier B run
 [52508443244](https://github.com/trickle-labs/pg-trickle/actions/runs/52508443244)
@@ -134,19 +134,49 @@ tests were skipped; they remain pending ready-PR qualification. The 219 skips
 in the broad suite are separate from the required Tier B inventory, where all
 254 required cases passed with zero skips.
 
-## Adjacent legacy recovery boundary
+## Legacy 0.108.3 protected-recovery barrier
 
-Separate draft PR #1894 found that a legacy 0.108.3 upgrade may create
-same-transaction discontinuity markers above the earlier safe frontier when
-the migrated `source_xid` column has no default. Its isolated installed
-regression passed, but the full 0.108.3→0.111.0 workflow `52509924949` did not
-qualify: the first attempt failed in the ANN index test because it asserted
-the physical filenode stayed constant across protected recovery, despite the
-test comment allowing index storage replacement. That failure stopped the
-job before 13 tests, including the new barrier witness, ran. PR #1891 does not
-count this legacy-buffer case in its 254-case inventory. Keep that limitation
-explicit until the test oracle is corrected and the barrier witness is
-qualified on the integrated candidate.
+The legacy `source_xid` boundary from #1894 is integrated in PR #1891 runtime
+commits `bd70dc82` and `02c6dd2c`; test commit
+`e5a5df3ad8363e55d1bde41887fe1ea50b162779` keeps the stronger rowwise upgrade
+witness and adds the migrated nullable/no-default column assertions. Protected
+FULL/REINITIALIZE now includes same-transaction capture-discontinuity markers
+above the earlier shared tick. Ordinary DIFFERENTIAL still uses its capped
+visibility bound. No package version or upgrade floor changed.
+
+The witness preserves a pending source update, verifies that policy ERROR
+leaves the old frontier and buffer intact, then requires a completed actual
+REINITIALIZE/FULL with configured DIFFERENTIAL, generation and plan identity,
+exact row-image multiset equality, and subsequent explicit-DML differential
+strategies and advancing frontiers. The exact focused installed upgrade test
+passed 1/1 with zero retries on PostgreSQL 18.7/TimescaleDB 2.31.2. Its local
+image ID is `sha256:2b41ff1d1aaf45c3108b1e1e769c06c06351ba74b095d0b0fd37b0137cbc5836`;
+package and installed-library hashes are listed in the evidence README.
+The supported v0.106.1 direct-upgrade floor also passed the full upgrade E2E
+binary, 47/47 with zero skips and retries, on the same runtime/test candidate.
+Its Nextest run ID and exact command are recorded in the evidence README.
+
+Independent review of exact candidate `e5a5df3` found no blocking runtime
+issue. It confirmed the group rescan handles hidden HAVING rows and deleted
+extrema; exact symmetric `EXCEPT ALL` and concrete strategy/effective-mode
+assertions are used. The two-consumer witness observes the barrier before
+recovery and after the faster consumer recovers, then checks both consumers
+and subsequent differential work. The legacy post-frontier marker count can
+still be vacuous after cleanup, and the two-consumer witness does not directly
+exercise the current-XID-above-bound branch. Both limits remain in the
+evidence report.
+
+The old full-upgrade attempt `52509924949` remains a failed first attempt: it
+stopped at an overstrict ANN index filenode assertion before the barrier
+witness ran. The corrected ANN oracle already in #1891 is preserved. The prior
+254/254 matrix belongs to `d6f9d83` and is historical for this follow-up. The
+exact-candidate Tier B run
+[52539653876](https://github.com/trickle-labs/pg-trickle/actions/runs/52539653876)
+and broad manual CI run
+[52540080704](https://github.com/trickle-labs/pg-trickle/actions/runs/52540080704)
+are bound to `e5a5df3`; final outcomes and inventory are recorded in the
+current evidence report. The pre-PR 3B 222/222 and earlier 254/254 results
+remain revision-bound. Frozen v0.112.0 qualification is a release gate.
 
 ## Earlier inventories and first-attempt failures
 
@@ -155,7 +185,7 @@ The preceding development-package matrix passed 248/248 on candidate
 [52463220526](https://github.com/trickle-labs/pg-trickle/actions/runs/52463220526).
 That inventory had seven native controls and did not include the three native
 controls listed above; it is historical evidence, not a substitute for the
-254-case current-candidate result. The pre-PR 3B `8281a6c` 222/222 result is
+254-case `d6f9d83` candidate result. The pre-PR 3B `8281a6c` 222/222 result is
 also retained with its original base and is not reused here.
 
 The first exact-head run
@@ -313,15 +343,16 @@ corrections, are retained in
 [`v0.112.0-pr3c-exploratory`](../../tests/release/evidence/v0.112.0-pr3c-exploratory/README.md).
 
 The exact integrated current-main checks passed `just fmt`, `just lint`,
-`just test-unit` (2,872/2,872), `just test-dvm` (100/100),
-`just test-integration` (155/155), and the script suite (657 passed, one
-existing skip). The first sandboxed unit run failed five socket tests because
-local socket binds returned `PermissionDenied`; the host rerun passed all
-2,872. The first sandboxed script run ended with five failures and one error
-because subprocess access to `ps` and `/dev/fd` was denied; the unchanged host
+`just test-unit` (2,874/2,874), `just test-dvm` (100/100),
+`just test-integration` (155/155), and the script suite (685 passed, one
+skipped). The first sandboxed unit run failed five socket tests because local
+socket binds returned `PermissionDenied`; the host rerun passed all 2,874.
+The first sandboxed script run ended with five failures and one error because
+fixture subprocess access to `ps` and `/dev/fd` was denied; the unchanged host
 rerun passed. The default Python 3.9 lint attempt could not parse the
 repository's Python 3.10 type syntax; `just lint` passed with Python 3.12.
 These environment-limited first attempts are documented and do not replace
+the passing host reruns.
 the passing host reruns.
 
 | PostgreSQL | TimescaleDB | Historical ARM64 | Historical AMD64 |
@@ -360,14 +391,22 @@ the exact PR 3B base runtime with an extra `(80,80)` row and missing `(55,80)`
 extrema, retained alongside the corrected pass. These local images are not
 candidate-provenance attestations.
 
-The reconciled Tier B expected inventory is 37 cases for each of TimescaleDB
-2.31.2, 2.32.1, and 2.32.3, plus ten native PostgreSQL controls: 121 cases
-per architecture and 242 total. A separate installed-extension upgrade-order
-set has six scenarios per architecture: three direct/chained TimescaleDB
-paths, each in both extension upgrade orders, for 254 total. Exact-candidate
-qualification for this expanded inventory remains pending until the committed
-candidate is selected and the current hosted run completes. The old 222/222
-result above is not reused.
+The exact-candidate Tier B run
+[52539653876](https://github.com/trickle-labs/pg-trickle/actions/runs/52539653876)
+passed on `e5a5df3ad8363e55d1bde41887fe1ea50b162779`, based on
+`2e377eebfa3f510d3ffde0b08761b8f6b8f101f1`. The final expected and executed
+inventory is 37 cases for each of TimescaleDB 2.31.2, 2.32.1, and 2.32.3,
+plus ten native PostgreSQL controls: 121 cases per architecture and 242
+total. A separate installed-extension upgrade-order set has six scenarios
+per architecture: direct 2.31.2→2.32.1 and 2.31.2→2.32.3, and chained
+2.31.2→2.32.1→2.32.3, each in both extension upgrade orders. All expected
+and observed case IDs match: 127/127 per architecture, 254/254 total, with
+zero failures, skips, retries, or exclusions. The preserved 35-case TimescaleDB
+baseline has no removed cases; PR 3B added its two recovery cases. Four native
+controls were added for MIN/MAX/HAVING, changed-source rejection, persisted
+search path, and nested-view rejection. Raw per-case results, strategies,
+package/library hashes, and image IDs are under
+[`hosted-runs/52539653876/`](../../tests/release/evidence/v0.112.0-pr1891-composition/hosted-runs/52539653876/).
 
 The repository supports direct pg_trickle upgrades from v0.106.1. The shared
 upgrade-order runner starts its operational SQL-composition fixture at the
@@ -397,12 +436,45 @@ Stage B2 owns public admission and activation; hypertable RETAIN, historical
 reconstruction, automatic delete-with-source, and managed source removal stay
 disabled.
 
+### Stage B1 evidence handoff
+
+The exact-candidate composition run is ordinary lifecycle/SQL compatibility
+evidence. Its relevant witnesses are
+`test_timescaledb_composition_rollups_survive_lifecycle_and_restart`,
+`test_timescaledb_composition_non_aligned_removal_recovers_then_diffs`,
+`test_timescaledb_composition_full_gapfill_tracks_late_data_and_removal`,
+`test_timescaledb_composition_storage_and_attachment_recover_aggregates`,
+`test_timescaledb_composition_autonomous_retention_recovers_rollups`,
+`test_timescaledb_scheduler_resumes_after_restart_with_pending_cdc`, and
+`test_timescaledb_independent_frontiers_survive_recovery_and_restart`.
+`test_timescaledb_populated_attach_without_source_dml_reinitializes` covers
+populated reattachment; `test_timescaledb_logical_restore_adopts_and_reinitializes_time_bucket_consumers`
+qualifies a rowstore plus compressed-chunk restore with grouped time_bucket,
+first/last, filtered histogram, a mixed native-dimension join, gapfill,
+independent consumers, pending CDC, persisted search path, and downstream
+results. The linked upgrade-order reports exercise persisted identities and
+subsequent maintenance in both extension orders. Collectively, these are
+ordinary lifecycle/SQL compatibility witnesses for aligned and non-aligned
+source removal, whole-group alignment, late historical writes, pending CDC,
+independent consumers, downstream propagation, attachment, restore, and
+upgrade. Exact multiset and actual-strategy evidence is in run `52539653876`.
+
+Reusable pieces for #1889 are the installed-extension suite selection,
+source-removal fixtures, typed chunk ranges, live-source `EXCEPT ALL`
+comparisons, and protected-recovery/frontier assertions. PR 3C did not execute
+a Stage B1 TRIM witness: it does not verify the per-consumer retention
+baseline or action-boundary protection, and it does not show
+retention-enabled state surviving restart or restore. PR #1889 owns those
+proofs; Stage B2 continues to own public admission and activation.
+
 ## Remaining qualification gates
 
-- Complete the exact-candidate AMD64 and ARM64 Tier B matrix and all six
-  TimescaleDB/pg_trickle upgrade-order scenarios; retain package provenance,
-  image and installed-library hashes, exact commands, function identities,
-  strategies, frontiers, and first-attempt failures.
+- The Tier B matrix and upgrade-order witnesses above passed. Broad manual CI
+  run [52540080704](https://github.com/trickle-labs/pg-trickle/actions/runs/52540080704)
+  has passed CDC crash/WAL qualification; full E2E remains in progress. Keep
+  #1891 draft until that job and current-head required checks complete, and
+  until ready-only pgvector package/install checks and mandatory merge-group
+  qualification pass.
 - Reconcile relevant native-topology work in PR #1890. If it merges before
   #1891, update the base and rerun affected native, TimescaleDB, and downstream
   qualification. If #1891 merges first, hand its exact regression and test

@@ -292,3 +292,8 @@ machine-format log is retained at
 `local-runs/test-light-e2e-pr1891-final-machine-zero-retries.log`. This local
 light run is not the required exact-candidate AMD64/ARM64 Tier B matrix or the
 full-harness `PR correctness` evidence.
+
+
+### Legacy 0.108.3 nullable source_xid first attempt
+
+The full 0.108.3→0.111.0 run [52509924949](https://github.com/trickle-labs/pg-trickle/actions/runs/52509924949) ended before the rowwise protected-recovery barrier witness: the ANN index test required a stable physical filenode even though protected recovery can replace index storage. This first failure is retained; it was not retried unchanged. PR #1891 preserves the established ANN eligibility oracle and integrates the two recovery-barrier runtime commits. The stronger legacy witness passed locally 1/1 on exact runtime/test source `e5a5df3`; exact-candidate Tier B and broad manual CI are tracked under runs `52539653876` and `52540080704`.
