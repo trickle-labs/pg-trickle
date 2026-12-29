@@ -535,6 +535,15 @@ async fn test_pg_dump_restore_recreates_oid_shifted_dag() {
         .database("restored_db");
     let restored_pool = sqlx::PgPool::connect_with(restored_options).await.unwrap();
 
+    let full_index_sql =
+        "SELECT pg_get_indexdef('pgtrickle.idx_hist_pgt_completed_full'::regclass)";
+    let original: String = db.query_scalar(full_index_sql).await;
+    let restored: String = sqlx::query_scalar(full_index_sql)
+        .fetch_one(&restored_pool)
+        .await
+        .expect("restored effective FULL history index");
+    assert_eq!(restored, original, "FULL history index changed on restore");
+
     let (registry_rows, derived_relations_absent, strategy_preserved): (i64, bool, bool) =
         sqlx::query_as(
             "SELECT (SELECT count(*) FROM pgtrickle.pgt_window_states), \
