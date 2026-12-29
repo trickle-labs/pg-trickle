@@ -61,6 +61,7 @@ class TimescaleDBUpgradeOrderTests(unittest.TestCase):
         for action in (
             "FULL|COMPLETED|FULL|false|NULL|AUTO|FULL|AUTO",
             "REINITIALIZE|COMPLETED|FULL|false|SCHEMA_CHANGED|AUTO|FULL|AUTO",
+            "REINITIALIZE|COMPLETED|FULL|false|SCHEMA_CHANGED|AUTO|FULL|FULL",
         ):
             qualification = object.__new__(upgrade_orders.QualificationRun)
             qualification.sql = Mock(side_effect=["", action])
@@ -74,6 +75,12 @@ class TimescaleDBUpgradeOrderTests(unittest.TestCase):
 
         qualification = object.__new__(upgrade_orders.QualificationRun)
         qualification.sql = Mock(side_effect=["", "DIFFERENTIAL|COMPLETED|merge|false|NULL|AUTO|FULL|AUTO"])
+        qualification.assert_exact = Mock()
+        with self.assertRaisesRegex(ValueError, "unexpected refresh evidence"):
+            qualification.refresh("upgrade_gap.full", expected=("FULL", "REINITIALIZE"))
+
+        qualification = object.__new__(upgrade_orders.QualificationRun)
+        qualification.sql = Mock(side_effect=["", "REINITIALIZE|COMPLETED|FULL|false|SCHEMA_CHANGED|AUTO|FULL|DIFFERENTIAL"])
         qualification.assert_exact = Mock()
         with self.assertRaisesRegex(ValueError, "unexpected refresh evidence"):
             qualification.refresh("upgrade_gap.full", expected=("FULL", "REINITIALIZE"))

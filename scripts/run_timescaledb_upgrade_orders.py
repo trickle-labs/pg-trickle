@@ -355,7 +355,11 @@ class QualificationRun:
         elif expected == "FULL":
             valid = valid_full
         elif expected == ("FULL", "REINITIALIZE"):
-            valid = valid_full or (valid_reinitialize and fields[5:] == ["AUTO", "FULL", "AUTO"])
+            valid = valid_full or (
+                valid_reinitialize
+                and fields[5:7] == ["AUTO", "FULL"]
+                and fields[7] in {"AUTO", "FULL"}
+            )
         elif expected == "DIFFERENTIAL":
             valid = valid_differential
         else:
