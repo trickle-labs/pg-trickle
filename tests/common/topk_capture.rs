@@ -71,7 +71,8 @@ pub async fn assert_downstream_capture(db: &E2eDb, scheduled: bool) {
     } else {
         "SELECT id, points FROM scores ORDER BY points DESC, id LIMIT 2"
     };
-    db.create_st("winners", ranking, "24h", "DIFFERENTIAL").await;
+    db.create_st("winners", ranking, "24h", "DIFFERENTIAL")
+        .await;
     db.create_st(
         "winner_copy",
         "SELECT id, points FROM winners",
