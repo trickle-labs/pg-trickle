@@ -250,7 +250,8 @@
   ],
   "scheduled_cases": [
     "e2e_dvm_metamorphic_tests::test_v08714_live_metamorphic_families",
-    "e2e_dvm_strategy_tests::test_v0876_strategy_variants_converge_for_corpus_cases"
+    "e2e_dvm_strategy_tests::test_v0876_strategy_variants_converge_for_corpus_cases",
+    "e2e_upgrade_tests::test_upgrade_v0111_stale_grouped_window_requires_reinitialize"
   ],
   "pr_full_shard_2": [
     "e2e_bgworker_tests",
@@ -29020,6 +29021,18 @@
       "isolation": "scheduled",
       "dual_reason": null,
       "cfg_note": "#[ignore]; requires PGS_UPGRADE_FROM=0.108.3",
+      "observed_light_s": null,
+      "observed_full_s": null
+    },
+    "e2e_upgrade_tests::test_upgrade_v0111_stale_grouped_window_requires_reinitialize": {
+      "allocation": "scheduled_only",
+      "features": "pg18",
+      "harness": "e2e-nightly",
+      "risk_surface": "Upgrade compatibility / installed release replacement and recovery",
+      "assertion": "Reproduce v0.111.0 stale grouped-window state, verify rebuild recovery and later differential refresh",
+      "isolation": "scheduled",
+      "dual_reason": null,
+      "cfg_note": "#[ignore]; requires PGS_UPGRADE_V0111_DIR and PGT_EXTENSION_DIR",
       "observed_light_s": null,
       "observed_full_s": null
     },
