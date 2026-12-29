@@ -1,0 +1,43 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuites name="nextest-run" tests="1" skipped="0" failures="1" errors="0" uuid="5159e7f7-d3f7-4034-9612-496dcd74871e" timestamp="2026-12-28T23:15:21.912+01:00" time="2.344">
+    <testsuite name="pg_trickle::e2e_aggregate_coverage_tests" tests="1" skipped="0" errors="0" failures="1">
+        <testcase name="test_agg_having_visible_group_seeds_min_max_from_rescan" classname="pg_trickle::e2e_aggregate_coverage_tests" timestamp="2026-12-28T23:15:21.914+01:00" time="2.342">
+            <failure message="thread &apos;test_agg_having_visible_group_seeds_min_max_from_rescan&apos; (30169379) panicked at tests/e2e/oracle.rs:782:9" type="test failure with exit code 101">thread &apos;test_agg_having_visible_group_seeds_min_max_from_rescan&apos; (30169379) panicked at tests/e2e/oracle.rs:782:9:
+EXACT ORACLE INVARIANT VIOLATION in assert_st_matches_query:
+ST: agg_having_extrema_st
+Query: SELECT grp, COUNT(*) AS n, SUM(val) AS total, MIN(val) AS lo, MAX(val) AS hi FROM agg_having_extrema GROUP BY grp HAVING SUM(val) &gt;= 100
+Counts: actual=2, expected=2, extra=1, missing=1
+Extra rows in ST (sample up to 10):
+  + {&quot;grp&quot;:&quot;a&quot;,&quot;n&quot;:2,&quot;total&quot;:135,&quot;lo&quot;:80,&quot;hi&quot;:80}
+Missing rows from ST (sample up to 10):
+  - {&quot;grp&quot;:&quot;a&quot;,&quot;n&quot;:2,&quot;total&quot;:135,&quot;lo&quot;:55,&quot;hi&quot;:80}
+
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace</failure>
+            <system-out>
+running 1 test
+test test_agg_having_visible_group_seeds_min_max_from_rescan ... FAILED
+
+failures:
+
+failures:
+    test_agg_having_visible_group_seeds_min_max_from_rescan
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 37 filtered out; finished in 2.10s
+
+</system-out>
+            <system-err>
+thread &apos;test_agg_having_visible_group_seeds_min_max_from_rescan&apos; (30169379) panicked at tests/e2e/oracle.rs:782:9:
+EXACT ORACLE INVARIANT VIOLATION in assert_st_matches_query:
+ST: agg_having_extrema_st
+Query: SELECT grp, COUNT(*) AS n, SUM(val) AS total, MIN(val) AS lo, MAX(val) AS hi FROM agg_having_extrema GROUP BY grp HAVING SUM(val) &gt;= 100
+Counts: actual=2, expected=2, extra=1, missing=1
+Extra rows in ST (sample up to 10):
+  + {&quot;grp&quot;:&quot;a&quot;,&quot;n&quot;:2,&quot;total&quot;:135,&quot;lo&quot;:80,&quot;hi&quot;:80}
+Missing rows from ST (sample up to 10):
+  - {&quot;grp&quot;:&quot;a&quot;,&quot;n&quot;:2,&quot;total&quot;:135,&quot;lo&quot;:55,&quot;hi&quot;:80}
+
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+</system-err>
+        </testcase>
+    </testsuite>
+</testsuites>

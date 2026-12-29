@@ -1,0 +1,22 @@
+{
+  "calls": [
+    {
+      "kind": "f",
+      "oid": "19592",
+      "owner": "timescaledb",
+      "return": "double precision",
+      "signature": "interpolate(double precision,record,record)",
+      "volatility": "v"
+    },
+    {
+      "kind": "f",
+      "oid": "19585",
+      "owner": "timescaledb",
+      "return": "timestamp with time zone",
+      "signature": "time_bucket_gapfill(interval,timestamp with time zone,timestamp with time zone,timestamp with time zone)",
+      "volatility": "v"
+    }
+  ],
+  "query": "SELECT time_bucket_gapfill(interval '1 hour',ts) AS bucket, device, interpolate(avg(v)::float8) AS result FROM readings\n            WHERE ts>=timestamptz '2024-03-01 08:00+00' AND ts<timestamptz '2024-03-01 16:00+00' GROUP BY 1,2",
+  "requested": "AUTO"
+}

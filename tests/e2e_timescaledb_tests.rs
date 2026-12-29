@@ -2876,20 +2876,69 @@ async fn test_timescaledb_logical_restore_adopts_and_reinitializes_time_bucket_c
     let expected_ts_version = setup_timescaledb(&db).await;
     db.execute_seq(&[
         "CREATE SCHEMA rr",
-        "CREATE TABLE rr.h (id INT NOT NULL, ts TIMESTAMPTZ NOT NULL, v INT NOT NULL, PRIMARY KEY (id, ts))",
+        "CREATE TABLE rr.h (id INT NOT NULL, ts TIMESTAMPTZ NOT NULL, device INT NOT NULL, v INT, PRIMARY KEY (id, ts))",
+        "CREATE TABLE rr.devices (device INT PRIMARY KEY, label TEXT NOT NULL)",
+        "INSERT INTO rr.devices VALUES (1, 'north'), (2, 'south')",
         "SELECT create_hypertable('rr.h', by_range('ts', interval '30 days'))",
         "ALTER TABLE rr.h SET (timescaledb.enable_columnstore, timescaledb.orderby = 'ts, id')",
-        "INSERT INTO rr.h VALUES (1, '2026-01-05', 10), (2, '2026-02-05', 20), (3, '2026-03-05', 30)",
+        "INSERT INTO rr.h VALUES
+            (1, '2026-01-05 00:00+00', 1, 10), (2, '2026-01-05 01:00+00', 1, 20),
+            (3, '2026-02-05 00:00+00', 2, 30), (4, '2026-02-05 01:00+00', 2, 40),
+            (5, '2026-03-05 00:00+00', 1, 50), (6, '2026-03-05 02:00+00', 1, NULL)",
     ])
     .await;
 
-    let rollup_query =
-        "SELECT time_bucket('1 day', ts) AS bucket, sum(v) AS total FROM rr.h GROUP BY 1";
-    let rows_query = "SELECT id, ts, v FROM rr.h";
-    db.create_st("rr.rollup", rollup_query, "1h", "DIFFERENTIAL")
-        .await;
+    let rollup_query = "SELECT time_bucket('1 day', h.ts) AS bucket, d.label,
+        count(*) AS samples, sum(h.v) AS total, min(h.v) AS lo, max(h.v) AS hi,
+        first(h.v, h.ts) AS opening, last(h.v, h.ts) AS closing,
+        histogram(h.v, 0, 100, 4) FILTER (WHERE h.v IS NOT NULL) AS bins
+        FROM rr.h h JOIN rr.devices d ON d.device = h.device
+        GROUP BY 1,2 HAVING count(*) >= 2";
+    let rows_query = "SELECT id, ts, device, v FROM rr.h";
+    let gapfill_query = "SELECT time_bucket_gapfill(interval '1 hour', h.ts, 'UTC'::text,
+            timestamptz '2026-03-05 00:00+00', timestamptz '2026-03-05 04:00+00') AS bucket,
+        h.device, locf(avg(h.v)::float8, 42::float8, true) AS carried,
+        interpolate(avg(h.v)::float8) AS interpolated
+        FROM rr.h h WHERE h.ts >= timestamptz '2026-03-05 00:00+00'
+          AND h.ts < timestamptz '2026-03-05 04:00+00' GROUP BY 1,2";
+    let downstream_query = "SELECT bucket, label, total FROM rr.rollup WHERE samples >= 2";
+    let mut rollup_definition_tx = db
+        .pool
+        .begin()
+        .await
+        .expect("begin scoped rollup definition");
+    sqlx::query("SELECT pg_catalog.set_config('search_path', 'pg_catalog, public', true)")
+        .execute(&mut *rollup_definition_tx)
+        .await
+        .expect("set a nondefault persisted SQL resolution path");
+    sqlx::query("SELECT pgtrickle.create_stream_table($1, $2, $3, $4)")
+        .bind("rr.rollup")
+        .bind(rollup_query)
+        .bind("1h")
+        .bind("DIFFERENTIAL")
+        .execute(&mut *rollup_definition_tx)
+        .await
+        .expect("create the grouped rollup under its persisted resolution path");
+    rollup_definition_tx
+        .commit()
+        .await
+        .expect("commit the scoped rollup definition");
     db.create_st("rr.rows", rows_query, "1h", "DIFFERENTIAL")
         .await;
+    db.create_st("rr.gapfill", gapfill_query, "1h", "AUTO")
+        .await;
+    db.create_st("rr.downstream", downstream_query, "1h", "DIFFERENTIAL")
+        .await;
+    let rejected_gapfill = db
+        .try_execute(&format!(
+            "SELECT pgtrickle.create_stream_table('rr.gapfill_rejected', $q${gapfill_query}$q$, '1h', 'DIFFERENTIAL')"
+        ))
+        .await
+        .expect_err("explicit DIFFERENTIAL must remain rejected for restored gapfill SQL");
+    assert!(
+        rejected_gapfill.to_string().contains("VOLATILE"),
+        "unexpected explicit DIFFERENTIAL gapfill error: {rejected_gapfill}"
+    );
     let chunk: String = db
         .query_scalar(
             "SELECT format('%I.%I', chunk_schema, chunk_name)
@@ -2904,11 +2953,16 @@ async fn test_timescaledb_logical_restore_adopts_and_reinitializes_time_bucket_c
         .execute(&db.pool)
         .await
         .expect("compress a logical chunk before backup");
-    for (st, query) in [("rr.rollup", rollup_query), ("rr.rows", rows_query)] {
+    for (st, query) in [
+        ("rr.rollup", rollup_query),
+        ("rr.rows", rows_query),
+        ("rr.gapfill", gapfill_query),
+        ("rr.downstream", downstream_query),
+    ] {
         db.refresh_st(st).await;
         db.assert_st_matches_query(st, query).await;
     }
-    db.execute("INSERT INTO rr.h VALUES (4, '2026-03-06', 40)")
+    db.execute("INSERT INTO rr.h VALUES (7, '2026-03-05 02:30+00', 1, 70)")
         .await;
     db.refresh_st("rr.rollup").await;
     assert_eq!(
@@ -2926,22 +2980,27 @@ async fn test_timescaledb_logical_restore_adopts_and_reinitializes_time_bucket_c
     .await
     .expect("record pending CDC included in the backup snapshot");
     assert!(pending_buffer_rows_before > 0);
-    let consumer_frontiers_before: (Option<String>, Option<String>) = sqlx::query_as(
-        "SELECT
+    let consumer_frontiers_before: (Option<String>, Option<String>, Option<String>) =
+        sqlx::query_as(
+            "SELECT
              max(frontier::text) FILTER (WHERE pgt_name = 'rollup'),
-             max(frontier::text) FILTER (WHERE pgt_name = 'rows')
+             max(frontier::text) FILTER (WHERE pgt_name = 'rows'),
+             max(frontier::text) FILTER (WHERE pgt_name = 'gapfill')
          FROM pgtrickle.pgt_stream_tables WHERE pgt_schema = 'rr'",
-    )
-    .fetch_one(&db.pool)
-    .await
-    .expect("record independent consumer frontiers at backup time");
+        )
+        .fetch_one(&db.pool)
+        .await
+        .expect("record independent consumer frontiers at backup time");
     assert!(
-        consumer_frontiers_before.0.is_some() && consumer_frontiers_before.1.is_some(),
-        "both consumers must have durable frontiers at backup time"
+        consumer_frontiers_before.0.is_some()
+            && consumer_frontiers_before.1.is_some()
+            && consumer_frontiers_before.2.is_some(),
+        "all independent source consumers must have durable frontiers at backup time"
     );
-    assert_ne!(
-        consumer_frontiers_before.0, consumer_frontiers_before.1,
-        "the backup must contain deliberately different consumer frontiers"
+    assert!(
+        consumer_frontiers_before.0 != consumer_frontiers_before.1
+            || consumer_frontiers_before.0 != consumer_frontiers_before.2,
+        "the backup must contain deliberately different source-consumer frontiers"
     );
     let container_id = db.container_id().to_owned();
     let source_database: String = db.query_scalar("SELECT current_database()").await;
@@ -3148,29 +3207,44 @@ async fn test_timescaledb_logical_restore_adopts_and_reinitializes_time_bucket_c
     .expect("inspect restored logical chunks and storage state");
     assert_ne!(source_oid_before, source_oid_after);
     assert!(compressed_chunks > 0, "compressed data must restore");
-    let restored_stream_relids: (i64, i64, Option<String>, Option<String>) = sqlx::query_as(
+    let restored_stream_relids: (
+        i64,
+        i64,
+        i64,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+    ) = sqlx::query_as(
         "SELECT max(pgt_relid::bigint) FILTER (WHERE pgt_name = 'rollup'),
                 max(pgt_relid::bigint) FILTER (WHERE pgt_name = 'rows'),
+                max(pgt_relid::bigint) FILTER (WHERE pgt_name = 'gapfill'),
                 max(frontier::text) FILTER (WHERE pgt_name = 'rollup'),
-                max(frontier::text) FILTER (WHERE pgt_name = 'rows')
+                max(frontier::text) FILTER (WHERE pgt_name = 'rows'),
+                max(frontier::text) FILTER (WHERE pgt_name = 'gapfill')
          FROM pgtrickle.pgt_stream_tables WHERE pgt_schema = 'rr'",
     )
     .fetch_one(&restored_pool)
     .await
     .expect("inspect restored stream relations and historical frontiers");
-    let live_stream_relids: (i64, i64) = sqlx::query_as(
+    let live_stream_relids: (i64, i64, i64) = sqlx::query_as(
         "SELECT max('rr.rollup'::regclass::oid::bigint),
-                max('rr.rows'::regclass::oid::bigint)",
+                max('rr.rows'::regclass::oid::bigint),
+                max('rr.gapfill'::regclass::oid::bigint)",
     )
     .fetch_one(&restored_pool)
     .await
     .expect("resolve current restored stream relation identities");
     assert_ne!(restored_stream_relids.0, live_stream_relids.0);
     assert_ne!(restored_stream_relids.1, live_stream_relids.1);
+    assert_ne!(restored_stream_relids.2, live_stream_relids.2);
     assert_eq!(
-        (restored_stream_relids.2, restored_stream_relids.3),
+        (
+            restored_stream_relids.3,
+            restored_stream_relids.4,
+            restored_stream_relids.5
+        ),
         consumer_frontiers_before,
-        "the logical backup must preserve both historical consumer frontiers"
+        "the logical backup must preserve each historical source-consumer frontier"
     );
     let pending_buffer_rows_after_restore: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
         "SELECT count(*) FROM {change_buffer}"
@@ -3195,6 +3269,16 @@ async fn test_timescaledb_logical_restore_adopts_and_reinitializes_time_bucket_c
         .execute(&restored_pool)
         .await
         .expect("explicitly adopt restored capture instance");
+    let pending_after_capture_adoption: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "SELECT count(*) FROM {change_buffer}"
+    )))
+    .fetch_one(&restored_pool)
+    .await
+    .expect("verify capture adoption did not clean shared CDC prematurely");
+    assert_eq!(
+        pending_after_capture_adoption, pending_buffer_rows_before,
+        "capture adoption must retain shared CDC until consumers establish new baselines"
+    );
     let invalidated_frontiers: (i64, i64) = sqlx::query_as(
         "SELECT count(*) FILTER (WHERE frontier IS NULL),
                 count(*) FILTER (WHERE status = 'SUSPENDED' AND needs_reinit)
@@ -3203,7 +3287,7 @@ async fn test_timescaledb_logical_restore_adopts_and_reinitializes_time_bucket_c
     .fetch_one(&restored_pool)
     .await
     .expect("verify cloned frontiers were invalidated before protected recovery");
-    assert_eq!(invalidated_frontiers, (2, 2));
+    assert_eq!(invalidated_frontiers, (4, 4));
     let restored_rollup_ddl: String =
         sqlx::query_scalar("SELECT pgtrickle.export_definition('rr.rollup')")
             .fetch_one(&restored_pool)
@@ -3213,34 +3297,262 @@ async fn test_timescaledb_logical_restore_adopts_and_reinitializes_time_bucket_c
         restored_rollup_ddl.contains("time_bucket"),
         "restored catalog must retain the persisted time_bucket query"
     );
+    let (persisted_rollup_query, persisted_search_path): (String, String) = sqlx::query_as(
+        "SELECT defining_query, defining_search_path FROM pgtrickle.pgt_stream_tables
+         WHERE pgt_schema = 'rr' AND pgt_name = 'rollup'",
+    )
+    .fetch_one(&restored_pool)
+    .await
+    .expect("read persisted SQL and search path after restore");
+    assert!(
+        persisted_search_path
+            .split(',')
+            .any(|schema| schema.trim() == "public"),
+        "restored time-series SQL must preserve its defining search_path: {persisted_search_path}"
+    );
+    assert_eq!(persisted_search_path, "pg_catalog, public");
+    assert!(
+        restored_rollup_ddl
+            .contains("set_config('search_path', $pgt_path$pg_catalog, public$pgt_path$, true)"),
+        "exported restore DDL must replay the defining search_path: {restored_rollup_ddl}"
+    );
+    sqlx::query("SELECT set_config('search_path', $1, false)")
+        .bind(&persisted_search_path)
+        .execute(&restored_pool)
+        .await
+        .expect("restore the saved SQL resolution path");
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        "CREATE VIEW rr.restore_identity_check AS {persisted_rollup_query}"
+    )))
+    .execute(&restored_pool)
+    .await
+    .expect("resolve the restored SQL under its persisted search path");
+    let resolved_extension_functions: i64 = sqlx::query_scalar(
+        "SELECT count(DISTINCT p.proname)
+         FROM pg_depend dep
+         JOIN pg_rewrite r ON r.oid = dep.objid
+         JOIN pg_proc p ON p.oid = dep.refobjid
+         JOIN pg_depend extdep ON extdep.classid = 'pg_proc'::regclass
+             AND extdep.objid = p.oid AND extdep.refclassid = 'pg_extension'::regclass
+             AND extdep.deptype = 'e'
+         JOIN pg_extension e ON e.oid = extdep.refobjid AND e.extname = 'timescaledb'
+         WHERE dep.classid = 'pg_rewrite'::regclass
+           AND dep.refclassid = 'pg_proc'::regclass
+           AND r.ev_class = 'rr.restore_identity_check'::regclass
+           AND p.proname IN ('time_bucket', 'first', 'last', 'histogram')",
+    )
+    .fetch_one(&restored_pool)
+    .await
+    .expect("inspect restored TimescaleDB function identities");
+    assert_eq!(
+        resolved_extension_functions, 4,
+        "restored SQL must resolve time_bucket, first, last, and histogram to TimescaleDB"
+    );
+    sqlx::raw_sql("DROP VIEW rr.restore_identity_check; RESET search_path")
+        .execute(&restored_pool)
+        .await
+        .expect("remove the temporary restored SQL identity witness");
     let restored_rows_ddl: String =
         sqlx::query_scalar("SELECT pgtrickle.export_definition('rr.rows')")
             .fetch_one(&restored_pool)
             .await
             .expect("read the restored row definition from pg_trickle metadata");
-    sqlx::query("SELECT pgtrickle.bulk_drop_stream_tables(ARRAY['rr.rollup', 'rr.rows'])")
+    let restored_gapfill_ddl: String =
+        sqlx::query_scalar("SELECT pgtrickle.export_definition('rr.gapfill')")
+            .fetch_one(&restored_pool)
+            .await
+            .expect("read the restored FULL-only definition from pg_trickle metadata");
+    assert!(
+        restored_gapfill_ddl.contains("time_bucket_gapfill")
+            && restored_gapfill_ddl.contains("locf")
+            && restored_gapfill_ddl.contains("interpolate"),
+        "restored definition must retain all FULL-only SQL functions"
+    );
+    let (persisted_gapfill_query, persisted_gapfill_search_path): (String, String) =
+        sqlx::query_as(
+            "SELECT defining_query, defining_search_path FROM pgtrickle.pgt_stream_tables
+         WHERE pgt_schema = 'rr' AND pgt_name = 'gapfill'",
+        )
+        .fetch_one(&restored_pool)
+        .await
+        .expect("read persisted gapfill SQL and search path after restore");
+    sqlx::query("SELECT set_config('search_path', $1, false)")
+        .bind(&persisted_gapfill_search_path)
         .execute(&restored_pool)
         .await
-        .expect("remove stale stream-table relation identities");
-    for ddl in [restored_rollup_ddl, restored_rows_ddl] {
+        .expect("restore the saved FULL-only SQL resolution path");
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        "CREATE VIEW rr.restore_gapfill_identity_check AS {persisted_gapfill_query}"
+    )))
+    .execute(&restored_pool)
+    .await
+    .expect("resolve restored gapfill SQL under its persisted search path");
+    let resolved_gapfill_functions: i64 = sqlx::query_scalar(
+        "SELECT count(DISTINCT p.proname)
+         FROM pg_depend dep
+         JOIN pg_rewrite r ON r.oid = dep.objid
+         JOIN pg_proc p ON p.oid = dep.refobjid
+         JOIN pg_depend extdep ON extdep.classid = 'pg_proc'::regclass
+             AND extdep.objid = p.oid AND extdep.refclassid = 'pg_extension'::regclass
+             AND extdep.deptype = 'e'
+         JOIN pg_extension e ON e.oid = extdep.refobjid AND e.extname = 'timescaledb'
+         WHERE dep.classid = 'pg_rewrite'::regclass
+           AND dep.refclassid = 'pg_proc'::regclass
+           AND r.ev_class = 'rr.restore_gapfill_identity_check'::regclass
+           AND p.proname IN ('time_bucket_gapfill', 'locf', 'interpolate')",
+    )
+    .fetch_one(&restored_pool)
+    .await
+    .expect("inspect restored FULL-only TimescaleDB function identities");
+    assert_eq!(
+        resolved_gapfill_functions, 3,
+        "restored gapfill SQL must resolve time_bucket_gapfill, locf, and interpolate to TimescaleDB"
+    );
+    sqlx::raw_sql("DROP VIEW rr.restore_gapfill_identity_check; RESET search_path")
+        .execute(&restored_pool)
+        .await
+        .expect("remove the temporary restored gapfill identity witness");
+    let restored_downstream_ddl: String =
+        sqlx::query_scalar("SELECT pgtrickle.export_definition('rr.downstream')")
+            .fetch_one(&restored_pool)
+            .await
+            .expect("read the restored downstream definition from pg_trickle metadata");
+    sqlx::query(
+        "SELECT pgtrickle.bulk_drop_stream_tables(
+             ARRAY['rr.downstream', 'rr.gapfill', 'rr.rows', 'rr.rollup'])",
+    )
+    .execute(&restored_pool)
+    .await
+    .expect("remove stale stream-table relation identities");
+    let mut replay_conn = restored_pool
+        .acquire()
+        .await
+        .expect("acquire one restored connection for exported-definition replay");
+    let caller_search_path_before_replay: String =
+        sqlx::query_scalar("SELECT current_setting('search_path')")
+            .fetch_one(&mut *replay_conn)
+            .await
+            .expect("read caller search_path before replaying exported definitions");
+    for ddl in [
+        restored_rollup_ddl,
+        restored_rows_ddl,
+        restored_gapfill_ddl,
+        restored_downstream_ddl,
+    ] {
         sqlx::raw_sql(sqlx::AssertSqlSafe(ddl))
-            .execute(&restored_pool)
+            .execute(&mut *replay_conn)
             .await
             .expect("recreate stream-table definition against restored hypertable");
     }
+    let (replayed_search_path, caller_search_path_after_replay): (String, String) = sqlx::query_as(
+        "SELECT defining_search_path, current_setting('search_path')
+         FROM pgtrickle.pgt_stream_tables WHERE pgt_schema = 'rr' AND pgt_name = 'rollup'",
+    )
+    .fetch_one(&mut *replay_conn)
+    .await
+    .expect("verify exported DDL restored query identity and caller path");
+    assert_eq!(replayed_search_path, "pg_catalog, public");
+    assert_eq!(
+        caller_search_path_after_replay,
+        caller_search_path_before_replay
+    );
+    drop(replay_conn);
     sqlx::query("SELECT pgtrickle.rebuild_cdc_triggers()")
         .execute(&restored_pool)
         .await
         .expect("rebuild capture triggers after restore adoption");
     for (st, projection, query) in [
-        ("rr.rollup", "bucket, total", rollup_query),
-        ("rr.rows", "id, ts, v", rows_query),
+        (
+            "rr.rollup",
+            "bucket, label, samples, total, lo, hi, opening, closing, bins",
+            rollup_query,
+        ),
+        ("rr.rows", "id, ts, device, v", rows_query),
+        (
+            "rr.gapfill",
+            "bucket, device, carried, interpolated",
+            gapfill_query,
+        ),
+        ("rr.downstream", "bucket, label, total", downstream_query),
     ] {
         sqlx::query("SELECT pgtrickle.refresh_stream_table($1)")
             .bind(st)
             .execute(&restored_pool)
             .await
             .expect("establish protected restored baseline");
+        let evidence: (
+            String,
+            String,
+            Option<String>,
+            bool,
+            String,
+            String,
+            bool,
+            Option<String>,
+        ) = sqlx::query_as(
+            "SELECT h.action, h.status, h.merge_strategy_used, h.was_full_fallback,
+                        st.requested_refresh_mode, st.effective_refresh_mode,
+                        st.needs_reinit, st.frontier::text
+                 FROM pgtrickle.pgt_stream_tables st
+                 JOIN LATERAL (SELECT * FROM pgtrickle.pgt_refresh_history h
+                     WHERE h.pgt_id = st.pgt_id ORDER BY h.refresh_id DESC LIMIT 1) h ON true
+                 WHERE st.pgt_schema || '.' || st.pgt_name = $1",
+        )
+        .bind(st)
+        .fetch_one(&restored_pool)
+        .await
+        .expect("read restored recovery strategy and consumer frontier");
+        assert_eq!(evidence.1, "COMPLETED", "{st}: {evidence:?}");
+        assert!(
+            matches!(
+                evidence.0.as_str(),
+                "FULL" | "REINITIALIZE" | "DIFFERENTIAL" | "NO_DATA"
+            ),
+            "unexpected restored refresh action for {st}: {evidence:?}"
+        );
+        assert!(
+            !evidence.3 && !evidence.6 && evidence.7.is_some(),
+            "{st}: {evidence:?}"
+        );
+        assert_eq!(
+            evidence.4,
+            if st == "rr.gapfill" {
+                "AUTO"
+            } else {
+                "DIFFERENTIAL"
+            },
+            "configured mode changed for {st}: {evidence:?}"
+        );
+        let protected_baseline: (String, String, Option<String>, bool) = sqlx::query_as(
+            "SELECT h.action, h.status, h.merge_strategy_used, h.was_full_fallback
+             FROM pgtrickle.pgt_refresh_history h
+             JOIN pgtrickle.pgt_stream_tables st USING (pgt_id)
+             WHERE st.pgt_schema || '.' || st.pgt_name = $1
+               AND h.action IN ('FULL', 'REINITIALIZE')
+             ORDER BY h.refresh_id DESC LIMIT 1",
+        )
+        .bind(st)
+        .fetch_one(&restored_pool)
+        .await
+        .expect("read the protected reconstruction record");
+        assert!(
+            matches!(protected_baseline.0.as_str(), "FULL" | "REINITIALIZE")
+                && protected_baseline.1 == "COMPLETED"
+                && protected_baseline.2.as_deref() == Some("FULL")
+                && !protected_baseline.3,
+            "{st} must have a recorded protected FULL reconstruction: {protected_baseline:?}"
+        );
+        assert_eq!(
+            evidence.5,
+            if evidence.0 == "NO_DATA" {
+                "NO_DATA"
+            } else if st == "rr.gapfill" || evidence.0 == "REINITIALIZE" || evidence.0 == "FULL" {
+                "FULL"
+            } else {
+                "DIFFERENTIAL"
+            },
+            "effective mode changed for {st}: {evidence:?}"
+        );
         let expected = format!("SELECT {projection} FROM ({query}) expected");
         let actual = format!("SELECT {projection} FROM {st}");
         let matches: bool = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
@@ -3263,30 +3575,69 @@ async fn test_timescaledb_logical_restore_adopts_and_reinitializes_time_bucket_c
     let restored_pool = sqlx::PgPool::connect_with(restored_options)
         .await
         .expect("reconnect with the restored database's normal worker setting");
-    sqlx::query("INSERT INTO rr.h VALUES (5, '2026-03-07', 50)")
+    sqlx::query("INSERT INTO rr.h VALUES (8, '2026-03-05 03:30+00', 1, 80)")
         .execute(&restored_pool)
         .await
-        .expect("write after restore baseline promotion");
+        .expect("write after restored protected baseline promotion");
     for (st, projection, query) in [
-        ("rr.rollup", "bucket, total", rollup_query),
-        ("rr.rows", "id, ts, v", rows_query),
+        (
+            "rr.rollup",
+            "bucket, label, samples, total, lo, hi, opening, closing, bins",
+            rollup_query,
+        ),
+        ("rr.rows", "id, ts, device, v", rows_query),
+        (
+            "rr.gapfill",
+            "bucket, device, carried, interpolated",
+            gapfill_query,
+        ),
+        ("rr.downstream", "bucket, label, total", downstream_query),
     ] {
         sqlx::query("SELECT pgtrickle.refresh_stream_table($1)")
             .bind(st)
             .execute(&restored_pool)
             .await
             .expect("resume differential refresh after restore");
-        let action: String = sqlx::query_scalar(
-            "SELECT h.action FROM pgtrickle.pgt_refresh_history h
+        let evidence: (String, String, Option<String>, bool, String, String, bool) =
+            sqlx::query_as(
+                "SELECT h.action, h.status, h.merge_strategy_used, h.was_full_fallback,
+                    s.requested_refresh_mode, s.effective_refresh_mode, s.needs_reinit
+             FROM pgtrickle.pgt_refresh_history h
              JOIN pgtrickle.pgt_stream_tables s USING (pgt_id)
              WHERE s.pgt_name = $1 AND h.status = 'COMPLETED'
              ORDER BY h.refresh_id DESC LIMIT 1",
-        )
-        .bind(st.rsplit('.').next().unwrap())
-        .fetch_one(&restored_pool)
-        .await
-        .expect("read post-restore refresh action");
-        assert_eq!(action, "DIFFERENTIAL", "{st} must resume differential work");
+            )
+            .bind(st.rsplit('.').next().unwrap())
+            .fetch_one(&restored_pool)
+            .await
+            .expect("read post-restore refresh strategy");
+        let is_gapfill = st == "rr.gapfill";
+        assert_eq!(
+            evidence.0,
+            if is_gapfill { "FULL" } else { "DIFFERENTIAL" },
+            "{st}: {evidence:?}"
+        );
+        assert_eq!(evidence.1, "COMPLETED", "{st}: {evidence:?}");
+        assert_eq!(
+            evidence.2.as_deref() == Some("FULL"),
+            is_gapfill,
+            "{st}: {evidence:?}"
+        );
+        assert!(
+            !evidence.3 && !evidence.6,
+            "unexpected fallback or recovery for {st}: {evidence:?}"
+        );
+        assert_eq!(evidence.4, if is_gapfill { "AUTO" } else { "DIFFERENTIAL" });
+        assert_eq!(evidence.5, if is_gapfill { "FULL" } else { "DIFFERENTIAL" });
+        if !is_gapfill {
+            assert!(
+                e2e::timescaledb::is_incremental_strategy(
+                    evidence.2.as_deref(),
+                    Some(evidence.5.as_str()),
+                ),
+                "unexpected post-restore differential strategy for {st}: {evidence:?}"
+            );
+        }
         let expected = format!("SELECT {projection} FROM ({query}) expected");
         let actual = format!("SELECT {projection} FROM {st}");
         let matches: bool = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
@@ -4079,8 +4430,11 @@ async fn test_timescaledb_cdc_rebuild_fences_dml_before_function_replacement() {
         ("DIFFERENTIAL", "COMPLETED")
     );
     assert!(
-        evidence.strategy.is_some() && evidence.strategy.as_deref() != Some("FULL"),
-        "missing or unexpected FULL differential strategy: {evidence:?}"
+        e2e::timescaledb::is_incremental_strategy(
+            evidence.strategy.as_deref(),
+            evidence.effective_mode.as_deref(),
+        ),
+        "missing or unexpected differential strategy: {evidence:?}"
     );
     assert!(
         !evidence.full_fallback,
@@ -4162,7 +4516,29 @@ async fn test_timescaledb_cdc_rebuild_fences_dml_before_function_replacement() {
         .await;
     for (st_name, defining_query) in [("rf.st", query), ("rf.st_agg", aggregate_query)] {
         db.refresh_st(st_name).await;
-        e2e::timescaledb::assert_differential_refresh(&db, st_name, "DIFFERENTIAL").await;
+        let evidence = e2e::timescaledb::refresh_evidence(&db, st_name).await;
+        assert_eq!(evidence.stream_status, "ACTIVE");
+        assert_eq!(evidence.requested_mode, "DIFFERENTIAL");
+        assert!(
+            matches!(
+                evidence.effective_mode.as_deref(),
+                Some("DIFFERENTIAL" | "APPEND_ONLY")
+            ),
+            "unexpected effective mode after insert-only DML: {evidence:?}"
+        );
+        assert_eq!(
+            (evidence.action.as_str(), evidence.status.as_str()),
+            ("DIFFERENTIAL", "COMPLETED")
+        );
+        assert!(
+            e2e::timescaledb::is_incremental_strategy(
+                evidence.strategy.as_deref(),
+                evidence.effective_mode.as_deref(),
+            ),
+            "missing or unexpected differential strategy: {evidence:?}"
+        );
+        assert!(!evidence.full_fallback);
+        assert!(!evidence.needs_reinit);
         db.assert_st_matches_query(st_name, defining_query).await;
     }
 }

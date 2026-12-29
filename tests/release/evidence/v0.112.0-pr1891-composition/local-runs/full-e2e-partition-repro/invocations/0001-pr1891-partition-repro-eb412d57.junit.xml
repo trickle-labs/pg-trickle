@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuites name="nextest-run" tests="1" skipped="0" failures="0" errors="0" uuid="f8124442-1ed2-4fd4-adb9-f4379f598bae" timestamp="2026-12-29T05:40:41.268+01:00" time="5.077">
+    <testsuite name="pg_trickle::e2e_partition_tests" tests="1" skipped="0" errors="0" failures="0">
+        <testcase name="test_partitioned_st_hash_custom_modulus" classname="pg_trickle::e2e_partition_tests" timestamp="2026-12-29T05:40:41.271+01:00" time="5.073"/>
+    </testsuite>
+</testsuites>

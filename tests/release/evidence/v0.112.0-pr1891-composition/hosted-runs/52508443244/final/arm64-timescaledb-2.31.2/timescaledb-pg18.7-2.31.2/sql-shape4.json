@@ -1,0 +1,22 @@
+{
+  "calls": [
+    {
+      "kind": "f",
+      "oid": "19434",
+      "owner": "timescaledb",
+      "return": "integer",
+      "signature": "time_bucket(integer,integer)",
+      "volatility": "i"
+    },
+    {
+      "kind": "f",
+      "oid": "19420",
+      "owner": "timescaledb",
+      "return": "timestamp with time zone",
+      "signature": "time_bucket(interval,timestamp with time zone)",
+      "volatility": "i"
+    }
+  ],
+  "query": "SELECT id, time_bucket(3,id) AS b FROM events WHERE time_bucket(interval '1 hour',ts) >= timestamptz '2024-03-31 01:00+00'",
+  "requested": "DIFFERENTIAL"
+}

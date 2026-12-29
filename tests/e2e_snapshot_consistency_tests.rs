@@ -489,10 +489,9 @@ async fn test_snapshot_restore_behind_frontier_with_retained_cdc_reinitializes()
     assert_eq!(row_count, 8, "reinitialization preserves duplicate rows");
 
     let digest = reference_clients::graph_digest(&db.pool, root).await;
-    for (label, expected) in [
-        ("rewarm", "explicit_dml_reconciled"),
-        ("resumed", "explicit_dml_exact_join"),
-    ] {
+    // The protected REINITIALIZE establishes an exact baseline for this
+    // persisted query identity, so the first and later differentials qualify.
+    for label in ["rewarm", "resumed"] {
         sqlx::query("UPDATE retained_snap_right SET label = $1 WHERE id = 1")
             .bind(label)
             .execute(&db.pool)
@@ -500,7 +499,7 @@ async fn test_snapshot_restore_behind_frontier_with_retained_cdc_reinitializes()
             .expect("mutate after snapshot recovery");
         reference_clients::refresh_graph_without_full(&db.pool, root, &digest).await;
         let strategy: String = db.query_scalar("SELECT merge_strategy_used FROM pgtrickle.pgt_refresh_history h JOIN pgtrickle.pgt_stream_tables s USING (pgt_id) WHERE s.pgt_name = 'retained_snap_join' AND h.status = 'COMPLETED' ORDER BY h.refresh_id DESC LIMIT 1").await;
-        assert_eq!(strategy, expected);
+        assert_eq!(strategy, "explicit_dml_exact_join");
         db.assert_st_matches_query("retained_snap_join", query)
             .await;
     }

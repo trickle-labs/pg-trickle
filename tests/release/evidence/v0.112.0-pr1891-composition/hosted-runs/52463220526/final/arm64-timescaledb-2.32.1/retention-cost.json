@@ -1,0 +1,17 @@
+[
+  {
+    "chunks": 2,
+    "metadata_us": 3501,
+    "proof_us": 21
+  },
+  {
+    "chunks": 16,
+    "metadata_us": 2829,
+    "proof_us": 31
+  },
+  {
+    "chunks": 64,
+    "metadata_us": 3661,
+    "proof_us": 72
+  }
+]

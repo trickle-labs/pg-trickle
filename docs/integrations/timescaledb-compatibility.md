@@ -266,9 +266,151 @@ run, ARM64 first-attempt failures, serialized ARM64 follow-up, package hashes,
 autonomous policy execution records, and per-version capability results are
 preserved in the [PR 3A evidence directory](../../tests/release/evidence/v0.112.0-pr3a-6fd747b/README.md).
 
+### PR 3C SQL/lifecycle composition
+
+The historical `8281a6c4906fbc68a7415896a5296bf1f01d5038` qualification is
+preserved in the [PR 3C composition report](timescaledb-sql-lifecycle-composition.md).
+It passed 222/222 on the pre-PR 3B base, but does not qualify the reconciled
+candidate.
+
+PR #1884 integrated at `2e377eebfa3f510d3ffde0b08761b8f6b8f101f1`. The prior
+PR #1891 candidate `d6f9d83cba5e83f02271071b56af4c4f6698f5c1` passed the expanded
+installed-extension Tier B matrix in run
+[52508443244](https://github.com/trickle-labs/pg-trickle/actions/runs/52508443244),
+based on that revision. Each TimescaleDB version (2.31.2, 2.32.1, 2.32.3)
+passed 37/37 cases per architecture. Native PostgreSQL passed 10/10 per
+architecture, including two scheduler REINITIALIZE witnesses for fail-closed
+changed-source handling and persisted search-path resolution, plus a
+nested-view witness that rejects an uncaptured base column. The three
+direct/chained TimescaleDB paths in both pg_trickle extension orders passed
+6/6 per architecture. The final inventory is 127/127 on AMD64 and 127/127 on
+ARM64: 254/254 total, with zero failures, retries, skips, or exclusions.
+This is historical evidence for `d6f9d83`, not qualification of the current
+recovery-barrier follow-up. Reports also bind that candidate package and installed library, exact test
+source tree, PostgreSQL and TimescaleDB versions, and per-cell image IDs. Raw
+reports and upgrade command transcripts are retained in the
+[current composition evidence](../../tests/release/evidence/v0.112.0-pr1891-composition/hosted-runs/52508443244/final/)
+and summarized in the [composition report](timescaledb-sql-lifecycle-composition.md).
+
+Supplemental manual CI run
+[52509507891](https://github.com/trickle-labs/pg-trickle/actions/runs/52509507891)
+passed the broad E2E suite (2,936 passed, 219 skipped), TPC-H-derived
+correctness (21/21), sequential-refresh E2E (145/145) and all 13 historical
+pg_trickle upgrade routes on the same runtime/test candidate. Its overall
+workflow result was `failure` only because a supplemental macOS ARM64 unit
+job was cancelled before runner assignment; exact-source Darwin ARM64 unit
+tests passed locally. The 254-case Tier B reports remain the required matrix
+evidence and contain zero skips. The detailed job disposition and the
+unqualified adjacent legacy-buffer barrier boundary are recorded in the
+[composition report](timescaledb-sql-lifecycle-composition.md).
+
+This development-package result is not frozen v0.112.0 release qualification.
+The preceding 248/248 run on candidate
+`7260228fd091eb27c3ad210650b5fe5dc44cdd60` remains historical for its original
+seven-native-control inventory and predates the source-identity preflight and
+three added native cases.
+
+#### Legacy 0.108.3 protected-recovery barrier follow-up
+
+The `d6f9d83` 254-case matrix above remains bound to that candidate. It does
+not qualify the later legacy-buffer correction. PR #1891 now includes runtime
+commits `bd70dc82` and `02c6dd2c`, plus test commit
+`e5a5df3ad8363e55d1bde41887fe1ea50b162779`. Barrier writers explicitly store
+the current transaction ID in `source_xid`; protected FULL/REINITIALIZE may
+include that transaction's T marker above the captured shared tick, while
+ordinary DIFFERENTIAL continues to use its capped visibility bound.
+
+The integrated 0.108.3→0.111.0 witness drops the legacy column default before
+upgrade and checks that it remains nullable with no default. It verifies
+unknown legacy source topology, pending CDC, policy-ERROR rollback without
+frontier or buffer advancement, protected REINITIALIZE with actual FULL and
+configured DIFFERENTIAL, generation/plan identity, exact row multisets, and
+subsequent explicit-DML differential strategy and frontier advancement. The
+focused installed-extension run passed 1/1 with zero retries on PostgreSQL
+18.7/TimescaleDB 2.31.2. Its local upgrade image is
+`sha256:2b41ff1d1aaf45c3108b1e1e769c06c06351ba74b095d0b0fd37b0137cbc5836`;
+the installed 0.111.0 `.so` and SQL hashes are recorded in the composition
+evidence report. On the same candidate image, the full supported v0.106.1
+direct-upgrade binary passed 47/47 with zero skips and zero retries.
+
+Independent review at exact source/test candidate `e5a5df3` found no blocking
+runtime issue. The two-consumer recovery witness observes the barrier before
+recovery and after the faster consumer recovers, then checks both consumers
+and subsequent differential maintenance. It covers shared cleanup safety.
+The legacy test's post-frontier T-marker count can still be vacuous if cleanup
+removed the marker first, and the current-XID-above-bound branch is not
+directly exercised by that two-consumer witness; both limits remain explicit
+in the evidence report.
+
+The old full-upgrade run `52509924949` is retained as a failed first attempt:
+it stopped at an overstrict ANN index filenode assertion before reaching the
+barrier witness. The corrected ANN oracle already present in #1891 was kept.
+The exact-candidate Tier B run
+[52539653876](https://github.com/trickle-labs/pg-trickle/actions/runs/52539653876)
+passed on `e5a5df3ad8363e55d1bde41887fe1ea50b162779`: 37/37 for each of the
+three TimescaleDB versions on both AMD64 and ARM64, 10/10 native controls on
+each architecture, and six direct/chained upgrade-order witnesses on each
+architecture. Total: 254/254 with zero failures, retries, skips, or
+exclusions. The two added TimescaleDB cases cover scheduler resumption and
+pending CDC across pg_trickle upgrade; the four added native controls cover
+MIN/MAX/HAVING recovery, changed-source rejection, persisted search path, and
+nested-view uncaptured-column rejection. Exact expected and observed IDs,
+package hashes, and image IDs are in the [current composition evidence](../../tests/release/evidence/v0.112.0-pr1891-composition/hosted-runs/52539653876/).
+
+Broad manual CI run
+[52540080704](https://github.com/trickle-labs/pg-trickle/actions/runs/52540080704)
+has passed its CDC crash/WAL qualification; full E2E is still running. The
+pre-PR 3B 222/222 result and prior `d6f9d83` 254/254 result remain historical
+and are not substituted for this candidate.
+
+The earlier first-attempt run
+[52457591710](https://github.com/trickle-labs/pg-trickle/actions/runs/52457591710)
+is retained: its six TimescaleDB cells each passed 36/37 and failed the same
+caller-session `search_path` assertion, because paired observations acquired
+different pool connections. The fixed test holds one connection and preserves
+the persisted defining-path and TimescaleDB function-identity assertions. The
+prior `APPEND_ONLY` assertion failure is also retained as evidence of an
+incorrect test expectation, not dropped from the history. The manual CI run
+`52457589290` is an older non-candidate run and is not counted as qualification.
+
+The reconciled branch expands the shared restore fixture with grouped
+time_bucket, dimension joins, bookends, filtered histogram, AUTO gapfill,
+downstream dependencies, compressed data, capture adoption, protected baseline
+promotion, persisted function identity/search path, and subsequent maintenance.
+The upgrade runner checks direct 2.31.2→2.32.1 and 2.31.2→2.32.3 paths plus the
+2.31.2→2.32.1→2.32.3 chain in both extension orders. The runner now checks
+that persisted time_bucket, first, last, and histogram resolve to TimescaleDB
+after each extension boundary, alongside extension versions, capture state,
+frontiers, exact results, and actual strategies.
+
+Focused local ARM64 runs passed all six composition cases plus three shared
+oracle tests (9/9), the expanded logical-restore witness (1/1), scheduler
+resumption with pending CDC (1/1), and the native MIN/MAX/HAVING control (1/1).
+The PR 3B base runtime fails the same native regression by returning `(80,80)`
+instead of the native `(55,80)` for a group made visible after `HAVING`; both
+raw reports and image/library hashes are retained in the
+[local composition evidence directory](../../tests/release/evidence/v0.112.0-pr1891-composition/README.md).
+These task-owned local images are not provenance-verified candidate packages.
+
+The first AMD64 assertion failure remains historical evidence in the older
+report directories. It concerned the valid `APPEND_ONLY` differential path;
+the canonical helper retains that disposition. Public hypertable TRIM, RETAIN,
+automatic delete-with-source, and managed source removal remain disabled.
+
 TimescaleDB TRIM, RETAIN and automatic delete-with-source remain disabled.
 Successful split, merge, compression or conversion qualification does not
 establish historical retention safety.
+
+The PR 3C handoff to Stage B1 (#1889) is limited to ordinary lifecycle/SQL
+compatibility: complete-group bucket-aligned removal, partial-group non-aligned
+removal, late historical writes, populated reattachment, two consumers at
+different frontiers, pending CDC, exact downstream propagation, and persisted
+SQL/function identity through restart and logical restore. The shared restore
+path and TimescaleDB hooks are reusable infrastructure. No PR 3C case executes
+the Stage B1 retention-specific per-consumer baseline or action-boundary
+protocol; ordinary recovery does not prove that retention-enabled state
+survives restart or restore. Stage B1 owns those retention proofs, while Stage
+B2 owns public admission and activation.
 
 The logical restore witness backs up the entire database while a compressed
 hypertable has pending CDC. Before restore it removes pg_trickle from the
@@ -509,8 +651,12 @@ performance analysis remain follow-up PR 3D work.
 
 ## Time-series SQL qualification (#1665)
 
-The PR 3A required-case manifest selects 29 cases on each TimescaleDB image,
-including SQL/lifecycle, restart and scaling witnesses. The
+The PR 3A evidence selected 29 cases on each TimescaleDB image. PR 3C adds six
+compositional cases and merged PR 3B adds two recovery/upgrade cases, making
+the reconciled required set 37 cases per TimescaleDB image. The native suite
+has seven selected controls, including the MIN/MAX/HAVING regression. The
+selection includes SQL/lifecycle and restart witnesses; the six standalone
+direct/chained extension upgrade-order scenarios are reported separately. The
 [`e2e_timescaledb_sql_tests`](../../tests/e2e_timescaledb_sql_tests.rs) suite
 contains seven SQL cases and two retention proof cases. The stock control does
 not install TimescaleDB. These are acceptance conditions for the current
@@ -544,6 +690,13 @@ the transition function. Use it even on a NOT NULL column. This check uses
 the resolved aggregate OID and extension membership. Existing definitions
 should be reviewed, changed and rebuilt before relying on their results.
 The same check runs for stored FULL queries and protected reinitialization.
+
+PR 3C's bounded SQL/lifecycle composition matrix and its current evidence
+status are tracked in the
+[composition report](timescaledb-sql-lifecycle-composition.md). The report
+keeps exact-candidate version/architecture qualification separate from
+exploratory development-package runs and records the MIN/MAX/HAVING recovery
+defect found during composition.
 
 All three images reject reversed bounds with SQLSTATE `22023` and equal
 bounds with `2201G`. Zero or negative bucket counts reach PostgreSQL's
@@ -650,14 +803,16 @@ validator reports the disabled capability explicitly, and negative tests
 check that rejected creation leaves no stream table or retention state.
 Hypertable RETAIN and automatic delete-with-source remain disabled.
 
-Stage B is blocked. PR #1871 supplies representative lifecycle, rowstore
-upgrade and restart witnesses, but its retention-job case runs without an
-active TRIM policy and demonstrates ordinary reinitialization. Its report
-leaves PR 3A lifecycle/concurrency, 3B restore/upgrade, 3C SQL/lifecycle
-composition and 3D performance/scaling open; no corresponding open PR was
-present at base `76ef6c2`. Compression-triggered consumer reinitialization is
-also unresolved. None of these results proves that a TimescaleDB membership
-change is blocked by locks used for native declarative partitions.
+Stage B remains blocked. PRs #1889 (Stage B1) and #1890 (native inheritance
+invalidation) are open on base `2e377eebfa3f510d3ffde0b08761b8f6b8f101f1`;
+PR #1891 is the open PR 3C composition candidate. None has enabled public
+hypertable TRIM or RETAIN. The ordinary lifecycle and recovery witnesses in
+PR #1891 do not qualify Stage B1's per-consumer retention baseline or
+action-boundary protection, and they do not show retention-enabled state
+surviving operational recovery. Compression-triggered consumer reinitialization
+and native-topology integration remain separately tracked. No existing result
+proves a TimescaleDB membership change is protected by native declarative
+partition locks.
 
 Before Stage B, the owning work must establish and test a lock order for
 stream consumers, source writes and TimescaleDB topology changes; re-read

@@ -1,0 +1,8 @@
+{
+  "schema": "pg-trickle-test-report-manifest-v1",
+  "commit_sha": "7260228fd091eb27c3ad210650b5fe5dc44cdd60",
+  "run_id": "pr1891-7260228-pitr-serial",
+  "run_attempt": "1",
+  "job_name": "pitr-serial",
+  "created_at": "2026-12-29T07:25:29.440952+00:00"
+}

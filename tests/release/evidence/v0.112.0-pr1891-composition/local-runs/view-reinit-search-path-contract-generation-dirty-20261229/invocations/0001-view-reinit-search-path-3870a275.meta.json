@@ -1,0 +1,57 @@
+{
+  "schema": "pg-trickle-test-invocation-v1",
+  "invocation_id": "0001-view-reinit-search-path-3870a275",
+  "seq": 1,
+  "label": "view-reinit-search-path",
+  "runner": "nextest",
+  "run_id": "pr1891-view-reinit-search-path-contract-generation-dirty",
+  "run_attempt": "1",
+  "commit_sha": "7260228fd091eb27c3ad210650b5fe5dc44cdd60",
+  "job_name": "view-reinit-search-path-dirty-worktree",
+  "command": [
+    "cargo",
+    "nextest",
+    "run",
+    "--profile",
+    "ci",
+    "--test",
+    "e2e_view_tests",
+    "--retries",
+    "0",
+    "--no-fail-fast",
+    "-E",
+    "test(=test_view_reinitialize_uses_persisted_search_path)"
+  ],
+  "exit_code": 0,
+  "status": "ok",
+  "error": null,
+  "expected_targets": [],
+  "expected_cases": [],
+  "missing_expected_cases": [],
+  "allow_zero_tests": false,
+  "attempt": 1,
+  "junit_file": "0001-view-reinit-search-path-3870a275.junit.xml",
+  "junit_sha256": "fb74d093f3648c61be53c175e3c7103ff1e2bc52533f54cc9945a0603cdb98b5",
+  "counts": {
+    "tests": 1,
+    "passed": 1,
+    "failed": 0,
+    "errors": 0,
+    "skipped": 0,
+    "flaky_reruns": 0
+  },
+  "observed_cases": [
+    {
+      "id": "e2e_view_tests::test_view_reinitialize_uses_persisted_search_path",
+      "classname": "pg_trickle::e2e_view_tests",
+      "name": "test_view_reinitialize_uses_persisted_search_path",
+      "status": "passed",
+      "time": 6.265,
+      "attempts": [
+        "passed"
+      ]
+    }
+  ],
+  "started_at": "2026-12-29T09:28:52.466564+00:00",
+  "completed_at": "2026-12-29T09:29:01.760399+00:00"
+}

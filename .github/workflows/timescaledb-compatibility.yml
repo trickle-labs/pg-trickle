@@ -31,6 +31,7 @@ on:
       - 'tests/e2e_stmt_cdc_tests.rs'
       - 'tests/e2e_timescaledb_recovery_tests.rs'
       - 'tests/e2e_timescaledb_sql_tests.rs'
+      - 'tests/e2e_timescaledb_composition_tests.rs'
       - 'tests/e2e_timescaledb_tests.rs'
       - 'tests/release/timescaledb-compatibility-matrix.json'
       - 'tests/release/v0.109.0-qualification.json'
@@ -211,6 +212,8 @@ jobs:
           CANDIDATE_COMMIT: ${{ needs.select.outputs.candidate_commit }}
           DOCKER_PLATFORM: linux/${{ matrix.arch }}
         run: |
+          PGS_E2E_BASE_IMAGE=pg_trickle_e2e:latest DOCKER_PLATFORM="$DOCKER_PLATFORM" \
+            tests/build_e2e_timescaledb_image.sh timescaledb-pg18.7-2.32.1
           PGS_E2E_BASE_IMAGE=pg_trickle_e2e:latest DOCKER_PLATFORM="$DOCKER_PLATFORM" \
             tests/build_e2e_timescaledb_image.sh timescaledb-pg18.7-2.32.3
           PGT_EXTENSION_DIR="$RUNNER_TEMP/extracted/pg_trickle-pg18" \

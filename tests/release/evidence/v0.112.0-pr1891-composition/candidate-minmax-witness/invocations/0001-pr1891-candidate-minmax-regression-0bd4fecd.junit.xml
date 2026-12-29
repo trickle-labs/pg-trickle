@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuites name="nextest-run" tests="1" skipped="0" failures="0" errors="0" uuid="744a1a8f-bd87-4d78-bbd6-ecaad32e6e24" timestamp="2026-12-28T23:15:52.057+01:00" time="2.643">
+    <testsuite name="pg_trickle::e2e_aggregate_coverage_tests" tests="1" skipped="0" errors="0" failures="0">
+        <testcase name="test_agg_having_visible_group_seeds_min_max_from_rescan" classname="pg_trickle::e2e_aggregate_coverage_tests" timestamp="2026-12-28T23:15:52.057+01:00" time="2.642"/>
+    </testsuite>
+</testsuites>

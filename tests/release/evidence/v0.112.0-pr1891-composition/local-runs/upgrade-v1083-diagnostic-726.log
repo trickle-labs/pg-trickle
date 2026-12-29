@@ -1,0 +1,76 @@
+Full E2E run id: pr1891-7260228-upgrade-01083-diagnostic
+warning: pgrx-pg-sys@0.18.0: In file included from /private/tmp/pg-trickle3-pr1891/target/debug/build/pgrx-pg-sys/2e08ef2c0f164459/out/pgrx-cshim.c:15:
+warning: pgrx-pg-sys@0.18.0: In file included from /private/tmp/pg-trickle3-pr1891/target/debug/build/pgrx-pg-sys/2e08ef2c0f164459/out/pgrx-cshim-static-pg18.c:1:
+warning: pgrx-pg-sys@0.18.0: In file included from /private/tmp/pg-trickle3-pr1891/vendor/pgrx-pg-sys/include/pg18.h:14:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/funcapi.h:21:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/executor/executor.h:17:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/executor/execdesc.h:18:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/nodes/execnodes.h:32:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/access/tupconvert.h:20:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/executor/tuptable.h:18:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/access/htup_details.h:21:
+warning: pgrx-pg-sys@0.18.0: /opt/homebrew/include/postgresql@18/server/storage/bufpage.h:329:44: warning: unused parameter 'page' [-Wunused-parameter]
+warning: pgrx-pg-sys@0.18.0:   329 | PageValidateSpecialPointer(const PageData *page)
+warning: pgrx-pg-sys@0.18.0:       |                                            ^
+warning: pgrx-pg-sys@0.18.0: In file included from /private/tmp/pg-trickle3-pr1891/target/debug/build/pgrx-pg-sys/2e08ef2c0f164459/out/pgrx-cshim.c:15:
+warning: pgrx-pg-sys@0.18.0: In file included from /private/tmp/pg-trickle3-pr1891/target/debug/build/pgrx-pg-sys/2e08ef2c0f164459/out/pgrx-cshim-static-pg18.c:1:
+warning: pgrx-pg-sys@0.18.0: In file included from /private/tmp/pg-trickle3-pr1891/vendor/pgrx-pg-sys/include/pg18.h:14:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/funcapi.h:21:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/executor/executor.h:17:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/executor/execdesc.h:18:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/nodes/execnodes.h:35:
+warning: pgrx-pg-sys@0.18.0: /opt/homebrew/include/postgresql@18/server/lib/ilist.h:537:29: warning: unused parameter 'head' [-Wunused-parameter]
+warning: pgrx-pg-sys@0.18.0:   537 | dlist_next_node(dlist_head *head, dlist_node *node)
+warning: pgrx-pg-sys@0.18.0:       |                             ^
+warning: pgrx-pg-sys@0.18.0: /opt/homebrew/include/postgresql@18/server/lib/ilist.h:547:29: warning: unused parameter 'head' [-Wunused-parameter]
+warning: pgrx-pg-sys@0.18.0:   547 | dlist_prev_node(dlist_head *head, dlist_node *node)
+warning: pgrx-pg-sys@0.18.0:       |                             ^
+warning: pgrx-pg-sys@0.18.0: /opt/homebrew/include/postgresql@18/server/lib/ilist.h:1054:29: warning: unused parameter 'head' [-Wunused-parameter]
+warning: pgrx-pg-sys@0.18.0:  1054 | slist_next_node(slist_head *head, slist_node *node)
+warning: pgrx-pg-sys@0.18.0:       |                             ^
+warning: pgrx-pg-sys@0.18.0: In file included from /private/tmp/pg-trickle3-pr1891/target/debug/build/pgrx-pg-sys/2e08ef2c0f164459/out/pgrx-cshim.c:15:
+warning: pgrx-pg-sys@0.18.0: In file included from /private/tmp/pg-trickle3-pr1891/target/debug/build/pgrx-pg-sys/2e08ef2c0f164459/out/pgrx-cshim-static-pg18.c:1:
+warning: pgrx-pg-sys@0.18.0: In file included from /private/tmp/pg-trickle3-pr1891/vendor/pgrx-pg-sys/include/pg18.h:25:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/access/heapam.h:23:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/access/tableam.h:24:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/storage/read_stream.h:17:
+warning: pgrx-pg-sys@0.18.0: /opt/homebrew/include/postgresql@18/server/storage/bufmgr.h:406:26: warning: unused parameter 'buffer' [-Wunused-parameter]
+warning: pgrx-pg-sys@0.18.0:   406 | BufferGetPageSize(Buffer buffer)
+warning: pgrx-pg-sys@0.18.0:       |                          ^
+warning: pgrx-pg-sys@0.18.0: 5 warnings generated.
+   Compiling pg_trickle v0.111.0 (/private/tmp/pg-trickle3-pr1891)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 2.93s
+────────────
+ Nextest run ID 4a3865dd-5f03-4828-8673-51b7b259963e with nextest profile: ci
+    Starting 1 test across 1 binary (46 tests skipped)
+        FAIL [   8.727s] (1/1) pg_trickle::e2e_upgrade_tests test_upgrade_v1083_rowwise_keyless_join_reconciles_legacy_baseline
+  stdout ───
+
+    running 1 test
+    d8acbd380bc75c45d0d632a88ca1f09c259157e14b9f88651f99a04e7048d96f
+    d8acbd380bc75c45d0d632a88ca1f09c259157e14b9f88651f99a04e7048d96f
+    d8acbd380bc75c45d0d632a88ca1f09c259157e14b9f88651f99a04e7048d96f
+    d8acbd380bc75c45d0d632a88ca1f09c259157e14b9f88651f99a04e7048d96f
+    test test_upgrade_v1083_rowwise_keyless_join_reconciles_legacy_baseline ... FAILED
+
+    failures:
+
+    failures:
+        test_upgrade_v1083_rowwise_keyless_join_reconciles_legacy_baseline
+
+    test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 46 filtered out; finished in 8.71s
+
+  stderr ───
+    E2E connect attempt 1/30: error communicating with database: Connection reset by peer (os error 54)
+    E2E connect attempt 1/30: error communicating with database: Connection reset by peer (os error 54)
+    upgrade rowwise state before strict refresh: {"frontier": {"sources": {"17421": {"lsn": "0/20545A8", "snapshot_ts": "1798530053Z"}, "17426": {"lsn": "0/20545A8", "snapshot_ts": "1798530053Z"}}, "data_timestamp": "1798530053Z"}, "is_populated": true, "needs_reinit": false, "refresh_mode": "DIFFERENTIAL"}
+
+    thread 'test_upgrade_v1083_rowwise_keyless_join_reconciles_legacy_baseline' (31943330) panicked at tests/e2e/mod.rs:1643:33:
+    SQL failed: error returned from database: PGT_EXT_FULL_POLICY: public.upgrade_rowwise_st, manual refresh requires a whole-query FULL refresh at line 48
+    SQL: SELECT * FROM pgtrickle.refresh_graph_strict(ARRAY['public.upgrade_rowwise_st'::regclass], (SELECT graph_digest FROM pgtrickle.graph_contract(ARRAY['public.upgrade_rowwise_st'::regclass])), 'ERROR')
+    note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+────────────
+     Summary [   8.732s] 1 test run: 0 passed, 1 failed, 46 skipped
+        FAIL [   8.727s] (1/1) pg_trickle::e2e_upgrade_tests test_upgrade_v1083_rowwise_keyless_join_reconciles_legacy_baseline
+error: test run failed
