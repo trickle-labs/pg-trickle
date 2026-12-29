@@ -2117,6 +2117,50 @@ pub fn count_downstream_st_consumers(pgt_id: i64) -> Result<i64, PgTrickleError>
     .ok_or_else(|| PgTrickleError::InternalError("downstream consumer count returned NULL".into()))
 }
 
+/// Called only after finding no eligible consumers and marking suspended
+/// dependants for reinitialization. Keep TRUNCATE's lock order and strength:
+/// two concurrent probes must not both take ACCESS SHARE then try to upgrade.
+fn clear_inactive_st_buffer(pgt_id: i64, change_schema: &str) -> Result<(), PgTrickleError> {
+    let name = format!("changes_pgt_{pgt_id}");
+    let buffer = crate::sql_builder::qualified(change_schema, &name);
+    let exists = Spi::get_one_with_args::<bool>(
+        "SELECT to_regclass($1) IS NOT NULL",
+        &[buffer.clone().into()],
+    )
+    .map_err(|e| PgTrickleError::SpiError(format!("checking stream-table buffer {buffer}: {e}")))?
+    .unwrap_or(false);
+    if !exists {
+        return Ok(());
+    }
+
+    // nosemgrep: rust.spi.run.dynamic-format — buffer is a quoted schema and numeric stream-table ID.
+    Spi::run(&format!("LOCK TABLE {buffer} IN ACCESS EXCLUSIVE MODE"))
+        .map_err(|e| PgTrickleError::SpiError(format!("locking inactive buffer {buffer}: {e}")))?;
+
+    // Probe the whole buffer, not just action = 'S'. A second row of any
+    // kind disproves cleanliness, even a duplicate of the correct sentinel.
+    let sql = format!(
+        "SELECT count(*) = 1 AND bool_and(\
+             b.lsn = '0/0'::pg_lsn AND b.action = 'S' AND b.__pgt_row_id = (\
+                 SELECT pgtrickle.encode_row_id_v3('SYNTHETIC', ROW(sentinel_token::bigint)) \
+                 FROM pgtrickle.pgt_change_buffers \
+                 WHERE source_kind = 'STREAM_TABLE' AND source_id = $1 AND buffer_key = $2\
+             )) \
+         FROM (SELECT lsn, action, __pgt_row_id FROM {buffer} LIMIT 2) b"
+    );
+    let clean = Spi::get_one_with_args::<bool>(&sql, &[pgt_id.into(), name.as_str().into()])
+        .map_err(|e| PgTrickleError::SpiError(format!("checking inactive buffer {buffer}: {e}")))?;
+    if clean == Some(true) {
+        return Ok(());
+    }
+
+    // nosemgrep: rust.spi.run.dynamic-format — buffer is a quoted schema and numeric stream-table ID.
+    Spi::run(&format!("TRUNCATE TABLE {buffer}")).map_err(|e| {
+        PgTrickleError::SpiError(format!("clearing inactive stream-table buffer {buffer}: {e}"))
+    })?;
+    restore_registered_sentinel(change_schema, &name, "STREAM_TABLE", pgt_id)
+}
+
 /// Keep an ST change buffer only while at least one consumer can use its deltas.
 ///
 /// When every downstream ST is suspended or errored, those consumers need a
@@ -2166,29 +2210,7 @@ pub fn sync_st_change_buffer_capture(pgt_id: i64) -> Result<bool, PgTrickleError
         ))
     })?;
 
-    let change_schema = crate::config::pg_trickle_change_buffer_schema();
-    let buffer = crate::sql_builder::qualified(&change_schema, &format!("changes_pgt_{pgt_id}"));
-    let exists = Spi::get_one_with_args::<bool>(
-        "SELECT to_regclass($1) IS NOT NULL",
-        &[buffer.clone().into()],
-    )
-    .map_err(|e| PgTrickleError::SpiError(format!("checking stream-table buffer {buffer}: {e}")))?
-    .unwrap_or(false);
-    if exists {
-        Spi::run(&format!("TRUNCATE TABLE {buffer}")) // nosemgrep: rust.spi.run.dynamic-format — buffer uses quoted schema and a numeric stream-table ID.
-            .map_err(|e| {
-                PgTrickleError::SpiError(format!(
-                    "clearing inactive stream-table buffer {buffer}: {e}"
-                ))
-            })?;
-        // Buffer validation requires its registry sentinel after the clear.
-        restore_registered_sentinel(
-            &change_schema,
-            &format!("changes_pgt_{pgt_id}"),
-            "STREAM_TABLE",
-            pgt_id,
-        )?;
-    }
+    clear_inactive_st_buffer(pgt_id, &crate::config::pg_trickle_change_buffer_schema())?;
     Ok(false)
 }
 
