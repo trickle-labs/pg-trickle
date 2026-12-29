@@ -3255,9 +3255,10 @@ pub(crate) fn mark_hypertable_capture_discontinuity(
     // nosemgrep: rust.spi.run_with_args.dynamic-format — buffer is a quoted internal relation name derived from the source OID; source_oid remains bound.
     Spi::run_with_args(
         &format!(
-            "INSERT INTO {buffer} (lsn, action, __pgt_row_id, capture_relid) \
+            "INSERT INTO {buffer} (lsn, action, __pgt_row_id, capture_relid, source_xid) \
              VALUES (pg_catalog.pg_current_wal_insert_lsn(), 'T', \
-                     pgtrickle.encode_row_id_v3('SYNTHETIC', ROW(0::int8)), $1)"
+                     pgtrickle.encode_row_id_v3('SYNTHETIC', ROW(0::int8)), \
+                     $1, pg_catalog.pg_current_xact_id()::xid)"
         ),
         &[source_oid.into()],
     )
@@ -3277,9 +3278,10 @@ pub(crate) fn mark_source_capture_discontinuity(
     let buffer = buffer_qualified_name_for_oid(&change_schema, source_oid);
     // nosemgrep: rust.spi.run.dynamic-format — buffer is quoted by buffer_qualified_name_for_oid.
     Spi::run(&format!(
-        "INSERT INTO {buffer} (lsn, action, __pgt_row_id) \
+        "INSERT INTO {buffer} (lsn, action, __pgt_row_id, source_xid) \
          VALUES (pg_catalog.pg_current_wal_insert_lsn(), 'T', \
-                 pgtrickle.encode_row_id_v3('SYNTHETIC', ROW(0::int8)))"
+                 pgtrickle.encode_row_id_v3('SYNTHETIC', ROW(0::int8)), \
+                 pg_catalog.pg_current_xact_id()::xid)"
     ))
     .map_err(|e| {
         PgTrickleError::SpiError(format!(
