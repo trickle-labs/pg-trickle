@@ -275,16 +275,33 @@ candidate.
 
 PR #1884 merged at `2e377eebfa3f510d3ffde0b08761b8f6b8f101f1`; PR #1891
 reconciles that revision in merge commit `4ede80479001b58b49e6e128c723908773cb7b83`.
-The integrated expected inventory is 37 cases for each TimescaleDB version
-(2.31.2, 2.32.1, 2.32.3) and seven native PostgreSQL controls: 118 per
-architecture, 236 total. The three direct/chained TimescaleDB paths in both
-pg_trickle extension orders add six upgrade-order scenarios per architecture,
-for 248 expected cases. The exact-candidate Tier B run
+The expanded expected inventory is 37 cases for each TimescaleDB version
+(2.31.2, 2.32.1, 2.32.3) and ten native PostgreSQL controls: 121 per
+architecture, 242 total. The native set includes two scheduler
+REINITIALIZE witnesses for fail-closed changed-source handling and persisted
+search-path resolution, plus a nested-view witness that verifies rejection
+when a required base column is outside the registered CDC capture set. The
+three direct/chained TimescaleDB paths in both pg_trickle extension orders add
+six upgrade-order scenarios per architecture, for 254 expected cases. The exact-candidate Tier B run
+[52463220526](https://github.com/trickle-labs/pg-trickle/actions/runs/52463220526)
+passed the previous 248-case inventory on candidate `7260228fd091eb27c3ad210650b5fe5dc44cdd60`:
+37/37 in each of the six TimescaleDB version/architecture cells, 7/7 native
+controls per architecture, and all 12 direct/chained upgrade-order witnesses.
+That result predates the source-identity preflight and added native cases, so
+the 254-case expanded Tier B qualification remains pending on the exact
+committed candidate. The previous run had zero failures, retries, skips, or
+exclusions. Its base was PR 3B merge `4ede80479001b58b49e6e128c723908773cb7b83`
+and main `2e377eebfa3f510d3ffde0b08761b8f6b8f101f1`.
+
+The earlier first-attempt run
 [52457591710](https://github.com/trickle-labs/pg-trickle/actions/runs/52457591710)
-and manual CI run
-[52457589290](https://github.com/trickle-labs/pg-trickle/actions/runs/52457589290)
-were dispatched on candidate `c694561667cde2c47c5acf7282d53f10baec2a9e`;
-both are in progress. No old 222/222 result is carried forward.
+is retained: its six TimescaleDB cells each passed 36/37 and failed the same
+caller-session `search_path` assertion, because paired observations acquired
+different pool connections. The fixed test holds one connection and preserves
+the persisted defining-path and TimescaleDB function-identity assertions. The
+prior `APPEND_ONLY` assertion failure is also retained as evidence of an
+incorrect test expectation, not dropped from the history. The manual CI run
+`52457589290` is an older non-candidate run and is not counted as qualification.
 
 The reconciled branch expands the shared restore fixture with grouped
 time_bucket, dimension joins, bookends, filtered histogram, AUTO gapfill,

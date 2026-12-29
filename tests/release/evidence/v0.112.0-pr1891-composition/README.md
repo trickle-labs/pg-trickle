@@ -5,8 +5,8 @@ PR #1891 with merged PR #1884. It is diagnostic evidence, not the final
 cross-architecture Tier B verdict. The PR candidate was the dirty worktree at
 merge commit `4ede80479001b58b49e6e128c723908773cb7b83`; the structured
 MIN/MAX test reports name that commit and retain their exact commands and
-JUnit hashes. The final hosted Tier B package and test-source identity must be
-recorded separately for the final committed candidate.
+JUnit hashes. The final hosted Tier B package and test-source identity are
+recorded in the exact-candidate section below.
 
 ## MIN/MAX and HAVING regression
 
@@ -117,10 +117,51 @@ revision-bound.
 
 The local images were built from a dirty worktree and are not provenance
 attestations. They establish focused behavior and a failing-base reproduction.
-The final 37-case TimescaleDB selections, seven native PostgreSQL controls,
+The expanded 37-case TimescaleDB selections, ten native PostgreSQL controls,
 direct and chained TimescaleDB upgrade paths, both extension upgrade orders,
-AMD64 and ARM64 package identities, and immutable hosted reports remain bound
-to the final committed candidate's exact workflow run.
+AMD64 and ARM64 package identities, and immutable hosted reports must be bound
+to the final committed candidate's exact workflow run. The previous 248/248
+run predates the three new native controls: the two scheduler witnesses and
+the nested-view fail-closed witness.
+
+## Current-source prepublish checks
+
+These checks ran against the worktree after the fail-closed reinitialization
+preflight, both scheduler witnesses, and the nested-view capture-coverage
+negative witness were added. They are local development
+evidence, not a substitute for exact-candidate hosted qualification.
+
+| Check | Result |
+|---|---|
+| `just fmt` | Passed |
+| `just lint` | Passed; five unused-parameter warnings came from PostgreSQL headers compiled by pgrx |
+| `just test-unit` | 2,874 passed, zero failed or skipped |
+| `just test-dvm` | 100 passed, zero failed or skipped |
+| `just test-integration` | 155 passed, zero failed or skipped |
+| Script suite | 685 tests, one skipped, zero failures or errors; host execution, Python 3.12 |
+| TimescaleDB compatibility script tests | 20 passed |
+| Generated catalog check and docs drift | Passed |
+| `ci_pr_suite.py --list` | Passed; three native recovery witnesses allocated in the full suite and compatibility matrix; scheduler cases excluded from light builds |
+| Installed scheduler witnesses | 2/2 passed on Linux AMD64; persisted-search-path and contract-generation assertion passed 1/1 |
+| Nested-view capture-coverage witness | 1/1 passed on Linux ARM64; REINITIALIZE rejects the uncaptured `keep` column without changing stored query or rows |
+| Full light E2E | 1,779 passed, 15 ignored, zero failed, zero retries; local PostgreSQL 18.6 shared container |
+
+Raw outputs and report metadata are retained under `local-runs/`. The local
+installed-extension image was built from a dirty worktree and used development
+package 0.111.0; it is not frozen v0.112.0 package evidence. The prior broad
+local E2E attempts with incomplete runs and strict strategy-oracle failures
+remain recorded under `failed-attempts/`; hosted `PR correctness` must provide
+the current-candidate full-harness E2E result.
+
+The independent reviewer rechecked the view-replacement fixture after its
+predicate changed from `IN` to equivalent `OR`: SQL NULL behavior and rows are
+preserved, the new form remains in the supported differential parser subset,
+and the preflight still rejects source/capture mismatches before FULL DML.
+No blocking finding remains.
+The same reviewer confirmed that only identity/generation-matched
+REINITIALIZE joins the existing verified differential baseline for the
+reconciliation path; ordinary initial FULL stays on its prior path, as
+required by the normalization-count regression witness.
 
 ## Broad E2E outcomes
 
@@ -168,3 +209,59 @@ Both named connection-reset cases passed in isolated CI-profile runs with
 test-container connection failure, but do not replace a complete broad suite.
 The exact-candidate hosted `PR correctness` run remains required for equivalent
 broad E2E evidence.
+# Exact-candidate hosted Tier B qualification
+
+Hosted TimescaleDB compatibility run
+[52463220526](https://github.com/trickle-labs/pg-trickle/actions/runs/52463220526)
+qualified runtime/test candidate `7260228fd091eb27c3ad210650b5fe5dc44cdd60`
+against base `2e377eebfa3f510d3ffde0b08761b8f6b8f101f1`, with PR 3B merge
+`4ede80479001b58b49e6e128c723908773cb7b83` integrated. PostgreSQL 18.7
+development package 0.111.0 passed the exact required matrix on Linux AMD64
+and ARM64.
+
+| Configuration | AMD64 | ARM64 | Total |
+|---|---:|---:|---:|
+| TimescaleDB 2.31.2 | 37/37 | 37/37 | 74/74 |
+| TimescaleDB 2.32.1 | 37/37 | 37/37 | 74/74 |
+| TimescaleDB 2.32.3 | 37/37 | 37/37 | 74/74 |
+| Native PostgreSQL | 7/7 | 7/7 | 14/14 |
+| Upgrade-order witnesses | 6/6 | 6/6 | 12/12 |
+| **Total** | **124/124** | **124/124** | **248/248** |
+
+Every qualification JSON reports zero failures, zero skips, retry count zero,
+and an empty exclusion list. Each TimescaleDB cell contains all 20 lifecycle
+dispositions. The six upgrade orders per architecture cover direct
+2.31.2→2.32.1, direct 2.31.2→2.32.3, and chained
+2.31.2→2.32.1→2.32.3 upgrades, each TimescaleDB-first and pg_trickle-first.
+
+All artifacts copied from the run are under
+[`hosted-runs/52463220526/final`](hosted-runs/52463220526/final/). The per-cell
+qualification reports bind the runtime commit, test-source tree, package
+provenance, PostgreSQL and TimescaleDB versions, platform and image IDs. The
+raw `sql-*.json` and `sql-*.jsonl` reports preserve exact reference results,
+actual strategies, configured/effective mode, frontiers, and reinitialization
+state. Upgrade-order command transcripts and aggregate qualification reports
+are under `amd64-upgrade-orders/` and `arm64-upgrade-orders/`.
+
+Candidate package identity:
+
+| Architecture | Package archive SHA-256 | Payload SHA-256 | Installed `pg_trickle.so` SHA-256 |
+|---|---|---|---|
+| AMD64 | `2077e1e133b29d69b3f981e83da1ad661664f04e6412708238116404863a664c` | `f9e3d3e795e6dfa020ed4620e21298f169f03a8ab720538a4a1857aeb9bbd141` | `e8b927f9d5bf4c080caaa185874e2a8460cb9ebb70ed4aac061e9de7026a7d98` |
+| ARM64 | `aa6293e040f04f2025368b4c7e14fd7a99c9dc557eea30da8d427374f8fdff2a` | `7127e4d83c034744f1ae1b0b3b2a3d377be4b8ea48d9bbd8df5a65ce42b7487b` | `d0230afbd447b5855faf92663931f4b5e34546e5db06eff8e80eb804e6aef07f` |
+
+These are development package 0.111.0 results, not frozen v0.112.0 release
+qualification.
+
+## Failed attempts retained
+
+The prior hosted Tier B run
+[52457591710](https://github.com/trickle-labs/pg-trickle/actions/runs/52457591710)
+on candidate `c694561667cde2c47c5acf7282d53f10baec2a9e` remains in
+`hosted-runs/52457591710/first-attempt/`. Each of its six TimescaleDB cells
+executed 37 cases: 36 passed and one failed, with no retries, skips, or
+exclusions. The failed `search_path` assertion compared separate pooled
+sessions. Candidate 7260228 holds one connection for the paired check while
+keeping persisted defining-path and TimescaleDB function identity checks. The
+corrected exact-candidate run above passes all six cells. The historical
+APPEND_ONLY assertion failure remains preserved in the older PR 3C report.

@@ -1,0 +1,61 @@
+{
+  "schema": "pg-trickle-test-invocation-v1",
+  "invocation_id": "0001-pitr-serial-c0cf1d81",
+  "seq": 1,
+  "label": "pitr-serial",
+  "runner": "nextest",
+  "run_id": "pr1891-7260228-pitr-serial",
+  "run_attempt": "1",
+  "commit_sha": "7260228fd091eb27c3ad210650b5fe5dc44cdd60",
+  "job_name": "pitr-serial",
+  "command": [
+    "cargo",
+    "nextest",
+    "run",
+    "--profile",
+    "ci",
+    "--test",
+    "e2e_wal_receipt_recovery_tests",
+    "--run-ignored",
+    "all",
+    "--retries",
+    "0",
+    "--no-fail-fast",
+    "-j",
+    "1",
+    "-E",
+    "test(test_trigger_pitr_shared_consumers_resume_at_named_cut)"
+  ],
+  "exit_code": 0,
+  "status": "ok",
+  "error": null,
+  "expected_targets": [],
+  "expected_cases": [],
+  "missing_expected_cases": [],
+  "allow_zero_tests": false,
+  "attempt": 1,
+  "junit_file": "0001-pitr-serial-c0cf1d81.junit.xml",
+  "junit_sha256": "49e8896f14df3e9f36b8c99c7cab1992cb99f47c5b5db73e7b5a725d075b599b",
+  "counts": {
+    "tests": 1,
+    "passed": 1,
+    "failed": 0,
+    "errors": 0,
+    "skipped": 0,
+    "flaky_reruns": 0
+  },
+  "observed_cases": [
+    {
+      "id": "e2e_wal_receipt_recovery_tests::test_trigger_pitr_shared_consumers_resume_at_named_cut",
+      "classname": "pg_trickle::e2e_wal_receipt_recovery_tests",
+      "name": "test_trigger_pitr_shared_consumers_resume_at_named_cut",
+      "status": "passed",
+      "time": 5.809,
+      "attempts": [
+        "passed"
+      ]
+    }
+  ],
+  "started_at": "2026-12-29T07:25:38.501763+00:00",
+  "completed_at": "2026-12-29T07:25:45.092298+00:00"
+}

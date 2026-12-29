@@ -170,3 +170,109 @@ not an ELF executable in the requested Linux image. The corrected local run
 used a task-owned Docker-built image from the source and the required ignored
 test selection; it passed 1/1 with zero retries. All hosted first-attempt
 failures remain recorded separately.
+
+### Corrected hosted rerun
+
+The exact-candidate rerun [52463220526](https://github.com/trickle-labs/pg-trickle/actions/runs/52463220526)
+on `7260228fd091eb27c3ad210650b5fe5dc44cdd60` passed 248/248 across AMD64
+and ARM64. This includes both native controls at 7/7, all six TimescaleDB
+cells at 37/37, and 12/12 direct/chained upgrade-order witnesses. The fix
+paired caller `search_path` reads on one connection; persisted SQL defining
+path and extension-function identity checks remain enabled. First-attempt
+results above are retained and are not replaced by the passing rerun.
+
+### Older manual CI upgrade failure
+
+Manual CI run [52457589290](https://github.com/trickle-labs/pg-trickle/actions/runs/52457589290)
+finished `failure` on candidate `c694561667cde2c47c5acf7282d53f10baec2a9e`.
+The upgrade E2E job ran 47 tests with zero retries: 46 passed and
+`test_upgrade_v1083_rowwise_keyless_join_reconciles_legacy_baseline` failed
+when `refresh_graph_strict(..., 'ERROR')` rejected a whole-query FULL
+transition with `PGT_EXT_FULL_POLICY`. The connection-reset messages followed
+the SQL failure during container teardown. This is a native PostgreSQL
+0.108.3→0.111.0 witness, not one of the new TimescaleDB composition cases.
+The complete failed-job log is retained as
+[`ci-52457589290-failed.log`](ci-52457589290-failed.log); it is not counted as
+passing evidence. The test body and relevant policy code are unchanged from
+base `2e377eeb`; exact-candidate reproduction and baseline-state disposition
+remain pending.
+
+### Light E2E launcher attempts
+
+The first exact-package light E2E launch verified the candidate package and
+installed it into a PostgreSQL 18.6 container, then macOS Bash 3.2 exited at
+`scripts/run_light_e2e_tests.sh:607` with `capture_args[@]: unbound variable`.
+No test binary started. A second launch tried to execute the non-executable
+script path directly and stopped with permission denied before the script ran.
+Neither attempt has test credit. The corrected launch uses the installed Bash
+5.3 interpreter and is recorded separately under
+`local-runs/light-e2e-arm64-7260228-bash5/`.
+
+On the expanded current source, local light-E2E attempt
+`light-e2e-30824-1798537692` built the Linux ARM64 development package and
+started the shared PostgreSQL 18.6 container, then stopped before Nextest at
+the same Bash 3.2 empty-array error (`capture_args[@]: unbound variable` at
+line 607). It has no case credit. A Bash 5.3 retry is recorded separately in
+`local-runs/test-light-e2e-pr1891-bash53.log`.
+
+The first Bash 5.3 full light-E2E run (`light-e2e-38999-1798537928`) used the
+expanded source with the prior `IN ('A', 'B')` view-replacement fixture. It
+stopped at 831/1,463: 830 passed and `test_mixed_replace_upstream_view`
+failed because the differential parser rejected the array-expression form
+while the new reinitialization preflight checked captured columns; 632 tests
+were not run and 333 were configured skips. The fixture now uses the
+equivalent supported Boolean predicate, preserving the view-replacement
+assertion. The focused mixed-view target passed 33/33 with zero retries; its
+three configured skips remain visible in
+`local-runs/mixed-view-reinit-strategy-oracle.log`. The later complete
+zero-retry light-E2E result is recorded below.
+
+Full light-E2E attempt `light-e2e-42996-1798538540` progressed to 1,236/1,463:
+1,235 passed, one failed, 333 were configured skips, and 227 were not run.
+The failing `test_snapshot_restore_behind_frontier_with_retained_cdc_reinitializes`
+expected the first post-recovery differential to use
+`explicit_dml_reconciled`; the completed protected REINITIALIZE had matching
+plan identity and contract generation, so the runtime correctly used
+`explicit_dml_exact_join` on the first and subsequent refreshes. The assertion
+now checks that concrete strategy on both refreshes, with exact result checks.
+An independent reviewer confirmed the promotion is bounded by the persisted
+query identity, contract generation, and exact-join eligibility checks. The
+focused snapshot target passed 9/9 with three configured skips. The full run
+did not actually use zero retries: `PGT_RELEASE_NEXTEST_RETRIES=0` only feeds
+the machine-format path, while this default runner honored its Nextest default
+and showed attempts 1–3. The retained log is
+`local-runs/test-light-e2e-pr1891-retry-config-attempt.log`. The subsequent
+run below uses the machine-format setting that passes the retry count to
+Nextest.
+
+The corrected full light run was followed by narrowing `has_reconciled_baseline`
+to admit an identity/generation-matched `REINITIALIZE` plus the existing
+verified differential strategies, but not an ordinary initial `FULL`. The
+initial-FULL admission had reduced the normalization-count witness to 7 calls
+instead of its 4,000–4,500 bound, even though the prior candidate passed this
+case. This preserves protected-recovery baseline promotion without changing
+ordinary initial-FULL reconciliation behavior. An independent reviewer
+confirmed that boundary.
+
+The first post-narrowing full light attempt was `light-e2e-92632-1798541352`.
+It ran the default Nextest retry count of two because
+`PGT_RELEASE_NEXTEST_RETRIES=0` is honored only when
+`PGT_RELEASE_MACHINE_FORMAT=1`. It executed 1,399/1,463 selected cases: 1,397
+passed, two scheduler witnesses failed on every attempt, 333 were configured
+skips, and 64 were not run. Both failures occurred before test setup because
+the shared light harness rejects `ALTER SYSTEM` for full-only tests. The
+witnesses remain full-only in CI and are now compiled out under the
+`light-e2e` feature. The raw first attempt is retained at
+`local-runs/test-light-e2e-pr1891-final-zero-retries.log`.
+
+The corrected machine-format full light run used
+`PGT_RELEASE_MACHINE_FORMAT=1 PGT_RELEASE_NEXTEST_RETRIES=0`, so Nextest
+reported zero retries. Run `light-e2e-98945-1798541831` completed 1,779/1,779
+passing tests, 15 ignored, and zero failures. It included the renamed
+nested-view uncaptured-column witness and the DVM negative-control target.
+The installed package was the development 0.111.0 ARM64 package built for
+PostgreSQL 18.7; its shared test container reported PostgreSQL 18.6. The raw
+machine-format log is retained at
+`local-runs/test-light-e2e-pr1891-final-machine-zero-retries.log`. This local
+light run is not the required exact-candidate AMD64/ARM64 Tier B matrix or the
+full-harness `PR correctness` evidence.

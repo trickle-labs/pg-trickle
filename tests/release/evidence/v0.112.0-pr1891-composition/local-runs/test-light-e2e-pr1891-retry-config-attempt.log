@@ -1,0 +1,1674 @@
+bash ./scripts/run_light_e2e_tests.sh --package
+  Builder image present (linux/arm64): pg_trickle_builder:pg18
+Packaging Linux extension artifacts in builder image: pg_trickle_builder:pg18
+[32m[1m       Using[0m[39m [37m[1mPgConfig("pg18")[0m[39m and `pg_config` from [36m/usr/bin/pg_config[39m
+   Compiling proc-macro2 v1.0.106
+   Compiling quote v1.0.45
+   Compiling unicode-ident v1.0.24
+   Compiling libc v0.2.191
+   Compiling stable_deref_trait v1.2.1
+   Compiling serde_core v1.0.230
+   Compiling writeable v0.6.3
+   Compiling eyre v0.6.12
+   Compiling memchr v2.8.0
+   Compiling thiserror v2.0.21
+   Compiling litemap v0.8.2
+   Compiling cfg-if v1.0.4
+   Compiling utf8_iter v1.0.4
+   Compiling serde v1.0.230
+   Compiling icu_properties_data v2.2.0
+   Compiling icu_normalizer_data v2.2.0
+   Compiling zmij v1.0.21
+   Compiling typenum v1.20.0
+   Compiling serde_json v1.0.157
+   Compiling smallvec v1.15.1
+   Compiling shlex v1.3.0
+   Compiling glob v0.3.3
+   Compiling rand_core v0.10.1
+   Compiling find-msvc-tools v0.1.9
+   Compiling winnow v1.0.2
+   Compiling once_cell v1.21.4
+   Compiling getrandom v0.4.2
+   Compiling clang-sys v1.8.1
+   Compiling anyhow v1.0.103
+   Compiling cmov v0.5.3
+   Compiling indenter v0.3.4
+   Compiling syn v2.0.117
+   Compiling syn v3.0.5
+   Compiling hybrid-array v0.4.10
+   Compiling ctutils v0.4.5
+   Compiling toml_parser v1.1.2+spec-1.1.0
+   Compiling cc v1.2.60
+   Compiling aho-corasick v1.1.5
+   Compiling minimal-lexical v0.2.1
+   Compiling is_ci v1.2.0
+   Compiling owo-colors v4.3.0
+   Compiling winnow v0.7.15
+   Compiling crypto-common v0.2.1
+   Compiling block-buffer v0.12.0
+   Compiling percent-encoding v2.3.2
+   Compiling toml_writer v1.1.1+spec-1.1.0
+   Compiling regex-syntax v0.8.10
+   Compiling const-oid v0.10.2
+   Compiling serde_spanned v1.1.1
+   Compiling toml_datetime v0.7.5+spec-1.1.0
+   Compiling form_urlencoded v1.2.3
+   Compiling libloading v0.8.9
+   Compiling nom v7.1.3
+   Compiling digest v0.11.2
+   Compiling supports-color v3.0.2
+   Compiling bindgen v0.72.1
+   Compiling foldhash v0.2.0
+   Compiling either v1.15.0
+   Compiling toml v0.9.12+spec-1.1.0
+   Compiling tinyvec_macros v0.1.1
+   Compiling unicode-width v0.2.2
+   Compiling anstyle v1.0.14
+   Compiling itoa v1.0.18
+   Compiling tinyvec v1.11.0
+   Compiling annotate-snippets v0.11.5
+   Compiling thiserror-impl v2.0.21
+   Compiling serde_derive v1.0.230
+   Compiling regex-automata v0.4.14
+   Compiling cexpr v0.6.0
+   Compiling itertools v0.13.0
+   Compiling pathsearch v0.2.0
+   Compiling hashbrown v0.17.0
+   Compiling synstructure v0.13.2
+   Compiling foldhash v0.1.5
+   Compiling rustc-hash v2.1.2
+   Compiling bitflags v2.11.1
+   Compiling same-file v1.0.6
+   Compiling bytes v1.11.1
+   Compiling syn_verus v2.0.96 (https://github.com/verus-lang/verus?rev=2e59154#2e591548)
+   Compiling equivalent v1.0.2
+   Compiling walkdir v2.5.0
+   Compiling hashbrown v0.15.5
+   Compiling unicode-normalization v0.1.25
+   Compiling regex v1.12.3
+   Compiling indexmap v2.14.0
+   Compiling cpufeatures v0.3.0
+   Compiling chacha20 v0.10.2
+   Compiling zerofrom-derive v0.1.7
+   Compiling yoke-derive v0.8.2
+   Compiling zerovec-derive v0.11.3
+   Compiling displaydoc v0.2.5
+   Compiling unicode-properties v0.1.4
+   Compiling cargo_toml v0.22.3
+   Compiling futures-sink v0.3.32
+   Compiling fixedbitset v0.5.7
+   Compiling zerofrom v0.1.7
+   Compiling pin-project-lite v0.2.17
+   Compiling autocfg v1.5.0
+   Compiling yoke v0.8.2
+   Compiling unicode-bidi v0.3.18
+   Compiling futures-core v0.3.32
+   Compiling zerotrie v0.2.4
+   Compiling zerovec v0.11.6
+   Compiling unicode-segmentation v1.13.2
+   Compiling parking_lot_core v0.9.12
+   Compiling petgraph v0.8.3
+   Compiling indexmap v1.9.3
+   Compiling stringprep v0.1.5
+   Compiling convert_case v0.8.0
+   Compiling tinystr v0.8.3
+   Compiling potential_utf v0.1.5
+   Compiling icu_locale_core v2.2.0
+   Compiling icu_collections v2.2.0
+   Compiling rand v0.10.1
+   Compiling sha2 v0.11.3
+   Compiling cee-scape v0.2.0
+   Compiling md-5 v0.11.0
+   Compiling icu_provider v2.2.0
+   Compiling hmac v0.13.0
+   Compiling mio v1.2.0
+   Compiling socket2 v0.6.3
+   Compiling icu_properties v2.2.0
+   Compiling icu_normalizer v2.2.0
+   Compiling prettyplease_verus v0.2.29 (https://github.com/verus-lang/verus?rev=2e59154#2e591548)
+   Compiling unescape v0.1.0
+   Compiling radium v0.7.0
+   Compiling fallible-iterator v0.2.0
+   Compiling siphasher v1.0.2
+   Compiling idna_adapter v1.2.1
+   Compiling idna v1.1.0
+   Compiling byteorder v1.5.0
+   Compiling scopeguard v1.2.0
+   Compiling base64 v0.23.1
+   Compiling lock_api v0.4.14
+   Compiling phf_shared v0.13.1
+   Compiling url v2.5.9
+   Compiling postgres-protocol v0.6.13
+   Compiling pgrx-sql-entity-graph v0.18.0
+   Compiling pgrx-pg-config v0.18.0
+   Compiling tokio v1.54.2
+   Compiling pgrx-bindgen v0.18.0
+   Compiling unicode-xid v0.2.6
+   Compiling tap v1.0.1
+   Compiling futures-task v0.3.32
+   Compiling hashbrown v0.12.3
+   Compiling wyz v0.5.1
+   Compiling futures-util v0.3.32
+   Compiling synstructure v0.13.0 (https://github.com/mystor/synstructure.git?rev=1079497eb2bea252433dac53afe41291d8779641#1079497e)
+   Compiling pgrx-pg-sys v0.18.0 (/build/vendor/pgrx-pg-sys)
+   Compiling postgres-types v0.2.15
+   Compiling parking_lot v0.12.5
+   Compiling phf v0.13.1
+   Compiling futures-channel v0.3.32
+   Compiling enum-map-derive v0.17.0
+   Compiling async-trait v0.1.89
+   Compiling whoami v2.1.1
+   Compiling jiff-core v1.1.1
+   Compiling half v1.8.3
+   Compiling vstd v0.1.0 (https://github.com/verus-lang/verus?rev=2e59154#2e591548)
+   Compiling log v0.4.29
+   Compiling funty v2.0.0
+   Compiling jiff v1.1.1
+   Compiling serde_cbor v0.11.2
+   Compiling state_machines_macros v0.1.0 (https://github.com/verus-lang/verus?rev=2e59154#2e591548)
+   Compiling builtin_macros v0.1.0 (https://github.com/verus-lang/verus?rev=2e59154#2e591548)
+   Compiling bitvec v1.0.1
+   Compiling tokio-util v0.7.18
+   Compiling pgrx-macros v0.18.0
+   Compiling tokio-postgres v0.7.19
+   Compiling enum-map v2.7.3
+   Compiling uuid v1.23.1
+   Compiling builtin v0.1.0 (https://github.com/verus-lang/verus?rev=2e59154#2e591548)
+   Compiling pg_trickle v0.111.0 (/build)
+   Compiling seahash v4.1.0
+   Compiling postgres v0.19.15
+   Compiling croner v5.0.2
+   Compiling lru v0.19.2
+   Compiling xxhash-rust v0.8.21
+warning: pgrx-pg-sys@0.18.0: In file included from /usr/include/postgresql/18/server/access/htup_details.h:21,
+warning: pgrx-pg-sys@0.18.0:                  from /usr/include/postgresql/18/server/executor/tuptable.h:18,
+warning: pgrx-pg-sys@0.18.0:                  from /usr/include/postgresql/18/server/access/tupconvert.h:20,
+warning: pgrx-pg-sys@0.18.0:                  from /usr/include/postgresql/18/server/nodes/execnodes.h:32,
+warning: pgrx-pg-sys@0.18.0:                  from /usr/include/postgresql/18/server/executor/execdesc.h:18,
+warning: pgrx-pg-sys@0.18.0:                  from /usr/include/postgresql/18/server/executor/executor.h:17,
+warning: pgrx-pg-sys@0.18.0:                  from /usr/include/postgresql/18/server/funcapi.h:21,
+warning: pgrx-pg-sys@0.18.0:                  from /build/vendor/pgrx-pg-sys/include/pg18.h:14,
+warning: pgrx-pg-sys@0.18.0:                  from /tmp/pgt-light-target/release/build/pgrx-pg-sys/97d7941eca824b6e/out/pgrx-cshim-static-pg18.c:1,
+warning: pgrx-pg-sys@0.18.0:                  from /tmp/pgt-light-target/release/build/pgrx-pg-sys/97d7941eca824b6e/out/pgrx-cshim.c:15:
+warning: pgrx-pg-sys@0.18.0: /usr/include/postgresql/18/server/storage/bufpage.h: In function 'PageValidateSpecialPointer':
+warning: pgrx-pg-sys@0.18.0: /usr/include/postgresql/18/server/storage/bufpage.h:329:44: warning: unused parameter 'page' [-Wunused-parameter]
+warning: pgrx-pg-sys@0.18.0:   329 | PageValidateSpecialPointer(const PageData *page)
+warning: pgrx-pg-sys@0.18.0:       |                            ~~~~~~~~~~~~~~~~^~~~
+warning: pgrx-pg-sys@0.18.0: In file included from /usr/include/postgresql/18/server/nodes/execnodes.h:35:
+warning: pgrx-pg-sys@0.18.0: /usr/include/postgresql/18/server/lib/ilist.h: In function 'dlist_next_node':
+warning: pgrx-pg-sys@0.18.0: /usr/include/postgresql/18/server/lib/ilist.h:537:29: warning: unused parameter 'head' [-Wunused-parameter]
+warning: pgrx-pg-sys@0.18.0:   537 | dlist_next_node(dlist_head *head, dlist_node *node)
+warning: pgrx-pg-sys@0.18.0:       |                 ~~~~~~~~~~~~^~~~
+warning: pgrx-pg-sys@0.18.0: /usr/include/postgresql/18/server/lib/ilist.h: In function 'dlist_prev_node':
+warning: pgrx-pg-sys@0.18.0: /usr/include/postgresql/18/server/lib/ilist.h:547:29: warning: unused parameter 'head' [-Wunused-parameter]
+warning: pgrx-pg-sys@0.18.0:   547 | dlist_prev_node(dlist_head *head, dlist_node *node)
+warning: pgrx-pg-sys@0.18.0:       |                 ~~~~~~~~~~~~^~~~
+warning: pgrx-pg-sys@0.18.0: /usr/include/postgresql/18/server/lib/ilist.h: In function 'slist_next_node':
+warning: pgrx-pg-sys@0.18.0: /usr/include/postgresql/18/server/lib/ilist.h:1054:29: warning: unused parameter 'head' [-Wunused-parameter]
+warning: pgrx-pg-sys@0.18.0:  1054 | slist_next_node(slist_head *head, slist_node *node)
+warning: pgrx-pg-sys@0.18.0:       |                 ~~~~~~~~~~~~^~~~
+warning: pgrx-pg-sys@0.18.0: In file included from /usr/include/postgresql/18/server/storage/read_stream.h:17,
+warning: pgrx-pg-sys@0.18.0:                  from /usr/include/postgresql/18/server/access/tableam.h:24,
+warning: pgrx-pg-sys@0.18.0:                  from /usr/include/postgresql/18/server/access/heapam.h:23,
+warning: pgrx-pg-sys@0.18.0:                  from /build/vendor/pgrx-pg-sys/include/pg18.h:25:
+warning: pgrx-pg-sys@0.18.0: /usr/include/postgresql/18/server/storage/bufmgr.h: In function 'BufferGetPageSize':
+warning: pgrx-pg-sys@0.18.0: /usr/include/postgresql/18/server/storage/bufmgr.h:406:26: warning: unused parameter 'buffer' [-Wunused-parameter]
+warning: pgrx-pg-sys@0.18.0:   406 | BufferGetPageSize(Buffer buffer)
+warning: pgrx-pg-sys@0.18.0:       |                   ~~~~~~~^~~~~~
+   Compiling pgrx v0.18.0
+    Finished `release` profile [optimized] target(s) in 3m 07s
+[32m[1m  Discovered[0m[39m [36m[1m227[0m[39m SQL entities: [36m[1m1[0m[39m schemas ([36m[1m1[0m[39m unique), [36m[1m200[0m[39m functions, [36m[1m0[0m[39m types, [36m[1m0[0m[39m enums, [36m[1m26[0m[39m sqls, [36m[1m0[0m[39m ords, [36m[1m0[0m[39m hashes, [36m[1m0[0m[39m aggregates, [36m[1m0[0m[39m triggers
+[32m[1m     Writing[0m[39m SQL entities to /tmp/pgt-light-target/release/pg_trickle-pg18/usr/share/postgresql/18/extension/pg_trickle--0.111.0.sql
+Checked 222 SQL signatures and 156 migrations for 0.111.0
+Verified provenance emitted: commit=7260228fd091 platform=linux/arm64 max_glibc=2.34 digest=ccfbde1858b4
+Candidate provenance OK: commit=7260228fd091 platform=linux/arm64 pg=18.7 digest=ccfbde1858b4
+Running light-E2E shard 1/1 with 94 test targets
+  e2e_cte_tests
+  e2e_topk_tests
+  e2e_expression_tests
+  e2e_watermark_gating_tests
+  e2e_create_tests
+  e2e_error_tests
+  e2e_window_tests
+  e2e_refresh_tests
+  e2e_ivm_tests
+  e2e_aggregate_coverage_tests
+  e2e_property_tests
+  e2e_phase4_ergonomics_tests
+  e2e_view_tests
+  e2e_lateral_tests
+  e2e_diamond_tests
+  e2e_alter_tests
+  e2e_create_or_replace_tests
+  e2e_cdc_tests
+  e2e_coverage_parser_tests
+  e2e_pipeline_dag_tests
+  e2e_lateral_subquery_tests
+  e2e_all_subquery_tests
+  e2e_smoke_tests
+  e2e_coverage_error_tests
+  e2e_getting_started_tests
+  e2e_drop_tests
+  e2e_lifecycle_tests
+  e2e_dag_topology_tests
+  e2e_stmt_cdc_tests
+  e2e_dag_error_tests
+  e2e_multi_window_tests
+  e2e_having_transition_tests
+  e2e_dag_operations_tests
+  e2e_monitoring_tests
+  e2e_set_operation_tests
+  e2e_keyless_duplicate_tests
+  e2e_full_join_tests
+  e2e_multi_cycle_dag_tests
+  e2e_concurrent_tests
+  e2e_mixed_mode_dag_tests
+  e2e_guard_trigger_tests
+  e2e_rows_from_tests
+  e2e_sublink_or_tests
+  e2e_snapshot_consistency_tests
+  e2e_dag_immediate_tests
+  e2e_dag_concurrent_tests
+  e2e_scalar_subquery_tests
+  e2e_partition_tests
+  e2e_mixed_pg_objects_tests
+  e2e_tier_scheduling_tests
+  e2e_unlogged_buffer_tests
+  e2e_null_group_by_tests
+  e2e_cdc_edge_case_tests
+  e2e_join_tests
+  e2e_alter_query_tests
+  e2e_append_only_tests
+  e2e_diff_full_equivalence_tests
+  e2e_multi_column_in_tests
+  e2e_ddl_event_tests
+  e2e_diagnostics_tests
+  e2e_schema_evolution_tests
+  e2e_differential_gaps_tests
+  e2e_multi_cycle_tests
+  e2e_guc_variation_tests
+  e2e_immediate_concurrency_tests
+  e2e_merge_template_tests
+  e2e_rls_tests
+  e2e_ownership_tests
+  e2e_ec01_property_tests
+  e2e_sensitivity_baseline_tests
+  e2e_sqlancer_tests
+  e2e_dvm_corpus_tests
+  e2e_v0878_security_tests
+  e2e_v08710_security_tests
+  e2e_v08711_snapshot_security_tests
+  e2e_v08712_publication_security_tests
+  e2e_v096_tests
+  e2e_row_id_v2_tests
+  e2e_window_state_catalog_tests
+  e2e_window_incremental_tests
+  e2e_v098_stability_tests
+  e2e_v100_graph_tests
+  e2e_v104_conformance_tests
+  e2e_dvm_composition_tests
+  e2e_failure_recovery_tests
+  e2e_pg_dump_tests
+  e2e_v107_operator_route_tests
+  e2e_dvm_negative_control_tests
+  e2e_v078_tests
+  e2e_lsn_contract_tests
+  e2e_snapshot_refresh_consistency_tests
+  e2e_partitioned_downstream_tests
+  e2e_wake_tests
+  e2e_hypertable_tests
+Light-E2E run id: light-e2e-42996-1798538540
+Creating shared light-E2E PostgreSQL container...
+PGT_ACTUAL_POSTGRESQL_VERSION=18.6 (Debian 18.6-1.pgdg13+2)
+WARNING:  pg_trickle: loaded without shared_preload_libraries. Background scheduler and shared memory are disabled. Add 'pg_trickle' to shared_preload_libraries in postgresql.conf for full functionality.
+Shared container 0e73ef5f28d7 ready on port 51104 (template: pgt_ext_template_shared)
+warning: pgrx-pg-sys@0.18.0: In file included from /private/tmp/pg-trickle3-pr1891/target/debug/build/pgrx-pg-sys/2e08ef2c0f164459/out/pgrx-cshim.c:15:
+warning: pgrx-pg-sys@0.18.0: In file included from /private/tmp/pg-trickle3-pr1891/target/debug/build/pgrx-pg-sys/2e08ef2c0f164459/out/pgrx-cshim-static-pg18.c:1:
+warning: pgrx-pg-sys@0.18.0: In file included from /private/tmp/pg-trickle3-pr1891/vendor/pgrx-pg-sys/include/pg18.h:14:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/funcapi.h:21:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/executor/executor.h:17:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/executor/execdesc.h:18:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/nodes/execnodes.h:32:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/access/tupconvert.h:20:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/executor/tuptable.h:18:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/access/htup_details.h:21:
+warning: pgrx-pg-sys@0.18.0: /opt/homebrew/include/postgresql@18/server/storage/bufpage.h:329:44: warning: unused parameter 'page' [-Wunused-parameter]
+warning: pgrx-pg-sys@0.18.0:   329 | PageValidateSpecialPointer(const PageData *page)
+warning: pgrx-pg-sys@0.18.0:       |                                            ^
+warning: pgrx-pg-sys@0.18.0: In file included from /private/tmp/pg-trickle3-pr1891/target/debug/build/pgrx-pg-sys/2e08ef2c0f164459/out/pgrx-cshim.c:15:
+warning: pgrx-pg-sys@0.18.0: In file included from /private/tmp/pg-trickle3-pr1891/target/debug/build/pgrx-pg-sys/2e08ef2c0f164459/out/pgrx-cshim-static-pg18.c:1:
+warning: pgrx-pg-sys@0.18.0: In file included from /private/tmp/pg-trickle3-pr1891/vendor/pgrx-pg-sys/include/pg18.h:14:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/funcapi.h:21:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/executor/executor.h:17:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/executor/execdesc.h:18:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/nodes/execnodes.h:35:
+warning: pgrx-pg-sys@0.18.0: /opt/homebrew/include/postgresql@18/server/lib/ilist.h:537:29: warning: unused parameter 'head' [-Wunused-parameter]
+warning: pgrx-pg-sys@0.18.0:   537 | dlist_next_node(dlist_head *head, dlist_node *node)
+warning: pgrx-pg-sys@0.18.0:       |                             ^
+warning: pgrx-pg-sys@0.18.0: /opt/homebrew/include/postgresql@18/server/lib/ilist.h:547:29: warning: unused parameter 'head' [-Wunused-parameter]
+warning: pgrx-pg-sys@0.18.0:   547 | dlist_prev_node(dlist_head *head, dlist_node *node)
+warning: pgrx-pg-sys@0.18.0:       |                             ^
+warning: pgrx-pg-sys@0.18.0: /opt/homebrew/include/postgresql@18/server/lib/ilist.h:1054:29: warning: unused parameter 'head' [-Wunused-parameter]
+warning: pgrx-pg-sys@0.18.0:  1054 | slist_next_node(slist_head *head, slist_node *node)
+warning: pgrx-pg-sys@0.18.0:       |                             ^
+warning: pgrx-pg-sys@0.18.0: In file included from /private/tmp/pg-trickle3-pr1891/target/debug/build/pgrx-pg-sys/2e08ef2c0f164459/out/pgrx-cshim.c:15:
+warning: pgrx-pg-sys@0.18.0: In file included from /private/tmp/pg-trickle3-pr1891/target/debug/build/pgrx-pg-sys/2e08ef2c0f164459/out/pgrx-cshim-static-pg18.c:1:
+warning: pgrx-pg-sys@0.18.0: In file included from /private/tmp/pg-trickle3-pr1891/vendor/pgrx-pg-sys/include/pg18.h:25:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/access/heapam.h:23:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/access/tableam.h:24:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/storage/read_stream.h:17:
+warning: pgrx-pg-sys@0.18.0: /opt/homebrew/include/postgresql@18/server/storage/bufmgr.h:406:26: warning: unused parameter 'buffer' [-Wunused-parameter]
+warning: pgrx-pg-sys@0.18.0:   406 | BufferGetPageSize(Buffer buffer)
+warning: pgrx-pg-sys@0.18.0:       |                          ^
+warning: pgrx-pg-sys@0.18.0: 5 warnings generated.
+   Compiling pg_trickle v0.111.0 (/private/tmp/pg-trickle3-pr1891)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 2.66s
+────────────
+ Nextest run ID ebc6e14d-a6ae-4594-a1ac-3c74a89b576b with nextest profile: default
+    Starting 1463 tests across 94 binaries (333 tests skipped)
+        PASS [   0.780s] (   1/1463) pg_trickle::e2e_aggregate_coverage_tests test_agg_avg_distinct_numeric_differential
+        PASS [   0.788s] (   2/1463) pg_trickle::e2e_aggregate_coverage_tests test_agg_avg_differential
+        PASS [   0.788s] (   3/1463) pg_trickle::e2e_aggregate_coverage_tests test_agg_bit_and_or_differential
+        PASS [   0.790s] (   4/1463) pg_trickle::e2e_aggregate_coverage_tests test_agg_array_agg_differential
+        PASS [   0.565s] (   5/1463) pg_trickle::e2e_aggregate_coverage_tests test_agg_bool_and_or_every_differential
+        PASS [   0.582s] (   6/1463) pg_trickle::e2e_aggregate_coverage_tests test_agg_count_differential
+        PASS [   1.034s] (   7/1463) pg_trickle::e2e_aggregate_coverage_tests test_agg_count_distinct_differential
+        PASS [   1.146s] (   8/1463) pg_trickle::e2e_aggregate_coverage_tests test_agg_distinct_bound_exceeded_falls_back_to_full
+        PASS [   0.591s] (   9/1463) pg_trickle::e2e_aggregate_coverage_tests test_agg_distinct_unsupported_forms_use_full_or_reject_diff
+        PASS [   0.497s] (  10/1463) pg_trickle::e2e_aggregate_coverage_tests test_agg_json_agg_differential
+        PASS [   0.509s] (  11/1463) pg_trickle::e2e_aggregate_coverage_tests test_agg_json_object_agg_differential
+        PASS [   0.843s] (  12/1463) pg_trickle::e2e_aggregate_coverage_tests test_agg_having_visible_group_seeds_min_max_from_rescan
+        PASS [   0.595s] (  13/1463) pg_trickle::e2e_aggregate_coverage_tests test_agg_jsonb_agg_differential
+        PASS [   0.648s] (  14/1463) pg_trickle::e2e_aggregate_coverage_tests test_agg_jsonb_object_agg_differential
+        PASS [   2.090s] (  15/1463) pg_trickle::e2e_aggregate_coverage_tests test_agg_expression_group_by_without_distinct_stays_differential
+        PASS [   0.828s] (  16/1463) pg_trickle::e2e_aggregate_coverage_tests test_agg_mass_extreme_deletes_rescan_nullable_composite_groups
+        PASS [   0.503s] (  17/1463) pg_trickle::e2e_aggregate_coverage_tests test_agg_min_max_differential
+        PASS [   0.488s] (  18/1463) pg_trickle::e2e_aggregate_coverage_tests test_agg_mixed_dml_stress
+        PASS [   0.639s] (  19/1463) pg_trickle::e2e_aggregate_coverage_tests test_agg_mode_differential
+        PASS [   0.635s] (  20/1463) pg_trickle::e2e_aggregate_coverage_tests test_agg_percentile_cont_differential
+        PASS [   0.584s] (  21/1463) pg_trickle::e2e_aggregate_coverage_tests test_agg_percentile_disc_differential
+        PASS [   0.594s] (  22/1463) pg_trickle::e2e_aggregate_coverage_tests test_agg_quoted_columns_avg_and_filter_differential
+        PASS [   0.572s] (  23/1463) pg_trickle::e2e_aggregate_coverage_tests test_agg_quoted_columns_immediate_insert_update_delete
+        PASS [   0.600s] (  24/1463) pg_trickle::e2e_aggregate_coverage_tests test_agg_quoted_identifiers_direct_sum_count_path_differential
+        PASS [   0.645s] (  25/1463) pg_trickle::e2e_aggregate_coverage_tests test_agg_quoted_joined_aliases_and_compound_group_differential
+        PASS [   0.587s] (  26/1463) pg_trickle::e2e_aggregate_coverage_tests test_agg_statistical_special_numeric_rescans_auxiliaries
+        PASS [   1.120s] (  27/1463) pg_trickle::e2e_aggregate_coverage_tests test_agg_resolved_overloads_differential
+        PASS [   0.518s] (  28/1463) pg_trickle::e2e_aggregate_coverage_tests test_agg_sum_differential
+        PASS [   0.533s] (  29/1463) pg_trickle::e2e_aggregate_coverage_tests test_agg_string_agg_differential
+        PASS [   0.587s] (  30/1463) pg_trickle::e2e_aggregate_coverage_tests test_agg_sum_distinct_differential
+        PASS [   0.639s] (  31/1463) pg_trickle::e2e_aggregate_coverage_tests test_agg_sum_special_numeric_global_and_batched_changes
+        PASS [   0.767s] (  32/1463) pg_trickle::e2e_aggregate_coverage_tests test_vector_aggregate_selected_for_bounded_mixed_pages_and_text_key_falls_back
+        PASS [   4.226s] (  33/1463) pg_trickle::e2e_aggregate_coverage_tests test_agg_nonfinite_sum_avg_return_to_finite_after_deletes
+        PASS [   0.461s] (  34/1463) pg_trickle::e2e_all_subquery_tests test_all_subquery_differential_inner_insert
+        PASS [   0.565s] (  35/1463) pg_trickle::e2e_all_subquery_tests test_all_subquery_differential_outer_change
+        PASS [   0.561s] (  36/1463) pg_trickle::e2e_all_subquery_tests test_all_subquery_empty_inner
+        PASS [   0.516s] (  37/1463) pg_trickle::e2e_all_subquery_tests test_all_subquery_equals_operator
+        PASS [   0.576s] (  38/1463) pg_trickle::e2e_all_subquery_tests test_all_subquery_full_refresh
+        PASS [   0.482s] (  39/1463) pg_trickle::e2e_all_subquery_tests test_all_subquery_less_than_differential
+        PASS [   0.432s] (  40/1463) pg_trickle::e2e_all_subquery_tests test_all_subquery_not_equals_operator
+        PASS [   0.441s] (  41/1463) pg_trickle::e2e_alter_query_tests test_alter_query_add_column
+        PASS [   0.478s] (  42/1463) pg_trickle::e2e_all_subquery_tests test_all_subquery_null_in_inner
+        PASS [   4.001s] (  43/1463) pg_trickle::e2e_aggregate_coverage_tests test_agg_sum_special_numeric_values_rescan_affected_groups
+        PASS [   0.508s] (  44/1463) pg_trickle::e2e_alter_query_tests test_alter_query_catalog_updated
+        PASS [   0.520s] (  45/1463) pg_trickle::e2e_alter_query_tests test_alter_query_and_partition_keep_public_pgt_lookalikes
+        PASS [   0.409s] (  46/1463) pg_trickle::e2e_alter_query_tests test_alter_query_change_sources
+        PASS [   0.516s] (  47/1463) pg_trickle::e2e_alter_query_tests test_alter_query_cycle_detection
+        PASS [   0.524s] (  48/1463) pg_trickle::e2e_alter_query_tests test_alter_query_invalid_query
+        PASS [   0.581s] (  49/1463) pg_trickle::e2e_alter_query_tests test_alter_query_data_correctness_with_dml_cycle
+        PASS [   0.470s] (  50/1463) pg_trickle::e2e_alter_query_tests test_alter_query_oid_changes_for_semantic_same_schema_change
+        PASS [   0.511s] (  51/1463) pg_trickle::e2e_alter_query_tests test_alter_query_pgt_count_transition
+        PASS [   0.667s] (  52/1463) pg_trickle::e2e_alter_query_tests test_alter_query_preserves_immediate_cascade_triggers
+        PASS [   0.446s] (  53/1463) pg_trickle::e2e_alter_query_tests test_alter_query_remove_column
+        PASS [   0.534s] (  54/1463) pg_trickle::e2e_alter_query_tests test_alter_query_rebuilds_stream_change_buffer_schema
+        PASS [   0.500s] (  55/1463) pg_trickle::e2e_alter_query_tests test_alter_query_remove_source
+        PASS [   0.558s] (  56/1463) pg_trickle::e2e_alter_query_tests test_alter_query_same_schema
+        PASS [   0.601s] (  57/1463) pg_trickle::e2e_alter_query_tests test_alter_query_same_schema_differential
+        PASS [   0.439s] (  58/1463) pg_trickle::e2e_alter_query_tests test_alter_query_type_change_compatible
+        PASS [   0.473s] (  59/1463) pg_trickle::e2e_alter_query_tests test_alter_query_type_change_incompatible
+        PASS [   0.471s] (  60/1463) pg_trickle::e2e_alter_query_tests test_alter_query_view_inlining
+        PASS [   0.787s] (  61/1463) pg_trickle::e2e_alter_query_tests test_alter_query_with_mode_change
+        PASS [   0.475s] (  62/1463) pg_trickle::e2e_alter_query_tests test_explain_alter_is_read_only_and_classifies_changes
+        PASS [   0.448s] (  63/1463) pg_trickle::e2e_alter_query_tests test_storage_replacement_preserves_matching_partition_grants
+        PASS [   0.518s] (  64/1463) pg_trickle::e2e_alter_query_tests test_storage_replacement_preserves_old_default_grants_only
+        PASS [   0.504s] (  65/1463) pg_trickle::e2e_alter_query_tests test_storage_replacement_preserves_table_and_column_grants
+        PASS [   0.516s] (  66/1463) pg_trickle::e2e_alter_query_tests test_storage_replacement_rejects_authorization_changes
+        PASS [   0.450s] (  67/1463) pg_trickle::e2e_alter_tests test_alter_nonexistent_fails
+        PASS [   0.506s] (  68/1463) pg_trickle::e2e_alter_tests test_alter_full_to_differential_uses_saved_search_path
+        PASS [   0.521s] (  69/1463) pg_trickle::e2e_alter_query_tests test_storage_replacement_rejects_individual_authorization_settings
+        PASS [   0.519s] (  70/1463) pg_trickle::e2e_alter_tests test_alter_refresh_mode
+        PASS [   0.550s] (  71/1463) pg_trickle::e2e_alter_tests test_alter_refresh_mode_auto_from_full_and_differential
+        PASS [   0.578s] (  72/1463) pg_trickle::e2e_alter_tests test_alter_refresh_mode_full_to_differential_aggregate
+        PASS [   0.471s] (  73/1463) pg_trickle::e2e_alter_tests test_alter_resume
+        PASS [   0.446s] (  74/1463) pg_trickle::e2e_alter_tests test_alter_schedule
+        PASS [   0.422s] (  75/1463) pg_trickle::e2e_alter_tests test_alter_schedule_compound_duration
+        PASS [   0.469s] (  76/1463) pg_trickle::e2e_alter_tests test_alter_schedule_from_cron_to_duration
+        PASS [   0.466s] (  77/1463) pg_trickle::e2e_alter_tests test_alter_schedule_invalid_cron_fails
+        PASS [   0.471s] (  78/1463) pg_trickle::e2e_alter_tests test_alter_schedule_to_cron
+        PASS [   0.454s] (  79/1463) pg_trickle::e2e_alter_tests test_alter_schedule_to_cron_alias
+        PASS [   0.482s] (  80/1463) pg_trickle::e2e_alter_tests test_alter_suspend
+        PASS [   0.501s] (  81/1463) pg_trickle::e2e_alter_tests test_alter_to_immediate_ignores_global_wal_cdc_guc
+        PASS [   0.443s] (  82/1463) pg_trickle::e2e_alter_tests test_alter_to_immediate_rejects_explicit_wal_cdc_mode
+        PASS [   0.424s] (  83/1463) pg_trickle::e2e_append_only_tests test_alter_append_only_rejected_for_full_mode
+        PASS [  10.211s] (  84/1463) pg_trickle::e2e_aggregate_coverage_tests test_vector_aggregate_repeated_commits_bound_backend_cache_growth
+        PASS [   0.490s] (  85/1463) pg_trickle::e2e_append_only_tests test_alter_enable_append_only
+        PASS [   0.545s] (  86/1463) pg_trickle::e2e_append_only_tests test_alter_enable_append_only_unbounded_pk_and_reject_keyless
+        PASS [   0.568s] (  87/1463) pg_trickle::e2e_append_only_tests test_append_only_basic_insert_path
+        PASS [   0.561s] (  88/1463) pg_trickle::e2e_append_only_tests test_append_only_data_correctness
+        PASS [   0.497s] (  89/1463) pg_trickle::e2e_append_only_tests test_append_only_fallback_on_delete
+        PASS [   0.537s] (  90/1463) pg_trickle::e2e_append_only_tests test_append_only_fallback_on_update
+        PASS [   0.506s] (  91/1463) pg_trickle::e2e_append_only_tests test_append_only_partitioned_unbounded_pk_projection
+        PASS [   0.481s] (  92/1463) pg_trickle::e2e_append_only_tests test_append_only_rejected_for_full_mode
+        PASS [   0.506s] (  93/1463) pg_trickle::e2e_append_only_tests test_append_only_no_data_cycle
+        PASS [   0.508s] (  94/1463) pg_trickle::e2e_append_only_tests test_append_only_rejected_for_immediate_mode
+        PASS [   0.565s] (  95/1463) pg_trickle::e2e_append_only_tests test_append_only_rejected_for_keyless_source
+        PASS [   0.613s] (  96/1463) pg_trickle::e2e_append_only_tests test_append_only_unbounded_pk_delete_update_fallback
+        PASS [   0.738s] (  97/1463) pg_trickle::e2e_cdc_edge_case_tests test_cdc_composite_pk_aggregate
+        PASS [   0.599s] (  98/1463) pg_trickle::e2e_cdc_edge_case_tests test_cdc_composite_pk_bulk_operations
+        PASS [   0.512s] (  99/1463) pg_trickle::e2e_cdc_edge_case_tests test_cdc_composite_pk_with_null_aggregate
+        PASS [   0.560s] ( 100/1463) pg_trickle::e2e_cdc_edge_case_tests test_cdc_composite_pk_insert_update_delete
+        PASS [   0.426s] ( 101/1463) pg_trickle::e2e_cdc_edge_case_tests test_cdc_domain_types
+        PASS [   0.564s] ( 102/1463) pg_trickle::e2e_cdc_edge_case_tests test_cdc_generated_column_aggregate
+        PASS [   0.561s] ( 103/1463) pg_trickle::e2e_cdc_edge_case_tests test_cdc_null_non_pk_columns
+        PASS [   0.567s] ( 104/1463) pg_trickle::e2e_cdc_edge_case_tests test_cdc_generated_column_insert_update
+        PASS [   0.711s] ( 105/1463) pg_trickle::e2e_cdc_edge_case_tests test_cdc_st_buffer_literal_internal_prefix_keeps_public_columns
+        PASS [   0.607s] ( 106/1463) pg_trickle::e2e_cdc_tests test_buffer_cleanup_after_refresh
+        PASS [   0.643s] ( 107/1463) pg_trickle::e2e_cdc_tests test_cdc_capture_function_search_path_change_recovers_before_frontier
+        PASS [   0.648s] ( 108/1463) pg_trickle::e2e_cdc_tests test_cdc_capture_function_replacement_waits_for_refresh_certification
+        PASS [   0.635s] ( 109/1463) pg_trickle::e2e_cdc_tests test_cdc_replaced_capture_function_recovers_then_resumes_differential
+        PASS [   0.591s] ( 110/1463) pg_trickle::e2e_cdc_tests test_f15_select_star_falls_back_to_full_capture
+        PASS [   0.588s] ( 111/1463) pg_trickle::e2e_cdc_tests test_f15_selective_cdc_buffer_has_only_referenced_columns
+        PASS [   0.589s] ( 112/1463) pg_trickle::e2e_cdc_tests test_f15_selective_cdc_buffer_expands_for_second_stream_table
+        PASS [   0.414s] ( 113/1463) pg_trickle::e2e_cdc_tests test_full_refresh_partitioned_table
+        PASS [   0.577s] ( 114/1463) pg_trickle::e2e_cdc_tests test_inv_cache1_change_buffer_sequence_cache_is_one
+        PASS [   0.529s] ( 115/1463) pg_trickle::e2e_cdc_tests test_sec1_unprivileged_dml_captured_by_differential_cdc
+        PASS [   0.529s] ( 116/1463) pg_trickle::e2e_cdc_tests test_sec2_unprivileged_dml_captured_by_immediate_cdc
+        PASS [   0.536s] ( 117/1463) pg_trickle::e2e_cdc_tests test_multiple_sources_independent_buffers
+        PASS [   0.585s] ( 118/1463) pg_trickle::e2e_cdc_tests test_sf10_truncate_then_insert_post_truncate_rows_captured
+        PASS [   0.569s] ( 119/1463) pg_trickle::e2e_cdc_tests test_t4b_truncate_then_insert_separate_transactions
+        PASS [   0.570s] ( 120/1463) pg_trickle::e2e_cdc_tests test_t4_truncate_lsn_insert_ordering_regression
+        PASS [   0.575s] ( 121/1463) pg_trickle::e2e_cdc_tests test_trigger_captures_bulk_insert
+        PASS [   0.595s] ( 122/1463) pg_trickle::e2e_cdc_tests test_trigger_captures_insert
+        PASS [   0.598s] ( 123/1463) pg_trickle::e2e_cdc_tests test_trigger_captures_delete
+        PASS [   0.596s] ( 124/1463) pg_trickle::e2e_cdc_tests test_trigger_captures_partitioned_table_dml
+        PASS [   0.596s] ( 125/1463) pg_trickle::e2e_cdc_tests test_trigger_captures_update
+        PASS [   0.592s] ( 126/1463) pg_trickle::e2e_cdc_tests test_trigger_lsn_ordering
+        PASS [   0.662s] ( 127/1463) pg_trickle::e2e_cdc_tests test_trigger_typed_columns_captured
+        PASS [   0.664s] ( 128/1463) pg_trickle::e2e_cdc_tests test_trigger_survives_source_insert_delete_cycle
+        PASS [   0.820s] ( 129/1463) pg_trickle::e2e_concurrent_tests test_cleanup_concurrent_writer_preserves_pending_change
+        PASS [   0.604s] ( 130/1463) pg_trickle::e2e_concurrent_tests test_conc1_alter_while_refresh_no_deadlock
+        PASS [   0.548s] ( 131/1463) pg_trickle::e2e_concurrent_tests test_conc2_drop_while_refresh_no_orphans
+        PASS [   0.547s] ( 132/1463) pg_trickle::e2e_concurrent_tests test_conc3_parallel_workers_no_duplicate_pick
+        PASS [   0.475s] ( 133/1463) pg_trickle::e2e_concurrent_tests test_conc4_canary_promotion_consistent_metadata
+        PASS [   0.609s] ( 134/1463) pg_trickle::e2e_concurrent_tests test_concurrent_inserts_during_refresh
+        PASS [   0.594s] ( 135/1463) pg_trickle::e2e_concurrent_tests test_concurrent_refresh_multiple_sts_same_source
+        PASS [   0.594s] ( 136/1463) pg_trickle::e2e_concurrent_tests test_concurrent_refresh_same_st_no_corruption
+        PASS [   0.511s] ( 137/1463) pg_trickle::e2e_concurrent_tests test_create_two_sts_simultaneously
+        PASS [   1.438s] ( 138/1463) pg_trickle::e2e_concurrent_tests test_full_refresh_racing_with_dml
+        PASS [   1.452s] ( 139/1463) pg_trickle::e2e_concurrent_tests test_ddl_during_concurrent_refresh
+        PASS [   1.436s] ( 140/1463) pg_trickle::e2e_concurrent_tests test_immediate_simple_scan_try_lock_keeps_source_write_nonblocking
+        PASS [   1.452s] ( 141/1463) pg_trickle::e2e_concurrent_tests test_immediate_aggregate_advisory_lock_timeout_rolls_back_source_write
+        PASS [   0.630s] ( 142/1463) pg_trickle::e2e_concurrent_tests test_pb1_concurrent_refresh_skip_locked_no_corruption
+        PASS [   0.636s] ( 143/1463) pg_trickle::e2e_concurrent_tests test_refresh_and_drop_race
+        PASS [   0.635s] ( 144/1463) pg_trickle::e2e_concurrent_tests test_write_and_refresh_rejects_lock_skip_and_rolls_back_write
+        PASS [   0.712s] ( 145/1463) pg_trickle::e2e_coverage_error_tests test_advisory_lock_blocks_concurrent_refresh
+        PASS [   0.516s] ( 146/1463) pg_trickle::e2e_coverage_error_tests test_alter_source_change_column_type
+        PASS [   0.562s] ( 147/1463) pg_trickle::e2e_coverage_error_tests test_alter_source_drop_column_in_query
+        PASS [   0.562s] ( 148/1463) pg_trickle::e2e_coverage_error_tests test_alter_source_drop_column_not_in_query
+        PASS [   0.533s] ( 149/1463) pg_trickle::e2e_coverage_error_tests test_cycle_detection_st_depending_on_st
+        PASS [   0.567s] ( 150/1463) pg_trickle::e2e_coverage_error_tests test_explain_st_differential_shows_dvm_info
+        PASS [   0.459s] ( 151/1463) pg_trickle::e2e_coverage_error_tests test_slot_health_returns_rows
+        PASS [   0.510s] ( 152/1463) pg_trickle::e2e_coverage_error_tests test_invalid_schedule_below_minimum
+        PASS [   0.510s] ( 153/1463) pg_trickle::e2e_coverage_error_tests test_explain_st_returns_properties
+        PASS [   0.472s] ( 154/1463) pg_trickle::e2e_coverage_error_tests test_slot_health_with_no_sts
+        PASS [   0.622s] ( 155/1463) pg_trickle::e2e_coverage_error_tests test_wb2_wide_table_gt63_cols_differential_refresh
+        PASS [   0.717s] ( 156/1463) pg_trickle::e2e_coverage_parser_tests test_aggregate_with_having_differential_mode
+        PASS [   0.717s] ( 157/1463) pg_trickle::e2e_coverage_error_tests test_wide_output_differential_refresh_over_function_argument_limit
+        PASS [   0.593s] ( 158/1463) pg_trickle::e2e_coverage_parser_tests test_aggregate_with_having_full_mode
+        PASS [   0.456s] ( 159/1463) pg_trickle::e2e_coverage_parser_tests test_case_expression_in_defining_query
+        PASS [   0.555s] ( 160/1463) pg_trickle::e2e_coverage_parser_tests test_case_expression_in_aggregate
+        PASS [   0.458s] ( 161/1463) pg_trickle::e2e_coverage_parser_tests test_left_join_with_null_handling
+        PASS [   0.523s] ( 162/1463) pg_trickle::e2e_coverage_parser_tests test_multi_condition_join
+        PASS [   0.488s] ( 163/1463) pg_trickle::e2e_coverage_parser_tests test_subquery_in_from_clause
+        PASS [   0.487s] ( 164/1463) pg_trickle::e2e_coverage_parser_tests test_subquery_in_from_with_join
+        PASS [   0.524s] ( 165/1463) pg_trickle::e2e_coverage_parser_tests test_window_nth_value
+        PASS [   0.534s] ( 166/1463) pg_trickle::e2e_coverage_parser_tests test_window_range_frame
+        PASS [   0.525s] ( 167/1463) pg_trickle::e2e_create_or_replace_tests test_cor_alters_config_schedule
+        PASS [   0.526s] ( 168/1463) pg_trickle::e2e_coverage_parser_tests test_window_rows_between_frame
+        PASS [   0.534s] ( 169/1463) pg_trickle::e2e_create_or_replace_tests test_cor_creates_when_not_exists
+        PASS [   0.521s] ( 170/1463) pg_trickle::e2e_create_or_replace_tests test_cor_default_refresh_mode_auto_over_full
+        PASS [   0.468s] ( 171/1463) pg_trickle::e2e_create_or_replace_tests test_cor_immediate_mode
+        PASS [   0.469s] ( 172/1463) pg_trickle::e2e_create_or_replace_tests test_cor_full_refresh_mode
+        PASS [   0.527s] ( 173/1463) pg_trickle::e2e_create_or_replace_tests test_cor_invalid_query_fails
+        PASS [   0.553s] ( 174/1463) pg_trickle::e2e_create_or_replace_tests test_cor_noop_when_identical
+        PASS [   0.579s] ( 175/1463) pg_trickle::e2e_create_or_replace_tests test_cor_mode_switch_differential_to_full
+        PASS [   0.599s] ( 176/1463) pg_trickle::e2e_create_or_replace_tests test_cor_literal_whitespace_changes_replace_storage
+        PASS [   0.572s] ( 177/1463) pg_trickle::e2e_create_or_replace_tests test_cor_published_aggregate_preflight_and_guarded_replace
+        PASS [   0.565s] ( 178/1463) pg_trickle::e2e_create_or_replace_tests test_cor_refresh_mode_auto_over_full
+        PASS [   0.585s] ( 179/1463) pg_trickle::e2e_create_or_replace_tests test_cor_replaces_query_and_config
+        PASS [   0.585s] ( 180/1463) pg_trickle::e2e_create_or_replace_tests test_cor_replaces_query_incompatible
+        PASS [   0.508s] ( 181/1463) pg_trickle::e2e_create_or_replace_tests test_cor_replaces_query_new_columns
+        PASS [   0.472s] ( 182/1463) pg_trickle::e2e_create_or_replace_tests test_cor_replaces_query_preserves_reader_grants
+        PASS [   0.474s] ( 183/1463) pg_trickle::e2e_create_or_replace_tests test_cor_storage_preflight_missing_and_invalid_queries
+        PASS [   0.474s] ( 184/1463) pg_trickle::e2e_create_or_replace_tests test_cor_replaces_query_same_schema
+        PASS [   0.472s] ( 185/1463) pg_trickle::e2e_create_or_replace_tests test_cor_storage_preflight_rejects_non_owner
+        PASS [   0.627s] ( 186/1463) pg_trickle::e2e_create_or_replace_tests test_cor_threshold_only_changes_and_validation
+        PASS [   0.626s] ( 187/1463) pg_trickle::e2e_create_or_replace_tests test_if_not_exists_creates
+        PASS [   0.645s] ( 188/1463) pg_trickle::e2e_create_or_replace_tests test_cor_whitespace_noop
+        PASS [   0.713s] ( 189/1463) pg_trickle::e2e_create_or_replace_tests test_cor_topk_definition_changes_replace_storage
+        PASS [   0.589s] ( 190/1463) pg_trickle::e2e_create_or_replace_tests test_if_not_exists_noop
+        PASS [   0.462s] ( 191/1463) pg_trickle::e2e_create_tests test_backward_compat_full
+        PASS [   0.533s] ( 192/1463) pg_trickle::e2e_create_or_replace_tests test_if_not_exists_resolves_caller_schema
+        PASS [   0.532s] ( 193/1463) pg_trickle::e2e_create_tests test_backward_compat_differential
+        PASS [   0.580s] ( 194/1463) pg_trickle::e2e_create_tests test_bulk_create_invalid_target_freshness_rolls_back_batch
+        PASS [   0.583s] ( 195/1463) pg_trickle::e2e_create_tests test_create_auto_mode_not_differentiable
+        PASS [   0.590s] ( 196/1463) pg_trickle::e2e_create_tests test_create_auto_mode_differentiable
+        PASS [   0.598s] ( 197/1463) pg_trickle::e2e_create_tests test_bulk_create_target_freshness_matches_single_create
+        PASS [   0.564s] ( 198/1463) pg_trickle::e2e_create_tests test_create_cdc_trigger_installed
+        PASS [   0.546s] ( 199/1463) pg_trickle::e2e_create_tests test_create_custom_schedule
+        PASS [   0.559s] ( 200/1463) pg_trickle::e2e_create_tests test_create_change_buffer_exists
+        PASS [   0.553s] ( 201/1463) pg_trickle::e2e_create_tests test_create_change_tracking_recorded
+        PASS [   0.565s] ( 202/1463) pg_trickle::e2e_create_tests test_create_dependencies_recorded
+        PASS [   0.563s] ( 203/1463) pg_trickle::e2e_create_tests test_create_duplicate_name_fails
+        PASS [   0.564s] ( 204/1463) pg_trickle::e2e_create_tests test_create_explicit_differential_not_differentiable
+        PASS [   0.566s] ( 205/1463) pg_trickle::e2e_create_tests test_create_differential_mode
+        PASS [   0.529s] ( 206/1463) pg_trickle::e2e_create_tests test_create_full_mode
+        PASS [   0.528s] ( 207/1463) pg_trickle::e2e_create_tests test_create_invalid_query_fails
+        PASS [   0.530s] ( 208/1463) pg_trickle::e2e_create_tests test_create_immediate_rejects_explicit_wal_cdc_mode
+        PASS [   0.532s] ( 209/1463) pg_trickle::e2e_create_tests test_create_ignores_global_wal_cdc_for_immediate
+        PASS [   0.412s] ( 210/1463) pg_trickle::e2e_create_tests test_create_invalid_refresh_mode_fails
+        PASS [   0.474s] ( 211/1463) pg_trickle::e2e_create_tests test_create_no_initialize
+        PASS [   0.543s] ( 212/1463) pg_trickle::e2e_create_tests test_create_no_mode_specified
+        PASS [   0.641s] ( 213/1463) pg_trickle::e2e_create_tests test_create_null_schedule
+        PASS [   0.506s] ( 214/1463) pg_trickle::e2e_create_tests test_create_schema_qualified
+        PASS [   0.577s] ( 215/1463) pg_trickle::e2e_create_tests test_create_preserves_columns_matching_reserved_prefix_wildcards
+        PASS [   0.438s] ( 216/1463) pg_trickle::e2e_create_tests test_create_simple_select
+        PASS [   0.352s] ( 217/1463) pg_trickle::e2e_create_tests test_create_with_aggregation
+        PASS [   0.565s] ( 218/1463) pg_trickle::e2e_create_tests test_create_with_compound_duration
+        PASS [   0.558s] ( 219/1463) pg_trickle::e2e_create_tests test_create_with_days_duration
+        PASS [   0.572s] ( 220/1463) pg_trickle::e2e_create_tests test_create_with_cron_expression
+        PASS [   0.573s] ( 221/1463) pg_trickle::e2e_create_tests test_create_with_cron_alias
+        PASS [   0.531s] ( 222/1463) pg_trickle::e2e_create_tests test_create_with_filter
+        PASS [   0.523s] ( 223/1463) pg_trickle::e2e_create_tests test_create_with_invalid_duration_fails
+        PASS [   0.527s] ( 224/1463) pg_trickle::e2e_create_tests test_create_with_hours_duration
+        PASS [   0.526s] ( 225/1463) pg_trickle::e2e_create_tests test_create_with_invalid_cron_fails
+        PASS [   1.757s] ( 226/1463) pg_trickle::e2e_create_tests test_create_with_seconds_duration
+        PASS [   1.756s] ( 227/1463) pg_trickle::e2e_create_tests test_cross_join_full_mode
+        PASS [   1.760s] ( 228/1463) pg_trickle::e2e_create_tests test_create_with_join
+        PASS [   2.286s] ( 229/1463) pg_trickle::e2e_create_tests test_cross_join_differential_mode
+        PASS [   0.548s] ( 230/1463) pg_trickle::e2e_create_tests test_cross_join_with_where_clause
+        PASS [   0.597s] ( 231/1463) pg_trickle::e2e_cte_tests test_chained_ctes_differential_refresh
+        PASS [   0.613s] ( 232/1463) pg_trickle::e2e_create_tests test_nested_cross_join
+        PASS [   0.688s] ( 233/1463) pg_trickle::e2e_cte_tests test_chained_ctes_full_mode
+        PASS [   0.606s] ( 234/1463) pg_trickle::e2e_cte_tests test_cte_aliases_survive_group_rescans
+        PASS [   0.622s] ( 235/1463) pg_trickle::e2e_cte_tests test_cte_aggregation_inside_body
+        PASS [   1.132s] ( 236/1463) pg_trickle::e2e_cte_tests test_cte_aggregate_join_kinds_handle_simultaneous_dml
+        PASS [   0.525s] ( 237/1463) pg_trickle::e2e_cte_tests test_cte_differential_mixed_dml
+        PASS [   0.526s] ( 238/1463) pg_trickle::e2e_cte_tests test_cte_differential_matches_full_results
+        PASS [   0.504s] ( 239/1463) pg_trickle::e2e_cte_tests test_cte_differential_refresh_deletes
+        PASS [   0.441s] ( 240/1463) pg_trickle::e2e_cte_tests test_cte_differential_refresh_inserts
+        PASS [   0.969s] ( 241/1463) pg_trickle::e2e_cte_tests test_cte_chained_left_join_rescans_with_pruned_columns_stay_correct
+        PASS [   0.454s] ( 242/1463) pg_trickle::e2e_cte_tests test_cte_differential_refresh_updates
+        PASS [   0.631s] ( 243/1463) pg_trickle::e2e_cte_tests test_cte_empty_source
+        PASS [   0.644s] ( 244/1463) pg_trickle::e2e_cte_tests test_cte_invalid_query_fails
+        PASS [   0.645s] ( 245/1463) pg_trickle::e2e_cte_tests test_cte_idempotent_refresh
+        PASS [   0.637s] ( 246/1463) pg_trickle::e2e_cte_tests test_cte_joined_with_base_table
+        PASS [   0.504s] ( 247/1463) pg_trickle::e2e_cte_tests test_cte_large_batch
+        PASS [   0.551s] ( 248/1463) pg_trickle::e2e_cte_tests test_cte_multi_ref_with_different_filters
+        PASS [   0.553s] ( 249/1463) pg_trickle::e2e_cte_tests test_cte_left_join
+        PASS [   0.973s] ( 250/1463) pg_trickle::e2e_cte_tests test_cte_nested_right_join_uses_consistent_old_snapshot
+        PASS [   0.509s] ( 251/1463) pg_trickle::e2e_cte_tests test_cte_referenced_twice_differential
+        PASS [   0.443s] ( 252/1463) pg_trickle::e2e_cte_tests test_cte_referenced_twice_full_mode
+        PASS [   0.448s] ( 253/1463) pg_trickle::e2e_cte_tests test_cte_simple_differential_create
+        PASS [   0.586s] ( 254/1463) pg_trickle::e2e_cte_tests test_cte_simple_full_mode
+        PASS [   0.569s] ( 255/1463) pg_trickle::e2e_cte_tests test_cte_st_drop_cleans_up
+        PASS [   0.577s] ( 256/1463) pg_trickle::e2e_cte_tests test_cte_simple_full_refresh
+        PASS [   0.577s] ( 257/1463) pg_trickle::e2e_cte_tests test_cte_single_row_source
+        PASS [   0.496s] ( 258/1463) pg_trickle::e2e_cte_tests test_cte_st_matches_defining_query_after_refresh
+        PASS [   0.511s] ( 259/1463) pg_trickle::e2e_cte_tests test_cte_with_aggregation_differential
+        PASS [   0.510s] ( 260/1463) pg_trickle::e2e_cte_tests test_cte_with_distinct
+        PASS [   0.601s] ( 261/1463) pg_trickle::e2e_cte_tests test_cte_with_union_all_outside
+        PASS [   0.523s] ( 262/1463) pg_trickle::e2e_cte_tests test_cte_with_where_clause_inside
+        PASS [   0.518s] ( 263/1463) pg_trickle::e2e_cte_tests test_cte_with_where_clause_outside
+        PASS [   0.518s] ( 264/1463) pg_trickle::e2e_cte_tests test_dred_deep_cascade_delete
+        PASS [   0.524s] ( 265/1463) pg_trickle::e2e_cte_tests test_dred_delete_preserves_siblings
+        PASS [   0.533s] ( 266/1463) pg_trickle::e2e_cte_tests test_dred_diamond_rederivation
+        PASS [   0.542s] ( 267/1463) pg_trickle::e2e_cte_tests test_dred_differential_reparent_updates_depth
+        PASS [   0.543s] ( 268/1463) pg_trickle::e2e_cte_tests test_dred_differential_multi_level_path_cascade
+        PASS [   0.532s] ( 269/1463) pg_trickle::e2e_cte_tests test_dred_differential_update_cascades_derived_path
+        PASS [   0.536s] ( 270/1463) pg_trickle::e2e_cte_tests test_dred_sequential_delete_refresh_cycles
+        PASS [   0.529s] ( 271/1463) pg_trickle::e2e_cte_tests test_dred_simultaneous_insert_and_delete
+        PASS [   0.530s] ( 272/1463) pg_trickle::e2e_cte_tests test_dred_update_reparent_via_dred
+        PASS [   0.536s] ( 273/1463) pg_trickle::e2e_cte_tests test_issue_1411_auto_recursive_source_delete
+        PASS [   0.712s] ( 274/1463) pg_trickle::e2e_cte_tests test_issue_1411_differential_recursive_source_delete
+        PASS [   0.724s] ( 275/1463) pg_trickle::e2e_cte_tests test_issue_1411_differential_disconnected_cycle_and_root_changes
+        PASS [   0.638s] ( 276/1463) pg_trickle::e2e_cte_tests test_issue_1411_differential_union_not_truncated_by_depth_guard
+        PASS [   0.846s] ( 277/1463) pg_trickle::e2e_cte_tests test_issue_1411_differential_alternating_mutation_trace
+        PASS [   0.782s] ( 278/1463) pg_trickle::e2e_cte_tests test_issue_1411_immediate_cycle_closing_insert
+        PASS [   0.745s] ( 279/1463) pg_trickle::e2e_cte_tests test_issue_1411_immediate_duplicate_nullable_derivations
+        PASS [   0.925s] ( 280/1463) pg_trickle::e2e_cte_tests test_issue_1411_immediate_disconnected_cycle_and_root_changes
+        PASS [   1.390s] ( 281/1463) pg_trickle::e2e_cte_tests test_issue_1411_immediate_alternating_mutation_trace
+        PASS [   0.622s] ( 282/1463) pg_trickle::e2e_cte_tests test_issue_1411_immediate_transaction_rollback_preserves_result
+        PASS [   0.689s] ( 283/1463) pg_trickle::e2e_cte_tests test_issue_1411_immediate_recursive_source_delete
+        PASS [   0.728s] ( 284/1463) pg_trickle::e2e_cte_tests test_issue_1411_immediate_union_not_truncated_by_depth_guard
+        PASS [   0.718s] ( 285/1463) pg_trickle::e2e_cte_tests test_issue_1411_immediate_uuid_transition_inputs
+        PASS [   0.626s] ( 286/1463) pg_trickle::e2e_cte_tests test_issue_1411_mixed_batch_does_not_expand_from_deleted_path
+        PASS [   1.410s] ( 287/1463) pg_trickle::e2e_cte_tests test_issue_1427_differential_recursive_edge_delete_and_update
+        PASS [   1.064s] ( 288/1463) pg_trickle::e2e_cte_tests test_issue_1427_immediate_recursive_edge_delete_and_update
+        PASS [   1.511s] ( 289/1463) pg_trickle::e2e_cte_tests test_issue_1427_differential_union_all_duplicate_derivations
+        PASS [   0.622s] ( 290/1463) pg_trickle::e2e_cte_tests test_linear_tc_differential_bridge_components
+        PASS [   1.526s] ( 291/1463) pg_trickle::e2e_cte_tests test_issue_1427_immediate_union_all_duplicate_derivations
+        PASS [   0.496s] ( 292/1463) pg_trickle::e2e_cte_tests test_linear_tc_differential_cycle_with_union
+        PASS [   0.582s] ( 293/1463) pg_trickle::e2e_cte_tests test_linear_tc_differential_insert_extends_chain
+        PASS [   0.529s] ( 294/1463) pg_trickle::e2e_cte_tests test_linear_transitive_closure_differential_create
+        PASS [   0.436s] ( 295/1463) pg_trickle::e2e_cte_tests test_linear_transitive_closure_full_mode
+        PASS [   0.569s] ( 296/1463) pg_trickle::e2e_cte_tests test_linear_tc_sequential_refreshes
+        PASS [   0.701s] ( 297/1463) pg_trickle::e2e_cte_tests test_linear_tc_dred_delete_edge
+        PASS [   0.535s] ( 298/1463) pg_trickle::e2e_cte_tests test_multiple_ctes_differential
+        PASS [   0.582s] ( 299/1463) pg_trickle::e2e_cte_tests test_multiple_ctes_full_mode
+        PASS [   0.572s] ( 300/1463) pg_trickle::e2e_cte_tests test_overlong_partial_alias_lists_rejected_at_sql_boundary
+        PASS [   0.598s] ( 301/1463) pg_trickle::e2e_cte_tests test_nested_partial_alias_wrappers_match_query_after_mutations
+        PASS [   0.600s] ( 302/1463) pg_trickle::e2e_cte_tests test_recomp_delete_all_then_reinsert
+        PASS [   0.549s] ( 303/1463) pg_trickle::e2e_cte_tests test_recomp_delete_internal_node_cascades
+        PASS [   0.546s] ( 304/1463) pg_trickle::e2e_cte_tests test_recomp_delete_leaf_node
+        PASS [   0.603s] ( 305/1463) pg_trickle::e2e_cte_tests test_recomp_mixed_insert_and_delete
+        PASS [   0.583s] ( 306/1463) pg_trickle::e2e_cte_tests test_recomp_update_reparent_subtree
+        PASS [   0.585s] ( 307/1463) pg_trickle::e2e_cte_tests test_recursive_cte_alter_to_differential
+        PASS [   0.585s] ( 308/1463) pg_trickle::e2e_cte_tests test_recomp_update_non_join_column
+        PASS [   0.524s] ( 309/1463) pg_trickle::e2e_cte_tests test_recursive_cte_differential_insert_deep_tree
+        PASS [   0.535s] ( 310/1463) pg_trickle::e2e_cte_tests test_recursive_cte_differential_mode_succeeds
+        PASS [   0.577s] ( 311/1463) pg_trickle::e2e_cte_tests test_recursive_cte_full_mode_succeeds
+        PASS [   0.591s] ( 312/1463) pg_trickle::e2e_cte_tests test_recursive_cte_full_refresh_picks_up_changes
+        PASS [   0.602s] ( 313/1463) pg_trickle::e2e_cte_tests test_recursive_cte_differential_update
+        PASS [   0.571s] ( 314/1463) pg_trickle::e2e_cte_tests test_recursive_cte_graph_traversal
+        PASS [   0.510s] ( 315/1463) pg_trickle::e2e_cte_tests test_recursive_cte_immediate_mode_depth_guard
+        PASS [   0.510s] ( 316/1463) pg_trickle::e2e_cte_tests test_recursive_cte_immediate_mode_insert_only
+        PASS [   0.535s] ( 317/1463) pg_trickle::e2e_cte_tests test_recursive_cte_immediate_mode_delete_triggers_dred
+        PASS [   0.535s] ( 318/1463) pg_trickle::e2e_cte_tests test_recursive_cte_non_monotone_agg_subquery_recomputation
+        PASS [   0.545s] ( 319/1463) pg_trickle::e2e_cte_tests test_seminaive_empty_refresh_noop
+        PASS [   0.544s] ( 320/1463) pg_trickle::e2e_cte_tests test_seminaive_insert_leaves_connecting_to_existing
+        PASS [   0.902s] ( 321/1463) pg_trickle::e2e_cte_tests test_recursive_cte_non_monotone_except_in_recursive_term
+        PASS [   0.515s] ( 322/1463) pg_trickle::e2e_cte_tests test_seminaive_insert_new_root_nodes
+        PASS [   0.746s] ( 323/1463) pg_trickle::e2e_cte_tests test_seminaive_insert_whole_subtree
+        PASS [   0.822s] ( 324/1463) pg_trickle::e2e_cte_tests test_seminaive_insert_orphan_excluded
+        PASS [   0.525s] ( 325/1463) pg_trickle::e2e_cte_tests test_seminaive_insert_wide_siblings
+        PASS [   0.454s] ( 326/1463) pg_trickle::e2e_cte_tests test_seminaive_large_batch_binary_tree
+        PASS [   0.607s] ( 327/1463) pg_trickle::e2e_cte_tests test_seminaive_matches_full_reexecution
+        PASS [   0.542s] ( 328/1463) pg_trickle::e2e_cte_tests test_seminaive_sequential_insert_refreshes
+        PASS [   0.487s] ( 329/1463) pg_trickle::e2e_cte_tests test_seminaive_then_recomp_sequence
+        PASS [   0.424s] ( 330/1463) pg_trickle::e2e_cte_tests test_subquery_in_from_differential
+        PASS [   0.708s] ( 331/1463) pg_trickle::e2e_cte_tests test_subquery_in_from_full_mode
+        PASS [   0.774s] ( 332/1463) pg_trickle::e2e_cte_tests test_subquery_with_filter_differential
+        PASS [   0.799s] ( 333/1463) pg_trickle::e2e_dag_concurrent_tests test_dml_between_layer_refreshes
+        PASS [   0.535s] ( 334/1463) pg_trickle::e2e_dag_error_tests test_consecutive_errors_tracked_and_reset
+        PASS [   0.626s] ( 335/1463) pg_trickle::e2e_dag_concurrent_tests test_rollback_between_refreshes
+        PASS [   0.612s] ( 336/1463) pg_trickle::e2e_dag_error_tests test_error_in_leaf_does_not_affect_upstream
+        PASS [   0.556s] ( 337/1463) pg_trickle::e2e_dag_error_tests test_error_in_middle_layer_does_not_corrupt_siblings
+        PASS [   0.562s] ( 338/1463) pg_trickle::e2e_dag_error_tests test_error_recovery_after_data_fix
+        PASS [   2.112s] ( 339/1463) pg_trickle::e2e_dag_concurrent_tests test_concurrent_insert_during_pipeline_refresh
+        PASS [   0.455s] ( 340/1463) pg_trickle::e2e_dag_immediate_tests test_immediate_2_layer_explicit_refresh
+        PASS [   1.843s] ( 341/1463) pg_trickle::e2e_dag_error_tests test_prop_failure_then_repair_reconverges
+        PASS [   0.743s] ( 342/1463) pg_trickle::e2e_dag_immediate_tests test_immediate_3_layer_propagation
+        PASS [   0.673s] ( 343/1463) pg_trickle::e2e_dag_immediate_tests test_immediate_rollback_no_side_effects
+        PASS [   2.054s] ( 344/1463) pg_trickle::e2e_dag_error_tests test_prop_sibling_failure_does_not_corrupt_healthy_branch
+        PASS [   2.074s] ( 345/1463) pg_trickle::e2e_dag_error_tests test_prop_repeated_failure_sequences_preserve_invariants
+        PASS [   0.639s] ( 346/1463) pg_trickle::e2e_dag_immediate_tests test_immediate_with_differential_downstream
+        PASS [   0.899s] ( 347/1463) pg_trickle::e2e_dag_operations_tests test_alter_query_mid_pipeline
+        PASS [   0.893s] ( 348/1463) pg_trickle::e2e_dag_operations_tests test_drop_leaf_keeps_pipeline_intact
+        PASS [   0.908s] ( 349/1463) pg_trickle::e2e_dag_operations_tests test_alter_mode_mid_pipeline_diff_to_full
+        PASS [   1.092s] ( 350/1463) pg_trickle::e2e_dag_operations_tests test_alter_schedule_mid_pipeline
+        PASS [   0.798s] ( 351/1463) pg_trickle::e2e_dag_operations_tests test_drop_middle_layer_cascades
+        PASS [   0.816s] ( 352/1463) pg_trickle::e2e_dag_operations_tests test_suspend_resume_cycle_data_consistency
+        PASS [   0.816s] ( 353/1463) pg_trickle::e2e_dag_operations_tests test_suspend_middle_layer_blocks_downstream
+        PASS [   0.699s] ( 354/1463) pg_trickle::e2e_dag_operations_tests test_suspended_consumers_stop_upstream_buffer_capture_and_reinitialize
+        PASS [   0.928s] ( 355/1463) pg_trickle::e2e_dag_topology_tests test_deep_linear_5_layers
+        PASS [   0.960s] ( 356/1463) pg_trickle::e2e_dag_topology_tests test_fanout_4_leaves
+        PASS [   1.024s] ( 357/1463) pg_trickle::e2e_dag_topology_tests test_fanout_then_converge
+        PASS [   1.134s] ( 358/1463) pg_trickle::e2e_dag_topology_tests test_multi_source_diamond
+        PASS [   0.596s] ( 359/1463) pg_trickle::e2e_ddl_event_tests test_add_column_on_joined_source_st_survives
+        PASS [   0.792s] ( 360/1463) pg_trickle::e2e_dag_topology_tests test_wide_fanout_deletion_isolation
+        PASS [   0.444s] ( 361/1463) pg_trickle::e2e_ddl_event_tests test_add_column_on_source_st_still_functional
+        PASS [   0.466s] ( 362/1463) pg_trickle::e2e_ddl_event_tests test_add_column_unused_immediate_st_stays_functional
+        PASS [   0.681s] ( 363/1463) pg_trickle::e2e_ddl_event_tests test_add_column_unused_st_survives_refresh
+        PASS [   0.712s] ( 364/1463) pg_trickle::e2e_ddl_event_tests test_add_not_null_constraint_suspends_with_reason_code
+        PASS [   0.471s] ( 365/1463) pg_trickle::e2e_ddl_event_tests test_alter_column_type_suspends_with_reason_code
+        PASS [   0.405s] ( 366/1463) pg_trickle::e2e_ddl_event_tests test_alter_domain_triggers_invalidation
+        PASS [   0.565s] ( 367/1463) pg_trickle::e2e_ddl_event_tests test_alter_policy_suspends_until_repaired
+        PASS [   0.564s] ( 368/1463) pg_trickle::e2e_ddl_event_tests test_alter_source_fires_event_trigger
+        PASS [   0.448s] ( 369/1463) pg_trickle::e2e_ddl_event_tests test_alter_type_enum_triggers_invalidation
+        PASS [   0.456s] ( 370/1463) pg_trickle::e2e_ddl_event_tests test_block_source_ddl_guc_prevents_alter
+        PASS [   3.623s] ( 371/1463) pg_trickle::e2e_dag_topology_tests test_prop_deep_chain_small_trace
+        PASS [   0.497s] ( 372/1463) pg_trickle::e2e_ddl_event_tests test_create_index_on_source_is_benign
+        PASS [   4.009s] ( 373/1463) pg_trickle::e2e_dag_topology_tests test_prop_fanout_leaf_independence
+        PASS [   0.444s] ( 374/1463) pg_trickle::e2e_ddl_event_tests test_ddl_changed_owner_suspends_stream_table
+        PASS [   0.624s] ( 375/1463) pg_trickle::e2e_ddl_event_tests test_concurrent_consumers_serialize_source_trigger_rebuild
+        PASS [   0.529s] ( 376/1463) pg_trickle::e2e_ddl_event_tests test_ddl_same_owner_keeps_immediate_stream_table_active
+        PASS [   0.630s] ( 377/1463) pg_trickle::e2e_ddl_event_tests test_ddl_hooks_dependency_lookup_timeout_fail_closed
+        PASS [   0.578s] ( 378/1463) pg_trickle::e2e_ddl_event_tests test_disabling_source_capture_suspends_until_reinitialize
+        PASS [   0.532s] ( 379/1463) pg_trickle::e2e_ddl_event_tests test_dml_and_compatible_ddl_interleaved
+        PASS [   0.590s] ( 380/1463) pg_trickle::e2e_ddl_event_tests test_drop_function_marks_st_for_reinit
+        PASS [   0.531s] ( 381/1463) pg_trickle::e2e_ddl_event_tests test_drop_source_with_multiple_downstream_sts
+        PASS [   0.549s] ( 382/1463) pg_trickle::e2e_ddl_event_tests test_drop_source_fires_event_trigger
+        PASS [   0.550s] ( 383/1463) pg_trickle::e2e_ddl_event_tests test_drop_referenced_column_produces_error
+        PASS [   0.614s] ( 384/1463) pg_trickle::e2e_ddl_event_tests test_drop_st_storage_by_sql
+        PASS [   0.613s] ( 385/1463) pg_trickle::e2e_ddl_event_tests test_function_change_marks_st_for_reinit
+        PASS [   0.614s] ( 386/1463) pg_trickle::e2e_ddl_event_tests test_drop_unused_column_st_survives
+        PASS [   0.613s] ( 387/1463) pg_trickle::e2e_ddl_event_tests test_missing_source_capture_rebuilds_before_frontier_advances
+        PASS [   0.602s] ( 388/1463) pg_trickle::e2e_ddl_event_tests test_rename_source_table
+        PASS [   0.602s] ( 389/1463) pg_trickle::e2e_ddl_event_tests test_replica_identity_full_keeps_trigger_stream_table_active
+        PASS [   0.603s] ( 390/1463) pg_trickle::e2e_ddl_event_tests test_replica_identity_full_keeps_auto_trigger_stream_table_active
+        PASS [   0.603s] ( 391/1463) pg_trickle::e2e_ddl_event_tests test_rename_unused_column_suspends
+        PASS [   0.499s] ( 392/1463) pg_trickle::e2e_ddl_event_tests test_widen_varchar_type_suspends
+        PASS [   0.506s] ( 393/1463) pg_trickle::e2e_diagnostics_tests test_diagnostics_diagnose_errors_classifies_schema_error
+        PASS [   0.507s] ( 394/1463) pg_trickle::e2e_diagnostics_tests test_diagnostics_diagnose_errors_classifies_performance_error
+        PASS [   0.601s] ( 395/1463) pg_trickle::e2e_diagnostics_tests test_diagnostics_diagnose_errors_classifies_user_error
+        PASS [   0.522s] ( 396/1463) pg_trickle::e2e_diagnostics_tests test_diagnostics_diagnose_errors_empty_for_healthy_st
+        PASS [   0.510s] ( 397/1463) pg_trickle::e2e_diagnostics_tests test_diagnostics_explain_query_rewrite_simple_select
+        PASS [   0.416s] ( 398/1463) pg_trickle::e2e_diagnostics_tests test_diagnostics_explain_query_rewrite_topk_detected
+        PASS [   0.512s] ( 399/1463) pg_trickle::e2e_diagnostics_tests test_diagnostics_explain_query_rewrite_grouping_sets_fires
+        PASS [   0.481s] ( 400/1463) pg_trickle::e2e_diagnostics_tests test_diagnostics_explain_query_rewrite_view_inlining
+        PASS [   0.541s] ( 401/1463) pg_trickle::e2e_diagnostics_tests test_diagnostics_list_auxiliary_columns_purpose_not_empty
+        PASS [   0.547s] ( 402/1463) pg_trickle::e2e_diagnostics_tests test_diagnostics_list_auxiliary_columns_count_for_aggregate
+        PASS [   0.712s] ( 403/1463) pg_trickle::e2e_diagnostics_tests test_diagnostics_export_definition_basic
+        PASS [   0.609s] ( 404/1463) pg_trickle::e2e_diagnostics_tests test_diagnostics_list_auxiliary_columns_row_id_present
+        PASS [   0.551s] ( 405/1463) pg_trickle::e2e_diagnostics_tests test_diagnostics_migrate_is_read_only_on_schema_version_drift
+        PASS [   0.546s] ( 406/1463) pg_trickle::e2e_diagnostics_tests test_diagnostics_migrate_reports_aligned_versions
+        PASS [   0.381s] ( 407/1463) pg_trickle::e2e_diagnostics_tests test_diagnostics_recommend_refresh_mode_all_tables
+        PASS [   0.631s] ( 408/1463) pg_trickle::e2e_diagnostics_tests test_diagnostics_recommend_refresh_mode_signals_jsonb
+        PASS [   0.627s] ( 409/1463) pg_trickle::e2e_diagnostics_tests test_diagnostics_recommend_refresh_mode_single_table
+        PASS [   0.627s] ( 410/1463) pg_trickle::e2e_diagnostics_tests test_diagnostics_recommend_refresh_mode_valid_values
+        PASS [   0.688s] ( 411/1463) pg_trickle::e2e_diagnostics_tests test_diagnostics_refresh_efficiency_basic
+        PASS [   0.531s] ( 412/1463) pg_trickle::e2e_diagnostics_tests test_diagnostics_refresh_efficiency_shows_mode
+        PASS [   0.473s] ( 413/1463) pg_trickle::e2e_diagnostics_tests test_diagnostics_validate_query_full_join_warning
+        PASS [   0.535s] ( 414/1463) pg_trickle::e2e_diagnostics_tests test_diagnostics_validate_query_always_has_mode_row
+        PASS [   0.535s] ( 415/1463) pg_trickle::e2e_diagnostics_tests test_diagnostics_stream_table_spec_quoted_and_dotted_identifiers
+        PASS [   0.407s] ( 416/1463) pg_trickle::e2e_diagnostics_tests test_diagnostics_validate_query_group_rescan_warning
+        PASS [   0.464s] ( 417/1463) pg_trickle::e2e_diagnostics_tests test_diagnostics_validate_query_topk_mode
+        PASS [   0.464s] ( 418/1463) pg_trickle::e2e_diagnostics_tests test_diagnostics_validate_query_syntax_error_returns_error
+        PASS [   0.597s] ( 419/1463) pg_trickle::e2e_diagnostics_tests test_diagnostics_validate_query_simple_agg_differential
+        PASS [   0.592s] ( 420/1463) pg_trickle::e2e_diagnostics_tests test_diagnostics_volatility_uses_resolved_overload
+        PASS [   0.539s] ( 421/1463) pg_trickle::e2e_diagnostics_tests test_st_on_st_manual_refresh_succeeds
+        PASS [   0.413s] ( 422/1463) pg_trickle::e2e_diamond_tests test_diamond_consistency_alter
+        PASS [   0.546s] ( 423/1463) pg_trickle::e2e_diamond_tests test_diamond_atomic_all_succeed
+        PASS [   0.578s] ( 424/1463) pg_trickle::e2e_diamond_tests test_diamond_consistency_create_atomic
+        PASS [   0.623s] ( 425/1463) pg_trickle::e2e_diamond_tests test_diamond_consistency_in_catalog_view
+        PASS [   0.631s] ( 426/1463) pg_trickle::e2e_diamond_tests test_diamond_consistency_default
+        PASS [   0.674s] ( 427/1463) pg_trickle::e2e_diamond_tests test_diamond_flow_simultaneous_multi_source_update
+        PASS [   0.592s] ( 428/1463) pg_trickle::e2e_diamond_tests test_diamond_groups_shows_schedule_policy
+        PASS [   0.538s] ( 429/1463) pg_trickle::e2e_diamond_tests test_diamond_linear_unaffected
+        PASS [   0.543s] ( 430/1463) pg_trickle::e2e_diamond_tests test_diamond_groups_sql_function
+        PASS [   0.498s] ( 431/1463) pg_trickle::e2e_diamond_tests test_diamond_none_mode_no_groups
+        PASS [   0.568s] ( 432/1463) pg_trickle::e2e_diamond_tests test_diamond_schedule_policy_alter
+        PASS [   0.553s] ( 433/1463) pg_trickle::e2e_diamond_tests test_diamond_schedule_policy_default
+        PASS [   0.566s] ( 434/1463) pg_trickle::e2e_diamond_tests test_diamond_schedule_policy_convergence_override
+        PASS [   0.563s] ( 435/1463) pg_trickle::e2e_diamond_tests test_diamond_schedule_policy_create_slowest
+        PASS [   0.593s] ( 436/1463) pg_trickle::e2e_diamond_tests test_diamond_schedule_policy_in_catalog_view
+        PASS [   0.653s] ( 437/1463) pg_trickle::e2e_diamond_tests test_diamond_schedule_policy_invalid_rejected
+        PASS [   0.650s] ( 438/1463) pg_trickle::e2e_diff_full_equivalence_tests test_diff_aggregate_filter_above_projected_subquery_with_inner_where
+        PASS [   0.594s] ( 439/1463) pg_trickle::e2e_diff_full_equivalence_tests test_diff_aggregate_filter_included_invalid_arguments_raise_native_error
+        PASS [   0.597s] ( 440/1463) pg_trickle::e2e_diff_full_equivalence_tests test_diff_full_equivalence_aggregate_avg_stddev
+        PASS [   0.646s] ( 441/1463) pg_trickle::e2e_diff_full_equivalence_tests test_diff_full_equivalence_aggregate_sum_count
+        PASS [   1.816s] ( 442/1463) pg_trickle::e2e_diff_full_equivalence_tests test_diff_aggregate_filter_excluded_arguments_match_native
+        PASS [   0.590s] ( 443/1463) pg_trickle::e2e_diff_full_equivalence_tests test_diff_full_equivalence_cte_non_recursive
+        PASS [   0.639s] ( 444/1463) pg_trickle::e2e_diff_full_equivalence_tests test_diff_full_equivalence_count_composite_p5
+        PASS [   0.709s] ( 445/1463) pg_trickle::e2e_diff_full_equivalence_tests test_diff_full_equivalence_count_composite_general
+        PASS [   0.642s] ( 446/1463) pg_trickle::e2e_diff_full_equivalence_tests test_diff_full_equivalence_distinct_on
+        PASS [   0.585s] ( 447/1463) pg_trickle::e2e_diff_full_equivalence_tests test_diff_full_equivalence_except
+        PASS [   0.701s] ( 448/1463) pg_trickle::e2e_diff_full_equivalence_tests test_diff_full_equivalence_exists_and_not_exists_simultaneous_changes
+        PASS [   1.103s] ( 449/1463) pg_trickle::e2e_diff_full_equivalence_tests test_diff_full_equivalence_full_join
+        PASS [   0.671s] ( 450/1463) pg_trickle::e2e_diff_full_equivalence_tests test_diff_full_equivalence_full_join_old_match_guard_mutation
+        PASS [   0.855s] ( 451/1463) pg_trickle::e2e_diff_full_equivalence_tests test_diff_full_equivalence_having_clause
+        PASS [   0.867s] ( 452/1463) pg_trickle::e2e_diff_full_equivalence_tests test_diff_full_equivalence_having_unknown_aggregate_shapes
+        PASS [   1.003s] ( 453/1463) pg_trickle::e2e_diff_full_equivalence_tests test_diff_full_equivalence_having_unknown_transitions
+        PASS [   0.864s] ( 454/1463) pg_trickle::e2e_diff_full_equivalence_tests test_diff_full_equivalence_inner_join
+        PASS [   0.669s] ( 455/1463) pg_trickle::e2e_diff_full_equivalence_tests test_diff_full_equivalence_intersect
+        PASS [   0.553s] ( 456/1463) pg_trickle::e2e_diff_full_equivalence_tests test_diff_full_equivalence_lateral_subquery
+        PASS [   0.699s] ( 457/1463) pg_trickle::e2e_diff_full_equivalence_tests test_diff_full_equivalence_left_join_l0_snapshot_mutation
+        PASS [   0.694s] ( 458/1463) pg_trickle::e2e_diff_full_equivalence_tests test_diff_full_equivalence_topk
+        PASS [   0.708s] ( 459/1463) pg_trickle::e2e_diff_full_equivalence_tests test_diff_full_equivalence_left_join
+        PASS [   0.707s] ( 460/1463) pg_trickle::e2e_diff_full_equivalence_tests test_diff_full_equivalence_three_table_join
+        PASS [   0.714s] ( 461/1463) pg_trickle::e2e_diff_full_equivalence_tests test_diff_reinitialize_repairs_one_table_after_committed_source_change
+        PASS [   0.741s] ( 462/1463) pg_trickle::e2e_diff_full_equivalence_tests test_diff_full_equivalence_window_rank
+        PASS [   0.739s] ( 463/1463) pg_trickle::e2e_diff_full_equivalence_tests test_diff_full_equivalence_window_row_number
+        PASS [   1.205s] ( 464/1463) pg_trickle::e2e_diff_full_equivalence_tests test_diff_phantom_cleanup_removes_surplus_beyond_batch
+        PASS [   0.612s] ( 465/1463) pg_trickle::e2e_diff_full_equivalence_tests test_issue_1405_grouped_aggregate_probe_preserves_nullable_five_column_keys
+        PASS [   0.606s] ( 466/1463) pg_trickle::e2e_diff_full_equivalence_tests test_issue_1405_union_all_small_source_burst_stays_differential
+        PASS [   1.000s] ( 467/1463) pg_trickle::e2e_differential_gaps_tests test_nested_or_cdc_cycle
+        PASS [   0.602s] ( 468/1463) pg_trickle::e2e_differential_gaps_tests test_nested_or_demorgan_and_prefix
+        PASS [   0.531s] ( 469/1463) pg_trickle::e2e_differential_gaps_tests test_nested_or_demorgan_not_and
+        PASS [   0.519s] ( 470/1463) pg_trickle::e2e_differential_gaps_tests test_nested_or_mixed_and_or_under_or
+        PASS [   0.560s] ( 471/1463) pg_trickle::e2e_differential_gaps_tests test_uda_auto_mode_resolves_to_differential
+        PASS [   0.530s] ( 472/1463) pg_trickle::e2e_differential_gaps_tests test_uda_combined_with_builtin
+        PASS [   0.752s] ( 473/1463) pg_trickle::e2e_differential_gaps_tests test_nested_or_two_exists
+        PASS [   0.746s] ( 474/1463) pg_trickle::e2e_differential_gaps_tests test_uda_insert_delete_update_full_cycle
+        PASS [   0.542s] ( 475/1463) pg_trickle::e2e_differential_gaps_tests test_uda_multiple_in_same_query
+        PASS [   0.543s] ( 476/1463) pg_trickle::e2e_differential_gaps_tests test_uda_schema_qualified
+        PASS [   0.532s] ( 477/1463) pg_trickle::e2e_differential_gaps_tests test_uda_simple_differential
+        PASS [   0.429s] ( 478/1463) pg_trickle::e2e_differential_gaps_tests test_uda_with_filter_clause
+        PASS [   0.498s] ( 479/1463) pg_trickle::e2e_differential_gaps_tests test_uda_with_order_by_in_agg
+        PASS [   0.402s] ( 480/1463) pg_trickle::e2e_drop_tests test_drop_nonexistent_fails
+        PASS [   0.489s] ( 481/1463) pg_trickle::e2e_drop_tests test_drop_preserves_source_table
+        PASS [   0.522s] ( 482/1463) pg_trickle::e2e_drop_tests test_drop_preserves_trigger_for_other_st
+        PASS [   0.514s] ( 483/1463) pg_trickle::e2e_drop_tests test_drop_removes_catalog_entry
+        PASS [   1.029s] ( 484/1463) pg_trickle::e2e_drop_tests test_create_or_replace_waits_for_share_update_exclusive_and_succeeds
+        PASS [   0.482s] ( 485/1463) pg_trickle::e2e_drop_tests test_drop_removes_cdc_trigger
+        PASS [   0.596s] ( 486/1463) pg_trickle::e2e_drop_tests test_drop_removes_change_tracking
+        PASS [   0.593s] ( 487/1463) pg_trickle::e2e_drop_tests test_drop_removes_dependencies
+        PASS [   0.572s] ( 488/1463) pg_trickle::e2e_drop_tests test_drop_removes_dml_guard_function_so_schema_can_be_dropped
+        PASS [   0.544s] ( 489/1463) pg_trickle::e2e_drop_tests test_drop_removes_storage_table
+        PASS [   0.533s] ( 490/1463) pg_trickle::e2e_drop_tests test_guard_cleanup_preserves_replaced_body
+        PASS [   0.548s] ( 491/1463) pg_trickle::e2e_drop_tests test_guard_cleanup_preserves_new_generation
+        PASS [   0.031s] ( 492/1463) pg_trickle::e2e_dvm_composition_tests test_v0873_generated_queries_have_schemas_and_render_sql
+        PASS [   0.014s] ( 493/1463) pg_trickle::e2e_dvm_composition_tests test_v0873_matrix_matches_published_requirements
+        PASS [   0.654s] ( 494/1463) pg_trickle::e2e_drop_tests test_guard_cleanup_preserves_unrelated_function
+        PASS [   1.189s] ( 495/1463) pg_trickle::e2e_drop_tests test_drop_waits_for_share_update_exclusive_and_succeeds
+        PASS [   0.733s] ( 496/1463) pg_trickle::e2e_dvm_corpus_tests test_dvm_corpus_replays_without_generator
+        PASS [   1.346s] ( 497/1463) pg_trickle::e2e_dvm_corpus_tests test_dvm_seeded_multi_consumer_savepoint_and_concurrent_writer
+        PASS [   0.391s] ( 498/1463) pg_trickle::e2e_dvm_negative_control_tests test_negative_control_setup_failure_is_rejected
+        PASS [   1.278s] ( 499/1463) pg_trickle::e2e_dvm_negative_control_tests test_negative_controls_are_detected
+        PASS [   4.043s] ( 500/1463) pg_trickle::e2e_dvm_composition_tests test_v0873_mandatory_composition_matrix
+        PASS [   0.435s] ( 501/1463) pg_trickle::e2e_error_tests test_alter_source_table_add_column
+        PASS [   0.431s] ( 502/1463) pg_trickle::e2e_error_tests test_concurrent_refresh_safety
+        PASS [   0.364s] ( 503/1463) pg_trickle::e2e_error_tests test_create_st_transaction_abort_leaves_no_orphans
+        PASS [   0.343s] ( 504/1463) pg_trickle::e2e_error_tests test_create_with_negative_schedule
+        PASS [   0.352s] ( 505/1463) pg_trickle::e2e_error_tests test_create_with_zero_schedule
+        PASS [   0.381s] ( 506/1463) pg_trickle::e2e_error_tests test_cte_with_window_function_full_mode
+        PASS [   0.370s] ( 507/1463) pg_trickle::e2e_error_tests test_cube_accepted_via_rewrite
+        PASS [   6.841s] ( 508/1463) pg_trickle::e2e_dvm_corpus_tests test_dvm_generated_semantic_boundaries_execute_differentially
+        PASS [   0.355s] ( 509/1463) pg_trickle::e2e_error_tests test_drop_source_table_with_active_st
+        PASS [   0.367s] ( 510/1463) pg_trickle::e2e_error_tests test_fetch_first_returns_unsupported_error
+        PASS [   0.317s] ( 511/1463) pg_trickle::e2e_error_tests test_fetch_next_returns_unsupported_error
+        PASS [   0.379s] ( 512/1463) pg_trickle::e2e_error_tests test_for_key_share_rejected
+        PASS [   0.323s] ( 513/1463) pg_trickle::e2e_error_tests test_for_no_key_update_rejected
+        PASS [   0.371s] ( 514/1463) pg_trickle::e2e_error_tests test_for_share_rejected_with_clear_error
+        PASS [   0.412s] ( 515/1463) pg_trickle::e2e_error_tests test_for_update_rejected_with_clear_error
+        PASS [   7.516s] ( 516/1463) pg_trickle::e2e_dvm_corpus_tests test_dvm_numeric_scale_python_replay_and_corruption_control
+        PASS [   0.488s] ( 517/1463) pg_trickle::e2e_error_tests test_function_volatility_checks_omitted_window_defaults
+        PASS [   0.540s] ( 518/1463) pg_trickle::e2e_error_tests test_function_volatility_checks_omitted_default_arguments
+        PASS [   0.535s] ( 519/1463) pg_trickle::e2e_error_tests test_function_volatility_resolves_exact_time_bucket_like_overload
+        PASS [   0.438s] ( 520/1463) pg_trickle::e2e_error_tests test_grouping_sets_differential_mode_also_rewritten
+        PASS [   0.456s] ( 521/1463) pg_trickle::e2e_error_tests test_grouping_sets_accepted_via_rewrite
+        PASS [   0.486s] ( 522/1463) pg_trickle::e2e_error_tests test_immutable_function_allowed_in_differential_mode
+        PASS [   0.425s] ( 523/1463) pg_trickle::e2e_error_tests test_invalid_sql_in_defining_query
+        PASS [   0.450s] ( 524/1463) pg_trickle::e2e_error_tests test_io_cast_checks_destination_input_volatility
+        PASS [   0.420s] ( 525/1463) pg_trickle::e2e_error_tests test_json_constructor_checks_hidden_conversion_volatility
+        PASS [   0.466s] ( 526/1463) pg_trickle::e2e_error_tests test_lateral_immutable_srf_uses_differential
+        PASS [   0.426s] ( 527/1463) pg_trickle::e2e_error_tests test_lateral_volatile_srf_argument_rejected_in_differential
+        PASS [   0.372s] ( 528/1463) pg_trickle::e2e_error_tests test_lateral_volatile_subquery_rejected_in_differential
+        PASS [   0.400s] ( 529/1463) pg_trickle::e2e_error_tests test_limit_offset_combined_returns_error
+        PASS [   0.410s] ( 530/1463) pg_trickle::e2e_error_tests test_limit_returns_unsupported_error
+        PASS [   0.498s] ( 531/1463) pg_trickle::e2e_error_tests test_native_constraint_details_survive_loaded_extension
+        PASS [   0.404s] ( 532/1463) pg_trickle::e2e_error_tests test_nested_volatile_where_expression_rejected_in_differential_mode
+        PASS [   0.402s] ( 533/1463) pg_trickle::e2e_error_tests test_offset_returns_unsupported_error
+        PASS [   0.404s] ( 534/1463) pg_trickle::e2e_error_tests test_order_by_in_differential_mode_is_accepted
+        PASS [   0.417s] ( 535/1463) pg_trickle::e2e_error_tests test_order_by_with_limit_accepted_as_topk
+        PASS [   0.429s] ( 536/1463) pg_trickle::e2e_error_tests test_order_by_without_limit_is_accepted
+        PASS [   0.417s] ( 537/1463) pg_trickle::e2e_error_tests test_percentile_cont_now_supported_in_differential_mode
+        PASS [   0.423s] ( 538/1463) pg_trickle::e2e_error_tests test_qualified_volatile_operator_rejected_in_differential
+        PASS [   0.421s] ( 539/1463) pg_trickle::e2e_error_tests test_refresh_rejected_for_suspended_st
+        PASS [   0.425s] ( 540/1463) pg_trickle::e2e_error_tests test_resume_stream_table_clears_suspended_status
+        PASS [   0.472s] ( 541/1463) pg_trickle::e2e_error_tests test_resume_unknown_stream_table_errors
+        PASS [   0.455s] ( 542/1463) pg_trickle::e2e_error_tests test_rollup_accepted_via_rewrite
+        PASS [   0.376s] ( 543/1463) pg_trickle::e2e_error_tests test_row_comparison_checks_resolved_operator_volatility
+        PASS [   0.477s] ( 544/1463) pg_trickle::e2e_error_tests test_self_referencing_query_fails
+        PASS [   0.475s] ( 545/1463) pg_trickle::e2e_error_tests test_stable_function_falls_back_to_full_in_auto_mode
+        PASS [   0.476s] ( 546/1463) pg_trickle::e2e_error_tests test_subquery_in_defining_query
+        PASS [   0.388s] ( 547/1463) pg_trickle::e2e_error_tests test_tablesample_bernoulli_rejected
+        PASS [   0.395s] ( 548/1463) pg_trickle::e2e_error_tests test_tablesample_system_rejected
+        PASS [   0.686s] ( 549/1463) pg_trickle::e2e_error_tests test_temporal_volatility_uses_resolved_function_and_operator
+        PASS [   0.334s] ( 550/1463) pg_trickle::e2e_error_tests test_volatile_function_rejected_in_differential_mode
+        PASS [   0.504s] ( 551/1463) pg_trickle::e2e_error_tests test_volatile_operator_allowed_in_full_mode
+        PASS [   0.546s] ( 552/1463) pg_trickle::e2e_error_tests test_volatile_operator_rejected_in_differential
+        PASS [   0.549s] ( 553/1463) pg_trickle::e2e_expression_tests test_array_expression_full_mode
+        PASS [   0.371s] ( 554/1463) pg_trickle::e2e_expression_tests test_between_expression_full_mode
+        PASS [   0.487s] ( 555/1463) pg_trickle::e2e_expression_tests test_between_filter_differential_with_inserts
+        PASS [   0.468s] ( 556/1463) pg_trickle::e2e_expression_tests test_case_when_expression_full_mode
+        PASS [   0.535s] ( 557/1463) pg_trickle::e2e_expression_tests test_boolean_test_expression_full_mode
+        PASS [   0.434s] ( 558/1463) pg_trickle::e2e_expression_tests test_case_when_in_select_differential_mode
+        PASS [   0.485s] ( 559/1463) pg_trickle::e2e_expression_tests test_coalesce_expression_full_mode
+        PASS [   0.437s] ( 560/1463) pg_trickle::e2e_expression_tests test_coalesce_in_select_differential_mode
+        PASS [   0.439s] ( 561/1463) pg_trickle::e2e_expression_tests test_combined_case_coalesce_between
+        PASS [   0.412s] ( 562/1463) pg_trickle::e2e_expression_tests test_distinct_on_accepted_via_rewrite
+        PASS [   0.494s] ( 563/1463) pg_trickle::e2e_expression_tests test_exists_subquery_in_where
+        PASS [   0.531s] ( 564/1463) pg_trickle::e2e_expression_tests test_expression_invalid_query_fails
+        PASS [   0.560s] ( 565/1463) pg_trickle::e2e_expression_tests test_filter_clause_supported
+        PASS [   0.537s] ( 566/1463) pg_trickle::e2e_expression_tests test_greatest_least_expression_full_mode
+        PASS [  12.423s] ( 567/1463) pg_trickle::e2e_ec01_property_tests test_ec01_join_diff_vs_full_converges_under_random_co_deletes
+        PASS [   0.521s] ( 568/1463) pg_trickle::e2e_expression_tests test_ilike_in_where_auto_mode_resolves_to_differential
+        PASS [   0.469s] ( 569/1463) pg_trickle::e2e_expression_tests test_in_list_expression_full_mode
+        PASS [   0.505s] ( 570/1463) pg_trickle::e2e_expression_tests test_in_list_filter_differential_with_inserts
+        PASS [   0.598s] ( 571/1463) pg_trickle::e2e_expression_tests test_is_distinct_from_expression_full_mode
+        PASS [   0.600s] ( 572/1463) pg_trickle::e2e_expression_tests test_is_json_in_where_differential
+        PASS [   0.486s] ( 573/1463) pg_trickle::e2e_expression_tests test_is_json_type_variants_full_mode
+        PASS [   0.600s] ( 574/1463) pg_trickle::e2e_expression_tests test_is_json_predicate_full_mode
+        PASS [   0.698s] ( 575/1463) pg_trickle::e2e_expression_tests test_is_not_true_and_is_unknown
+        PASS [   0.703s] ( 576/1463) pg_trickle::e2e_expression_tests test_json_arrayagg_full_mode
+        PASS [   0.703s] ( 577/1463) pg_trickle::e2e_expression_tests test_json_array_constructor_full_mode
+        PASS [   0.709s] ( 578/1463) pg_trickle::e2e_expression_tests test_json_arrayagg_differential_mode
+        PASS [   0.532s] ( 579/1463) pg_trickle::e2e_expression_tests test_json_constructors_in_differential_mode
+        PASS [   0.569s] ( 580/1463) pg_trickle::e2e_expression_tests test_json_object_constructor_full_mode
+        PASS [   0.569s] ( 581/1463) pg_trickle::e2e_expression_tests test_json_objectagg_differential_mode
+        PASS [   0.581s] ( 582/1463) pg_trickle::e2e_expression_tests test_json_objectagg_full_mode
+        PASS [   0.547s] ( 583/1463) pg_trickle::e2e_expression_tests test_json_table_differential_mode
+        PASS [   0.533s] ( 584/1463) pg_trickle::e2e_expression_tests test_like_in_where_auto_mode_resolves_to_differential
+        PASS [   0.535s] ( 585/1463) pg_trickle::e2e_expression_tests test_json_table_full_mode
+        PASS [   0.550s] ( 586/1463) pg_trickle::e2e_expression_tests test_natural_join_accepted_via_rewrite
+        PASS [   0.627s] ( 587/1463) pg_trickle::e2e_expression_tests test_not_between_expression_full_mode
+        PASS [   0.602s] ( 588/1463) pg_trickle::e2e_expression_tests test_nullif_expression_full_mode
+        PASS [   0.603s] ( 589/1463) pg_trickle::e2e_expression_tests test_not_in_expression_full_mode
+        PASS [   0.575s] ( 590/1463) pg_trickle::e2e_expression_tests test_nullif_in_select_auto_mode_resolves_to_differential
+        PASS [   0.591s] ( 591/1463) pg_trickle::e2e_expression_tests test_plain_distinct_still_works
+        PASS [   0.582s] ( 592/1463) pg_trickle::e2e_expression_tests test_sql_value_function_current_date_full_mode
+        PASS [   0.589s] ( 593/1463) pg_trickle::e2e_expression_tests test_right_join_converted_to_left_join
+        PASS [   0.596s] ( 594/1463) pg_trickle::e2e_expression_tests test_simple_case_expression_full_mode
+        PASS [   0.598s] ( 595/1463) pg_trickle::e2e_expression_tests test_stddev_aggregate_supported_in_differential_mode
+        PASS [   0.589s] ( 596/1463) pg_trickle::e2e_expression_tests test_window_frame_rows_between
+        PASS [   0.597s] ( 597/1463) pg_trickle::e2e_expression_tests test_unsupported_aggregate_works_in_full_mode
+        PASS [   0.598s] ( 598/1463) pg_trickle::e2e_expression_tests test_three_field_column_ref
+        PASS [   0.607s] ( 599/1463) pg_trickle::e2e_failure_recovery_tests test_drop_source_and_reinit_recovery
+        PASS [   0.855s] ( 600/1463) pg_trickle::e2e_failure_recovery_tests test_cancel_backend_during_refresh_recovers
+        PASS [   1.041s] ( 601/1463) pg_trickle::e2e_failure_recovery_tests test_cdc_source_recreation_ignores_pending_old_incarnation_images
+        PASS [   0.420s] ( 602/1463) pg_trickle::e2e_failure_recovery_tests test_recovery_after_consecutive_errors_reset
+        PASS [   0.616s] ( 603/1463) pg_trickle::e2e_failure_recovery_tests test_recovery_capture_instance_heartbeat_skips_locked_row_then_advances
+        PASS [   0.399s] ( 604/1463) pg_trickle::e2e_failure_recovery_tests test_refresh_after_repeated_failures_counter_grows
+        PASS [   0.482s] ( 605/1463) pg_trickle::e2e_failure_recovery_tests test_refresh_after_source_table_truncate
+        PASS [   0.566s] ( 606/1463) pg_trickle::e2e_full_join_tests test_full_join_basic_differential
+        PASS [   0.464s] ( 607/1463) pg_trickle::e2e_full_join_tests test_full_join_key_update_migration
+        PASS [   0.467s] ( 608/1463) pg_trickle::e2e_full_join_tests test_full_join_multi_column_key_differential
+        PASS [   0.509s] ( 609/1463) pg_trickle::e2e_full_join_tests test_full_join_multi_event_null_transitions_emit_once
+        PASS [   0.499s] ( 610/1463) pg_trickle::e2e_full_join_tests test_full_join_null_keys_differential
+        PASS [   0.451s] ( 611/1463) pg_trickle::e2e_full_join_tests test_full_join_with_aggregate_differential
+        PASS [   0.419s] ( 612/1463) pg_trickle::e2e_getting_started_tests test_getting_started_func_call_group_by_differential_against_base_table
+        PASS [   1.077s] ( 613/1463) pg_trickle::e2e_getting_started_tests test_getting_started_refresh_retry_waits_for_concurrent_lock
+        PASS [   0.341s] ( 614/1463) pg_trickle::e2e_getting_started_tests test_getting_started_step2_department_tree_initial_data
+        PASS [   0.381s] ( 615/1463) pg_trickle::e2e_getting_started_tests test_getting_started_step3_department_report_initial_data
+        PASS [   0.375s] ( 616/1463) pg_trickle::e2e_getting_started_tests test_getting_started_step3_department_stats_initial_data
+        PASS [   0.480s] ( 617/1463) pg_trickle::e2e_getting_started_tests test_getting_started_step4a_employee_insert_cascades
+        PASS [   0.506s] ( 618/1463) pg_trickle::e2e_getting_started_tests test_getting_started_step4b_department_insert_cascades_all_layers
+        PASS [   0.521s] ( 619/1463) pg_trickle::e2e_getting_started_tests test_getting_started_step4c_department_rename_cascades
+        PASS [   0.521s] ( 620/1463) pg_trickle::e2e_getting_started_tests test_getting_started_step4c_then_4d_combined_regression
+        PASS [   0.710s] ( 621/1463) pg_trickle::e2e_getting_started_tests test_getting_started_step4c_then_4d_sequential_regression
+        PASS [  10.548s] ( 622/1463) pg_trickle::e2e_failure_recovery_tests test_lock_timeout_during_refresh
+        PASS [   0.589s] ( 623/1463) pg_trickle::e2e_getting_started_tests test_getting_started_step4d_employee_delete_updates_aggregates
+        PASS [   0.470s] ( 624/1463) pg_trickle::e2e_getting_started_tests test_getting_started_step7_drop_in_order
+        PASS [  10.425s] ( 625/1463) pg_trickle::e2e_failure_recovery_tests test_no_resource_leak_after_timeout
+        PASS [   0.453s] ( 626/1463) pg_trickle::e2e_guard_trigger_tests test_guard_trigger_blocks_direct_delete
+        PASS [   0.453s] ( 627/1463) pg_trickle::e2e_guard_trigger_tests test_guard_trigger_blocks_direct_insert
+        PASS [   0.568s] ( 628/1463) pg_trickle::e2e_guard_trigger_tests test_guard_trigger_allows_managed_refresh
+        PASS [   0.431s] ( 629/1463) pg_trickle::e2e_guard_trigger_tests test_guard_trigger_blocks_direct_update
+        PASS [   0.433s] ( 630/1463) pg_trickle::e2e_guard_trigger_tests test_guard_trigger_blocks_truncate
+        PASS [   0.540s] ( 631/1463) pg_trickle::e2e_guc_variation_tests test_guc_block_source_ddl_on
+        PASS [  10.619s] ( 632/1463) pg_trickle::e2e_failure_recovery_tests test_statement_timeout_during_refresh_recovers
+        PASS [   0.499s] ( 633/1463) pg_trickle::e2e_guc_variation_tests test_guc_cleanup_use_truncate_off
+        PASS [   0.485s] ( 634/1463) pg_trickle::e2e_guc_variation_tests test_guc_combined_non_default
+        PASS [   0.713s] ( 635/1463) pg_trickle::e2e_guc_variation_tests test_guc_differential_max_change_ratio_zero
+        PASS [   0.503s] ( 636/1463) pg_trickle::e2e_guc_variation_tests test_guc_foreign_table_polling_off_rejects_differential
+        PASS [   0.621s] ( 637/1463) pg_trickle::e2e_guc_variation_tests test_guc_foreign_table_polling_full_mode_no_guc_needed
+        PASS [   0.676s] ( 638/1463) pg_trickle::e2e_guc_variation_tests test_guc_foreign_table_polling_on_allows_differential
+        PASS [   0.535s] ( 639/1463) pg_trickle::e2e_guc_variation_tests test_guc_max_grouping_set_branches_allows_within_limit
+        PASS [   0.532s] ( 640/1463) pg_trickle::e2e_guc_variation_tests test_guc_max_grouping_set_branches_rejects_over_limit
+        PASS [   0.559s] ( 641/1463) pg_trickle::e2e_guc_variation_tests test_guc_max_grouping_set_branches_raised_allows_large_cube
+        PASS [   0.429s] ( 642/1463) pg_trickle::e2e_guc_variation_tests test_guc_merge_planner_hints_off
+        PASS [   0.511s] ( 643/1463) pg_trickle::e2e_guc_variation_tests test_guc_merge_work_mem_mb_custom
+        PASS [   0.465s] ( 644/1463) pg_trickle::e2e_guc_variation_tests test_guc_prepared_statements_off
+        PASS [   0.696s] ( 645/1463) pg_trickle::e2e_having_transition_tests test_having_count_threshold
+        PASS [   0.516s] ( 646/1463) pg_trickle::e2e_having_transition_tests test_having_group_complete_elimination
+        PASS [   0.566s] ( 647/1463) pg_trickle::e2e_having_transition_tests test_having_group_crosses_threshold_down
+        PASS [   0.558s] ( 648/1463) pg_trickle::e2e_having_transition_tests test_having_group_crosses_threshold_up
+        PASS [   1.652s] ( 649/1463) pg_trickle::e2e_having_transition_tests test_having_all_nine_truth_transitions_match_postgresql
+        PASS [   0.724s] ( 650/1463) pg_trickle::e2e_having_transition_tests test_having_multiple_conditions
+        PASS [   0.476s] ( 651/1463) pg_trickle::e2e_having_transition_tests test_having_row_group_migration
+        PASS [   0.603s] ( 652/1463) pg_trickle::e2e_having_transition_tests test_having_threshold_oscillation
+        PASS [   0.542s] ( 653/1463) pg_trickle::e2e_hypertable_tests test_hypertable_spoofed_metadata_ignored_and_ordinary_row_cdc_has_zero_guard
+        PASS [   0.602s] ( 654/1463) pg_trickle::e2e_hypertable_tests test_inheritance_descendant_detach_cleans_verified_triggers_and_reinitializes
+        PASS [   1.441s] ( 655/1463) pg_trickle::e2e_having_transition_tests test_having_grouped_and_global_empty_lifecycle_match_postgresql
+        PASS [   0.810s] ( 656/1463) pg_trickle::e2e_hypertable_tests test_inheritance_immediate_suspends_and_native_partition_control_passes
+        PASS [   0.802s] ( 657/1463) pg_trickle::e2e_hypertable_tests test_inheritance_rollback_concurrent_writes_multiple_consumers_pending_cdc
+        PASS [   0.842s] ( 658/1463) pg_trickle::e2e_hypertable_tests test_spoofed_hypertable_metadata_does_not_block_immediate_mode
+        PASS [   1.412s] ( 659/1463) pg_trickle::e2e_immediate_concurrency_tests test_immediate_concurrent_deletes
+        PASS [   1.024s] ( 660/1463) pg_trickle::e2e_immediate_concurrency_tests test_immediate_concurrent_inserts
+        PASS [   0.926s] ( 661/1463) pg_trickle::e2e_immediate_concurrency_tests test_immediate_concurrent_updates_distinct
+        PASS [   1.071s] ( 662/1463) pg_trickle::e2e_immediate_concurrency_tests test_immediate_concurrent_mixed_dml_stress
+        PASS [   0.509s] ( 663/1463) pg_trickle::e2e_ivm_tests test_full_upstream_refresh_propagates_to_immediate_child_without_buffer
+        PASS [   0.503s] ( 664/1463) pg_trickle::e2e_ivm_tests test_ivm_allow_aggregate_in_immediate
+        PASS [   0.572s] ( 665/1463) pg_trickle::e2e_ivm_tests test_immediate_aggregate_captures_public_columns_for_deferred_child
+        PASS [   0.462s] ( 666/1463) pg_trickle::e2e_ivm_tests test_ivm_allow_join_in_immediate
+        PASS [   0.458s] ( 667/1463) pg_trickle::e2e_ivm_tests test_ivm_alter_differential_to_immediate
+        PASS [   1.318s] ( 668/1463) pg_trickle::e2e_immediate_concurrency_tests test_immediate_concurrent_updates_same_row
+        PASS [   0.412s] ( 669/1463) pg_trickle::e2e_ivm_tests test_ivm_alter_full_to_immediate
+        PASS [   0.511s] ( 670/1463) pg_trickle::e2e_ivm_tests test_ivm_alter_immediate_to_differential
+        PASS [   0.534s] ( 671/1463) pg_trickle::e2e_ivm_tests test_ivm_alter_immediate_to_full
+        PASS [   0.517s] ( 672/1463) pg_trickle::e2e_ivm_tests test_ivm_alter_to_immediate_allows_recursive_cte
+        PASS [   0.703s] ( 673/1463) pg_trickle::e2e_ivm_tests test_ivm_alter_stream_table_source_to_immediate
+        PASS [   0.608s] ( 674/1463) pg_trickle::e2e_ivm_tests test_ivm_alter_to_immediate_allows_window
+        PASS [   0.388s] ( 675/1463) pg_trickle::e2e_ivm_tests test_ivm_churn_counts_keyless_duplicate_mutations
+        PASS [   0.560s] ( 676/1463) pg_trickle::e2e_ivm_tests test_ivm_ambiguous_suspension_survives_delta_and_alter_resume
+        PASS [   1.040s] ( 677/1463) pg_trickle::e2e_ivm_tests test_ivm_cascading_immediate_sts
+        PASS [   0.538s] ( 678/1463) pg_trickle::e2e_ivm_tests test_ivm_delete_propagates_immediately
+        PASS [   0.539s] ( 679/1463) pg_trickle::e2e_ivm_tests test_ivm_create_simple_select
+        PASS [   0.622s] ( 680/1463) pg_trickle::e2e_ivm_tests test_ivm_concurrent_inserts_immediate
+        PASS [   0.703s] ( 681/1463) pg_trickle::e2e_ivm_tests test_ivm_drop_cleans_up_triggers
+        PASS [   0.716s] ( 682/1463) pg_trickle::e2e_ivm_tests test_ivm_insert_propagates_immediately
+        PASS [   0.785s] ( 683/1463) pg_trickle::e2e_ivm_tests test_ivm_full_refresh_preserves_immediate_descendants
+        PASS [   0.866s] ( 684/1463) pg_trickle::e2e_ivm_tests test_ivm_issue_1762_custom_equality_operator_and_search_path
+        PASS [   0.580s] ( 685/1463) pg_trickle::e2e_ivm_tests test_ivm_lateral_insert_with_mutable_inner_source_is_rejected
+        PASS [   0.373s] ( 686/1463) pg_trickle::e2e_ivm_tests test_ivm_legacy_delta_skips_suspended_table
+        PASS [   0.520s] ( 687/1463) pg_trickle::e2e_ivm_tests test_ivm_lateral_join_with_mutable_inner_source_is_rejected
+        PASS [   0.508s] ( 688/1463) pg_trickle::e2e_ivm_tests test_ivm_manual_refresh_does_full_refresh
+        PASS [   0.513s] ( 689/1463) pg_trickle::e2e_ivm_tests test_ivm_multi_row_insert
+        PASS [   0.632s] ( 690/1463) pg_trickle::e2e_ivm_tests test_ivm_mixed_operations_in_sequence
+        PASS [   0.508s] ( 691/1463) pg_trickle::e2e_ivm_tests test_ivm_recursive_cte_immediate_allowed
+        PASS [   0.425s] ( 692/1463) pg_trickle::e2e_ivm_tests test_ivm_scalar_subquery_create_succeeds
+        PASS [   0.492s] ( 693/1463) pg_trickle::e2e_ivm_tests test_ivm_suspended_writes_preserve_state_and_resume_rebuilds
+        PASS [   0.444s] ( 694/1463) pg_trickle::e2e_ivm_tests test_ivm_topk_captures_changes_for_deferred_child
+        PASS [   2.156s] ( 695/1463) pg_trickle::e2e_ivm_tests test_ivm_issue_1762_union_all_nested_uuid_join_computed_projection
+        PASS [   1.473s] ( 696/1463) pg_trickle::e2e_ivm_tests test_ivm_replacement_failure_rolls_back_and_recovers
+        PASS [   0.509s] ( 697/1463) pg_trickle::e2e_ivm_tests test_ivm_topk_immediate_within_threshold
+        PASS [   0.507s] ( 698/1463) pg_trickle::e2e_ivm_tests test_ivm_truncate_clears_and_repopulates
+        PASS [   0.440s] ( 699/1463) pg_trickle::e2e_ivm_tests test_ivm_update_propagates_immediately
+        PASS [   0.460s] ( 700/1463) pg_trickle::e2e_ivm_tests test_ivm_window_insert_propagates
+        PASS [   0.484s] ( 701/1463) pg_trickle::e2e_ivm_tests test_ivm_window_function_create_succeeds
+        PASS [   1.117s] ( 702/1463) pg_trickle::e2e_ivm_tests test_ivm_truncate_captures_deferred_changes
+        PASS [   0.695s] ( 703/1463) pg_trickle::e2e_ivm_tests test_sec002_ivm_trigger_not_shadowed_by_public_pgtrickle
+        PASS [   6.271s] ( 704/1463) pg_trickle::e2e_join_tests test_differential_issue_1762_union_all_nested_uuid_join_and_custom_equality
+        PASS [   6.248s] ( 705/1463) pg_trickle::e2e_join_tests test_full_join_both_side_update
+        PASS [   5.618s] ( 706/1463) pg_trickle::e2e_join_tests test_inner_join_erroring_non_equi_handles_self_and_nested_joins
+        PASS [   6.236s] ( 707/1463) pg_trickle::e2e_join_tests test_full_join_multi_row_unmatched
+        PASS [   0.806s] ( 708/1463) pg_trickle::e2e_join_tests test_inner_join_update_propagation
+        PASS [   0.925s] ( 709/1463) pg_trickle::e2e_join_tests test_inner_join_erroring_non_equi_uses_coherent_endpoint_snapshots
+        PASS [   0.930s] ( 710/1463) pg_trickle::e2e_join_tests test_inner_join_simultaneous_both_sides_update_large
+        PASS [   1.350s] ( 711/1463) pg_trickle::e2e_join_tests test_issue_1693_agg_over_join_where_having_three_way_and_non_algebraic
+        PASS [   0.535s] ( 712/1463) pg_trickle::e2e_join_tests test_join_r0_key_change_plus_multi_partner_delete
+        PASS [   0.565s] ( 713/1463) pg_trickle::e2e_join_tests test_join_r0_key_change_plus_partner_delete
+        PASS [   0.644s] ( 714/1463) pg_trickle::e2e_join_tests test_join_r0_multi_cycle_after_codelete
+        PASS [   1.306s] ( 715/1463) pg_trickle::e2e_join_tests test_issue_1693_aggregate_over_join_subquery_and_cte_forms
+        PASS [   1.364s] ( 716/1463) pg_trickle::e2e_join_tests test_left_join_right_delete_null_transition
+        PASS [   6.323s] ( 717/1463) pg_trickle::e2e_join_tests test_nested_join_long_primary_key_matches_snapshot_name
+        PASS [   7.610s] ( 718/1463) pg_trickle::e2e_join_tests test_nested_bytea_equality_keeps_throwing_projection_differential
+        PASS [   8.133s] ( 719/1463) pg_trickle::e2e_join_tests test_nested_inner_join_correction_in_semijoin_context_matches_postgres
+        PASS [   3.489s] ( 720/1463) pg_trickle::e2e_join_tests test_nested_lateral_identity_cast_projection_stays_differential
+        PASS [   3.974s] ( 721/1463) pg_trickle::e2e_join_tests test_nested_join_throwing_projection_avoids_invalid_mixed_pair
+        PASS [   6.776s] ( 722/1463) pg_trickle::e2e_join_tests test_three_table_join_middle_delete
+        PASS [  10.226s] ( 723/1463) pg_trickle::e2e_join_tests test_nested_left_join_projection_preserves_null_extension_and_endpoints
+        PASS [  19.555s] ( 724/1463) pg_trickle::e2e_join_tests test_join_endpoint_scope_preserves_throwing_projections_and_unaffected_rows
+        PASS [   7.398s] ( 725/1463) pg_trickle::e2e_join_tests test_nested_semijoin_correction_is_emitted_past_scan_threshold
+        PASS [   0.596s] ( 726/1463) pg_trickle::e2e_keyless_duplicate_tests test_keyless_delete_all_then_reinsert
+        PASS [   0.604s] ( 727/1463) pg_trickle::e2e_keyless_duplicate_tests test_keyless_delete_one_duplicate
+        PASS [   0.616s] ( 728/1463) pg_trickle::e2e_keyless_duplicate_tests test_keyless_aggregate_with_duplicates
+        PASS [   0.574s] ( 729/1463) pg_trickle::e2e_keyless_duplicate_tests test_keyless_duplicate_rows_basic
+        PASS [   0.559s] ( 730/1463) pg_trickle::e2e_keyless_duplicate_tests test_keyless_mixed_dml_stress
+        PASS [   0.551s] ( 731/1463) pg_trickle::e2e_keyless_duplicate_tests test_keyless_update_one_duplicate
+        PASS [   0.455s] ( 732/1463) pg_trickle::e2e_lateral_subquery_tests test_lateral_invalid_query_fails
+        PASS [   0.562s] ( 733/1463) pg_trickle::e2e_keyless_duplicate_tests test_keyless_unique_content
+        PASS [   0.628s] ( 734/1463) pg_trickle::e2e_lateral_subquery_tests test_lateral_subquery_correlated_agg_full
+        PASS [   0.630s] ( 735/1463) pg_trickle::e2e_lateral_subquery_tests test_lateral_subquery_differential_initial
+        PASS [   0.629s] ( 736/1463) pg_trickle::e2e_lateral_subquery_tests test_lateral_subquery_differential_mixed_dml
+        PASS [   0.627s] ( 737/1463) pg_trickle::e2e_lateral_subquery_tests test_lateral_subquery_differential_outer_delete
+        PASS [   0.596s] ( 738/1463) pg_trickle::e2e_lateral_subquery_tests test_lateral_subquery_differential_outer_insert
+        PASS [   0.602s] ( 739/1463) pg_trickle::e2e_lateral_subquery_tests test_lateral_subquery_empty_result_cross_join
+        PASS [   0.849s] ( 740/1463) pg_trickle::e2e_lateral_subquery_tests test_lateral_subquery_differential_tracks_nongequality_outer_dependency
+        PASS [   0.620s] ( 741/1463) pg_trickle::e2e_lateral_subquery_tests test_lateral_subquery_full_mode_refresh
+        PASS [   0.619s] ( 742/1463) pg_trickle::e2e_lateral_subquery_tests test_lateral_subquery_left_join_differential
+        PASS [   0.380s] ( 743/1463) pg_trickle::e2e_lateral_subquery_tests test_lateral_subquery_left_join_full
+        PASS [   1.442s] ( 744/1463) pg_trickle::e2e_lateral_subquery_tests test_lateral_subquery_explicit_join_on_left_null_extension_and_dml_differential
+        PASS [   0.633s] ( 745/1463) pg_trickle::e2e_lateral_subquery_tests test_lateral_subquery_multi_row_result
+        PASS [   0.412s] ( 746/1463) pg_trickle::e2e_lateral_subquery_tests test_lateral_subquery_top_n_full
+        PASS [   0.641s] ( 747/1463) pg_trickle::e2e_lateral_subquery_tests test_lateral_subquery_self_ref_inner_aggregate_change
+        PASS [   0.464s] ( 748/1463) pg_trickle::e2e_lateral_subquery_tests test_lateral_subquery_with_group_by
+        PASS [   0.456s] ( 749/1463) pg_trickle::e2e_lateral_subquery_tests test_lateral_with_nulls
+        PASS [   0.551s] ( 750/1463) pg_trickle::e2e_lateral_tests test_lateral_differential_delete
+        PASS [   0.458s] ( 751/1463) pg_trickle::e2e_lateral_tests test_lateral_differential_empty_array
+        PASS [   0.496s] ( 752/1463) pg_trickle::e2e_lateral_tests test_lateral_differential_insert
+        PASS [   0.415s] ( 753/1463) pg_trickle::e2e_lateral_tests test_lateral_differential_mixed_dml
+        PASS [   1.771s] ( 754/1463) pg_trickle::e2e_lateral_subquery_tests test_lateral_subquery_self_ref_multi_cycle
+        PASS [   0.655s] ( 755/1463) pg_trickle::e2e_lateral_tests test_lateral_differential_update_array
+        PASS [   0.426s] ( 756/1463) pg_trickle::e2e_lateral_tests test_lateral_group_projection_preserves_constant_on_insert
+        PASS [   0.598s] ( 757/1463) pg_trickle::e2e_lateral_tests test_lateral_full_refresh_picks_up_changes
+        PASS [   1.090s] ( 758/1463) pg_trickle::e2e_lateral_tests test_lateral_explicit_join_on_left_null_extension_and_dml_differential
+        PASS [   0.485s] ( 759/1463) pg_trickle::e2e_lateral_tests test_lateral_jsonb_array_elements_differential
+        PASS [   0.497s] ( 760/1463) pg_trickle::e2e_lateral_tests test_lateral_jsonb_array_elements_full_mode
+        PASS [   0.603s] ( 761/1463) pg_trickle::e2e_lateral_tests test_lateral_immutable_table_function_uses_declared_out_columns_differential
+        PASS [   0.490s] ( 762/1463) pg_trickle::e2e_lateral_tests test_lateral_jsonb_each_differential
+        PASS [   0.546s] ( 763/1463) pg_trickle::e2e_lateral_tests test_lateral_jsonb_each_full_mode
+        PASS [   0.604s] ( 764/1463) pg_trickle::e2e_lateral_tests test_lateral_multiple_refreshes_converge
+        PASS [   0.615s] ( 765/1463) pg_trickle::e2e_lateral_tests test_lateral_unnest_differential
+        PASS [   0.494s] ( 766/1463) pg_trickle::e2e_lateral_tests test_lateral_unnest_full_mode
+        PASS [   0.496s] ( 767/1463) pg_trickle::e2e_lateral_tests test_lateral_with_aggregation_full
+        PASS [   0.474s] ( 768/1463) pg_trickle::e2e_lateral_tests test_lateral_with_custom_ordinality_alias_differential_refresh
+        PASS [   0.496s] ( 769/1463) pg_trickle::e2e_lateral_tests test_lateral_with_ordinality_differential_refresh
+        PASS [   0.584s] ( 770/1463) pg_trickle::e2e_lateral_tests test_lateral_with_where_clause_differential
+        PASS [   0.522s] ( 771/1463) pg_trickle::e2e_lateral_tests test_lateral_with_where_clause_full
+        PASS [   0.481s] ( 772/1463) pg_trickle::e2e_lifecycle_tests test_chained_stream_tables
+        PASS [   0.362s] ( 773/1463) pg_trickle::e2e_lifecycle_tests test_empty_source_table
+        PASS [   0.527s] ( 774/1463) pg_trickle::e2e_lifecycle_tests test_full_lifecycle_create_mutate_refresh_drop
+        PASS [   0.587s] ( 775/1463) pg_trickle::e2e_lifecycle_tests test_high_frequency_mutations
+        PASS [   0.588s] ( 776/1463) pg_trickle::e2e_lifecycle_tests test_multiple_st_on_same_source
+        PASS [   0.622s] ( 777/1463) pg_trickle::e2e_lifecycle_tests test_recreate_after_drop
+        PASS [   0.486s] ( 778/1463) pg_trickle::e2e_lifecycle_tests test_source_with_nulls
+        PASS [   0.488s] ( 779/1463) pg_trickle::e2e_lifecycle_tests test_various_data_types
+        PASS [   0.480s] ( 780/1463) pg_trickle::e2e_lifecycle_tests test_wide_table
+        PASS [   0.695s] ( 781/1463) pg_trickle::e2e_lsn_contract_tests test_lsn_integrated_callers_preserve_valid_and_invalid_frontiers
+        PASS [   0.554s] ( 782/1463) pg_trickle::e2e_lsn_contract_tests test_lsn_manual_refresh_fixed_snapshots_preserve_frontier
+        PASS [   0.567s] ( 783/1463) pg_trickle::e2e_lsn_contract_tests test_lsn_manual_refresh_own_writes_visible_in_caller_transaction
+        PASS [   0.605s] ( 784/1463) pg_trickle::e2e_lsn_contract_tests test_lsn_manual_refresh_late_commit_preserves_exact_results
+        PASS [   0.764s] ( 785/1463) pg_trickle::e2e_lsn_contract_tests test_lsn_manual_refresh_repeated_transaction_preserves_late_commit
+        PASS [   0.502s] ( 786/1463) pg_trickle::e2e_merge_template_tests test_merge_template_explain_aggregate
+        PASS [   0.582s] ( 787/1463) pg_trickle::e2e_lsn_contract_tests test_lsn_manual_refresh_rolled_back_writer_unblocks_later_commit
+        PASS [   0.483s] ( 788/1463) pg_trickle::e2e_merge_template_tests test_merge_template_explain_distinct
+        PASS [   0.625s] ( 789/1463) pg_trickle::e2e_merge_template_tests test_merge_template_explain_filter
+        PASS [   0.582s] ( 790/1463) pg_trickle::e2e_merge_template_tests test_merge_template_explain_inner_join
+        PASS [   0.599s] ( 791/1463) pg_trickle::e2e_merge_template_tests test_merge_template_explain_join_agg
+        PASS [   0.671s] ( 792/1463) pg_trickle::e2e_merge_template_tests test_merge_template_explain_left_join
+        PASS [   0.582s] ( 793/1463) pg_trickle::e2e_merge_template_tests test_merge_template_explain_scan
+        PASS [   0.578s] ( 794/1463) pg_trickle::e2e_merge_template_tests test_merge_template_explain_topk
+        PASS [   0.626s] ( 795/1463) pg_trickle::e2e_merge_template_tests test_merge_template_explain_union_all
+        PASS [   0.806s] ( 796/1463) pg_trickle::e2e_mixed_mode_dag_tests test_mixed_3_layer_full_diff_diff
+        PASS [   0.602s] ( 797/1463) pg_trickle::e2e_mixed_mode_dag_tests test_mixed_diff_then_full_2_layer
+        PASS [   0.616s] ( 798/1463) pg_trickle::e2e_mixed_mode_dag_tests test_mixed_full_then_diff_2_layer
+        PASS [   0.553s] ( 799/1463) pg_trickle::e2e_mixed_mode_dag_tests test_mixed_immediate_leaf
+        PASS [   0.623s] ( 800/1463) pg_trickle::e2e_mixed_mode_dag_tests test_mixed_mode_alter_mid_pipeline
+        PASS [   0.550s] ( 801/1463) pg_trickle::e2e_mixed_pg_objects_tests test_mixed_aggregating_view_upstream
+        PASS [   0.599s] ( 802/1463) pg_trickle::e2e_mixed_pg_objects_tests test_mixed_alter_table_drop_unused_column
+        PASS [   0.601s] ( 803/1463) pg_trickle::e2e_mixed_pg_objects_tests test_mixed_alter_table_add_column_through_view
+        PASS [   0.731s] ( 804/1463) pg_trickle::e2e_mixed_pg_objects_tests test_mixed_bulk_insert_through_view
+        PASS [   0.620s] ( 805/1463) pg_trickle::e2e_mixed_pg_objects_tests test_mixed_complex_view_expressions_on_st
+        PASS [   0.690s] ( 806/1463) pg_trickle::e2e_mixed_pg_objects_tests test_mixed_drop_upstream_view_st_errors
+        PASS [   0.472s] ( 807/1463) pg_trickle::e2e_mixed_pg_objects_tests test_mixed_full_chain_table_view_matview_st_st
+        PASS [   0.456s] ( 808/1463) pg_trickle::e2e_mixed_pg_objects_tests test_mixed_matview_on_st_stays_stale_until_refreshed
+        PASS [   0.486s] ( 809/1463) pg_trickle::e2e_mixed_pg_objects_tests test_mixed_matview_on_stream_table
+        PASS [   0.513s] ( 810/1463) pg_trickle::e2e_mixed_pg_objects_tests test_mixed_matview_upstream_full_mode
+        PASS [   1.457s] ( 811/1463) pg_trickle::e2e_mixed_pg_objects_tests test_mixed_diamond_with_view_branch
+        PASS [   0.515s] ( 812/1463) pg_trickle::e2e_mixed_pg_objects_tests test_mixed_midstream_view_between_two_sts
+        PASS [   0.425s] ( 813/1463) pg_trickle::e2e_mixed_pg_objects_tests test_mixed_multi_schema_tables_and_views
+        PASS [   0.647s] ( 814/1463) pg_trickle::e2e_mixed_pg_objects_tests test_mixed_nested_views_to_st_chain
+        PASS [   0.649s] ( 815/1463) pg_trickle::e2e_mixed_pg_objects_tests test_mixed_multiple_views_joined_in_st
+        PASS [   0.589s] ( 816/1463) pg_trickle::e2e_mixed_pg_objects_tests test_mixed_parallel_sts_from_same_view
+        PASS [   0.517s] ( 817/1463) pg_trickle::e2e_mixed_pg_objects_tests test_mixed_partitioned_table_through_view
+        PASS [   0.587s] ( 818/1463) pg_trickle::e2e_mixed_pg_objects_tests test_mixed_regular_table_from_stream_table
+        PASS [   0.596s] ( 819/1463) pg_trickle::e2e_mixed_pg_objects_tests test_mixed_rolled_back_transaction_no_effect
+        PASS [   0.604s] ( 820/1463) pg_trickle::e2e_mixed_pg_objects_tests test_mixed_replace_upstream_view
+        PASS [   0.691s] ( 821/1463) pg_trickle::e2e_mixed_pg_objects_tests test_mixed_table_and_view_combined_upstream
+        PASS [   0.550s] ( 822/1463) pg_trickle::e2e_mixed_pg_objects_tests test_mixed_transaction_atomicity_through_view
+        PASS [   0.579s] ( 823/1463) pg_trickle::e2e_mixed_pg_objects_tests test_mixed_three_layer_full_chain_correctness
+        PASS [   0.562s] ( 824/1463) pg_trickle::e2e_mixed_pg_objects_tests test_mixed_truncate_propagation_through_view
+        PASS [   0.561s] ( 825/1463) pg_trickle::e2e_mixed_pg_objects_tests test_mixed_two_sts_same_base_view_joins_them
+        PASS [   0.536s] ( 826/1463) pg_trickle::e2e_mixed_pg_objects_tests test_mixed_union_all_table_view_matview_full
+        PASS [   0.591s] ( 827/1463) pg_trickle::e2e_mixed_pg_objects_tests test_mixed_upsert_on_conflict_do_nothing
+        PASS [   0.637s] ( 828/1463) pg_trickle::e2e_mixed_pg_objects_tests test_mixed_upsert_on_conflict_through_view
+        PASS [   0.559s] ( 829/1463) pg_trickle::e2e_mixed_pg_objects_tests test_mixed_view_cast_key_with_extra_column_differential
+        PASS [   0.537s] ( 830/1463) pg_trickle::e2e_mixed_pg_objects_tests test_mixed_view_joining_st_with_regular_table
+        PASS [   0.437s] ( 831/1463) pg_trickle::e2e_mixed_pg_objects_tests test_mixed_view_on_stream_table
+        PASS [   0.483s] ( 832/1463) pg_trickle::e2e_mixed_pg_objects_tests test_mixed_view_joining_two_independent_sts
+        PASS [   0.663s] ( 833/1463) pg_trickle::e2e_mixed_pg_objects_tests test_mixed_view_upstream_differential_full_dml
+        PASS [   0.586s] ( 834/1463) pg_trickle::e2e_monitoring_tests test_cache_stats_shape_and_monotonicity
+        PASS [   0.573s] ( 835/1463) pg_trickle::e2e_monitoring_tests test_pg_stat_stream_tables_nodata_not_stale
+        PASS [   0.573s] ( 836/1463) pg_trickle::e2e_monitoring_tests test_no_data_refresh_does_not_cause_false_stale
+        PASS [   0.336s] ( 837/1463) pg_trickle::e2e_monitoring_tests test_pg_stat_stream_tables_stale_null_when_never_refreshed
+        PASS [   0.488s] ( 838/1463) pg_trickle::e2e_monitoring_tests test_pgt_status_multiple_sts
+        PASS [   0.503s] ( 839/1463) pg_trickle::e2e_monitoring_tests test_pg_stat_stream_tables_view
+        PASS [   0.503s] ( 840/1463) pg_trickle::e2e_monitoring_tests test_pgt_status_returns_rows
+        PASS [   0.710s] ( 841/1463) pg_trickle::e2e_monitoring_tests test_refresh_history_records
+        PASS [   0.447s] ( 842/1463) pg_trickle::e2e_monitoring_tests test_stale_detection
+        PASS [   0.503s] ( 843/1463) pg_trickle::e2e_monitoring_tests test_stream_tables_info_view
+        PASS [   0.572s] ( 844/1463) pg_trickle::e2e_monitoring_tests test_staleness_reflects_last_refresh_at_after_refresh
+        PASS [   0.458s] ( 845/1463) pg_trickle::e2e_multi_column_in_tests test_multi_column_in_subquery_auto_rewrite
+        PASS [   0.534s] ( 846/1463) pg_trickle::e2e_multi_column_in_tests test_single_column_in_subquery_differential
+        PASS [   0.613s] ( 847/1463) pg_trickle::e2e_multi_column_in_tests test_multi_column_rewritten_as_exists_works
+        PASS [   1.063s] ( 848/1463) pg_trickle::e2e_multi_cycle_dag_tests test_mc_dag_bulk_mutation_stress
+        PASS [   1.076s] ( 849/1463) pg_trickle::e2e_multi_cycle_dag_tests test_mc_dag_diamond_multi_cycle
+        PASS [   0.987s] ( 850/1463) pg_trickle::e2e_multi_cycle_dag_tests test_mc_dag_group_elimination_revival
+        PASS [   0.994s] ( 851/1463) pg_trickle::e2e_multi_cycle_dag_tests test_mc_dag_insert_heavy_10_cycles
+        PASS [   0.581s] ( 852/1463) pg_trickle::e2e_multi_cycle_tests test_ec16_function_body_change_marks_reinit
+        PASS [   0.876s] ( 853/1463) pg_trickle::e2e_multi_cycle_dag_tests test_mc_dag_noop_cycle_no_drift
+        PASS [   0.993s] ( 854/1463) pg_trickle::e2e_multi_cycle_dag_tests test_mc_dag_mixed_dml_5_cycles
+        PASS [   1.167s] ( 855/1463) pg_trickle::e2e_multi_cycle_tests test_deep_join_chain_4_tables_differential
+        PASS [   0.643s] ( 856/1463) pg_trickle::e2e_multi_cycle_tests test_ec16_function_change_full_refresh_recovery
+        PASS [   0.634s] ( 857/1463) pg_trickle::e2e_multi_cycle_tests test_ec16_no_functions_unaffected
+        PASS [   0.700s] ( 858/1463) pg_trickle::e2e_multi_cycle_tests test_multi_cycle_aggregate_differential
+        PASS [   0.653s] ( 859/1463) pg_trickle::e2e_multi_cycle_tests test_multi_cycle_avg_algebraic
+        PASS [   0.593s] ( 860/1463) pg_trickle::e2e_multi_cycle_tests test_multi_cycle_group_elimination_revival
+        PASS [   0.701s] ( 861/1463) pg_trickle::e2e_multi_cycle_tests test_multi_cycle_full_join_differential
+        PASS [   0.634s] ( 862/1463) pg_trickle::e2e_multi_cycle_tests test_multi_cycle_join_both_sides_changed
+        PASS [   0.671s] ( 863/1463) pg_trickle::e2e_multi_cycle_tests test_multi_cycle_join_differential
+        PASS [   0.673s] ( 864/1463) pg_trickle::e2e_multi_cycle_tests test_multi_cycle_join_key_update
+        PASS [   0.666s] ( 865/1463) pg_trickle::e2e_multi_cycle_tests test_multi_cycle_lateral_join_differential
+        PASS [   0.951s] ( 866/1463) pg_trickle::e2e_multi_cycle_tests test_multi_cycle_join_null_key_transitions
+        PASS [   0.726s] ( 867/1463) pg_trickle::e2e_multi_cycle_tests test_multi_cycle_left_join_differential
+        PASS [   0.738s] ( 868/1463) pg_trickle::e2e_multi_cycle_tests test_multi_cycle_prepared_statement_cache
+        PASS [   0.689s] ( 869/1463) pg_trickle::e2e_multi_cycle_tests test_multi_cycle_recursive_cte_differential
+        PASS [   0.887s] ( 870/1463) pg_trickle::e2e_multi_cycle_tests test_multi_cycle_right_join_differential
+        PASS [   0.627s] ( 871/1463) pg_trickle::e2e_multi_cycle_tests test_multi_cycle_stddev_algebraic
+        PASS [   0.677s] ( 872/1463) pg_trickle::e2e_multi_window_tests test_multi_window_different_partitions_differential
+        PASS [   0.805s] ( 873/1463) pg_trickle::e2e_multi_cycle_tests test_multi_cycle_window_differential
+        PASS [   0.713s] ( 874/1463) pg_trickle::e2e_multi_window_tests test_multi_window_lag_lead_nulls
+        PASS [   0.508s] ( 875/1463) pg_trickle::e2e_multi_window_tests test_window_grouped_join_projection_matches_native
+        PASS [   0.711s] ( 876/1463) pg_trickle::e2e_multi_window_tests test_window_frame_range_differential
+        PASS [   0.586s] ( 877/1463) pg_trickle::e2e_multi_window_tests test_window_frame_rows_differential
+        PASS [   0.570s] ( 878/1463) pg_trickle::e2e_multi_window_tests test_window_lag_lead_differential
+        PASS [   0.518s] ( 879/1463) pg_trickle::e2e_multi_window_tests test_window_ranking_functions_differential
+        PASS [   0.523s] ( 880/1463) pg_trickle::e2e_multi_window_tests test_window_over_aggregate_differential
+        PASS [   0.619s] ( 881/1463) pg_trickle::e2e_null_group_by_tests test_multi_column_null_group_by_delete
+        PASS [   0.560s] ( 882/1463) pg_trickle::e2e_null_group_by_tests test_null_group_by_count_only
+        PASS [   0.558s] ( 883/1463) pg_trickle::e2e_null_group_by_tests test_null_group_by_having_threshold_down
+        PASS [   0.564s] ( 884/1463) pg_trickle::e2e_null_group_by_tests test_null_group_by_full_delete
+        PASS [   0.560s] ( 885/1463) pg_trickle::e2e_null_group_by_tests test_null_group_by_partial_then_full_delete
+        PASS [   0.543s] ( 886/1463) pg_trickle::e2e_null_group_by_tests test_null_group_by_reappear_after_delete
+        PASS [   0.537s] ( 887/1463) pg_trickle::e2e_null_group_by_tests test_null_group_by_update_into_null
+        PASS [   0.640s] ( 888/1463) pg_trickle::e2e_ownership_tests test_distinct_aggregate_refresh_without_private_catalog_grants
+        PASS [   0.700s] ( 889/1463) pg_trickle::e2e_ownership_tests test_full_refresh_non_superuser_owner_with_downstream
+        PASS [   0.697s] ( 890/1463) pg_trickle::e2e_ownership_tests test_ownership_mixed_owner_cascade_drop_denied_zero_mutations
+        PASS [   1.145s] ( 891/1463) pg_trickle::e2e_ownership_tests test_full_owner_downstream_cast_sum_matches_query
+        PASS [   0.603s] ( 892/1463) pg_trickle::e2e_ownership_tests test_ownership_nonowner_alter_denied
+        PASS [   0.567s] ( 893/1463) pg_trickle::e2e_ownership_tests test_ownership_nonowner_drop_denied
+        PASS [   0.617s] ( 894/1463) pg_trickle::e2e_ownership_tests test_ownership_nonsuperuser_create_uses_private_infrastructure
+        PASS [   0.626s] ( 895/1463) pg_trickle::e2e_ownership_tests test_ownership_nonsuperuser_create_requires_source_select
+        PASS [   0.683s] ( 896/1463) pg_trickle::e2e_ownership_tests test_ownership_nonsuperuser_lifecycle_without_private_grants
+        PASS [   0.581s] ( 897/1463) pg_trickle::e2e_ownership_tests test_ownership_superuser_override
+        PASS [   0.526s] ( 898/1463) pg_trickle::e2e_ownership_tests test_refresh_resolves_private_dependencies_for_stream_owner
+        PASS [   0.535s] ( 899/1463) pg_trickle::e2e_ownership_tests test_reinitialize_cast_sum_expands_old_cdc_buffer
+        PASS [   0.698s] ( 900/1463) pg_trickle::e2e_ownership_tests test_reinitialize_expands_cdc_after_trigger_mode_change
+        PASS [   0.595s] ( 901/1463) pg_trickle::e2e_partition_tests test_alter_st_add_partition_key
+        PASS [   0.654s] ( 902/1463) pg_trickle::e2e_partition_tests test_alter_st_change_partition_key_to_list
+        PASS [   0.471s] ( 903/1463) pg_trickle::e2e_partition_tests test_alter_st_partition_by_hash
+        PASS [   0.850s] ( 904/1463) pg_trickle::e2e_partition_tests test_aligned_stream_deletes_with_source_without_trim_policy
+        PASS [   0.646s] ( 905/1463) pg_trickle::e2e_partition_tests test_alter_st_partition_by_invalid_column_error
+        PASS [   0.545s] ( 906/1463) pg_trickle::e2e_partition_tests test_alter_st_partition_key_preserves_dependent_view
+        PASS [   0.593s] ( 907/1463) pg_trickle::e2e_partition_tests test_alter_st_partition_key_change_and_remove_reject_with_downstream
+        PASS [   0.425s] ( 908/1463) pg_trickle::e2e_partition_tests test_alter_st_partition_key_rejects_immediate_downstream_without_losing_triggers
+        PASS [   0.570s] ( 909/1463) pg_trickle::e2e_partition_tests test_alter_st_partition_key_serializes_concurrent_downstream_registration
+        PASS [   0.564s] ( 910/1463) pg_trickle::e2e_partition_tests test_alter_st_remove_partition_key
+        PASS [   0.565s] ( 911/1463) pg_trickle::e2e_partition_tests test_alter_st_partition_key_with_downstream_chain_rejects_before_replacement
+        PASS [   1.089s] ( 912/1463) pg_trickle::e2e_partition_tests test_concurrent_retention_detach_with_partitioned_output_and_downstream
+        PASS [   0.556s] ( 913/1463) pg_trickle::e2e_partition_tests test_empty_partition_attach_keeps_auto_trigger_stream_table_active
+        PASS [   0.547s] ( 914/1463) pg_trickle::e2e_partition_tests test_empty_partition_attach_resolves_duplicate_names_by_search_path
+        PASS [   0.552s] ( 915/1463) pg_trickle::e2e_partition_tests test_foreign_table_full_refresh_works
+        PASS [   0.613s] ( 916/1463) pg_trickle::e2e_partition_tests test_legacy_stream_auto_arms_after_a_protected_reinitialization
+        PASS [   0.604s] ( 917/1463) pg_trickle::e2e_partition_tests test_non_range_sources_skip_automatic_retention
+        PASS [   0.599s] ( 918/1463) pg_trickle::e2e_partition_tests test_partition_and_plain_wal_requests_report_eligibility_blockers
+        PASS [   1.137s] ( 919/1463) pg_trickle::e2e_partition_tests test_nullable_partition_keys_and_moves_preserve_differential_rows
+        PASS [   0.554s] ( 920/1463) pg_trickle::e2e_partition_tests test_partition_append_only_pk_survives_insert_only_refresh
+        PASS [   0.547s] ( 921/1463) pg_trickle::e2e_partition_tests test_partition_concurrent_detach_resolves_caller_search_path
+        PASS [   0.553s] ( 922/1463) pg_trickle::e2e_partition_tests test_partition_attach_triggers_reinit
+        PASS [   0.564s] ( 923/1463) pg_trickle::e2e_partition_tests test_partition_concurrent_detach_stays_suspended_until_resume
+        PASS [   0.553s] ( 924/1463) pg_trickle::e2e_partition_tests test_partition_detach_triggers_reinit
+        PASS [   0.602s] ( 925/1463) pg_trickle::e2e_partition_tests test_partition_create_child_after_stream_then_direct_drop
+        PASS [   0.611s] ( 926/1463) pg_trickle::e2e_partition_tests test_partition_differential_with_aggregation
+        PASS [   0.525s] ( 927/1463) pg_trickle::e2e_partition_tests test_partition_direct_drop_marks_parent_reinit_and_rebuilds_differential
+        PASS [   0.524s] ( 928/1463) pg_trickle::e2e_partition_tests test_partition_direct_drop_suspends_immediate_until_protected_resume
+        PASS [   0.540s] ( 929/1463) pg_trickle::e2e_partition_tests test_partition_drop_rollback_preserves_materialization
+        PASS [   0.899s] ( 930/1463) pg_trickle::e2e_partition_tests test_partition_drop_with_misaligned_shared_hour_rebuilds_exact_groups
+        PASS [   0.496s] ( 931/1463) pg_trickle::e2e_partition_tests test_partition_list_source
+        PASS [   0.562s] ( 932/1463) pg_trickle::e2e_partition_tests test_partition_empty_attach_then_drop_updates_ancestry
+        PASS [   0.562s] ( 933/1463) pg_trickle::e2e_partition_tests test_partition_hash_source
+        PASS [   0.596s] ( 934/1463) pg_trickle::e2e_partition_tests test_partition_range_differential_refresh
+        PASS [   0.606s] ( 935/1463) pg_trickle::e2e_partition_tests test_partition_nested_drop_invalidates_grandparent
+        PASS [   0.734s] ( 936/1463) pg_trickle::e2e_partition_tests test_partition_nested_concurrent_detach_suspends_during_pending_phase
+        PASS [   0.711s] ( 937/1463) pg_trickle::e2e_partition_tests test_partition_nested_detach_rebuilds_root_and_downstream
+        PASS [   0.484s] ( 938/1463) pg_trickle::e2e_partition_tests test_partition_range_full_refresh
+        PASS [   0.540s] ( 939/1463) pg_trickle::e2e_partition_tests test_partition_snapshot_decodes_timestamp_bounds_without_session_timezone
+        PASS [   0.503s] ( 940/1463) pg_trickle::e2e_partition_tests test_partition_with_aggregation
+        PASS [   0.867s] ( 941/1463) pg_trickle::e2e_partition_tests test_partition_snapshot_reconciliation_recovers_missed_drop_notification
+        PASS [   0.458s] ( 942/1463) pg_trickle::e2e_partition_tests test_partitioned_st_create_and_initial_refresh
+        PASS [   0.509s] ( 943/1463) pg_trickle::e2e_partition_tests test_partitioned_st_default_partition_warning_no_crash
+        PASS [   0.642s] ( 944/1463) pg_trickle::e2e_partition_tests test_partitioned_not_in_first_rhs_null_hides_all_rows
+        PASS [   0.518s] ( 945/1463) pg_trickle::e2e_partition_tests test_partitioned_st_differential_refresh_inserts
+        PASS [   0.533s] ( 946/1463) pg_trickle::e2e_partition_tests test_partitioned_st_differential_refresh_updates_and_deletes
+        PASS [   0.534s] ( 947/1463) pg_trickle::e2e_partition_tests test_partitioned_st_empty_delta_skips_merge
+        PASS [   0.534s] ( 948/1463) pg_trickle::e2e_partition_tests test_partitioned_st_explicit_partitions_no_warning
+        PASS [   0.579s] ( 949/1463) pg_trickle::e2e_partition_tests test_partitioned_st_hash_create_and_refresh
+        PASS [   0.383s] ( 950/1463) pg_trickle::e2e_partition_tests test_partitioned_st_hash_multi_column_rejected
+        PASS [   0.504s] ( 951/1463) pg_trickle::e2e_partition_tests test_partitioned_st_hash_custom_modulus
+        PASS [   0.553s] ( 952/1463) pg_trickle::e2e_partition_tests test_partitioned_st_hash_differential_refresh
+        PASS [   0.469s] ( 953/1463) pg_trickle::e2e_partition_tests test_partitioned_st_list_create_and_refresh
+        PASS [   0.534s] ( 954/1463) pg_trickle::e2e_partition_tests test_partitioned_st_hash_updates_and_deletes
+        PASS [   0.469s] ( 955/1463) pg_trickle::e2e_partition_tests test_partitioned_st_list_differential_refresh
+        PASS [   0.312s] ( 956/1463) pg_trickle::e2e_partition_tests test_partitioned_st_list_multi_column_rejected
+        PASS [   0.534s] ( 957/1463) pg_trickle::e2e_partition_tests test_partitioned_st_multi_column_create_and_refresh
+        PASS [   0.528s] ( 958/1463) pg_trickle::e2e_partition_tests test_partitioned_st_multi_column_invalid_column_error
+        PASS [   0.543s] ( 959/1463) pg_trickle::e2e_partition_tests test_partitioned_st_list_with_explicit_partitions
+        PASS [   0.543s] ( 960/1463) pg_trickle::e2e_partition_tests test_partitioned_st_multi_column_differential_refresh
+        PASS [   0.864s] ( 961/1463) pg_trickle::e2e_partition_tests test_partitioned_st_validate_partition_key_error
+        PASS [   0.875s] ( 962/1463) pg_trickle::e2e_partition_tests test_partitioned_st_partition_key_in_explain_plan
+        PASS [   0.885s] ( 963/1463) pg_trickle::e2e_partition_tests test_partitioned_stream_downstream_without_retention
+        PASS [   1.406s] ( 964/1463) pg_trickle::e2e_partition_tests test_partitioned_stream_nullable_and_moving_keys_remain_exact
+        PASS [   0.633s] ( 965/1463) pg_trickle::e2e_partition_tests test_replay_pause_resume_preserves_frontier_for_regular_stream
+        PASS [   0.637s] ( 966/1463) pg_trickle::e2e_partition_tests test_replay_resume_falls_back_after_reinitialization_required
+        PASS [   0.753s] ( 967/1463) pg_trickle::e2e_partition_tests test_protected_downstream_full_retries_locked_upstream_without_deadlock
+        PASS [   0.657s] ( 968/1463) pg_trickle::e2e_partition_tests test_retain_aligned_day_key_preserves_expired_computed_groups
+        PASS [   0.612s] ( 969/1463) pg_trickle::e2e_partition_tests test_retained_history_blocks_rebuild_query_change_and_restore
+        PASS [   0.635s] ( 970/1463) pg_trickle::e2e_partition_tests test_retain_without_cutoff_seals_source_driven_removal_and_rejects_reattach
+        PASS [   0.990s] ( 971/1463) pg_trickle::e2e_partition_tests test_retained_history_uses_differential_above_auto_fallback_threshold
+        PASS [   0.595s] ( 972/1463) pg_trickle::e2e_partition_tests test_retention_aligned_day_key_allows_other_time_bucket_constant_and_max
+        PASS [   0.735s] ( 973/1463) pg_trickle::e2e_partition_tests test_retained_live_rebuild_preserves_discontiguous_history_and_downstream
+        PASS [   0.873s] ( 974/1463) pg_trickle::e2e_partition_tests test_retained_query_alter_where_rebuilds_live_only_with_sealed_history
+        PASS [   0.716s] ( 975/1463) pg_trickle::e2e_partition_tests test_retention_catchup_applies_keyless_inserts_updates_and_deletes
+        PASS [   0.600s] ( 976/1463) pg_trickle::e2e_partition_tests test_retention_catchup_updates_filtered_downstream
+        PASS [   0.539s] ( 977/1463) pg_trickle::e2e_partition_tests test_retention_concurrent_detach_as_source_owner
+        PASS [   0.651s] ( 978/1463) pg_trickle::e2e_partition_tests test_retention_concurrent_detach_preserves_retained_history
+        PASS [   0.964s] ( 979/1463) pg_trickle::e2e_partition_tests test_retention_concurrent_detach_captures_pending_child_writes
+        PASS [   0.660s] ( 980/1463) pg_trickle::e2e_partition_tests test_retention_concurrent_nested_range_with_both_policies
+        PASS [   0.965s] ( 981/1463) pg_trickle::e2e_partition_tests test_retention_concurrent_retain_retries_failed_second_phase
+        PASS [   0.700s] ( 982/1463) pg_trickle::e2e_partition_tests test_retention_create_omitted_cutoff_uses_source_driven_trim
+        PASS [   0.722s] ( 983/1463) pg_trickle::e2e_partition_tests test_retention_concurrent_retain_waits_for_live_writer
+        PASS [   1.014s] ( 984/1463) pg_trickle::e2e_partition_tests test_retention_cut_and_multisource_full_refresh_do_not_replay
+        PASS [   0.839s] ( 985/1463) pg_trickle::e2e_partition_tests test_retention_downstream_capture_preserves_null_groups
+        PASS [   0.806s] ( 986/1463) pg_trickle::e2e_partition_tests test_retention_eligibility_diagnostics_report_construct_and_contract_hint
+        PASS [   0.805s] ( 987/1463) pg_trickle::e2e_partition_tests test_retention_partitioned_output_with_different_key_keeps_all_groups
+        PASS [   0.357s] ( 988/1463) pg_trickle::e2e_partition_tests test_retention_rejects_array_group_identity
+        PASS [   1.000s] ( 989/1463) pg_trickle::e2e_partition_tests test_retention_preserves_nonfinite_numeric_aggregates
+        PASS [   0.660s] ( 990/1463) pg_trickle::e2e_partition_tests test_retention_rejects_inexact_floating_sum
+        PASS [   0.876s] ( 991/1463) pg_trickle::e2e_partition_tests test_retention_reordered_aliased_group_keys
+        PASS [   0.372s] ( 992/1463) pg_trickle::e2e_partition_tests test_retention_scoped_capture_preserves_duplicate_occurrences
+        PASS [   0.877s] ( 993/1463) pg_trickle::e2e_partition_tests test_retention_rejects_nondeterministic_group_collations
+        PASS [   0.505s] ( 994/1463) pg_trickle::e2e_partition_tests test_retention_scoped_dml_distinguishes_partition_ctids
+        PASS [   0.400s] ( 995/1463) pg_trickle::e2e_partition_tests test_retention_scoped_dml_preserves_duplicate_multiplicity
+        PASS [   0.738s] ( 996/1463) pg_trickle::e2e_partition_tests test_retention_trim_accepts_keyless_nonunique_identity_index
+        PASS [   0.806s] ( 997/1463) pg_trickle::e2e_partition_tests test_retention_trim_keyless_partitioned_storage_maintains_changes
+        PASS [   0.745s] ( 998/1463) pg_trickle::e2e_partition_tests test_retention_trim_partitioned_stream_storage
+        PASS [   0.677s] ( 999/1463) pg_trickle::e2e_partition_tests test_retention_trim_requires_unique_index_for_keyed_stream
+        PASS [   0.682s] (1000/1463) pg_trickle::e2e_partition_tests test_trim_without_cutoff_deletes_an_aligned_partition_independent_of_age
+        PASS [   0.757s] (1001/1463) pg_trickle::e2e_partition_tests test_retention_utc_hour_fall_back_keeps_distinct_buckets
+        PASS [   0.489s] (1002/1463) pg_trickle::e2e_partition_tests test_unaligned_stream_without_policy_falls_back_to_reinitialize
+        PASS [   1.027s] (1003/1463) pg_trickle::e2e_partitioned_downstream_tests test_partitioned_hash_aggregate_producer_with_downstream_dml
+        PASS [   0.870s] (1004/1463) pg_trickle::e2e_partitioned_downstream_tests test_partitioned_hash_keyed_producer_with_downstream_dml
+        PASS [   0.885s] (1005/1463) pg_trickle::e2e_partitioned_downstream_tests test_partitioned_list_aggregate_producer_with_downstream_dml
+        PASS [   0.983s] (1006/1463) pg_trickle::e2e_partitioned_downstream_tests test_partitioned_list_keyed_producer_with_downstream_dml
+        PASS [   0.955s] (1007/1463) pg_trickle::e2e_partitioned_downstream_tests test_partitioned_range_aggregate_producer_with_downstream_dml
+        PASS [   0.709s] (1008/1463) pg_trickle::e2e_pg_dump_tests test_dump_restores_cdc_append_only_and_pooler_settings
+        PASS [   0.883s] (1009/1463) pg_trickle::e2e_pg_dump_tests test_definition_exporters_preserve_orchestration_mode
+        PASS [   0.960s] (1010/1463) pg_trickle::e2e_partitioned_downstream_tests test_partitioned_range_keyed_producer_with_downstream_dml
+        PASS [   0.756s] (1011/1463) pg_trickle::e2e_pg_dump_tests test_export_definition_psql_gexec_verbatim_and_topk
+        PASS [   0.622s] (1012/1463) pg_trickle::e2e_phase4_ergonomics_tests test_canary_diff_compatible_integer_and_numeric_columns_return_empty
+        PASS [   0.693s] (1013/1463) pg_trickle::e2e_phase4_ergonomics_tests test_canary_diff_column_named_d_returns_complete_row_payloads
+        PASS [   0.749s] (1014/1463) pg_trickle::e2e_phase4_ergonomics_tests test_canary_diff_duplicate_multiplicity_preserves_excess_and_null_rows
+        PASS [   0.606s] (1015/1463) pg_trickle::e2e_phase4_ergonomics_tests test_canary_diff_equal_numeric_values_with_different_text_return_empty
+        PASS [   0.612s] (1016/1463) pg_trickle::e2e_phase4_ergonomics_tests test_canary_diff_identical_nonempty_and_empty_outputs_return_empty
+        PASS [   0.683s] (1017/1463) pg_trickle::e2e_phase4_ergonomics_tests test_canary_diff_insert_and_delete_report_only_the_containing_side
+        PASS [   0.837s] (1018/1463) pg_trickle::e2e_phase4_ergonomics_tests test_canary_diff_interface_schema_errors_and_native_json_error
+        PASS [   0.488s] (1019/1463) pg_trickle::e2e_phase4_ergonomics_tests test_create_if_not_exists_creates_when_missing
+        PASS [   0.564s] (1020/1463) pg_trickle::e2e_phase4_ergonomics_tests test_canary_diff_internal_columns_do_not_affect_visible_output
+        PASS [   0.537s] (1021/1463) pg_trickle::e2e_phase4_ergonomics_tests test_create_if_not_exists_ignores_query_difference
+        PASS [   0.674s] (1022/1463) pg_trickle::e2e_phase4_ergonomics_tests test_create_if_not_exists_noop_when_exists
+        PASS [   0.481s] (1023/1463) pg_trickle::e2e_phase4_ergonomics_tests test_erg_t1_default_schedule_is_calculated
+        PASS [   0.601s] (1024/1463) pg_trickle::e2e_phase4_ergonomics_tests test_erg_t1_alter_to_calculated_schedule
+        PASS [   0.602s] (1025/1463) pg_trickle::e2e_phase4_ergonomics_tests test_erg_t1_calculated_schedule_accepted
+        PASS [   0.492s] (1026/1463) pg_trickle::e2e_phase4_ergonomics_tests test_erg_t1_explicit_fixed_schedule_works
+        PASS [   0.555s] (1027/1463) pg_trickle::e2e_phase4_ergonomics_tests test_erg_t2_diamond_schedule_policy_guc_removed
+        PASS [   0.558s] (1028/1463) pg_trickle::e2e_phase4_ergonomics_tests test_erg_t1_null_schedule_rejected
+        PASS [   0.557s] (1029/1463) pg_trickle::e2e_phase4_ergonomics_tests test_erg_t2_diamond_consistency_guc_removed
+        PASS [   0.496s] (1030/1463) pg_trickle::e2e_phase4_ergonomics_tests test_erg_t4_no_wal_warning_when_wal_level_logical
+        PASS [   0.571s] (1031/1463) pg_trickle::e2e_phase4_ergonomics_tests test_erg_t3_alter_query_emits_warning
+        PASS [   0.499s] (1032/1463) pg_trickle::e2e_phase4_ergonomics_tests test_erg_t3_alter_same_mode_no_warning
+        PASS [   0.610s] (1033/1463) pg_trickle::e2e_phase4_ergonomics_tests test_erg_t3_alter_refresh_mode_emits_warning
+        PASS [   0.517s] (1034/1463) pg_trickle::e2e_phase4_ergonomics_tests test_manual_differential_refresh_records_history
+        PASS [   0.518s] (1035/1463) pg_trickle::e2e_phase4_ergonomics_tests test_manual_refresh_records_completed_status
+        PASS [   0.519s] (1036/1463) pg_trickle::e2e_phase4_ergonomics_tests test_manual_refresh_records_initiated_by_manual
+        PASS [   0.418s] (1037/1463) pg_trickle::e2e_phase4_ergonomics_tests test_quick_health_empty_status
+        PASS [   0.534s] (1038/1463) pg_trickle::e2e_phase4_ergonomics_tests test_quick_health_ok_status
+        PASS [   0.661s] (1039/1463) pg_trickle::e2e_phase4_ergonomics_tests test_quick_health_returns_one_row
+        PASS [   0.813s] (1040/1463) pg_trickle::e2e_pipeline_dag_tests test_ec_pipeline_initial_population
+        PASS [   3.310s] (1041/1463) pg_trickle::e2e_pipeline_dag_tests test_nx_pipeline_delete_bidder_cascades
+        PASS [   4.117s] (1042/1463) pg_trickle::e2e_pipeline_dag_tests test_ec_pipeline_insert_order_cascades_all_layers
+        PASS [   3.713s] (1043/1463) pg_trickle::e2e_pipeline_dag_tests test_ec_pipeline_new_product_without_orders_no_revenue_change
+        PASS [   3.649s] (1044/1463) pg_trickle::e2e_pipeline_dag_tests test_ec_pipeline_rename_category_cascades
+        PASS [   0.669s] (1045/1463) pg_trickle::e2e_pipeline_dag_tests test_nx_pipeline_initial_population
+        PASS [   0.619s] (1046/1463) pg_trickle::e2e_pipeline_dag_tests test_nx_pipeline_insert_new_bid_cascades
+        PASS [   0.735s] (1047/1463) pg_trickle::e2e_pipeline_dag_tests test_nx_pipeline_insert_new_auction_then_bid
+        PASS [   0.554s] (1048/1463) pg_trickle::e2e_pipeline_dag_tests test_nx_pipeline_update_auction_category_cascades
+        PASS [   0.817s] (1049/1463) pg_trickle::e2e_pipeline_dag_tests test_tl_pipeline_delete_all_device_readings
+        PASS [   0.764s] (1050/1463) pg_trickle::e2e_pipeline_dag_tests test_tl_pipeline_insert_readings_cascades
+        PASS [   0.765s] (1051/1463) pg_trickle::e2e_pipeline_dag_tests test_tl_pipeline_initial_population
+        PASS [   0.771s] (1052/1463) pg_trickle::e2e_pipeline_dag_tests test_tl_pipeline_new_sensor_lifecycle
+        PASS [   0.693s] (1053/1463) pg_trickle::e2e_pipeline_dag_tests test_tl_pipeline_update_device_location_cascades
+        PASS [   0.675s] (1054/1463) pg_trickle::e2e_property_tests test_property_composite_pk_differential
+        PASS [   0.692s] (1055/1463) pg_trickle::e2e_property_tests test_property_aggregate_differential
+        PASS [   0.781s] (1056/1463) pg_trickle::e2e_property_tests test_property_cte_differential
+        PASS [   0.786s] (1057/1463) pg_trickle::e2e_property_tests test_property_cte_nonrecursive_differential
+        PASS [   0.789s] (1058/1463) pg_trickle::e2e_property_tests test_property_distinct_differential
+        PASS [   0.794s] (1059/1463) pg_trickle::e2e_property_tests test_property_except_differential
+        PASS [   0.792s] (1060/1463) pg_trickle::e2e_property_tests test_property_filter_aggregate_differential
+        PASS [   0.762s] (1061/1463) pg_trickle::e2e_property_tests test_property_filter_differential
+        PASS [   0.755s] (1062/1463) pg_trickle::e2e_property_tests test_property_having_differential
+        PASS [   0.839s] (1063/1463) pg_trickle::e2e_property_tests test_property_intersect_differential
+        PASS [   1.044s] (1064/1463) pg_trickle::e2e_property_tests test_property_full_mode
+        PASS [   0.800s] (1065/1463) pg_trickle::e2e_property_tests test_property_join_differential
+        PASS [   0.816s] (1066/1463) pg_trickle::e2e_property_tests test_property_join_aggregate_differential
+        PASS [   0.634s] (1067/1463) pg_trickle::e2e_property_tests test_property_lateral_join_differential
+        PASS [   0.766s] (1068/1463) pg_trickle::e2e_property_tests test_property_left_join_differential
+        PASS [   0.655s] (1069/1463) pg_trickle::e2e_property_tests test_property_recursive_cte_full
+        PASS [   0.657s] (1070/1463) pg_trickle::e2e_property_tests test_property_scan_differential
+        PASS [   3.065s] (1071/1463) pg_trickle::e2e_property_tests test_property_window_function_full
+        PASS [   3.063s] (1072/1463) pg_trickle::e2e_refresh_tests test_bit_and_differential_mode
+        PASS [   3.487s] (1073/1463) pg_trickle::e2e_property_tests test_property_union_all_differential
+        PASS [   3.105s] (1074/1463) pg_trickle::e2e_refresh_tests test_bit_or_differential_mode
+        PASS [   3.105s] (1075/1463) pg_trickle::e2e_refresh_tests test_bit_xor_differential_mode
+        PASS [   3.106s] (1076/1463) pg_trickle::e2e_refresh_tests test_cost_model_full_fallback_records_effective_action_and_reason
+        PASS [   3.163s] (1077/1463) pg_trickle::e2e_refresh_tests test_explicit_differential_policy_avoids_elective_full
+        PASS [   3.166s] (1078/1463) pg_trickle::e2e_refresh_tests test_fused_refresh_full_node_excluded
+        PASS [   3.165s] (1079/1463) pg_trickle::e2e_refresh_tests test_fused_refresh_guc_disable
+        PASS [   3.160s] (1080/1463) pg_trickle::e2e_refresh_tests test_fused_refresh_scheduler_audit_trail
+        PASS [   3.163s] (1081/1463) pg_trickle::e2e_refresh_tests test_fused_refresh_tpch_22
+        PASS [   3.167s] (1082/1463) pg_trickle::e2e_refresh_tests test_fused_refresh_large_delta_excluded
+        PASS [   3.112s] (1083/1463) pg_trickle::e2e_refresh_tests test_mixed_bit_or_with_count_differential
+        PASS [   3.115s] (1084/1463) pg_trickle::e2e_refresh_tests test_jsonb_object_agg_differential_mode
+        PASS [   3.118s] (1085/1463) pg_trickle::e2e_refresh_tests test_json_object_agg_differential_mode
+        PASS [  16.705s] (1086/1463) pg_trickle::e2e_property_tests test_property_three_table_join_differential
+        PASS [   0.536s] (1087/1463) pg_trickle::e2e_refresh_tests test_mixed_stddev_with_sum_count_differential
+        PASS [   0.962s] (1088/1463) pg_trickle::e2e_refresh_tests test_pure_truncate_with_stream_source_preserves_other_union_branch
+        PASS [   0.529s] (1089/1463) pg_trickle::e2e_refresh_tests test_refresh_aggregate_correctness
+        PASS [   1.029s] (1090/1463) pg_trickle::e2e_refresh_tests test_pure_truncate_preserves_scalar_and_cascade_semantics
+        PASS [   0.565s] (1091/1463) pg_trickle::e2e_refresh_tests test_refresh_cost_evidence_marks_unaccounted_stream_changes
+        PASS [   0.574s] (1092/1463) pg_trickle::e2e_refresh_tests test_refresh_cost_evidence_reports_empty_filtered_output
+        PASS [   0.570s] (1093/1463) pg_trickle::e2e_refresh_tests test_refresh_idempotent
+        PASS [   0.519s] (1094/1463) pg_trickle::e2e_refresh_tests test_refresh_join_after_insert
+        PASS [   0.849s] (1095/1463) pg_trickle::e2e_refresh_tests test_refresh_large_batch
+        PASS [   0.537s] (1096/1463) pg_trickle::e2e_refresh_tests test_refresh_mixed_dml
+        PASS [   0.525s] (1097/1463) pg_trickle::e2e_refresh_tests test_refresh_picks_up_inserts
+        PASS [   0.644s] (1098/1463) pg_trickle::e2e_refresh_tests test_refresh_picks_up_deletes
+        PASS [   0.523s] (1099/1463) pg_trickle::e2e_refresh_tests test_refresh_picks_up_updates
+        PASS [   0.505s] (1100/1463) pg_trickle::e2e_refresh_tests test_refresh_records_history
+        PASS [   0.517s] (1101/1463) pg_trickle::e2e_refresh_tests test_refresh_rejects_unreadable_change_buffer_without_advancing_frontier
+        PASS [   0.412s] (1102/1463) pg_trickle::e2e_refresh_tests test_refresh_resets_consecutive_errors
+        PASS [   0.468s] (1103/1463) pg_trickle::e2e_refresh_tests test_refresh_suspended_st_fails
+        PASS [   0.425s] (1104/1463) pg_trickle::e2e_refresh_tests test_refresh_uninitialized_differential_stream_table_falls_back_to_full
+        PASS [   0.581s] (1105/1463) pg_trickle::e2e_refresh_tests test_refresh_updates_last_refresh_at
+        PASS [   0.669s] (1106/1463) pg_trickle::e2e_refresh_tests test_refresh_updates_data_timestamp
+        PASS [   0.521s] (1107/1463) pg_trickle::e2e_refresh_tests test_stddev_alias_differential_mode
+        PASS [   0.522s] (1108/1463) pg_trickle::e2e_refresh_tests test_stddev_pop_differential_mode
+        PASS [   0.549s] (1109/1463) pg_trickle::e2e_refresh_tests test_stddev_samp_differential_mode
+        PASS [   0.581s] (1110/1463) pg_trickle::e2e_refresh_tests test_var_pop_differential_mode
+        PASS [   0.416s] (1111/1463) pg_trickle::e2e_refresh_tests test_var_samp_differential_mode
+        PASS [   0.509s] (1112/1463) pg_trickle::e2e_refresh_tests test_variance_alias_differential_mode
+        PASS [   0.552s] (1113/1463) pg_trickle::e2e_rls_tests test_all_security_definer_trigger_fns_have_search_path
+        PASS [   0.512s] (1114/1463) pg_trickle::e2e_rls_tests test_cdc_trigger_functions_security_definer
+        PASS [   0.476s] (1115/1463) pg_trickle::e2e_rls_tests test_change_buffer_rls_disabled
+        PASS [   0.448s] (1116/1463) pg_trickle::e2e_rls_tests test_disable_rls_on_source_triggers_reinit
+        PASS [   0.572s] (1117/1463) pg_trickle::e2e_rls_tests test_enable_rls_on_source_triggers_reinit
+        PASS [   0.537s] (1118/1463) pg_trickle::e2e_rls_tests test_force_rls_on_source_triggers_reinit
+        PASS [   0.537s] (1119/1463) pg_trickle::e2e_rls_tests test_ivm_trigger_functions_security_definer
+        PASS [   0.495s] (1120/1463) pg_trickle::e2e_rls_tests test_rls_bypass_owner_differential_tracks_source_mutations
+        PASS [   0.526s] (1121/1463) pg_trickle::e2e_rls_tests test_rls_differential_allowed_for_bypassrls_owner_until_revoked
+        PASS [   0.548s] (1122/1463) pg_trickle::e2e_rls_tests test_rls_differential_allowed_for_superuser_owner
+        PASS [   0.549s] (1123/1463) pg_trickle::e2e_rls_tests test_rls_enabled_after_immediate_creation_fails_closed
+        PASS [   0.470s] (1124/1463) pg_trickle::e2e_rls_tests test_rls_on_source_does_not_filter_stream_table
+        PASS [   0.480s] (1125/1463) pg_trickle::e2e_rls_tests test_rls_on_source_rejects_explicit_differential
+        PASS [   0.434s] (1126/1463) pg_trickle::e2e_rls_tests test_rls_on_stream_table_filters_reads
+        PASS [   0.435s] (1127/1463) pg_trickle::e2e_rls_tests test_rls_on_source_rejects_explicit_immediate
+        PASS [   0.556s] (1128/1463) pg_trickle::e2e_rls_tests test_rls_on_stream_table_immediate_mode
+        PASS [   0.556s] (1129/1463) pg_trickle::e2e_row_id_v2_tests test_identity_scalar_frames_preserve_installed_v2_v3_bytes
+        PASS [   0.632s] (1130/1463) pg_trickle::e2e_row_id_v2_tests test_computed_mdm_source_key_keeps_project_rows_distinct
+        PASS [   0.705s] (1131/1463) pg_trickle::e2e_row_id_v2_tests test_projected_source_key_differential_update_removes_full_row
+        PASS [   0.375s] (1132/1463) pg_trickle::e2e_row_id_v2_tests test_row_id_v2_anonymous_records_keep_exact_bytes
+        PASS [   0.539s] (1133/1463) pg_trickle::e2e_row_id_v2_tests test_projected_source_without_pk_preserves_duplicate_values
+        PASS [   1.096s] (1134/1463) pg_trickle::e2e_row_id_v2_tests test_identity_colliding_probes_preserve_merge_and_join_complete_ids
+        PASS [   0.402s] (1135/1463) pg_trickle::e2e_row_id_v2_tests test_row_id_v2_bpchar_identity_matches_postgres_equality
+        PASS [   0.507s] (1136/1463) pg_trickle::e2e_row_id_v2_tests test_row_id_v2_composite_domain_uses_approved_policy
+        PASS [   0.475s] (1137/1463) pg_trickle::e2e_row_id_v2_tests test_row_id_v2_named_composites_keep_exact_bytes
+        PASS [   0.475s] (1138/1463) pg_trickle::e2e_row_id_v2_tests test_row_id_v2_non_composite_inputs_error_and_backend_survives
+        PASS [   0.505s] (1139/1463) pg_trickle::e2e_row_id_v2_tests test_row_id_v2_recreation_preflight_is_read_only_and_requires_ack
+        PASS [   0.418s] (1140/1463) pg_trickle::e2e_row_id_v2_tests test_row_id_v2_sql_entry_point_accepts_supported_scalar_families
+        PASS [   0.490s] (1141/1463) pg_trickle::e2e_row_id_v2_tests test_row_id_v2_sql_entry_points_are_exact_and_bounded
+        PASS [   0.648s] (1142/1463) pg_trickle::e2e_rows_from_tests test_rows_from_dual_unnest_differential_delete
+        PASS [   0.540s] (1143/1463) pg_trickle::e2e_rows_from_tests test_rows_from_dual_unnest_differential_insert
+        PASS [   0.894s] (1144/1463) pg_trickle::e2e_row_id_v2_tests test_row_identity_v2_and_v3_encoders_are_admitted_by_resolved_identity
+        PASS [   0.450s] (1145/1463) pg_trickle::e2e_rows_from_tests test_rows_from_dual_unnest_differential_update
+        PASS [   0.579s] (1146/1463) pg_trickle::e2e_rows_from_tests test_rows_from_dual_unnest_full
+        PASS [   0.468s] (1147/1463) pg_trickle::e2e_rows_from_tests test_rows_from_triple_unnest_full
+        PASS [   0.515s] (1148/1463) pg_trickle::e2e_rows_from_tests test_rows_from_single_function_passthrough
+        PASS [   0.515s] (1149/1463) pg_trickle::e2e_rows_from_tests test_rows_from_mixed_srfs_full
+        PASS [   0.697s] (1150/1463) pg_trickle::e2e_scalar_subquery_tests test_scalar_subquery_null_result_differential
+        PASS [   0.720s] (1151/1463) pg_trickle::e2e_scalar_subquery_tests test_correlated_scalar_subquery_differential
+        PASS [   0.714s] (1152/1463) pg_trickle::e2e_scalar_subquery_tests test_correlated_scalar_subquery_with_limit_auto_mode_resolves_to_differential
+        PASS [   0.810s] (1153/1463) pg_trickle::e2e_scalar_subquery_tests test_scalar_subquery_nested_max_from_derived_table_refresh_succeeds
+        PASS [   0.601s] (1154/1463) pg_trickle::e2e_scalar_subquery_tests test_scalar_subquery_select_list_differential
+        PASS [   0.603s] (1155/1463) pg_trickle::e2e_scalar_subquery_tests test_scalar_subquery_where_differential
+        PASS [   0.511s] (1156/1463) pg_trickle::e2e_schema_evolution_tests test_schema_evolution_add_column_no_impact
+        PASS [   0.700s] (1157/1463) pg_trickle::e2e_schema_evolution_tests test_cdc_recreated_source_does_not_replay_previous_incarnation
+        PASS [   0.541s] (1158/1463) pg_trickle::e2e_schema_evolution_tests test_schema_evolution_recreated_source_uses_new_oid
+        PASS [   0.559s] (1159/1463) pg_trickle::e2e_schema_evolution_tests test_schema_evolution_compatible_type_change
+        PASS [   0.537s] (1160/1463) pg_trickle::e2e_schema_evolution_tests test_schema_evolution_rename_unused_column_suspends
+        PASS [   0.456s] (1161/1463) pg_trickle::e2e_schema_evolution_tests test_schema_evolution_rename_used_column_detected
+        PASS [   0.422s] (1162/1463) pg_trickle::e2e_sensitivity_baseline_tests test_oracle_detects_same_count_different_content
+        PASS [   0.505s] (1163/1463) pg_trickle::e2e_sensitivity_baseline_tests test_oracle_detects_incompatible_type_mismatch
+        PASS [   0.505s] (1164/1463) pg_trickle::e2e_sensitivity_baseline_tests test_oracle_detects_missing_user_column
+        PASS [   0.673s] (1165/1463) pg_trickle::e2e_sensitivity_baseline_tests test_oracle_detects_duplicate_multiplicity_mismatch
+        PASS [   0.431s] (1166/1463) pg_trickle::e2e_sensitivity_baseline_tests test_oracle_detects_schema_mismatch
+        PASS [   0.433s] (1167/1463) pg_trickle::e2e_sensitivity_baseline_tests test_oracle_missing_relation_fails_closed
+        PASS [   0.433s] (1168/1463) pg_trickle::e2e_sensitivity_baseline_tests test_oracle_null_multiplicity_compares_exactly
+        PASS [   0.437s] (1169/1463) pg_trickle::e2e_sensitivity_baseline_tests test_oracle_numeric_scale_observation_detects_equal_value_corruption
+        PASS [   0.012s] (1170/1463) pg_trickle::e2e_sensitivity_baseline_tests test_oracle_schema_boundaries_reject_mismatch
+        PASS [   0.586s] (1171/1463) pg_trickle::e2e_sensitivity_baseline_tests test_oracle_public_setop_rows_are_not_reconstructed
+        PASS [   0.336s] (1172/1463) pg_trickle::e2e_sensitivity_baseline_tests test_sensitivity_negative_control_cte_leaf_snapshot
+        PASS [   0.520s] (1173/1463) pg_trickle::e2e_sensitivity_baseline_tests test_oracle_query_error_fails_closed
+        PASS [   0.520s] (1174/1463) pg_trickle::e2e_sensitivity_baseline_tests test_oracle_quoted_identifiers_compare_exactly
+        PASS [   0.710s] (1175/1463) pg_trickle::e2e_sensitivity_baseline_tests test_sensitivity_negative_control_physical_width
+        PASS [   0.787s] (1176/1463) pg_trickle::e2e_sensitivity_baseline_tests test_sensitivity_simultaneous_two_leaf_changes
+        PASS [   0.838s] (1177/1463) pg_trickle::e2e_sensitivity_baseline_tests test_sensitivity_reproduction_938_939_chained_left_joins_aggregate_ctes
+        PASS [   0.942s] (1178/1463) pg_trickle::e2e_sensitivity_baseline_tests test_sensitivity_reduced_integer_key_variant
+        PASS [   0.675s] (1179/1463) pg_trickle::e2e_sensitivity_baseline_tests test_sensitivity_wide_table_narrow_projection_variant
+        PASS [   0.589s] (1180/1463) pg_trickle::e2e_set_operation_tests test_except_all_full
+        PASS [   0.576s] (1181/1463) pg_trickle::e2e_set_operation_tests test_except_basic_full
+        PASS [   0.505s] (1182/1463) pg_trickle::e2e_set_operation_tests test_full_set_operation_legacy_index_excludes_variable_width_columns
+        PASS [   0.652s] (1183/1463) pg_trickle::e2e_set_operation_tests test_intersect_all_full
+        PASS [   0.655s] (1184/1463) pg_trickle::e2e_set_operation_tests test_intersect_admission_rejects_other_forms_and_auto_selects_only_bounded_shape
+        PASS [   0.619s] (1185/1463) pg_trickle::e2e_set_operation_tests test_intersect_and_except_duplicate_right_branch_columns_auto_mode
+        PASS [   0.597s] (1186/1463) pg_trickle::e2e_set_operation_tests test_intersect_basic_full
+        PASS [   0.638s] (1187/1463) pg_trickle::e2e_set_operation_tests test_intersect_differential_missing_state_falls_back_to_full
+        PASS [   0.663s] (1188/1463) pg_trickle::e2e_set_operation_tests test_intersect_differential_empty_invisible_rows_simultaneous_changes_and_noop
+        PASS [   0.706s] (1189/1463) pg_trickle::e2e_set_operation_tests test_intersect_differential_multicolumn_null_keys
+        PASS [   1.227s] (1190/1463) pg_trickle::e2e_set_operation_tests test_intersect_differential_presence_transitions_and_private_counts
+        PASS [   0.541s] (1191/1463) pg_trickle::e2e_set_operation_tests test_intersect_multi_column_full
+        PASS [   0.589s] (1192/1463) pg_trickle::e2e_set_operation_tests test_intersect_differential_stale_state_binding_falls_back_and_rebuilds
+        PASS [   0.618s] (1193/1463) pg_trickle::e2e_set_operation_tests test_intersect_differential_public_failure_rolls_back_private_state
+        PASS [   0.723s] (1194/1463) pg_trickle::e2e_set_operation_tests test_set_operation_with_nulls
+        PASS [   0.745s] (1195/1463) pg_trickle::e2e_set_operation_tests test_intersect_private_state_rebound_on_alter_query
+        PASS [   0.739s] (1196/1463) pg_trickle::e2e_set_operation_tests test_set_ops_chain_full
+        PASS [   0.919s] (1197/1463) pg_trickle::e2e_set_operation_tests test_noop_cast_preserves_key_row_id_in_window_aggregate_and_non_noop_casts
+        PASS [   0.603s] (1198/1463) pg_trickle::e2e_set_operation_tests test_setop_private_state_except_tracks_invisible_rows
+        PASS [   0.614s] (1199/1463) pg_trickle::e2e_set_operation_tests test_setop_private_state_intersect_counts_and_privacy
+        PASS [   0.637s] (1200/1463) pg_trickle::e2e_set_operation_tests test_setop_private_state_built_for_all_forms
+        PASS [   0.546s] (1201/1463) pg_trickle::e2e_set_operation_tests test_union_all_differential_uses_first_branch_column_names
+        PASS [   1.034s] (1202/1463) pg_trickle::e2e_set_operation_tests test_union_all_differential_duplicate_columns_by_position
+        PASS [   1.103s] (1203/1463) pg_trickle::e2e_set_operation_tests test_union_all_full_reinit_diff_row_ids_match_for_view_scalar_agg_and_unnamed_expr
+        PASS [   0.599s] (1204/1463) pg_trickle::e2e_set_operation_tests test_union_all_numeric_typmod_cross_session_alter_column_type
+        PASS [   1.173s] (1205/1463) pg_trickle::e2e_set_operation_tests test_union_all_noop_cast_preserves_key_row_id_and_size
+        PASS [   0.754s] (1206/1463) pg_trickle::e2e_set_operation_tests test_union_all_numeric_typmod_keyless_triggers_and_immediate
+        PASS [   0.887s] (1207/1463) pg_trickle::e2e_set_operation_tests test_union_all_pk_hidden_behind_duplicate_alias_and_commented_with
+        PASS [   1.231s] (1208/1463) pg_trickle::e2e_set_operation_tests test_union_all_numeric_typmod_repro_all_variants
+        PASS [   1.160s] (1209/1463) pg_trickle::e2e_set_operation_tests test_union_all_select_star_filter_aliases_nested_wide_and_immediate
+        PASS [   0.340s] (1210/1463) pg_trickle::e2e_smoke_tests test_catalog_tables_created
+        PASS [   1.106s] (1211/1463) pg_trickle::e2e_set_operation_tests test_union_all_select_star_view_and_subquery_differential
+        PASS [   0.575s] (1212/1463) pg_trickle::e2e_smoke_tests test_create_and_query_stream_table
+        PASS [   0.590s] (1213/1463) pg_trickle::e2e_smoke_tests test_container_starts_with_extension_image
+        PASS [   0.573s] (1214/1463) pg_trickle::e2e_smoke_tests test_create_extension_succeeds
+        PASS [   0.479s] (1215/1463) pg_trickle::e2e_smoke_tests test_drop_cleans_up
+        PASS [   0.393s] (1216/1463) pg_trickle::e2e_smoke_tests test_event_triggers_installed
+        PASS [   0.443s] (1217/1463) pg_trickle::e2e_smoke_tests test_monitoring_views_exist
+        PASS [   0.012s] (1218/1463) pg_trickle::e2e_smoke_tests test_shared_sql_guard_rejects_cluster_global_alter_system
+        PASS [   0.464s] (1219/1463) pg_trickle::e2e_smoke_tests test_pg_trickle_schema_created
+        PASS [   0.567s] (1220/1463) pg_trickle::e2e_smoke_tests test_pgt_status_returns_empty_initially
+        PASS [   0.484s] (1221/1463) pg_trickle::e2e_smoke_tests test_refresh_picks_up_new_data
+        PASS [   0.417s] (1222/1463) pg_trickle::e2e_smoke_tests test_v104_capabilities_are_stable
+        PASS [   0.420s] (1223/1463) pg_trickle::e2e_smoke_tests test_v104_external_graph_can_change_orchestration_mode
+        PASS [   0.421s] (1224/1463) pg_trickle::e2e_smoke_tests test_v104_graph_contract_rejects_duplicate_roots
+        PASS [   0.813s] (1225/1463) pg_trickle::e2e_snapshot_consistency_tests test_cross_source_atomic_diamond_snapshot
+        PASS [   0.805s] (1226/1463) pg_trickle::e2e_snapshot_consistency_tests test_cross_source_diamond_convergence
+        PASS [   1.085s] (1227/1463) pg_trickle::e2e_snapshot_consistency_tests test_cross_source_multi_round_no_drift
+        PASS [   0.645s] (1228/1463) pg_trickle::e2e_snapshot_consistency_tests test_cross_source_two_st_overlapping_sources
+        PASS [   0.643s] (1229/1463) pg_trickle::e2e_snapshot_consistency_tests test_snapshot_restore_after_cdc_cleanup_reinitializes_from_sources
+        PASS [   1.549s] (1230/1463) pg_trickle::e2e_snapshot_consistency_tests test_cross_source_interleaved_mutations_converge
+        PASS [   0.590s] (1231/1463) pg_trickle::e2e_snapshot_consistency_tests test_snapshot_restore_immediate_rejects_rewind_without_mutating_state
+  TRY 1 FAIL [   0.860s] (─────────) pg_trickle::e2e_snapshot_consistency_tests test_snapshot_restore_behind_frontier_with_retained_cdc_reinitializes
+  stdout ───
+
+    running 1 test
+    test test_snapshot_restore_behind_frontier_with_retained_cdc_reinitializes ... FAILED
+
+    failures:
+
+    failures:
+        test_snapshot_restore_behind_frontier_with_retained_cdc_reinitializes
+
+    test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 11 filtered out; finished in 0.85s
+
+  stderr ───
+
+    thread 'test_snapshot_restore_behind_frontier_with_retained_cdc_reinitializes' (32468401) panicked at tests/e2e_snapshot_consistency_tests.rs:503:9:
+    assertion `left == right` failed
+      left: "explicit_dml_exact_join"
+     right: "explicit_dml_reconciled"
+    note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+        PASS [   0.894s] (1232/1463) pg_trickle::e2e_snapshot_refresh_consistency_tests test_snapshot_refresh_race_keeps_frontier_and_rows_coherent
+  TRY 2 FAIL [   0.996s] (─────────) pg_trickle::e2e_snapshot_consistency_tests test_snapshot_restore_behind_frontier_with_retained_cdc_reinitializes
+  stdout ───
+
+    running 1 test
+    test test_snapshot_restore_behind_frontier_with_retained_cdc_reinitializes ... FAILED
+
+    failures:
+
+    failures:
+        test_snapshot_restore_behind_frontier_with_retained_cdc_reinitializes
+
+    test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 11 filtered out; finished in 0.98s
+
+  stderr ───
+
+    thread 'test_snapshot_restore_behind_frontier_with_retained_cdc_reinitializes' (32468424) panicked at tests/e2e_snapshot_consistency_tests.rs:503:9:
+    assertion `left == right` failed
+      left: "explicit_dml_exact_join"
+     right: "explicit_dml_reconciled"
+    note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+  TRY 3 FAIL [   0.902s] (1233/1463) pg_trickle::e2e_snapshot_consistency_tests test_snapshot_restore_behind_frontier_with_retained_cdc_reinitializes
+  stdout ───
+
+    running 1 test
+    test test_snapshot_restore_behind_frontier_with_retained_cdc_reinitializes ... FAILED
+
+    failures:
+
+    failures:
+        test_snapshot_restore_behind_frontier_with_retained_cdc_reinitializes
+
+    test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 11 filtered out; finished in 0.89s
+
+  stderr ───
+
+    thread 'test_snapshot_restore_behind_frontier_with_retained_cdc_reinitializes' (32468440) panicked at tests/e2e_snapshot_consistency_tests.rs:503:9:
+    assertion `left == right` failed
+      left: "explicit_dml_exact_join"
+     right: "explicit_dml_reconciled"
+    note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+  Cancelling due to test failure: 3 tests still running
+        PASS [   3.330s] (1234/1463) pg_trickle::e2e_snapshot_consistency_tests test_snapshot_restore_same_frontier_preserves_join_baseline_and_downstream
+        PASS [   3.417s] (1235/1463) pg_trickle::e2e_sqlancer_tests test_sqlancer_crash_oracle_light
+        PASS [   3.647s] (1236/1463) pg_trickle::e2e_sqlancer_tests test_sqlancer_equivalence_oracle_light
+────────────
+     Summary [ 256.150s] 1236/1463 tests run: 1235 passed, 1 failed, 333 skipped
+  TRY 3 FAIL [   0.902s] (1233/1463) pg_trickle::e2e_snapshot_consistency_tests test_snapshot_restore_behind_frontier_with_retained_cdc_reinitializes
+warning: 227/1463 tests were not run due to test failure (run with --no-fail-fast to run all tests, or run with --max-fail)
+error: test run failed
+Cleaning up light-E2E containers for run light-e2e-42996-1798538540
+error: recipe `test-light-e2e` failed on line 284 with exit code 100

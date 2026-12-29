@@ -1032,9 +1032,10 @@ async fn test_mixed_replace_upstream_view() {
     assert_eq!(db.count("public.mr_st_filtered").await, 2);
 
     // User replaces the view to include category B as well
+    // Keep the replacement in the supported differential predicate subset.
     db.execute(
         "CREATE OR REPLACE VIEW mr_v_filtered AS
-         SELECT id, value FROM mr_data WHERE category IN ('A', 'B')",
+         SELECT id, value FROM mr_data WHERE category = 'A' OR category = 'B'",
     )
     .await;
 

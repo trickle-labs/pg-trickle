@@ -4846,6 +4846,23 @@ impl RefreshRecord {
         )
         .map_err(|e: pgrx::spi::SpiError| PgTrickleError::SpiError(e.to_string()))?;
 
+        // Protected reinitialization may rebase the query or promote source snapshots.
+        if status == "COMPLETED"
+            && final_action == Some("REINITIALIZE")
+            && history_has_contract_generation()?
+        {
+            Spi::run_with_args(
+                "UPDATE pgtrickle.pgt_refresh_history h \
+                 SET contract_generation = st.contract_generation, \
+                     plan_identity = st.defining_query_hash \
+                 FROM pgtrickle.pgt_stream_tables st \
+                 WHERE h.refresh_id = $1 AND h.pgt_id = st.pgt_id \
+                   AND h.action = 'REINITIALIZE' AND h.status = 'COMPLETED'",
+                &[refresh_id.into()],
+            )
+            .map_err(|e: pgrx::spi::SpiError| PgTrickleError::SpiError(e.to_string()))?;
+        }
+
         Self::upsert_refresh_summary_for_refresh(refresh_id)?;
         let pgt_id = Spi::get_one_with_args::<i64>(
             "SELECT pgt_id FROM pgtrickle.pgt_refresh_history WHERE refresh_id = $1",

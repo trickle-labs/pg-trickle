@@ -37,8 +37,9 @@ The matrix combines distinct failure mechanisms instead of repeating every SQL
 function across every operation. The six composition tests run for each of the
 three TimescaleDB versions. The logical-restore test and two PR 3B restart and
 pg_trickle-upgrade tests are also selected in the shared 37-case TimescaleDB
-set. A native PostgreSQL MIN/MAX/HAVING regression is selected with the six
-existing native controls, for seven native cases per architecture.
+set. A native PostgreSQL MIN/MAX/HAVING regression, two scheduler REINITIALIZE
+safety witnesses, and a nested-view fail-closed witness are selected with the
+seven existing native controls, for ten native cases per architecture.
 
 | Risk mechanism | Representative persisted SQL | Required evidence |
 |---|---|---|
@@ -67,6 +68,68 @@ The native PostgreSQL matrix includes the focused MIN/MAX/HAVING control.
 Unsupported upstream operations remain explicitly unavailable or rejected in
 the shared compatibility matrix rather than being simulated as supported.
 
+## Expanded expected inventory and previous development qualification
+
+The previous development-package inventory passed **248/248** on candidate
+`7260228fd091eb27c3ad210650b5fe5dc44cdd60`, based on PR 3B merge
+`4ede80479001b58b49e6e128c723908773cb7b83` and main
+`2e377eebfa3f510d3ffde0b08761b8f6b8f101f1`. Hosted Tier B run
+[52463220526](https://github.com/trickle-labs/pg-trickle/actions/runs/52463220526)
+used PostgreSQL 18.7 and the release-profile Linux `pg18` development package
+0.111.0 on AMD64 and ARM64. That run predates the fail-closed source preflight
+and the three added native controls. It remains
+historical evidence for its original inventory and does not qualify the
+expanded candidate.
+
+| Required cases | AMD64 | ARM64 | Total |
+|---|---:|---:|---:|
+| TimescaleDB 2.31.2, 37 each | 37/37 | 37/37 | 74/74 |
+| TimescaleDB 2.32.1, 37 each | 37/37 | 37/37 | 74/74 |
+| TimescaleDB 2.32.3, 37 each | 37/37 | 37/37 | 74/74 |
+| Native PostgreSQL, ten each | pending | pending | 20 expected |
+| Direct/chained upgrade paths in both extension orders | 6/6 | 6/6 | 12/12 |
+| **Expanded total** | **127 expected** | **127 expected** | **254 expected** |
+
+The existing TimescaleDB cells remain 37 cases per version and architecture;
+upgrade-order qualification remains six witnesses per architecture. The
+three new native cases cover scheduler rejection before target mutation,
+successful protected reinitialization under persisted nonpublic relation and
+function names, and fail-closed rejection when a nested-view base column is
+outside registered CDC capture. The expanded exact-candidate Tier B result is pending. Each
+TimescaleDB version still requires all 20 declared lifecycle dispositions.
+Ordinary grouped `time_bucket()`, affected-group bookends and filtered
+histogram must continue differentially where supported; FULL-only SQL remains
+FULL under AUTO and rejected under explicit DIFFERENTIAL.
+
+The development package is not the frozen v0.112.0 release package. Both
+architecture payload and installed-library hashes are in the raw report
+directory. The AMD64 package archive SHA-256 is
+`2077e1e133b29d69b3f981e83da1ad661664f04e6412708238116404863a664c`; its
+payload SHA-256 is
+`f9e3d3e795e6dfa020ed4620e21298f169f03a8ab720538a4a1857aeb9bbd141` and
+installed `pg_trickle.so` SHA-256 is
+`e8b927f9d5bf4c080caaa185874e2a8460cb9ebb70ed4aac061e9de7026a7d98`. The
+ARM64 archive SHA-256 is
+`aa6293e040f04f2025368b4c7e14fd7a99c9dc557eea30da8d427374f8fdff2a`; its
+payload SHA-256 is
+`7127e4d83c034744f1ae1b0b3b2a3d377be4b8ea48d9bbd8df5a65ce42b7487b` and
+installed `pg_trickle.so` SHA-256 is
+`d0230afbd447b5855faf92663931f4b5e34546e5db06eff8e80eb804e6aef07f`.
+Per-cell image IDs, base-image digests, exact case reports, SQL result and
+strategy records, and upgrade command transcripts are retained under
+[`hosted-runs/52463220526/final`](../../tests/release/evidence/v0.112.0-pr1891-composition/hosted-runs/52463220526/final/).
+
+The earlier first-attempt failure remains part of the record. Tier B run
+[52457591710](https://github.com/trickle-labs/pg-trickle/actions/runs/52457591710)
+on `c694561667cde2c47c5acf7282d53f10baec2a9e` executed 37 cases in each of
+the six TimescaleDB cells and failed the same caller-session `search_path`
+assertion in each (216 passed, six failed; no skips or retries). The test
+compared two different pool connections. Candidate `7260228` keeps one
+connection for the paired observation and retains persisted defining-path and
+function-identity checks; the corrected exact-candidate matrix then passed.
+The older AMD64 `APPEND_ONLY` assertion failure remains preserved in the
+historical report and is not replaced by the later pass.
+
 ## Observed SQL and lifecycle dispositions
 
 Historical per-version `lifecycle_capabilities` records in the raw reports give the
@@ -88,7 +151,7 @@ ordinary rollover. Attach/removal/split/merge and uncertain storage changes
 use protected `REINITIALIZE` with effective FULL, then differential execution
 resumes after the promoted baseline. `time_bucket_gapfill()`, `locf()`, and
 `interpolate()` use FULL when explicitly requested or selected by AUTO, and
-explicit DIFFERENTIAL is rejected. The historical 35-case reports retain the per-refresh
+explicit DIFFERENTIAL is rejected. The current 37-case reports retain the per-refresh
 action, effective mode, strategy, exact query result, and frontier evidence.
 
 ## Stage B1 handoff
@@ -99,15 +162,14 @@ historical writes, and populated source detach/reattach. The restart and
 recovery witnesses supply independent consumer frontiers, pending CDC, and
 exact downstream results. The reconciled restore and upgrade witnesses add
 persisted query and TimescaleDB function identity across operational recovery.
-These results become exact-candidate handoff evidence only after the pending
-AMD64 and ARM64 matrices pass.
-
-The shared restore path and TimescaleDB hooks are reusable recovery test
-infrastructure. None of these results proves that Stage B1 retention-enabled
-state survives restart or restore, and none is a Stage B1 retention-specific
-baseline or action-boundary witness. PR #1889 retains ownership of those
-retention proofs. Public hypertable retention remains disabled; Stage B2 owns
-public admission and activation.
+The prior 248-case exact-candidate AMD64 and ARM64 matrix passed before the
+three new native controls were added. The expanded 254-case exact-candidate
+matrix is the current qualification target. These results are ordinary
+lifecycle/SQL compatibility evidence, not retention-specific proof that Stage
+B1 state survives restart or restore. The shared restore path and TimescaleDB
+hooks are reusable infrastructure; no PR 3C case executes the Stage B1
+per-consumer retention baseline or action-boundary witness. PR #1889 retains
+that ownership, and Stage B2 retains public admission and activation.
 
 ## Historical pre-PR 3B development-package qualification
 
@@ -259,12 +321,13 @@ extrema, retained alongside the corrected pass. These local images are not
 candidate-provenance attestations.
 
 The reconciled Tier B expected inventory is 37 cases for each of TimescaleDB
-2.31.2, 2.32.1, and 2.32.3, plus seven native PostgreSQL controls: 118 cases
-per architecture and 236 total. A separate installed-extension upgrade-order
+2.31.2, 2.32.1, and 2.32.3, plus ten native PostgreSQL controls: 121 cases
+per architecture and 242 total. A separate installed-extension upgrade-order
 set has six scenarios per architecture: three direct/chained TimescaleDB
-paths, each in both extension upgrade orders. The exact hosted development
-package matrix and upgrade-order evidence remain pending until the final
-committed candidate is selected. The old 222/222 result above is not reused.
+paths, each in both extension upgrade orders, for 254 total. Exact-candidate
+qualification for this expanded inventory remains pending until the committed
+candidate is selected and the current hosted run completes. The old 222/222
+result above is not reused.
 
 The repository supports direct pg_trickle upgrades from v0.106.1. The shared
 upgrade-order runner starts its operational SQL-composition fixture at the
