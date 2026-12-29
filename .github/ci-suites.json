@@ -1136,6 +1136,18 @@
       "observed_light_s": null,
       "observed_full_s": 0.604
     },
+    "dvm_aggregate_execution_tests::test_sum_delta_emits_only_the_group_with_changed_nonnull_count": {
+      "allocation": "dvm_component",
+      "features": "pg18 (pg_stub)",
+      "harness": "testcontainers stock PG 18.6 (dvm component)",
+      "risk_surface": "SUM delta emission for unchanged totals with different non-null counts",
+      "assertion": "Only the group with a changed non-null count produces a delta row",
+      "isolation": "parallel",
+      "dual_reason": null,
+      "cfg_note": null,
+      "observed_light_s": null,
+      "observed_full_s": null
+    },
     "dvm_full_join_tests::test_diff_full_join_ec01_concurrent_left_delete_right_delete": {
       "allocation": "dvm_component",
       "features": "pg18 (pg_stub)",
@@ -2298,6 +2310,30 @@
       "dual_reason": null,
       "cfg_note": null,
       "observed_light_s": 7.056,
+      "observed_full_s": null
+    },
+    "e2e_aggregate_coverage_tests::test_sql_aggregate_preserves_hidden_changes_without_publishing_them": {
+      "allocation": "light_only",
+      "features": "light-e2e",
+      "harness": "stock PG 18.6 with packaged extension",
+      "risk_surface": "SQL aggregate state and downstream change capture",
+      "assertion": "Compare AVG and SUM with recomputation, verify private-only repairs and skip unchanged tuples",
+      "isolation": "parallel",
+      "dual_reason": null,
+      "cfg_note": null,
+      "observed_light_s": null,
+      "observed_full_s": null
+    },
+    "e2e_aggregate_coverage_tests::test_sql_aggregate_preserves_moments_after_translation": {
+      "allocation": "light_only",
+      "features": "light-e2e",
+      "harness": "stock PG 18.6 with packaged extension",
+      "risk_surface": "SQL variance and covariance state across differential refreshes",
+      "assertion": "Compare public results and stored moments with recomputation after translation and a later edit",
+      "isolation": "parallel",
+      "dual_reason": null,
+      "cfg_note": null,
+      "observed_light_s": null,
       "observed_full_s": null
     },
     "e2e_aggregate_coverage_tests::test_vector_aggregate_repeated_commits_bound_backend_cache_growth": {
