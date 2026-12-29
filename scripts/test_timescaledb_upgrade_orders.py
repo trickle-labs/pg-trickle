@@ -304,7 +304,7 @@ class TimescaleDBUpgradeOrderTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "unexpected refresh evidence"):
                     qualification.refresh("upgrade_qual.fast", expected="DIFFERENTIAL")
 
-    def test_catch_up_reinitializes_only_invalidated_consumer_and_preserves_gapfill_frontier(self) -> None:
+    def test_catch_up_reinitializes_consumers_at_refresh_boundary_and_preserves_gapfill_frontier(self) -> None:
         before = {
             "consumer_reinit_state": "fast|true;slow|false",
             "consumer_state": "fast|1|19774|fast-query|ACTIVE|fast-frontier;slow|2|19817|slow-query|ACTIVE|slow-frontier",
@@ -319,7 +319,7 @@ class TimescaleDBUpgradeOrderTests(unittest.TestCase):
             "frontier_nonnull_count": 2,
             "pending_buffer_rows": 3,
         }
-        after_slow_catch_up = {
+        after_slow_reinit = {
             "consumer_reinit_state": "fast|false;slow|false",
             "consumer_state": "fast|1|19774|fast-query|ACTIVE|caught-up;slow|2|19817|slow-query|ACTIVE|slow-caught-up",
             "frontier_count": 2,
@@ -337,11 +337,11 @@ class TimescaleDBUpgradeOrderTests(unittest.TestCase):
         gap_after = {"status": "ACTIVE", "needs_reinit": "false", "frontier": "gap-after"}
         qualification = object.__new__(upgrade_orders.QualificationRun)
         qualification.sql = Mock()
-        qualification.state = Mock(side_effect=[before, after_fast_reinit, after_slow_catch_up, after_catch_up])
+        qualification.state = Mock(side_effect=[before, after_fast_reinit, after_slow_reinit, after_catch_up])
         qualification.gap_state = Mock(side_effect=[gap_before, gap_before, gap_after])
         qualification.refresh = Mock(side_effect=[
             "REINITIALIZE|COMPLETED|FULL|false|SCHEMA_CHANGED|DIFFERENTIAL|FULL|DIFFERENTIAL",
-            "DIFFERENTIAL|COMPLETED|merge|false|NULL|DIFFERENTIAL|DIFFERENTIAL|DIFFERENTIAL",
+            "REINITIALIZE|COMPLETED|FULL|false|SCHEMA_CHANGED|DIFFERENTIAL|FULL|DIFFERENTIAL",
             "FULL|COMPLETED|FULL|false|NULL|AUTO|FULL|AUTO",
             "DIFFERENTIAL|COMPLETED|merge|false|NULL|DIFFERENTIAL|DIFFERENTIAL|DIFFERENTIAL",
             "DIFFERENTIAL|COMPLETED|merge|false|NULL|DIFFERENTIAL|DIFFERENTIAL|DIFFERENTIAL",
@@ -359,7 +359,7 @@ class TimescaleDBUpgradeOrderTests(unittest.TestCase):
             ],
         )
         self.assertEqual(evidence["after_fast_reinit"], after_fast_reinit)
-        self.assertEqual(evidence["after_slow_catch_up"], after_slow_catch_up)
+        self.assertEqual(evidence["after_slow_reinit"], after_slow_reinit)
         self.assertEqual(evidence["after_catch_up"]["frontier_count"], 2)
         self.assertEqual(
             evidence["refreshes"]["upgrade_qual.fast"],
@@ -367,13 +367,13 @@ class TimescaleDBUpgradeOrderTests(unittest.TestCase):
         )
         self.assertEqual(
             evidence["refreshes"]["upgrade_qual.slow"],
-            "DIFFERENTIAL|COMPLETED|merge|false|NULL|DIFFERENTIAL|DIFFERENTIAL|DIFFERENTIAL",
+            "REINITIALIZE|COMPLETED|FULL|false|SCHEMA_CHANGED|DIFFERENTIAL|FULL|DIFFERENTIAL",
         )
         self.assertEqual(evidence["refreshes"]["upgrade_gap.full"],
                          "FULL|COMPLETED|FULL|false|NULL|AUTO|FULL|AUTO")
         self.assertEqual(
             [call.kwargs["expected"] for call in qualification.refresh.call_args_list],
-            ["REINITIALIZE", "DIFFERENTIAL", "FULL", "DIFFERENTIAL", "DIFFERENTIAL", "FULL"],
+            ["REINITIALIZE", "REINITIALIZE", "FULL", "DIFFERENTIAL", "DIFFERENTIAL", "FULL"],
         )
 
     def test_catch_up_rejects_rollup_reinit_that_discards_slow_consumer_state(self) -> None:
@@ -419,7 +419,7 @@ class TimescaleDBUpgradeOrderTests(unittest.TestCase):
             "frontier_nonnull_count": 2,
             "pending_buffer_rows": 3,
         }
-        after_slow_catch_up = {
+        after_slow_reinit = {
             "consumer_reinit_state": "fast|false;slow|false",
             "consumer_state": "fast|1|19774|fast-query|ACTIVE|caught-up;slow|2|19817|slow-query|ACTIVE|slow-caught-up",
             "frontier_count": 2,
@@ -438,7 +438,7 @@ class TimescaleDBUpgradeOrderTests(unittest.TestCase):
         qualification.state = Mock(side_effect=[
             before,
             after_fast_reinit,
-            after_slow_catch_up,
+            after_slow_reinit,
             missing_frontier_after_catch_up,
         ])
         qualification.gap_state = Mock(side_effect=[
@@ -448,7 +448,7 @@ class TimescaleDBUpgradeOrderTests(unittest.TestCase):
         ])
         qualification.refresh = Mock(side_effect=[
             "REINITIALIZE|COMPLETED|FULL|false|SCHEMA_CHANGED|DIFFERENTIAL|FULL|DIFFERENTIAL",
-            "DIFFERENTIAL|COMPLETED|merge|false|NULL|DIFFERENTIAL|DIFFERENTIAL|DIFFERENTIAL",
+            "REINITIALIZE|COMPLETED|FULL|false|SCHEMA_CHANGED|DIFFERENTIAL|FULL|DIFFERENTIAL",
             "REINITIALIZE|COMPLETED|FULL|false|SCHEMA_CHANGED|AUTO|FULL|AUTO",
         ])
         qualification.refresh_propagated = Mock(return_value="DIFFERENTIAL|COMPLETED|merge|false|NULL|DIFFERENTIAL|DIFFERENTIAL")
@@ -458,7 +458,7 @@ class TimescaleDBUpgradeOrderTests(unittest.TestCase):
 
         self.assertEqual(
             [call.kwargs["expected"] for call in qualification.refresh.call_args_list],
-            ["REINITIALIZE", "DIFFERENTIAL", "REINITIALIZE"],
+            ["REINITIALIZE", "REINITIALIZE", "REINITIALIZE"],
         )
 
 

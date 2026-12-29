@@ -505,26 +505,25 @@ class QualificationRun:
             or slow_after != slow_before
         ):
             raise ValueError(f"protected rollup recovery did not preserve the slow consumer's CDC: {after_fast_reinit}")
-        # The raw-row consumer preserved continuity and must apply its pending
-        # CDC differentially; leave CDC for the older FULL-only consumer.
-        actions["upgrade_qual.slow"] = self.refresh("upgrade_qual.slow", expected="DIFFERENTIAL")
-        after_slow_catch_up = self.state()
+        # A clear flag before refresh does not prove continuity across upgraded topology.
+        actions["upgrade_qual.slow"] = self.refresh("upgrade_qual.slow", expected="REINITIALIZE")
+        after_slow_reinit = self.state()
         slow_after = next(
-            (row for row in after_slow_catch_up["consumer_state"].split(";") if row.startswith("slow|")), None
+            (row for row in after_slow_reinit["consumer_state"].split(";") if row.startswith("slow|")), None
         )
         gap_after_slow = self.gap_state()
         if (
-            after_slow_catch_up["consumer_reinit_state"] != "fast|false;slow|false"
-            or after_slow_catch_up["frontier_count"] != 2
-            or after_slow_catch_up["frontier_nonnull_count"] != 2
-            or after_slow_catch_up["pending_buffer_rows"] < 1
+            after_slow_reinit["consumer_reinit_state"] != "fast|false;slow|false"
+            or after_slow_reinit["frontier_count"] != 2
+            or after_slow_reinit["frontier_nonnull_count"] != 2
+            or after_slow_reinit["pending_buffer_rows"] < 1
             or slow_after is None
             or slow_after == slow_before
             or gap_after_slow != gap_before
         ):
             raise ValueError(
-                "the differential consumer must advance while preserving CDC and the FULL-only "
-                f"consumer frontier: {after_slow_catch_up}; {gap_after_slow}"
+                "protected slow-consumer recovery must advance its own frontier while preserving "
+                f"CDC and the FULL-only consumer frontier: {after_slow_reinit}; {gap_after_slow}"
             )
         actions["upgrade_gap.full"] = self.refresh("upgrade_gap.full", expected=gap_action)
         actions["upgrade_down.consumer"] = self.refresh_propagated("upgrade_down.consumer")
@@ -550,8 +549,8 @@ class QualificationRun:
             "before_catch_up": before,
             "gapfill_before_catch_up": gap_before,
             "after_fast_reinit": after_fast_reinit,
-            "after_slow_catch_up": after_slow_catch_up,
-            "gapfill_after_slow_catch_up": gap_after_slow,
+            "after_slow_reinit": after_slow_reinit,
+            "gapfill_after_slow_reinit": gap_after_slow,
             "after_catch_up": after,
             "gapfill_after_catch_up": gap_after,
             "refreshes": actions,
