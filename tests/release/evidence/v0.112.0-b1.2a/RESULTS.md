@@ -53,7 +53,7 @@ baseline.
 
 | Group | Required | Executed | Fully passed | Failed | Remaining |
 |---|---:|---:|---:|---:|---:|
-| T1 — Shared CDC ownership | 5 | 5 | 5 | 0 | 0 |
+| T1 — Shared CDC ownership | 5 | 4 | 4 | 0 | 1 |
 | T2 — Consumer ordering | 7 | 5 | 3 | 0 | 4 |
 | T3 — Failure injection | 10 | 10 | 0 | 0 | 10 |
 | T4 — Rollback and recovery | 8 | 8 | 8 | 0 | 0 |
@@ -67,6 +67,12 @@ rolled the retry back to reuse the same initial snapshot. The separate later
 successful recovery and maintenance do not prove a committed retry followed
 by ordinary maintenance after each individual fault; that per-failure proof
 remains outstanding.
+
+T1's O2 polarity witness remains open: the protected action targets the
+already-advanced `trim_slow`, while the fixed A/B mapping assigns A to
+`trim_fast`. The generic exact ownership, cleanup, frontier and baseline
+observations still pass, but they do not substitute for protected A-first
+reconciliation with B lagging.
 
 T2 fully covers B advanced / A lagging with B reconciling first, qualified
 reconciliation while the other consumer remains pending ordinary maintenance,
@@ -168,13 +174,14 @@ The independent read-only agent review found no production correctness defect
 in the inspected ownership, cleanup, baseline-promotion, or transaction paths.
 It confirmed that the oracle compares full logical event identity and that
 cleanup retains CDC needed by the lagging consumer and preserves the sentinel.
-It identified the ordering, mixed-counterexample, and per-failure committed
-retry gaps listed above. This is not a GitHub PR review and does not claim
-independent execution.
+It identified the canonical A/B polarity, reverse/lagging-first ordering,
+mixed-counterexample, and per-failure committed-retry gaps listed above. This
+is not a GitHub PR review and does not claim independent execution.
 
-**B1.2 status: Partial.** T1 ownership, cleanup, independent frontier and
-baseline protection, T4 rollback/recovery, and T5 downstream witnesses are
-covered by this focused suite. T2 and T3 have the explicit remaining cases
-above. The bounded native control subset passes on both architectures, but it
-does not turn the six TimescaleDB runs into full B1.2 qualification. PR #1889
-remains open and draft; no public hypertable retention is enabled.
+**B1.2 status: Partial.** T1 has one polarity witness outstanding. T2 and T3
+have the explicit remaining cases above. The passed T1 ownership observations,
+T4 rollback/recovery, and T5 downstream witnesses do not replace the missing
+ordering or per-failure committed-retry cases. The bounded native control
+subset passes on both architectures, but it does not turn the six TimescaleDB
+runs into full B1.2 qualification. PR #1889 remains open and draft; no public
+hypertable retention is enabled.

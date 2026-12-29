@@ -274,8 +274,9 @@ The B1.2a follow-up adds exact shared-CDC ownership, transaction rollback,
 savepoint, deterministic failure-boundary and downstream witnesses to PR
 #1889. One installed-extension witness passed on PostgreSQL 18.7 with
 TimescaleDB 2.31.2, 2.32.1 and 2.32.3 on AMD64 and ARM64. Its full expected
-inventory is not yet executed: reversed protected-consumer ordering, a
-lagging-first recovery, the multi-consumer `ExpiredRangeRemains` and
+inventory is not yet executed: protected reconciliation for canonical A
+advanced / B lagging, reversed protected-consumer ordering, a lagging-first
+recovery, the multi-consumer `ExpiredRangeRemains` and
 independent-maintenance cases, and committed retry plus later ordinary
 maintenance after each individual failure remain qualification gates. The
 bounded native control subset passed on both architectures. See the [B1.2a evidence
