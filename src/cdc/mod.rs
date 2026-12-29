@@ -2156,7 +2156,9 @@ fn clear_inactive_st_buffer(pgt_id: i64, change_schema: &str) -> Result<(), PgTr
 
     // nosemgrep: rust.spi.run.dynamic-format — buffer is a quoted schema and numeric stream-table ID.
     Spi::run(&format!("TRUNCATE TABLE {buffer}")).map_err(|e| {
-        PgTrickleError::SpiError(format!("clearing inactive stream-table buffer {buffer}: {e}"))
+        PgTrickleError::SpiError(format!(
+            "clearing inactive stream-table buffer {buffer}: {e}"
+        ))
     })?;
     restore_registered_sentinel(change_schema, &name, "STREAM_TABLE", pgt_id)
 }
