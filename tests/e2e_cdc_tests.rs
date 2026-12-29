@@ -755,6 +755,7 @@ async fn test_multiple_sources_independent_buffers() {
 #[tokio::test]
 async fn test_trigger_survives_source_insert_delete_cycle() {
     let db = E2eDb::new().await.with_extension().await;
+    e2e::disable_scheduler(&db).await;
 
     db.execute("CREATE TABLE cdc_cycle (id INT PRIMARY KEY, val TEXT)")
         .await;
@@ -785,6 +786,42 @@ async fn test_trigger_survives_source_insert_delete_cycle() {
     // Verify exact data matches the source
     db.assert_st_matches_query("public.cdc_cycle_st", "SELECT id, val FROM cdc_cycle")
         .await;
+
+    // Compare the same mixed window with compaction disabled and forced.
+    // Key 1 has a single D/I update, key 3 has two updates, and key 4
+    // cancels in I/D order. A singleton insert must also survive.
+    for (threshold, suffix) in [(0, "first"), (1, "second")] {
+        db.execute(&format!(
+            "UPDATE cdc_cycle SET val = repeat('{suffix}', 1024) WHERE id IN (1, 3)"
+        ))
+        .await;
+        db.execute("UPDATE cdc_cycle SET val = val || '!' WHERE id = 3")
+            .await;
+        db.execute("INSERT INTO cdc_cycle VALUES (4, 'transient')")
+            .await;
+        db.execute("DELETE FROM cdc_cycle WHERE id = 4").await;
+        db.execute(&format!(
+            "INSERT INTO cdc_cycle VALUES ({threshold} + 5, 'kept')"
+        ))
+        .await;
+        db.execute_seq(&[
+            &format!("SET pg_trickle.compact_threshold = {threshold}"),
+            "SET pg_trickle.refresh_strategy = 'differential'",
+            "SET pg_trickle.differential_max_change_ratio = 0",
+            "SELECT pgtrickle.refresh_stream_table('cdc_cycle_st')",
+        ])
+        .await;
+        let differential: bool = db
+            .query_scalar(
+                "SELECT action = 'DIFFERENTIAL' AND NOT was_full_fallback \
+                 FROM pgtrickle.pgt_refresh_history JOIN pgtrickle.pgt_stream_tables USING (pgt_id) \
+                 WHERE pgt_name = 'cdc_cycle_st' ORDER BY refresh_id DESC LIMIT 1",
+            )
+            .await;
+        assert!(differential, "expected differential refresh at {threshold}");
+        db.assert_st_matches_query("public.cdc_cycle_st", "SELECT id, val FROM cdc_cycle")
+            .await;
+    }
 }
 
 // ── F13: Partitioned Table CDC ─────────────────────────────────────────
