@@ -478,15 +478,48 @@ proofs; Stage B2 continues to own public admission and activation.
 
 ## Remaining qualification gates
 
-- The Tier B matrix and upgrade-order witnesses above passed. Broad manual CI
-  run [52540080704](https://github.com/trickle-labs/pg-trickle/actions/runs/52540080704)
-  completed successfully: 2,936 main E2E passed with 219 configured skips,
-  TPC-H-derived passed 21/21, sequential refresh passed 145/145, and all 13
-  historical upgrade routes passed. Current head `3632ed59` has passing PR
-  correctness, lint, docs drift, release-evidence, integration, and selected
-  TimescaleDB/native compatibility checks. Keep the PR draft until ready-only
-  pgvector package/install checks pass; then require mandatory merge-group
-  qualification before merge.
+- **Current PR head:** `b7ca6b777ed010bbfb80817de7e77cfde370e6e6`, based on
+  `2e377eebfa3f510d3ffde0b08761b8f6b8f101f1`. The ready-stage CI tested
+  synthetic integrated candidate
+  `c8c035e7422ecda4f6bb10db5729443cd35d12f0` (main merged with the exact PR
+  head). The source/test candidate remains `e5a5df3ad8363e55d1bde41887fe1ea50b162779`.
+- Exact-candidate Tier B run
+  [52539653876](https://github.com/trickle-labs/pg-trickle/actions/runs/52539653876)
+  remains the full 254/254 matrix on both architectures. Current-head run
+  [52564555387](https://github.com/trickle-labs/pg-trickle/actions/runs/52564555387)
+  rebuilt and installed the candidate on PostgreSQL 18.7 and passed the
+  selected TimescaleDB 2.32.3 and native cells: 37/37 in each TimescaleDB cell
+  and 10/10 in each native cell, 94/94 total across AMD64 and ARM64, with no
+  failures, skips, or retries. Its payload and installed-library hashes match
+  the full Tier B candidate.
+- Ready-stage CI run
+  [52564555691](https://github.com/trickle-labs/pg-trickle/actions/runs/52564555691)
+  passed PR correctness and all selected checks on the integrated candidate:
+  Linux unit 2,893/2,893, integration 237/237, light E2E 1,461/1,461, and
+  sensitive installed-extension E2E 1,102/1,102 across both shards. These had
+  zero failures, retries, skips, and flaky reruns. The two failure-recovery
+  repetitions also passed. CDC/WAL, checked-LSN candidate binding, shipping
+  image upgrade, ASan, INTERSECT semantic mutants, and release evidence
+  controls passed.
+- Ready-stage pgvector compatibility run
+  [52564555292](https://github.com/trickle-labs/pg-trickle/actions/runs/52564555292)
+  passed package provenance and installed PostgreSQL 18 functional suites for
+  pgvector 0.8.7 and 1.0.0. Fuzz smoke run
+  [52564556026](https://github.com/trickle-labs/pg-trickle/actions/runs/52564556026)
+  passed. Lint, docs drift, unsafe inventory, secret scanning, Semgrep, and
+  the required `PR correctness` and `pgvector compatibility verdict` are
+  green for the current PR head.
+- Approved ARM64 S1 merge qualification
+  [52564555400](https://github.com/trickle-labs/pg-trickle/actions/runs/52564555400)
+  passed its exact-source 300-admission candidate run at 60.02 cases/minute,
+  above the approved 35/minute merge floor. Candidate image ID is
+  `sha256:eea8c4913980a9b9205351af707841a5fb780fabe97d84d4e808feb8800dec5c`;
+  its installed `pg_trickle.so` hash is
+  `c35c8fe0589e0f3a262ceb2bda863c968d20d81c563b3550f1ae10d1fb077305`.
+- The mandatory merge queue has not yet qualified the integrated merge-group
+  candidate. The PR remains open and ready until that gate passes. The frozen
+  exact v0.112.0 release-package qualification remains a release gate, separate
+  from this development-package PR proof.
 - Reconcile relevant native-topology work in PR #1890. If it merges before
   #1891, update the base and rerun affected native, TimescaleDB, and downstream
   qualification. If #1891 merges first, hand its exact regression and test

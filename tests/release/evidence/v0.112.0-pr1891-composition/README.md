@@ -454,7 +454,7 @@ and zero aggregate skipped. CDC crash/WAL and the other selected manual-CI
 jobs also passed. The separate required Tier B inventory remains 254/254 with
 zero skips; the 219 broad-suite skips are a distinct configured set.
 
-On PR head `3632ed59f568bd9898b2b5a1100dfa74ac400805`, CI run
+At the earlier PR head `3632ed59f568bd9898b2b5a1100dfa74ac400805`, CI run
 [52556115455](https://github.com/trickle-labs/pg-trickle/actions/runs/52556115455)
 passed PR correctness, Linux unit, integration, and release-evidence contract.
 Lint run
@@ -464,8 +464,8 @@ and docs-drift run
 passed. TimescaleDB compatibility run
 [52556115295](https://github.com/trickle-labs/pg-trickle/actions/runs/52556115295)
 passed the selected 2.32.3 AMD64/ARM64 and native PostgreSQL AMD64/ARM64 cells.
-The PR remains draft while ready-only pgvector package/install checks and
-mandatory merge-group qualification are pending. The earlier `d6f9d83`
+At that point, the PR remained draft while ready-only pgvector package/install
+checks and mandatory merge-group qualification were pending. The earlier `d6f9d83`
 254/254 and pre-PR 3B `8281a6c` 222/222 reports remain historical and
 revision-bound.
 
@@ -505,3 +505,75 @@ and action-boundary witness; public hypertable retention remains disabled.
 
 Frozen v0.112.0 release-package qualification remains a release gate, separate
 from this development-package PR proof.
+
+## Final ready-stage evidence on PR head `b7ca6b7`
+
+PR #1891 is ready at `b7ca6b777ed010bbfb80817de7e77cfde370e6e6`, based on
+`2e377eebfa3f510d3ffde0b08761b8f6b8f101f1`. Hosted ready-stage CI used the
+synthetic integrated candidate `c8c035e7422ecda4f6bb10db5729443cd35d12f0`,
+whose parents are that base and the exact PR head. Runtime/test source remains
+`e5a5df3ad8363e55d1bde41887fe1ea50b162779`.
+
+The full Tier B inventory remains the 254/254 result on `e5a5df3` documented
+above. The exact-head TimescaleDB compatibility run
+[52564555387](https://github.com/trickle-labs/pg-trickle/actions/runs/52564555387)
+passed its selected PostgreSQL 18.7 cells: TimescaleDB 2.32.3 37/37 on AMD64
+and 37/37 on ARM64; native PostgreSQL 10/10 on each architecture. Total was
+94/94 with zero failures, retries, or skips. Both exact-head package payload
+digests and installed library hashes match the 254-case candidate evidence.
+
+The ready-stage CI run
+[52564555691](https://github.com/trickle-labs/pg-trickle/actions/runs/52564555691)
+passed the integrated candidate with these immutable reports:
+
+| Layer | Executed | Result |
+|---|---:|---|
+| Linux unit and PR-pure checks | 2,893 | 2,893 passed |
+| Integration | 237 | 237 passed |
+| Light E2E, three shards | 1,461 | 1,461 passed |
+| Sensitive installed-extension E2E, two shards | 1,102 | 1,102 passed |
+| Failure-recovery repetition | 2 attempts | both passed |
+
+All listed CI suites had zero failures, errors, skipped cases, retries, or
+flaky reruns. Sensitive shard 1's 595 cases include its two 16-case recovery
+repetitions; shard 2 passed 507 cases. Reports are retained as
+`sensitive-e2e-report-1`, `sensitive-e2e-report-2`, and
+`failure-recovery-repetition` artifacts
+on run 52564555691. CDC/WAL, checked-LSN candidate binding, shipping-image
+upgrade, ASan, INTERSECT packaged semantic mutants, and release-evidence
+controls also passed.
+
+Ready-stage pgvector compatibility run
+[52564555292](https://github.com/trickle-labs/pg-trickle/actions/runs/52564555292)
+passed package provenance and PostgreSQL 18 installed-extension functional
+tests for pgvector 0.8.7 and 1.0.0. Fuzz smoke run
+[52564556026](https://github.com/trickle-labs/pg-trickle/actions/runs/52564556026)
+passed. Lint, docs drift, unsafe inventory, secret scanning, Semgrep, and both
+required PR checks passed on the current PR head.
+
+Approved ARM64 S1 merge qualification
+[52564555400](https://github.com/trickle-labs/pg-trickle/actions/runs/52564555400)
+passed the exact-source candidate's 300-admission run at 60.0247 cases/minute,
+above the approved 35/minute merge floor. Candidate image ID was
+`sha256:eea8c4913980a9b9205351af707841a5fb780fabe97d84d4e808feb8800dec5c`;
+installed `pg_trickle.so` SHA-256 was
+`c35c8fe0589e0f3a262ceb2bda863c968d20d81c563b3550f1ae10d1fb077305`. The
+run's report artifact retains exact image, source, build, and workload evidence.
+
+Independent review of runtime/test candidate `e5a5df3` found no blocking
+finding. It confirmed MIN/MAX/HAVING recovery, symmetric exact multiset
+oracles, actual strategy/effective-mode assertions, persisted function
+identity, targeted REINITIALIZE, shared consumer cleanup, and downstream
+results. The nonblocking limitation remains that the two-consumer witness
+does not directly exercise the current-XID-above-bound branch; the dedicated
+recovery tests and exact Tier B witness cover the protected recovery path.
+The original AMD64 APPEND_ONLY assertion failure and other failed attempts
+remain retained as failures with their actual dispositions; none is recast as
+a pass.
+
+The mandatory merge queue has not yet run on the integrated merge-group
+candidate. PR #1891 remains open and ready until that qualification passes.
+The development-package results above do not replace final frozen v0.112.0
+release-package qualification. Public hypertable retention remains disabled;
+PR #1889 owns retention-baseline and action-boundary proof, and Stage B2 owns
+public admission and activation.
