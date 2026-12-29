@@ -68,67 +68,70 @@ The native PostgreSQL matrix includes the focused MIN/MAX/HAVING control.
 Unsupported upstream operations remain explicitly unavailable or rejected in
 the shared compatibility matrix rather than being simulated as supported.
 
-## Expanded expected inventory and previous development qualification
+## Final expanded inventory and exact-candidate qualification
 
-The previous development-package inventory passed **248/248** on candidate
-`7260228fd091eb27c3ad210650b5fe5dc44cdd60`, based on PR 3B merge
-`4ede80479001b58b49e6e128c723908773cb7b83` and main
-`2e377eebfa3f510d3ffde0b08761b8f6b8f101f1`. Hosted Tier B run
-[52463220526](https://github.com/trickle-labs/pg-trickle/actions/runs/52463220526)
-used PostgreSQL 18.7 and the release-profile Linux `pg18` development package
-0.111.0 on AMD64 and ARM64. That run predates the fail-closed source preflight
-and the three added native controls. It remains
-historical evidence for its original inventory and does not qualify the
-expanded candidate.
+Hosted Tier B run
+[52508443244](https://github.com/trickle-labs/pg-trickle/actions/runs/52508443244)
+qualified runtime/test candidate `d6f9d83cba5e83f02271071b56af4c4f6698f5c1`
+against base `2e377eebfa3f510d3ffde0b08761b8f6b8f101f1`, the PR 3B
+integration revision. PostgreSQL 18.7 and the release-profile Linux `pg18`
+development package 0.111.0 passed the complete expanded matrix on AMD64 and
+ARM64. The reports bind to test-source tree SHA-256
+`26744f0da306de844584d2b8cfdb4acc1881e8eac5548f85db175aa009879465`.
 
 | Required cases | AMD64 | ARM64 | Total |
 |---|---:|---:|---:|
 | TimescaleDB 2.31.2, 37 each | 37/37 | 37/37 | 74/74 |
 | TimescaleDB 2.32.1, 37 each | 37/37 | 37/37 | 74/74 |
 | TimescaleDB 2.32.3, 37 each | 37/37 | 37/37 | 74/74 |
-| Native PostgreSQL, ten each | pending | pending | 20 expected |
+| Native PostgreSQL, ten each | 10/10 | 10/10 | 20/20 |
 | Direct/chained upgrade paths in both extension orders | 6/6 | 6/6 | 12/12 |
-| **Expanded total** | **127 expected** | **127 expected** | **254 expected** |
+| **Total** | **127/127** | **127/127** | **254/254** |
 
-The existing TimescaleDB cells remain 37 cases per version and architecture;
-upgrade-order qualification remains six witnesses per architecture. The
-three new native cases cover scheduler rejection before target mutation,
-successful protected reinitialization under persisted nonpublic relation and
-function names, and fail-closed rejection when a nested-view base column is
-outside registered CDC capture. The expanded exact-candidate Tier B result is pending. Each
-TimescaleDB version still requires all 20 declared lifecycle dispositions.
-Ordinary grouped `time_bucket()`, affected-group bookends and filtered
-histogram must continue differentially where supported; FULL-only SQL remains
-FULL under AUTO and rejected under explicit DIFFERENTIAL.
+Every core report has identical required and observed case sets. All eight
+core reports and both upgrade-order reports passed with zero failures, skips,
+retries, or unexplained exclusions. Each TimescaleDB version retained all 20
+declared lifecycle dispositions. The three added native controls cover
+scheduler rejection before target mutation, successful protected
+reinitialization with persisted nonpublic relation and function names, and
+fail-closed rejection when a nested-view base column is outside registered
+CDC capture.
 
-The development package is not the frozen v0.112.0 release package. Both
-architecture payload and installed-library hashes are in the raw report
-directory. The AMD64 package archive SHA-256 is
-`2077e1e133b29d69b3f981e83da1ad661664f04e6412708238116404863a664c`; its
-payload SHA-256 is
-`f9e3d3e795e6dfa020ed4620e21298f169f03a8ab720538a4a1857aeb9bbd141` and
-installed `pg_trickle.so` SHA-256 is
-`e8b927f9d5bf4c080caaa185874e2a8460cb9ebb70ed4aac061e9de7026a7d98`. The
-ARM64 archive SHA-256 is
-`aa6293e040f04f2025368b4c7e14fd7a99c9dc557eea30da8d427374f8fdff2a`; its
-payload SHA-256 is
-`7127e4d83c034744f1ae1b0b3b2a3d377be4b8ea48d9bbd8df5a65ce42b7487b` and
-installed `pg_trickle.so` SHA-256 is
-`d0230afbd447b5855faf92663931f4b5e34546e5db06eff8e80eb804e6aef07f`.
-Per-cell image IDs, base-image digests, exact case reports, SQL result and
-strategy records, and upgrade command transcripts are retained under
-[`hosted-runs/52463220526/final`](../../tests/release/evidence/v0.112.0-pr1891-composition/hosted-runs/52463220526/final/).
+Candidate package identity:
 
-The earlier first-attempt failure remains part of the record. Tier B run
+| Architecture | Package archive SHA-256 | Payload SHA-256 | Installed `pg_trickle.so` SHA-256 |
+|---|---|---|---|
+| AMD64 | `323be5593235bd17348bbf58f4e4b8390f98f29f70334a55bb3ce818eb40b295` | `9e072bb8d721d202b3d45e927fabe7ae9e3b03efc4ee809eaa31e9cc155d3326` | `d6d22d9c0c4f4ab741874b4095d00ef3ba29aefd11b6693a4170c260200bf667` |
+| ARM64 | `8c47b4f367d82bea2aee67dabd7c9317bf5d5f10f028a171f8bb56d49d883edc` | `e5ccdbd3ea2e26f1d6163a03ef1a97ed486ed420c4a170b88fa45285e3ed2aea` | `5822e043ce49f8e68e7d18c8e6ca70669b9c3f53f72f75237a763eacda2d54dd` |
+
+The exact per-cell image IDs and base-image digests, SQL/result and strategy
+records, installed-library attestations, and the six direct/chained upgrade
+transcripts per architecture are retained under
+[`hosted-runs/52508443244/final`](../../tests/release/evidence/v0.112.0-pr1891-composition/hosted-runs/52508443244/final/).
+The separate v0.112.0 frozen release-package gate remains required after this
+development-package qualification.
+
+## Earlier inventories and first-attempt failures
+
+The preceding development-package matrix passed 248/248 on candidate
+`7260228fd091eb27c3ad210650b5fe5dc44cdd60` in hosted run
+[52463220526](https://github.com/trickle-labs/pg-trickle/actions/runs/52463220526).
+That inventory had seven native controls and did not include the three native
+controls listed above; it is historical evidence, not a substitute for the
+254-case current-candidate result. The pre-PR 3B `8281a6c` 222/222 result is
+also retained with its original base and is not reused here.
+
+The first exact-head run
 [52457591710](https://github.com/trickle-labs/pg-trickle/actions/runs/52457591710)
-on `c694561667cde2c47c5acf7282d53f10baec2a9e` executed 37 cases in each of
-the six TimescaleDB cells and failed the same caller-session `search_path`
-assertion in each (216 passed, six failed; no skips or retries). The test
-compared two different pool connections. Candidate `7260228` keeps one
-connection for the paired observation and retains persisted defining-path and
-function-identity checks; the corrected exact-candidate matrix then passed.
-The older AMD64 `APPEND_ONLY` assertion failure remains preserved in the
-historical report and is not replaced by the later pass.
+on `c694561667cde2c47c5acf7282d53f10baec2a9e` ran 37 cases in each of the six
+TimescaleDB cells and failed the same caller-session `search_path` assertion
+in each (216 passed, six failed; no skips or retries). It compared separate
+pool connections. The later correction holds one connection while retaining
+the persisted defining-path and function-identity checks. The earlier AMD64
+`APPEND_ONLY` strategy assertion failure is also preserved in the historical
+failure record: it was an incorrect expectation, because valid APPEND_ONLY
+execution reports effective mode `APPEND_ONLY`. The current oracle accepts
+that pair and still rejects fallback, NULL, unknown, and mismatched strategies.
 
 ## Observed SQL and lifecycle dispositions
 

@@ -111,6 +111,15 @@ zero retries, and no skips. Their immutable reports are in
 `../local-runs/intersect-strategy-regression/` and
 `../local-runs/reconciliation-delta-regression/`.
 
+After the final native recovery witnesses were added, the script suite was
+replayed once inside the sandbox under Python 3.12: 685 tests, five failures,
+one error, and one skip. `test_real_interruption_stops_descendant_ignoring_term`
+could not run `ps`; five field-regression subprocess checks received
+`Operation not permitted` from `/dev/fd` process substitution or its missing
+output. The unchanged command then passed with host execution: 685 tests,
+684 passed, one skipped, zero failures or errors. The earlier
+`script-suite-pr1891-final-host.log` preserves the successful output.
+
 Two earlier focused E2E launches had no qualification credit. The first
 aggregate-strategy launch lacked the required report manifest and the
 sandbox denied Docker socket access before Nextest; the corrected launch

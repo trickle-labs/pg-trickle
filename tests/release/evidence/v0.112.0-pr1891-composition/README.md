@@ -113,16 +113,64 @@ It uses a development image built from the dirty worktree and is not exact
 hosted qualification. The old 222/222 result is unrelated and remains
 revision-bound.
 
+## Exact-candidate Tier B qualification
+
+Hosted Tier B run
+[52508443244](https://github.com/trickle-labs/pg-trickle/actions/runs/52508443244)
+qualified candidate `d6f9d83cba5e83f02271071b56af4c4f6698f5c1` against
+integration base `2e377eebfa3f510d3ffde0b08761b8f6b8f101f1`, the merged PR 3B
+revision. All reports identify PostgreSQL 18.7, development package 0.111.0,
+and test-source tree SHA-256
+`26744f0da306de844584d2b8cfdb4acc1881e8eac5548f85db175aa009879465`.
+
+| Configuration | AMD64 | ARM64 | Total |
+|---|---:|---:|---:|
+| TimescaleDB 2.31.2 | 37/37 | 37/37 | 74/74 |
+| TimescaleDB 2.32.1 | 37/37 | 37/37 | 74/74 |
+| TimescaleDB 2.32.3 | 37/37 | 37/37 | 74/74 |
+| Native PostgreSQL | 10/10 | 10/10 | 20/20 |
+| Direct/chained extension upgrade orders | 6/6 | 6/6 | 12/12 |
+| **Total** | **127/127** | **127/127** | **254/254** |
+
+The eight core qualification reports have exact required/observed case-set
+matches. All 242 core cases and all 12 direct/chained upgrade-order witnesses
+passed with zero failures, skips, retries, or exclusions. Raw SQL definitions,
+JSONL refresh action/effective-mode/strategy/frontier records, exact-result
+assertion logs, image and installed-library attestations, and upgrade command
+transcripts are under `hosted-runs/52508443244/final/`. One historical
+0.110.0 upgrade input package per architecture is retained with its report;
+duplicate package copies were omitted.
+
+| Architecture | Package archive SHA-256 | Payload SHA-256 | Installed `pg_trickle.so` SHA-256 |
+|---|---|---|---|
+| AMD64 | `323be5593235bd17348bbf58f4e4b8390f98f29f70334a55bb3ce818eb40b295` | `9e072bb8d721d202b3d45e927fabe7ae9e3b03efc4ee809eaa31e9cc155d3326` | `d6d22d9c0c4f4ab741874b4095d00ef3ba29aefd11b6693a4170c260200bf667` |
+| ARM64 | `8c47b4f367d82bea2aee67dabd7c9317bf5d5f10f028a171f8bb56d49d883edc` | `e5ccdbd3ea2e26f1d6163a03ef1a97ed486ed420c4a170b88fa45285e3ed2aea` | `5822e043ce49f8e68e7d18c8e6ca70669b9c3f53f72f75237a763eacda2d54dd` |
+
+The per-cell reports contain the exact image IDs and base-image digests. The
+upgrade qualification reports preserve all six routes per architecture:
+direct 2.31.2→2.32.1, direct 2.31.2→2.32.3, and chained
+2.31.2→2.32.1→2.32.3, each TimescaleDB-first and pg_trickle-first. This is
+development-package evidence; exact frozen v0.112.0 release-package
+qualification remains a release gate.
+
+## Independent review
+
+A separate reviewer inspected the exact source/test diff that became candidate
+`d6f9d83`. The review focused on MIN/MAX and HAVING, persisted function
+identity, protected recovery/reinitialization, consumer frontiers and shared
+CDC, exact result and execution-strategy assertions, bounded matrix coverage,
+and native PostgreSQL controls. No blocking finding was reported. No GitHub
+approval review was submitted; the repository ruleset requires zero approving
+reviews.
+
 ## Qualification boundary
 
-The local images were built from a dirty worktree and are not provenance
-attestations. They establish focused behavior and a failing-base reproduction.
-The expanded 37-case TimescaleDB selections, ten native PostgreSQL controls,
-direct and chained TimescaleDB upgrade paths, both extension upgrade orders,
-AMD64 and ARM64 package identities, and immutable hosted reports must be bound
-to the final committed candidate's exact workflow run. The previous 248/248
-run predates the three new native controls: the two scheduler witnesses and
-the nested-view fail-closed witness.
+The local images and dirty-worktree focused runs remain diagnostic evidence;
+they do not replace the exact-candidate hosted run above. The 248/248 run
+predates the three native controls, and the pre-PR 3B 222/222 run has its own
+base/runtime revision. Both results remain historical. Public hypertable
+TRIM, RETAIN, automatic delete-with-source, and managed source removal remain
+disabled.
 
 ## Current-source prepublish checks
 

@@ -273,25 +273,29 @@ preserved in the [PR 3C composition report](timescaledb-sql-lifecycle-compositio
 It passed 222/222 on the pre-PR 3B base, but does not qualify the reconciled
 candidate.
 
-PR #1884 merged at `2e377eebfa3f510d3ffde0b08761b8f6b8f101f1`; PR #1891
-reconciles that revision in merge commit `4ede80479001b58b49e6e128c723908773cb7b83`.
-The expanded expected inventory is 37 cases for each TimescaleDB version
-(2.31.2, 2.32.1, 2.32.3) and ten native PostgreSQL controls: 121 per
-architecture, 242 total. The native set includes two scheduler
-REINITIALIZE witnesses for fail-closed changed-source handling and persisted
-search-path resolution, plus a nested-view witness that verifies rejection
-when a required base column is outside the registered CDC capture set. The
-three direct/chained TimescaleDB paths in both pg_trickle extension orders add
-six upgrade-order scenarios per architecture, for 254 expected cases. The exact-candidate Tier B run
-[52463220526](https://github.com/trickle-labs/pg-trickle/actions/runs/52463220526)
-passed the previous 248-case inventory on candidate `7260228fd091eb27c3ad210650b5fe5dc44cdd60`:
-37/37 in each of the six TimescaleDB version/architecture cells, 7/7 native
-controls per architecture, and all 12 direct/chained upgrade-order witnesses.
-That result predates the source-identity preflight and added native cases, so
-the 254-case expanded Tier B qualification remains pending on the exact
-committed candidate. The previous run had zero failures, retries, skips, or
-exclusions. Its base was PR 3B merge `4ede80479001b58b49e6e128c723908773cb7b83`
-and main `2e377eebfa3f510d3ffde0b08761b8f6b8f101f1`.
+PR #1884 integrated at `2e377eebfa3f510d3ffde0b08761b8f6b8f101f1`. PR #1891
+candidate `d6f9d83cba5e83f02271071b56af4c4f6698f5c1` passed the expanded
+installed-extension Tier B matrix in run
+[52508443244](https://github.com/trickle-labs/pg-trickle/actions/runs/52508443244),
+based on that revision. Each TimescaleDB version (2.31.2, 2.32.1, 2.32.3)
+passed 37/37 cases per architecture. Native PostgreSQL passed 10/10 per
+architecture, including two scheduler REINITIALIZE witnesses for fail-closed
+changed-source handling and persisted search-path resolution, plus a
+nested-view witness that rejects an uncaptured base column. The three
+direct/chained TimescaleDB paths in both pg_trickle extension orders passed
+6/6 per architecture. The final inventory is 127/127 on AMD64 and 127/127 on
+ARM64: 254/254 total, with zero failures, retries, skips, or exclusions.
+Reports also bind the candidate package and installed library, exact test
+source tree, PostgreSQL and TimescaleDB versions, and per-cell image IDs. Raw
+reports and upgrade command transcripts are retained in the
+[current composition evidence](../../tests/release/evidence/v0.112.0-pr1891-composition/hosted-runs/52508443244/final/)
+and summarized in the [composition report](timescaledb-sql-lifecycle-composition.md).
+
+This development-package result is not frozen v0.112.0 release qualification.
+The preceding 248/248 run on candidate
+`7260228fd091eb27c3ad210650b5fe5dc44cdd60` remains historical for its original
+seven-native-control inventory and predates the source-identity preflight and
+three added native cases.
 
 The earlier first-attempt run
 [52457591710](https://github.com/trickle-labs/pg-trickle/actions/runs/52457591710)
