@@ -5277,7 +5277,10 @@ mod tests {
     fn test_spill_streak_uses_independent_measured_executions() {
         let mut counters = HashMap::new();
         for blocks in [150, 0, 0] {
-            assert_ne!(record_merge_spill(&mut counters, 1, blocks, 100, 3), Some(3));
+            assert_ne!(
+                record_merge_spill(&mut counters, 1, blocks, 100, 3),
+                Some(3)
+            );
         }
         assert!(counters.is_empty());
         assert_eq!(record_merge_spill(&mut counters, 1, 150, 100, 3), Some(1));

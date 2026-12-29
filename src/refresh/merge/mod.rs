@@ -4505,7 +4505,10 @@ fn execute_differential_refresh_inner(
                 crate::config::pg_trickle_memory_budget().delta_pipeline_bytes,
                 |relation, rows| apply_planner.prepare(st, relation, rows),
             )?;
-            temp_blks_written = spill.finish();
+            // An empty first fetch can perform staging work without a MERGE.
+            if stats.batches_completed > 0 {
+                temp_blks_written = spill.finish();
+            }
             pgrx::debug1!(
                 "[pg_trickle] v0.87 pipeline {}.{} reason={} batches={} rows={} bytes={}",
                 schema,

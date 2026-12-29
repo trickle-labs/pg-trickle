@@ -35,7 +35,7 @@ pub static PGS_SPILL_THRESHOLD_BLOCKS: GucSetting<i32> = GucSetting::<i32>::new(
 /// When a stream table accumulates this many consecutive differential
 /// refreshes where `temp_blks_written > spill_threshold_blocks`, the
 /// scheduler marks the ST for reinitialization (FULL refresh) on the
-/// next cycle. The counter resets after each non-spilling refresh.
+/// next cycle. The counter resets after each measured non-spilling MERGE.
 pub static PGS_SPILL_CONSECUTIVE_LIMIT: GucSetting<i32> = GucSetting::<i32>::new(3);
 
 /// Compatibility setting. Cleanup always uses bounded DELETE to preserve
@@ -394,7 +394,7 @@ pub fn register_cdc_gucs() {
         c"Consecutive spilling refreshes before auto-switching to FULL (default 3).",
         c"When a stream table has this many consecutive differential refreshes with \
            temp_blks_written exceeding spill_threshold_blocks, the scheduler forces \
-           a FULL refresh on the next cycle. Resets after any non-spilling refresh.",
+           a FULL refresh on the next cycle. Resets after a measured non-spilling MERGE.",
         &PGS_SPILL_CONSECUTIVE_LIMIT,
         1,   // min
         100, // max
