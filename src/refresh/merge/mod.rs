@@ -4226,43 +4226,33 @@ fn execute_differential_refresh_inner(
         })?;
         let accumulator = format!("pg_temp.{accumulator_basename}");
         let raw_delta = format!("pg_temp.{delta_table_basename}");
-        let target = format!("{schema}.{name}");
         // Graph sources are locked at the shared cut, so their live relation
         // already has the same contents as the bounded stage.
-        let bounded_source = (!crate::refresh::current_graph_sources_locked()).then(|| {
-            format!(
+        // Admission sets insert_only_minmax to false only for MIN/MAX
+        // with deletes. Stage that source before switching to the owner.
+        let graph_locked = crate::refresh::current_graph_sources_locked();
+        let bounded_source = if !insert_only_minmax && !graph_locked {
+            let vec_bound_start = Instant::now();
+            delta_stage
+                .ensure_bounded_sources(st, &std::collections::HashSet::from([plan.source_oid]))?;
+            t_bounded_stage += vec_bound_start.elapsed();
+            Some(format!(
                 "pg_temp.{}",
                 crate::refresh::delta_stage::DeltaStage::bounded_table_name(
                     st.pgt_id,
                     plan.source_oid,
                 )
-            )
-        });
-        let mut finalize = crate::refresh::vectorized_agg::algebraic_finalize_sql(
-            &plan,
-            &target,
-            &accumulator,
-            &raw_delta,
+            ))
+        } else {
+            None
+        };
+        Some((
+            plan,
+            accumulator,
+            raw_delta,
+            bounded_source,
             insert_only_minmax,
-            bounded_source.as_deref(),
-        )?;
-        if bounded_source.is_some()
-            && !insert_only_minmax
-            && plan.aggregates.iter().any(|aggregate| {
-                matches!(
-                    aggregate.function,
-                    crate::dvm::operators::vectorized_agg::VectorAggregateFunction::Min
-                        | crate::dvm::operators::vectorized_agg::VectorAggregateFunction::Max
-                )
-            })
-        {
-            let vec_bound_start = Instant::now();
-            delta_stage
-                .ensure_bounded_sources(st, &std::collections::HashSet::from([plan.source_oid]))?;
-            finalize = delta_stage.rewrite_bounded_sql(&finalize)?;
-            t_bounded_stage += vec_bound_start.elapsed();
-        }
-        Some((plan, accumulator, raw_delta, finalize, insert_only_minmax))
+        ))
     } else {
         None
     };
@@ -4379,7 +4369,7 @@ fn execute_differential_refresh_inner(
         let mut downstream_capture = None;
         let mut materialized_delta_rows: Option<usize> = None;
         let mut exact_signed_multiset_verified = false;
-        let result = if let Some((plan, accumulator, raw_delta, finalize, insert_only_minmax)) =
+        let result = if let Some((plan, accumulator, raw_delta, bound, insert_only_minmax)) =
             &vector_runtime
         {
             let apply = [
@@ -4391,13 +4381,20 @@ fn execute_differential_refresh_inner(
                 accumulator_relation: accumulator,
                 delta_relation: raw_delta,
                 insert_only_minmax: *insert_only_minmax,
-                finalize_page_sql: finalize,
+                target_relation: &format!("{schema}.{name}"),
+                bounded_rescan_relation: bound.as_deref(),
                 apply_page_sql: &apply,
                 page_byte_limit: crate::config::pg_trickle_memory_budget().delta_pipeline_bytes,
             };
             let stats = crate::refresh::vectorized_agg::execute_vectorized_aggregate(
                 plan,
                 &execution,
+                |sql| {
+                    let started = Instant::now();
+                    let rewritten = delta_stage.rewrite_bounded_sql(sql)?;
+                    t_bounded_stage += started.elapsed();
+                    Ok(rewritten)
+                },
                 |relation, rows| apply_planner.prepare(st, relation, rows),
             )?;
             pgrx::debug1!(
