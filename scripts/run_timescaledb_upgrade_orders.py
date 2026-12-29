@@ -508,6 +508,12 @@ class QualificationRun:
         # A clear flag before refresh does not prove continuity across upgraded topology.
         actions["upgrade_qual.slow"] = self.refresh("upgrade_qual.slow", expected="REINITIALIZE")
         after_slow_reinit = self.state()
+        fast_after_fast_reinit = next(
+            (row for row in after_fast_reinit["consumer_state"].split(";") if row.startswith("fast|")), None
+        )
+        fast_after_slow_reinit = next(
+            (row for row in after_slow_reinit["consumer_state"].split(";") if row.startswith("fast|")), None
+        )
         slow_after = next(
             (row for row in after_slow_reinit["consumer_state"].split(";") if row.startswith("slow|")), None
         )
@@ -517,6 +523,8 @@ class QualificationRun:
             or after_slow_reinit["frontier_count"] != 2
             or after_slow_reinit["frontier_nonnull_count"] != 2
             or after_slow_reinit["pending_buffer_rows"] < 1
+            or fast_after_fast_reinit is None
+            or fast_after_slow_reinit != fast_after_fast_reinit
             or slow_after is None
             or slow_after == slow_before
             or gap_after_slow != gap_before
