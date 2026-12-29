@@ -2898,6 +2898,159 @@ async fn test_d4_shared_buffer_stats_accuracy() {
     );
 }
 
+#[tokio::test]
+async fn test_monitor_shared_buffer_reports_pending_rows_per_consumer() {
+    async fn assert_pending(db: &E2eDb, source_oid: i64, buffer: &str, fast: i64, slow: i64) {
+        let reported: Vec<(String, i64)> = sqlx::query_as(
+            "SELECT st.pgt_name, sizes.pending_rows \
+             FROM pgtrickle.change_buffer_sizes() sizes \
+             JOIN pgtrickle.pgt_stream_tables st \
+               ON sizes.stream_table = st.pgt_schema || '.' || st.pgt_name \
+             WHERE st.pgt_name IN ('monitor_pending_fast', 'monitor_pending_slow') \
+             ORDER BY st.pgt_name",
+        )
+        .fetch_all(&db.pool)
+        .await
+        .unwrap();
+        let expected = vec![
+            ("monitor_pending_fast".to_string(), fast),
+            ("monitor_pending_slow".to_string(), slow),
+        ];
+        assert_eq!(reported, expected);
+
+        let exact: Vec<(String, i64)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+            "SELECT st.pgt_name, \
+                    (SELECT count(*)::bigint FROM {buffer} cb \
+                      WHERE cb.lsn > coalesce( \
+                          st.frontier->'sources'->'{source_oid}'->>'lsn', '0/0')::pg_lsn) \
+             FROM pgtrickle.pgt_stream_tables st \
+             WHERE st.pgt_name IN ('monitor_pending_fast', 'monitor_pending_slow') \
+             ORDER BY st.pgt_name"
+        )))
+        .fetch_all(&db.pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            reported, exact,
+            "reported counts must match each stored frontier"
+        );
+    }
+
+    let db = E2eDb::new().await.with_extension().await;
+    e2e::disable_scheduler(&db).await;
+    db.execute("CREATE TABLE monitor_pending_src (id INT PRIMARY KEY)")
+        .await;
+    db.execute("INSERT INTO monitor_pending_src VALUES (1)")
+        .await;
+    db.create_st(
+        "monitor_pending_fast",
+        "SELECT id FROM monitor_pending_src",
+        "24h",
+        "DIFFERENTIAL",
+    )
+    .await;
+    db.create_st(
+        "monitor_pending_slow",
+        "SELECT id FROM monitor_pending_src",
+        "24h",
+        "DIFFERENTIAL",
+    )
+    .await;
+    db.refresh_st("monitor_pending_fast").await;
+    db.refresh_st("monitor_pending_slow").await;
+
+    let source_oid = i64::from(db.table_oid("monitor_pending_src").await);
+    let buffer = db.change_buffer_table(source_oid).await;
+    assert_pending(&db, source_oid, &buffer, 0, 0).await;
+
+    db.execute("INSERT INTO monitor_pending_src VALUES (2), (3)")
+        .await;
+    assert_pending(&db, source_oid, &buffer, 2, 2).await;
+
+    db.refresh_st("monitor_pending_fast").await;
+    assert_pending(&db, source_oid, &buffer, 0, 2).await;
+
+    db.execute("INSERT INTO monitor_pending_src VALUES (4)")
+        .await;
+    assert_pending(&db, source_oid, &buffer, 1, 3).await;
+
+    db.refresh_st("monitor_pending_slow").await;
+    assert_pending(&db, source_oid, &buffer, 1, 0).await;
+    db.refresh_st("monitor_pending_fast").await;
+    assert_pending(&db, source_oid, &buffer, 0, 0).await;
+}
+
+#[tokio::test]
+async fn test_monitor_stream_buffer_reports_pending_rows_by_upstream_frontier() {
+    let db = E2eDb::new().await.with_extension().await;
+    e2e::disable_scheduler(&db).await;
+    db.execute("CREATE TABLE monitor_stream_src (id INT PRIMARY KEY)")
+        .await;
+    db.execute("INSERT INTO monitor_stream_src VALUES (1)")
+        .await;
+    db.create_st(
+        "monitor_stream_upstream",
+        "SELECT id FROM monitor_stream_src",
+        "24h",
+        "DIFFERENTIAL",
+    )
+    .await;
+    db.refresh_st("monitor_stream_upstream").await;
+    db.create_st(
+        "monitor_stream_downstream",
+        "SELECT id FROM monitor_stream_upstream",
+        "24h",
+        "DIFFERENTIAL",
+    )
+    .await;
+    db.refresh_st("monitor_stream_downstream").await;
+
+    let upstream_id: i64 = db
+        .query_scalar(
+            "SELECT pgt_id FROM pgtrickle.pgt_stream_tables \
+             WHERE pgt_name = 'monitor_stream_upstream'",
+        )
+        .await;
+    let buffer_key: String = db
+        .query_scalar(&format!(
+            "SELECT buffer_key FROM pgtrickle.pgt_change_buffers \
+             WHERE source_kind = 'STREAM_TABLE' AND source_id = {upstream_id}"
+        ))
+        .await;
+    let buffer = format!("pgtrickle_changes.{buffer_key}");
+
+    db.execute("INSERT INTO monitor_stream_src VALUES (2)")
+        .await;
+    db.refresh_st("monitor_stream_upstream").await;
+    let reported: i64 = db
+        .query_scalar(
+            "SELECT pending_rows FROM pgtrickle.change_buffer_sizes() \
+             WHERE stream_table = 'public.monitor_stream_downstream' \
+               AND source_table = 'public.monitor_stream_upstream'",
+        )
+        .await;
+    let exact: i64 = db
+        .query_scalar(&format!(
+            "SELECT count(*)::bigint FROM {buffer} cb WHERE cb.lsn > coalesce( \
+                 (SELECT st.frontier->'sources'->'pgt_{upstream_id}'->>'lsn' \
+                    FROM pgtrickle.pgt_stream_tables st \
+                   WHERE st.pgt_name = 'monitor_stream_downstream'), '0/0')::pg_lsn"
+        ))
+        .await;
+    assert_eq!(reported, 1);
+    assert_eq!(reported, exact);
+
+    db.refresh_st("monitor_stream_downstream").await;
+    let consumed: i64 = db
+        .query_scalar(
+            "SELECT pending_rows FROM pgtrickle.change_buffer_sizes() \
+             WHERE stream_table = 'public.monitor_stream_downstream' \
+               AND source_table = 'public.monitor_stream_upstream'",
+        )
+        .await;
+    assert_eq!(consumed, 0);
+}
+
 // ═══════════════════════════════════════════════════════════════════════════
 // D-4.5 — DROP ST reduces consumer count
 // ═══════════════════════════════════════════════════════════════════════════

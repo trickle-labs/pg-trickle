@@ -2251,12 +2251,12 @@ pub fn query_temp_file_usage(table_name: &str) -> Option<(i64, i64)> {
     }
 }
 
-/// Show pending change counts and estimated disk sizes for all CDC-tracked
+/// Show unconsumed change counts and estimated disk sizes for all CDC-tracked
 /// source tables.
 ///
 /// Returns one row per `(stream_table, source_table)` pair.
-/// `pending_rows` is the number of CDC rows not yet consumed by a differential
-/// refresh; `buffer_bytes` is the estimated on-disk size of the change buffer.
+/// `pending_rows` counts records beyond each stream table's source frontier;
+/// `buffer_bytes` is the estimated on-disk size of the shared change buffer.
 ///
 /// Exposed as `pgtrickle.change_buffer_sizes()`.
 #[pg_extern(schema = "pgtrickle", name = "change_buffer_sizes")]
@@ -2272,6 +2272,7 @@ fn change_buffer_sizes() -> TableIterator<
         name!(buffer_bytes, i64),
     ),
 > {
+    let change_schema = crate::config::pg_trickle_change_buffer_schema();
     let rows: Vec<_> = Spi::connect(|client| {
         let result = client
             .select(
@@ -2280,27 +2281,35 @@ fn change_buffer_sizes() -> TableIterator<
                     n.nspname::text || '.' || c.relname::text  AS source_table,
                     d.source_relid::bigint,
                     d.cdc_mode,
-                    COALESCE(s.n_live_tup, 0)::bigint          AS pending_rows,
-                    COALESCE(pg_total_relation_size(cb.oid), 0)::bigint
+                    b.buffer_key::text,
+                    COALESCE(st.frontier->'sources'->(
+                        CASE b.source_kind
+                            WHEN 'BASE' THEN b.source_id::text
+                            ELSE 'pgt_' || b.source_id::text
+                        END
+                    )->>'lsn', '0/0')::text AS frontier_lsn,
+                    COALESCE(pg_total_relation_size(buffer_rel.oid), 0)::bigint
                                                                AS buffer_bytes
                 FROM pgtrickle.pgt_dependencies d
                 JOIN pgtrickle.pgt_stream_tables st ON st.pgt_id = d.pgt_id
                 JOIN pg_class c                     ON c.oid = d.source_relid
                 JOIN pg_namespace n                 ON n.oid = c.relnamespace
-                -- v0.32.0+: join via pgt_change_tracking to get stable buffer name
-                LEFT JOIN pgtrickle.pgt_change_tracking ct
-                    ON  ct.source_relid = d.source_relid
-                LEFT JOIN pg_class cb
-                    ON  cb.relname = 'changes_' || ct.source_stable_name
-                    AND cb.relnamespace = (
-                            SELECT oid FROM pg_namespace
-                            WHERE  nspname = COALESCE(
-                                current_setting('pg_trickle.change_buffer_schema', true),
-                                'pgtrickle_changes'))
-                LEFT JOIN pg_stat_user_tables s ON s.relid = cb.oid
+                LEFT JOIN pgtrickle.pgt_stream_tables upstream
+                    ON d.source_type = 'STREAM_TABLE' AND upstream.pgt_relid = d.source_relid
+                LEFT JOIN pgtrickle.pgt_change_buffers b
+                    ON b.source_kind = CASE d.source_type
+                        WHEN 'STREAM_TABLE' THEN 'STREAM_TABLE' ELSE 'BASE' END
+                    AND b.source_id = CASE d.source_type
+                        WHEN 'STREAM_TABLE' THEN upstream.pgt_id
+                        ELSE d.source_relid::bigint END
+                LEFT JOIN pg_namespace buffer_ns
+                    ON buffer_ns.nspname = $1
+                LEFT JOIN pg_class buffer_rel
+                    ON buffer_rel.relname = b.buffer_key
+                    AND buffer_rel.relnamespace = buffer_ns.oid
                 ORDER BY stream_table, source_table",
                 None,
-                &[],
+                &[change_schema.clone().into()],
             )
             .unwrap_or_else(|e| {
                 pgrx::error!(
@@ -2317,8 +2326,37 @@ fn change_buffer_sizes() -> TableIterator<
             let source_table = row.get::<String>(2).unwrap_or(None).unwrap_or_default();
             let source_oid = row.get::<i64>(3).unwrap_or(None).unwrap_or(0);
             let cdc_mode = row.get::<String>(4).unwrap_or(None).unwrap_or_default();
-            let pending_rows = row.get::<i64>(5).unwrap_or(None).unwrap_or(0);
-            let buffer_bytes = row.get::<i64>(6).unwrap_or(None).unwrap_or(0);
+            let buffer_key = row.get::<String>(5).unwrap_or(None);
+            let frontier_lsn = row
+                .get::<String>(6)
+                .unwrap_or(None)
+                .unwrap_or_else(|| "0/0".to_string());
+            let buffer_bytes = row.get::<i64>(7).unwrap_or(None).unwrap_or(0);
+            let pending_rows = buffer_key.map_or(0, |buffer_key| {
+                let qualified = crate::sql_builder::qualified(&change_schema, &buffer_key);
+                let query = format!(
+                    "SELECT count(*)::bigint FROM {qualified} WHERE lsn > $1::pg_lsn"
+                );
+                client
+                    .select(&query, None, &[frontier_lsn.clone().into()])
+                    .unwrap_or_else(|e| {
+                        pgrx::error!(
+                            "change_buffer_sizes: failed to count pending rows for {stream_table} from {source_table}: {e}"
+                        )
+                    })
+                    .first()
+                    .get::<i64>(1)
+                    .unwrap_or_else(|e| {
+                        pgrx::error!(
+                            "change_buffer_sizes: failed to read pending row count for {stream_table} from {source_table}: {e}"
+                        )
+                    })
+                    .unwrap_or_else(|| {
+                        pgrx::error!(
+                            "change_buffer_sizes: pending row count missing for {stream_table} from {source_table}"
+                        )
+                    })
+            });
             out.push((
                 stream_table,
                 source_table,

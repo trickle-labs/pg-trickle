@@ -26395,6 +26395,30 @@
       "observed_light_s": null,
       "observed_full_s": 5.391
     },
+    "e2e_shared_buffer_tests::test_monitor_shared_buffer_reports_pending_rows_per_consumer": {
+      "allocation": "full_only",
+      "features": "pg18",
+      "harness": "custom E2E container (shared_preload_libraries + logical WAL + bgworker)",
+      "risk_surface": "extension runtime / regression witness",
+      "assertion": "Exact per-consumer CDC buffer count past each stored source frontier",
+      "isolation": "parallel",
+      "dual_reason": null,
+      "cfg_note": null,
+      "observed_light_s": null,
+      "observed_full_s": null
+    },
+    "e2e_shared_buffer_tests::test_monitor_stream_buffer_reports_pending_rows_by_upstream_frontier": {
+      "allocation": "full_only",
+      "features": "pg18",
+      "harness": "custom E2E container (shared_preload_libraries + logical WAL + bgworker)",
+      "risk_surface": "extension runtime / regression witness",
+      "assertion": "Exact stream-table buffer count past the downstream source frontier",
+      "isolation": "parallel",
+      "dual_reason": null,
+      "cfg_note": null,
+      "observed_light_s": null,
+      "observed_full_s": null
+    },
     "e2e_shared_buffer_tests::test_partitioned_buffer_default_cleanup_preserves_lagging_consumer": {
       "allocation": "full_only",
       "features": "pg18",
@@ -30342,6 +30366,18 @@
       "cfg_note": null,
       "observed_light_s": null,
       "observed_full_s": 8.877
+    },
+    "e2e_v107_wal_transition_tests::test_monitor_wal_buffer_reports_pending_rows_at_source_frontier": {
+      "allocation": "full_only",
+      "features": "pg18",
+      "harness": "custom E2E container (shared_preload_libraries + logical WAL + bgworker)",
+      "risk_surface": "WAL CDC / extension monitor contract",
+      "assertion": "Installed WAL CDC reports exact pending records before refresh and zero after its frontier advances",
+      "isolation": "serial",
+      "dual_reason": null,
+      "cfg_note": null,
+      "observed_light_s": null,
+      "observed_full_s": null
     },
     "e2e_v107_wal_transition_tests::test_v107_auto_wal_transition_captures_changes": {
       "allocation": "full_only",

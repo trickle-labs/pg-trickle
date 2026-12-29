@@ -1,0 +1,165 @@
+                             QUERY PLAN
+--------------------------------------------------------------------
+ [                                                                 +
+   {                                                               +
+     "Plan": {                                                     +
+       "Node Type": "Aggregate",                                   +
+       "Strategy": "Plain",                                        +
+       "Partial Mode": "Simple",                                   +
+       "Parallel Aware": false,                                    +
+       "Async Capable": false,                                     +
+       "Startup Cost": 11.97,                                      +
+       "Total Cost": 11.98,                                        +
+       "Plan Rows": 1,                                             +
+       "Plan Width": 8,                                            +
+       "Actual Startup Time": 1.508,                               +
+       "Actual Total Time": 1.510,                                 +
+       "Actual Rows": 1.00,                                        +
+       "Actual Loops": 1,                                          +
+       "Disabled": false,                                          +
+       "Shared Hit Blocks": 4,                                     +
+       "Shared Read Blocks": 0,                                    +
+       "Shared Dirtied Blocks": 0,                                 +
+       "Shared Written Blocks": 0,                                 +
+       "Local Hit Blocks": 0,                                      +
+       "Local Read Blocks": 0,                                     +
+       "Local Dirtied Blocks": 0,                                  +
+       "Local Written Blocks": 0,                                  +
+       "Temp Read Blocks": 0,                                      +
+       "Temp Written Blocks": 0,                                   +
+       "Plans": [                                                  +
+         {                                                         +
+           "Node Type": "Index Only Scan",                         +
+           "Parent Relationship": "Outer",                         +
+           "Parallel Aware": false,                                +
+           "Async Capable": false,                                 +
+           "Scan Direction": "Forward",                            +
+           "Index Name": "idx_changes_62070f973ec57a2c_lsn_pk_cid",+
+           "Relation Name": "changes_62070f973ec57a2c",            +
+           "Alias": "cb",                                          +
+           "Startup Cost": 0.41,                                   +
+           "Total Cost": 11.97,                                    +
+           "Plan Rows": 3,                                         +
+           "Plan Width": 0,                                        +
+           "Actual Startup Time": 0.188,                           +
+           "Actual Total Time": 0.202,                             +
+           "Actual Rows": 10.00,                                   +
+           "Actual Loops": 1,                                      +
+           "Disabled": false,                                      +
+           "Index Cond": "(lsn > '0/25531F8'::pg_lsn)",            +
+           "Rows Removed by Index Recheck": 0,                     +
+           "Heap Fetches": 10,                                     +
+           "Index Searches": 1,                                    +
+           "Shared Hit Blocks": 4,                                 +
+           "Shared Read Blocks": 0,                                +
+           "Shared Dirtied Blocks": 0,                             +
+           "Shared Written Blocks": 0,                             +
+           "Local Hit Blocks": 0,                                  +
+           "Local Read Blocks": 0,                                 +
+           "Local Dirtied Blocks": 0,                              +
+           "Local Written Blocks": 0,                              +
+           "Temp Read Blocks": 0,                                  +
+           "Temp Written Blocks": 0                                +
+         }                                                         +
+       ]                                                           +
+     },                                                            +
+     "Planning": {                                                 +
+       "Shared Hit Blocks": 62,                                    +
+       "Shared Read Blocks": 0,                                    +
+       "Shared Dirtied Blocks": 0,                                 +
+       "Shared Written Blocks": 0,                                 +
+       "Local Hit Blocks": 0,                                      +
+       "Local Read Blocks": 0,                                     +
+       "Local Dirtied Blocks": 0,                                  +
+       "Local Written Blocks": 0,                                  +
+       "Temp Read Blocks": 0,                                      +
+       "Temp Written Blocks": 0                                    +
+     },                                                            +
+     "Planning Time": 5.359,                                       +
+     "Triggers": [                                                 +
+     ],                                                            +
+     "Execution Time": 2.789                                       +
+   }                                                               +
+ ]
+(1 row)
+
+                       QUERY PLAN
+--------------------------------------------------------
+ [                                                     +
+   {                                                   +
+     "Plan": {                                         +
+       "Node Type": "Aggregate",                       +
+       "Strategy": "Plain",                            +
+       "Partial Mode": "Simple",                       +
+       "Parallel Aware": false,                        +
+       "Async Capable": false,                         +
+       "Startup Cost": 1319.14,                        +
+       "Total Cost": 1319.15,                          +
+       "Plan Rows": 1,                                 +
+       "Plan Width": 8,                                +
+       "Actual Startup Time": 10.844,                  +
+       "Actual Total Time": 10.848,                    +
+       "Actual Rows": 1.00,                            +
+       "Actual Loops": 1,                              +
+       "Disabled": false,                              +
+       "Shared Hit Blocks": 569,                       +
+       "Shared Read Blocks": 0,                        +
+       "Shared Dirtied Blocks": 0,                     +
+       "Shared Written Blocks": 0,                     +
+       "Local Hit Blocks": 0,                          +
+       "Local Read Blocks": 0,                         +
+       "Local Dirtied Blocks": 0,                      +
+       "Local Written Blocks": 0,                      +
+       "Temp Read Blocks": 0,                          +
+       "Temp Written Blocks": 0,                       +
+       "Plans": [                                      +
+         {                                             +
+           "Node Type": "Seq Scan",                    +
+           "Parent Relationship": "Outer",             +
+           "Parallel Aware": false,                    +
+           "Async Capable": false,                     +
+           "Relation Name": "changes_62070f973ec57a2c",+
+           "Alias": "cb",                              +
+           "Startup Cost": 0.00,                       +
+           "Total Cost": 1194.14,                      +
+           "Plan Rows": 50002,                         +
+           "Plan Width": 0,                            +
+           "Actual Startup Time": 0.019,               +
+           "Actual Total Time": 7.550,                 +
+           "Actual Rows": 50010.00,                    +
+           "Actual Loops": 1,                          +
+           "Disabled": false,                          +
+           "Filter": "(lsn > '0/1F1905F'::pg_lsn)",    +
+           "Rows Removed by Filter": 1,                +
+           "Shared Hit Blocks": 569,                   +
+           "Shared Read Blocks": 0,                    +
+           "Shared Dirtied Blocks": 0,                 +
+           "Shared Written Blocks": 0,                 +
+           "Local Hit Blocks": 0,                      +
+           "Local Read Blocks": 0,                     +
+           "Local Dirtied Blocks": 0,                  +
+           "Local Written Blocks": 0,                  +
+           "Temp Read Blocks": 0,                      +
+           "Temp Written Blocks": 0                    +
+         }                                             +
+       ]                                               +
+     },                                                +
+     "Planning": {                                     +
+       "Shared Hit Blocks": 11,                        +
+       "Shared Read Blocks": 0,                        +
+       "Shared Dirtied Blocks": 0,                     +
+       "Shared Written Blocks": 0,                     +
+       "Local Hit Blocks": 0,                          +
+       "Local Read Blocks": 0,                         +
+       "Local Dirtied Blocks": 0,                      +
+       "Local Written Blocks": 0,                      +
+       "Temp Read Blocks": 0,                          +
+       "Temp Written Blocks": 0                        +
+     },                                                +
+     "Planning Time": 1.137,                           +
+     "Triggers": [                                     +
+     ],                                                +
+     "Execution Time": 10.927                          +
+   }                                                   +
+ ]
+(1 row)

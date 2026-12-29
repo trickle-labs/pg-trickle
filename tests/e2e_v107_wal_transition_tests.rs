@@ -87,6 +87,87 @@ async fn test_v107_auto_wal_transition_captures_changes() {
 }
 
 #[tokio::test]
+async fn test_monitor_wal_buffer_reports_pending_rows_at_source_frontier() {
+    let db = E2eDb::new_on_postgres_db().await.with_extension().await;
+    db.alter_system_set_and_wait("pg_trickle.cdc_mode", "'auto'", "auto")
+        .await;
+    assert!(
+        db.wait_for_scheduler(Duration::from_secs(30)).await,
+        "scheduler did not start after enabling automatic WAL capture"
+    );
+
+    db.execute("CREATE TABLE monitor_wal_source (id INT PRIMARY KEY, value TEXT NOT NULL)")
+        .await;
+    db.execute("ALTER TABLE monitor_wal_source REPLICA IDENTITY FULL")
+        .await;
+    db.execute("INSERT INTO monitor_wal_source VALUES (1, 'initial')")
+        .await;
+    db.create_st(
+        "monitor_wal_stream",
+        "SELECT id, value FROM monitor_wal_source",
+        "24h",
+        "DIFFERENTIAL",
+    )
+    .await;
+    db.refresh_st("monitor_wal_stream").await;
+
+    let deadline = std::time::Instant::now() + Duration::from_secs(120);
+    while cdc_mode(&db, "monitor_wal_source").await != "WAL" {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "source did not transition to WAL CDC"
+        );
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+
+    let source_oid = i64::from(db.table_oid("monitor_wal_source").await);
+    let buffer = db.change_buffer_table(source_oid).await;
+    db.execute("INSERT INTO monitor_wal_source VALUES (2, 'first'), (3, 'second')")
+        .await;
+
+    let exact_pending_sql = format!(
+        "SELECT count(*)::bigint FROM {buffer} cb WHERE cb.lsn > coalesce( \
+             (SELECT st.frontier->'sources'->'{source_oid}'->>'lsn' \
+                FROM pgtrickle.pgt_stream_tables st \
+               WHERE st.pgt_name = 'monitor_wal_stream'), '0/0')::pg_lsn"
+    );
+    let deadline = std::time::Instant::now() + Duration::from_secs(120);
+    let exact: i64 = loop {
+        let pending: i64 = db.query_scalar(&exact_pending_sql).await;
+        if pending > 0 {
+            break pending;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "WAL worker did not capture the committed source rows"
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    };
+    let reported: i64 = db
+        .query_scalar(
+            "SELECT pending_rows FROM pgtrickle.change_buffer_sizes() \
+             WHERE stream_table = 'public.monitor_wal_stream' \
+               AND source_table = 'public.monitor_wal_source'",
+        )
+        .await;
+    assert_eq!(
+        exact, 2,
+        "two inserted source rows must produce two pending records"
+    );
+    assert_eq!(reported, exact);
+
+    db.refresh_st("monitor_wal_stream").await;
+    let consumed: i64 = db
+        .query_scalar(
+            "SELECT pending_rows FROM pgtrickle.change_buffer_sizes() \
+             WHERE stream_table = 'public.monitor_wal_stream' \
+               AND source_table = 'public.monitor_wal_source'",
+        )
+        .await;
+    assert_eq!(consumed, 0);
+}
+
+#[tokio::test]
 async fn test_reinitialize_expands_old_wal_buffer() {
     let db = E2eDb::new_on_postgres_db().await.with_extension().await;
     db.alter_system_set_and_wait("pg_trickle.cdc_mode", "'auto'", "auto")
