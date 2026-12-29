@@ -167,6 +167,8 @@ follows [Semantic Versioning](https://semver.org/) (see
 
 ### Changed
 
+- **Avoid counting every group during small AUTO refreshes.** With fewer than ten changes, pg_trickle skips the group count. When statistics are missing for larger batches, it stops counting as soon as it finds more groups than changes.
+
 - **Keep TimescaleDB refreshes current through chunk changes.** For stream tables over hypertables (tables split into time-based chunks), pg_trickle checks that new chunk rows were captured before marking a refresh complete. Healthy chunk rollover stays incremental; populated attachment, removal, or uncertain capture triggers a protected rebuild from current source data. Broader compression lifecycle, conversion, and restore coverage remains under qualification.
 
 - **Filter NULLs in TimescaleDB histograms.** A NULL reading can change bins when the scan order changes. Stream definitions now require `histogram(v, 0, 100, 4) FILTER (WHERE v IS NOT NULL)` or the same filter with your column and bounds. Review and rebuild affected definitions before trusting stored counts. See the [time-series SQL checks](docs/integrations/timescaledb-compatibility.md#time-series-sql-qualification-1665).

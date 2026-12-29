@@ -848,6 +848,18 @@
       "observed_light_s": null,
       "observed_full_s": 0.618
     },
+    "dvm_aggregate_execution_tests::test_auto_saturation_probe_bounds_visible_rows": {
+      "allocation": "dvm_component",
+      "features": "pg18 (pg_stub)",
+      "harness": "testcontainers stock PG 18.6 (dvm component)",
+      "risk_surface": "AUTO aggregate saturation SQL with absent, zero or positive target statistics",
+      "assertion": "Verify count and decision boundaries and inspect actual target rows on one million groups",
+      "isolation": "parallel",
+      "dual_reason": null,
+      "cfg_note": null,
+      "observed_light_s": null,
+      "observed_full_s": null
+    },
     "dvm_aggregate_execution_tests::test_cdc_image_policy_preserves_native_scalar_observations": {
       "allocation": "dvm_component",
       "features": "pg18 (pg_stub)",
@@ -22806,6 +22818,18 @@
       "cfg_note": null,
       "observed_light_s": null,
       "observed_full_s": 5.377
+    },
+    "e2e_refresh_tests::test_auto_aggregate_saturation_preserves_cutoff_and_reason": {
+      "allocation": "light_only",
+      "features": "light-e2e",
+      "harness": "stock PG 18.6 with packaged extension",
+      "risk_surface": "AUTO group saturation admission",
+      "assertion": "Check effective action, reason, group count and defining-query equivalence at the cutoff",
+      "isolation": "parallel",
+      "dual_reason": null,
+      "cfg_note": null,
+      "observed_light_s": null,
+      "observed_full_s": null
     },
     "e2e_refresh_tests::test_bit_and_differential_mode": {
       "allocation": "light_only",
