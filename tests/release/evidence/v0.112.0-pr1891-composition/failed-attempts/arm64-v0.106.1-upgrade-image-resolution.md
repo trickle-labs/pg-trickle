@@ -18,3 +18,9 @@ retained and is not counted as passing upgrade evidence.
 The complete v0.106.1→0.111.0 upgrade binary passed locally on AMD64 (47/47,
 zero skips/retries). The exact-candidate Tier B workflow separately passed
 all TimescaleDB direct/chained upgrade-order witnesses on both AMD64 and ARM64.
+
+The corrected native ARM64 run later passed the full binary with 47/47 and
+zero skips or retries. See
+[`local-runs/arm64-v0.106.1-direct-upgrade.md](../local-runs/arm64-v0.106.1-direct-upgrade.md).
+The failed first attempt remains unchanged evidence; it is not silently
+converted into a pass.

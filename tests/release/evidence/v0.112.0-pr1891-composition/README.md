@@ -378,7 +378,7 @@ env PGS_E2E_IMAGE=pg_trickle_upgrade_e2e:latest PGS_UPGRADE_FROM=0.108.3 PGS_UPG
 ```
 
 The supported v0.106.1 direct-upgrade floor also passed the complete upgrade
-binary: 47/47, zero skipped, zero retries. Nextest run ID was
+binary on AMD64: 47/47, zero skipped, zero retries. Nextest run ID was
 `51bbd4d1-80d1-4df7-9096-e5fb3c74e98a`; harness run ID was
 `full-e2e-76270-1798554836`.
 
@@ -449,12 +449,14 @@ That run is not yet counted as a complete broad-CI pass. The earlier `d6f9d83`
 254/254 and pre-PR 3B `8281a6c` 222/222 reports remain historical and
 revision-bound.
 
-The local AMD64 v0.106.1→0.111.0 upgrade binary passed 47/47 with zero retries
-or skips. A separate local ARM64 attempt ran 27/47 tests before all DB-backed
-cases failed because Testcontainers tried to pull the task-local image tag
-`pg_trickle_upgrade_e2e_e5_arm64:latest`; it is not counted as upgrade
-qualification. The exact-candidate hosted matrix above does qualify the
-TimescaleDB upgrade-order witnesses on both architectures.
+The v0.106.1→0.111.0 upgrade binary passed 47/47 on both AMD64 and ARM64,
+with zero failures, retries, skips, or exclusions. The ARM64 corrected run is
+bound to the Tier B installed-library hash and a native image ID; exact
+commands and runner IDs are in
+[`local-runs/arm64-v0.106.1-direct-upgrade.md](local-runs/arm64-v0.106.1-direct-upgrade.md).
+The earlier 27/47 ARM64 image-pull failure and subsequent diagnostic attempts
+remain preserved in the linked failed-attempt report; they are not counted as
+passing evidence.
 
 Independent review of exact candidate `e5a5df3` found no blocking runtime
 issue. It confirmed the group rescan covers hidden HAVING rows and deleted

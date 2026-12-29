@@ -152,9 +152,10 @@ strategies and advancing frontiers. The exact focused installed upgrade test
 passed 1/1 with zero retries on PostgreSQL 18.7/TimescaleDB 2.31.2. Its local
 image ID is `sha256:2b41ff1d1aaf45c3108b1e1e769c06c06351ba74b095d0b0fd37b0137cbc5836`;
 package and installed-library hashes are listed in the evidence README.
-The supported v0.106.1 direct-upgrade floor also passed the full upgrade E2E
-binary, 47/47 with zero skips and retries, on the same runtime/test candidate.
-Its Nextest run ID and exact command are recorded in the evidence README.
+The supported v0.106.1→0.111.0 direct-upgrade floor passed 47/47 on both
+AMD64 and ARM64 with zero skips and retries. The ARM64 image installed library
+hash matches the Tier B candidate; the corrected command, image identity, and
+runner IDs are recorded in the evidence README.
 
 Independent review of exact candidate `e5a5df3` found no blocking runtime
 issue. It confirmed the group rescan handles hidden HAVING rows and deleted
