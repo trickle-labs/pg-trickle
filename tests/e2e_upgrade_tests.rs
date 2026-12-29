@@ -1355,10 +1355,34 @@ async fn test_upgrade_v1083_rowwise_keyless_join_reconciles_legacy_baseline() {
              WHERE pgt_name = 'upgrade_rowwise_st'",
         )
         .await;
+    let left_source_oid = db.table_oid("upgrade_rowwise_left").await;
+    let right_source_oid = db.table_oid("upgrade_rowwise_right").await;
+    let left_buffer = db.change_buffer_table(i64::from(left_source_oid)).await;
+    let right_buffer = db.change_buffer_table(i64::from(right_source_oid)).await;
+    for buffer in [&left_buffer, &right_buffer] {
+        db.execute(&format!("ALTER TABLE {buffer} DROP COLUMN source_xid"))
+            .await;
+    }
     install_candidate(&mut db, true).await;
     db.execute(UPDATE_TO_CURRENT).await;
     db.execute("SELECT pgtrickle.resume_all()").await;
     db.execute("SELECT pgtrickle.rebuild_cdc_triggers()").await;
+    for buffer in [&left_buffer, &right_buffer] {
+        let legacy_source_xid_shape: bool = sqlx::query_scalar(
+            "SELECT EXISTS (\
+                 SELECT 1 FROM pg_catalog.pg_attribute a \
+                 WHERE a.attrelid = $1::regclass AND a.attname = 'source_xid' \
+                   AND NOT a.attnotnull AND NOT a.atthasdef)",
+        )
+        .bind(buffer)
+        .fetch_one(&db.pool)
+        .await
+        .expect("inspect migrated source_xid column");
+        assert!(
+            legacy_source_xid_shape,
+            "legacy change buffer should regain nullable source_xid without a default"
+        );
+    }
 
     let (legacy_history_unbound, needs_reinit, generation): (bool, bool, i64) = sqlx::query_as(
         "SELECT count(h.refresh_id) > 0 AND bool_and(h.contract_generation IS NULL), \
@@ -1443,14 +1467,15 @@ async fn test_upgrade_v1083_rowwise_keyless_join_reconciles_legacy_baseline() {
         .expect("allow protected recovery for legacy topology metadata");
     let (
         recovery_id,
+        recovery_xid,
         recovery_action,
         recovery_status,
         recovery_strategy,
         recovery_mode,
         needs_reinit,
         recovery_generation,
-    ): (i64, String, String, String, String, bool, i64) = sqlx::query_as(
-        "SELECT h.refresh_id, h.action, h.status, h.merge_strategy_used, \
+    ): (i64, String, String, String, String, String, bool, i64) = sqlx::query_as(
+        "SELECT h.refresh_id, h.xmin::text, h.action, h.status, h.merge_strategy_used, \
                 s.effective_refresh_mode, s.needs_reinit, s.contract_generation \
          FROM pgtrickle.pgt_refresh_history h \
          JOIN pgtrickle.pgt_stream_tables s USING (pgt_id) \
@@ -1491,6 +1516,26 @@ async fn test_upgrade_v1083_rowwise_keyless_join_reconciles_legacy_baseline() {
         source_frontier_advanced(&db, &previous_frontier).await,
         "protected recovery must advance the source frontier"
     );
+    let mut recovery_barriers = Vec::with_capacity(2);
+    for (source_oid, buffer) in [
+        (left_source_oid, left_buffer.as_str()),
+        (right_source_oid, right_buffer.as_str()),
+    ] {
+        let (barrier_lsn, same_xact_barrier_lsn): (Option<String>, Option<String>) =
+            sqlx::query_as(sqlx::AssertSqlSafe(format!(
+                "SELECT max(lsn)::text, \
+                        (max(lsn) FILTER (WHERE source_xid = $1::xid))::text \
+                 FROM {buffer} WHERE action = 'T' \
+                   AND lsn > (($2::jsonb -> 'sources' -> $3::text ->> 'lsn')::pg_lsn)"
+            )))
+            .bind(&recovery_xid)
+            .bind(&previous_frontier)
+            .bind(source_oid)
+            .fetch_one(&db.pool)
+            .await
+            .expect("inspect protected-recovery CDC barrier");
+        recovery_barriers.push((source_oid, barrier_lsn, same_xact_barrier_lsn));
+    }
     sqlx::query("UPDATE upgrade_rowwise_right SET label = 'reconciled' WHERE id = 1")
         .execute(&db.pool)
         .await
@@ -1517,6 +1562,34 @@ async fn test_upgrade_v1083_rowwise_keyless_join_reconciles_legacy_baseline() {
         source_frontier_advanced(&db, &first_frontier).await,
         "baseline reconciliation must advance the source frontier"
     );
+    for (source_oid, barrier_lsn, same_xact_barrier_lsn) in recovery_barriers {
+        let barrier_lsn =
+            barrier_lsn.expect("protected recovery must write a post-frontier T marker");
+        assert_eq!(
+            same_xact_barrier_lsn.as_deref(),
+            Some(barrier_lsn.as_str()),
+            "source {source_oid} barrier must carry the protected recovery transaction XID"
+        );
+        let (after_previous_frontier, covered_by_recovery_frontier): (bool, bool) = sqlx::query_as(
+            "SELECT $1::pg_lsn > (($2::jsonb -> 'sources' -> $3::text ->> 'lsn')::pg_lsn), \
+                        (($4::jsonb -> 'sources' -> $3::text ->> 'lsn')::pg_lsn) >= $1::pg_lsn",
+        )
+        .bind(&barrier_lsn)
+        .bind(&previous_frontier)
+        .bind(source_oid)
+        .bind(&first_frontier)
+        .fetch_one(&db.pool)
+        .await
+        .expect("compare protected-recovery barrier to source frontiers");
+        assert!(
+            after_previous_frontier,
+            "source {source_oid} barrier must be beyond the pre-recovery frontier"
+        );
+        assert!(
+            covered_by_recovery_frontier,
+            "protected recovery frontier must include source {source_oid} barrier"
+        );
+    }
 
     let reconciled_frontier: String = db.query_scalar(frontier_sql).await;
     sqlx::query("UPDATE upgrade_rowwise_right SET label = 'exact' WHERE id = 1")
