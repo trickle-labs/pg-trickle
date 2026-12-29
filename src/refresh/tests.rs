@@ -699,8 +699,6 @@ fn test_merge_template_cache_insert_and_retrieve() {
                 merge_sql_template: "MERGE INTO t ...".into(),
                 source_oids: vec![100, 200],
                 required_bounded_sources: std::collections::HashSet::new(),
-                cleanup_sql_template: "DELETE FROM ...".into(),
-                parameterized_merge_sql: Arc::from(""),
                 trigger_delete_template: Arc::from(""),
                 trigger_update_template: Arc::from(""),
                 trigger_insert_template: Arc::from(""),
@@ -717,6 +715,8 @@ fn test_merge_template_cache_insert_and_retrieve() {
     let entry = entry.unwrap(); // nosemgrep: semgrep.rust.panic-in-sql-path
     assert_eq!(entry.defining_query_hash, 12345);
     assert_eq!(entry.source_oids, vec![100, 200]);
+    let st = test_st(RefreshMode::Differential, false);
+    assert!(entry.prepared_sql(&st).is_none());
 
     // Cleanup
     MERGE_TEMPLATE_CACHE.with(|cache| cache.borrow_mut().pop(&42));
@@ -734,8 +734,6 @@ fn test_invalidate_merge_cache_removes_entry() {
                 merge_sql_template: Arc::from(""),
                 source_oids: vec![],
                 required_bounded_sources: std::collections::HashSet::new(),
-                cleanup_sql_template: Arc::from(""),
-                parameterized_merge_sql: Arc::from(""),
                 trigger_delete_template: Arc::from(""),
                 trigger_update_template: Arc::from(""),
                 trigger_insert_template: Arc::from(""),

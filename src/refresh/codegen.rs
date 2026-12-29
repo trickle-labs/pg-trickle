@@ -25,9 +25,8 @@ use std::sync::Arc;
 /// Cached MERGE SQL template for a stream table.
 ///
 /// The template has LSN placeholders embedded in the delta SQL portion.
-/// It also stores the MERGE "shell" (the parts that wrap the delta SQL),
-/// the source OIDs for placeholder resolution, and the cleanup DO block
-/// template.
+/// Source OIDs drive both placeholder resolution and the deferred cleanup
+/// queue. Cleanup uses the minimum consumer frontier at execution time.
 #[derive(Clone)]
 pub(crate) struct CachedMergeTemplate {
     /// Hash of the defining query — invalidation key.
@@ -40,17 +39,11 @@ pub(crate) struct CachedMergeTemplate {
     /// placeholder tokens. Resolved to concrete LSN values before each execution.
     /// PERF-3: stored as Arc<str> so cache-hit clones are O(1) ref-count increments.
     pub(crate) merge_sql_template: Arc<str>,
-    /// Parameterized MERGE SQL with `$1`, `$2`, … for LSN values (D-2).
-    /// Parameter order: for each source OID (in `source_oids` order),
-    /// `$2i-1` = prev_lsn, `$2i` = new_lsn.
-    pub(crate) parameterized_merge_sql: Arc<str>,
     /// Source OIDs for LSN placeholder resolution.
     pub(crate) source_oids: Vec<u32>,
     /// Source OIDs whose bounded historical stage (`__pgt_bound_*`) is
     /// referenced by the cached delta/MERGE SQL template.
     pub(crate) required_bounded_sources: HashSet<u32>,
-    /// Cleanup template with `__PGS_{PREV,NEW}_LSN_{oid}__` tokens.
-    pub(crate) cleanup_sql_template: Arc<str>,
 
     // ── User-trigger explicit DML templates ──────────────────────────
     // These templates reference `__pgt_delta_{pgt_id}` (a temp table
@@ -79,6 +72,30 @@ pub(crate) struct CachedMergeTemplate {
     /// Non-deduplicated deltas (joins) may produce phantom rows that require
     /// PH-D1 with ON CONFLICT rather than MERGE.
     pub(crate) is_deduplicated: bool,
+}
+
+impl CachedMergeTemplate {
+    /// SEC-4: PREPARE cannot analyze a definition under the stream owner's
+    /// restricted context. Keep it disabled regardless of the session GUC.
+    /// Any future owner-safe support can derive SQL lazily on eligible hits.
+    pub(super) fn prepared_sql(&self, st: &StreamTableMeta) -> Option<String> {
+        const OWNER_SAFE_PREPARE: bool = false;
+        if !OWNER_SAFE_PREPARE {
+            return None;
+        }
+        if !crate::config::pg_trickle_use_prepared_statements()
+            || crate::config::effective_pooler_compat(st.pooler_compatibility_mode)
+            || st.st_partition_key.is_some()
+            || self.merge_sql_template.contains("__PGS_PREV_LSN_pgt_")
+            || self.merge_sql_template.contains("__PGS_NEW_LSN_pgt_")
+        {
+            return None;
+        }
+        Some(parameterize_lsn_template(
+            &self.merge_sql_template,
+            &self.source_oids,
+        ))
+    }
 }
 
 /// P-8: Default capacity for the MERGE template `LruCache`.
@@ -1589,7 +1606,7 @@ pub(crate) fn resolve_lsn_placeholders(
                     "FALSE /* B3-1: zero-change source pruned */",
                 );
             } else {
-                // Cleanup SQL or other patterns that don't use `c.lsn` alias.
+                // Other patterns that don't use the `c.lsn` alias.
                 sql = sql.replace(
                     &format!("__PGS_PREV_LSN_{oid}__"),
                     &prev_frontier.get_base_lsn(oid),
@@ -1751,8 +1768,6 @@ pub(crate) fn maybe_evict_lru_cache_entry() {
 
 fn estimate_cached_merge_template_bytes(entry: &CachedMergeTemplate) -> usize {
     entry.merge_sql_template.len()
-        + entry.parameterized_merge_sql.len()
-        + entry.cleanup_sql_template.len()
         + entry.trigger_delete_template.len()
         + entry.trigger_update_template.len()
         + entry.trigger_insert_template.len()
@@ -2623,22 +2638,6 @@ pub fn prewarm_merge_cache(st: &StreamTableMeta) {
         st.st_partition_key.is_some(),
     );
 
-    // Build cleanup template.
-    let cleanup_schema = crate::config::pg_trickle_change_buffer_schema().replace('"', "\"\"");
-    let cleanup_stmts: Vec<String> = source_oids
-        .iter()
-        .map(|oid| {
-            // CITUS-4: Use stable buffer name for DELETE; keep OID-keyed LSN tokens.
-            let buf_name = crate::cdc::buffer_base_name_for_oid(pg_sys::Oid::from(*oid));
-            format!(
-                "DELETE FROM \"{cleanup_schema}\".{buf_name} \
-                 WHERE lsn > '__PGS_PREV_LSN_{oid}__'::pg_lsn \
-                 AND lsn <= '__PGS_NEW_LSN_{oid}__'::pg_lsn",
-            )
-        })
-        .collect();
-    let cleanup_template = cleanup_stmts.join(";");
-
     // PERF-2: Use the hash pre-computed at CREATE/ALTER time and stored in the
     // catalog.  Fall back to computing it if the stored value is 0 (e.g. rows
     // that existed before the v0.59.0 upgrade and haven't been ALTERed yet).
@@ -2653,9 +2652,6 @@ pub fn prewarm_merge_cache(st: &StreamTableMeta) {
         }
         hasher.finish()
     };
-
-    // D-2: Parameterize MERGE template for prepared-statement execution.
-    let parameterized_merge_sql = parameterize_lsn_template(&merge_template, source_oids);
 
     // ── User-trigger explicit DML templates ──────────────────────────
     //
@@ -2703,10 +2699,8 @@ pub fn prewarm_merge_cache(st: &StreamTableMeta) {
         planning_version: crate::dvm::planner::TEMPLATE_FORMAT_VERSION,
         // PERF-3: convert to Arc<str> so cache-hit clones are O(1).
         merge_sql_template: merge_template.into(),
-        parameterized_merge_sql: parameterized_merge_sql.into(),
         source_oids: source_oids.clone(),
         required_bounded_sources: delta_result.required_bounded_sources.clone(),
-        cleanup_sql_template: cleanup_template.into(),
         trigger_delete_template: trigger_delete_template.into(),
         trigger_update_template: trigger_update_template.into(),
         trigger_insert_template: trigger_insert_template.into(),
@@ -2868,6 +2862,61 @@ mod tests {
             result.contains("\"my\"\"col\""),
             "double-quote in col name should be escaped: got {result}"
         );
+    }
+
+    #[test]
+    fn cache_bytes_and_lsn_bindings_cover_only_active_templates() {
+        for count in [1, 16, 64] {
+            let source_oids: Vec<u32> = (1..=count).collect();
+            let mut prev = Frontier::new();
+            let mut next = Frontier::new();
+            let mut template = Vec::new();
+            let mut expected = Vec::new();
+            for oid in &source_oids {
+                let low = format!("0/{oid:X}");
+                let high = format!("1/{oid:X}");
+                let ts = "2026-01-01T00:00:00Z";
+                prev.set_base_source(*oid, low.clone(), ts.into());
+                next.set_base_source(*oid, high.clone(), ts.into());
+                template.push(format!(
+                    "SELECT '__PGS_PREV_LSN_{oid}__'::pg_lsn, '__PGS_NEW_LSN_{oid}__'::pg_lsn"
+                ));
+                expected.push(format!("SELECT '{low}'::pg_lsn, '{high}'::pg_lsn"));
+            }
+            let delta = template.join(" UNION ALL ");
+            let merge = format!("MERGE INTO t USING ({delta}) d ON true WHEN MATCHED THEN DELETE");
+            let entry = CachedMergeTemplate {
+                defining_query_hash: 1,
+                statistics_epoch: "epoch".into(),
+                planning_version: crate::dvm::planner::TEMPLATE_FORMAT_VERSION,
+                merge_sql_template: merge.as_str().into(),
+                source_oids,
+                required_bounded_sources: HashSet::new(),
+                trigger_delete_template: "delete".into(),
+                trigger_update_template: "update".into(),
+                trigger_insert_template: "insert".into(),
+                trigger_using_template: delta.as_str().into(),
+                delta_sql_template: delta.as_str().into(),
+                is_all_algebraic: false,
+                is_deduplicated: true,
+            };
+            let active_bytes = merge.len() + 2 * delta.len() + "epochdeleteupdateinsert".len();
+            assert_eq!(
+                estimate_cached_merge_template_bytes(&entry),
+                active_bytes + std::mem::size_of_val(entry.source_oids.as_slice())
+            );
+            let hit = entry.clone();
+            assert!(Arc::ptr_eq(&entry.merge_sql_template, &hit.merge_sql_template));
+            let bound = resolve_lsn_placeholders(
+                &hit.merge_sql_template,
+                &hit.source_oids,
+                &prev,
+                &next,
+                &HashSet::new(),
+            )
+            .unwrap();
+            assert_eq!(bound, merge.replace(&delta, &expected.join(" UNION ALL ")));
+        }
     }
 
     // ── parameterize_lsn_template ───────────────────────────────────
