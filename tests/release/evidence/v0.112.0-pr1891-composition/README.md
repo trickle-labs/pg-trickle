@@ -506,7 +506,7 @@ and action-boundary witness; public hypertable retention remains disabled.
 Frozen v0.112.0 release-package qualification remains a release gate, separate
 from this development-package PR proof.
 
-## Final ready-stage evidence on PR head `b7ca6b7`
+## Ready-stage checkpoint on PR head `b7ca6b7` (historical; superseded below)
 
 PR #1891 is ready at `b7ca6b777ed010bbfb80817de7e77cfde370e6e6`, based on
 `2e377eebfa3f510d3ffde0b08761b8f6b8f101f1`. Hosted ready-stage CI used the
@@ -577,3 +577,49 @@ The development-package results above do not replace final frozen v0.112.0
 release-package qualification. Public hypertable retention remains disabled;
 PR #1889 owns retention-baseline and action-boundary proof, and Stage B2 owns
 public admission and activation.
+
+## Final merged qualification on PR head `1aa5420` / candidate `f437d76d`
+
+PR #1891 merged through the mandatory squash merge queue on 2026-12-29.
+Examined base: `2e377eebfa3f510d3ffde0b08761b8f6b8f101f1`. Exact PR head:
+`1aa54206ddfdd539a5b8d8e869091c696ac9542a`. Integrated candidate and
+resulting main revision: `f437d76dc7d88d138dc7aa374224337092db7961`.
+Runtime/test source remains `e5a5df3ad8363e55d1bde41887fe1ea50b162779`.
+
+| Evidence | Exact revision | Expected / executed | Result |
+|---|---|---:|---|
+| Full Tier B: PostgreSQL 18.7 + TimescaleDB 2.31.2, 2.32.1, 2.32.3 and native; AMD64 + ARM64 | `e5a5df3` | 254 / 254 | Pass, zero failures/retries/skips/exclusions |
+| Supported v0.106.1→0.111.0 direct pg_trickle upgrade | `e5a5df3` package | 47 / 47 per architecture | Pass, zero failures/retries/skips |
+| Final-head selected TimescaleDB 2.32.3 and native PG18.7 cells | `1aa5420` | 94 / 94 | Pass across AMD64 + ARM64 |
+| Final-head Linux unit, integration, light E2E, sensitive E2E | `1aa5420` | 2,893; 237; 1,461; 1,102 | All pass; two recovery repetitions pass |
+| Merge-group PR correctness and pgvector verdict | `f437d76d` | required checks | Both pass |
+
+Hosted sources: Tier B [52539653876](https://github.com/trickle-labs/pg-trickle/actions/runs/52539653876),
+final-head CI [52576258142](https://github.com/trickle-labs/pg-trickle/actions/runs/52576258142),
+TimescaleDB [52576258097](https://github.com/trickle-labs/pg-trickle/actions/runs/52576258097),
+pgvector [52576258011](https://github.com/trickle-labs/pg-trickle/actions/runs/52576258011),
+S1 [52576258085](https://github.com/trickle-labs/pg-trickle/actions/runs/52576258085),
+merge-group CI [52585179824](https://github.com/trickle-labs/pg-trickle/actions/runs/52585179824),
+and merge-group pgvector [52585179659](https://github.com/trickle-labs/pg-trickle/actions/runs/52585179659).
+The S1 exact-head candidate completed 300 admissions at 41.76 cases/minute,
+above the 35/minute merge floor. The separate paired-current-main comparison
+step was skipped by the merge-mode selector. Exact payload/library hashes,
+image IDs, raw reports, actual strategy evidence and failed attempts remain
+in the artifacts listed in earlier sections and workflow runs.
+
+The mandatory merge-group CI and pgvector verdict passed on `f437d76d`, which
+is main after merge. Independent review found no blocking issue. Its
+nonblocking limits remain the potentially vacuous post-frontier marker count
+after cleanup and the two-consumer witness’s lack of direct coverage for the
+current-XID-above-bound branch. The original AMD64 APPEND_ONLY assertion
+failure remains preserved as an incorrect test expectation for valid
+APPEND_ONLY execution; other failed attempts retain their actual dispositions.
+
+Stage B1 receives ordinary SQL/lifecycle compatibility evidence and reusable
+recovery fixtures, not a retention-specific witness. #1891 did not exercise
+retention-enabled TRIM or prove retention state survives restart/restore.
+PR #1889 owns its per-consumer retention baseline and action-boundary proof.
+Public hypertable retention remains disabled and Stage B2 owns public
+admission and activation. Post-merge push workflows are tracked separately.
+Frozen exact v0.112.0 release-package qualification remains a mandatory
+release gate; all package evidence above is for development package 0.111.0.
