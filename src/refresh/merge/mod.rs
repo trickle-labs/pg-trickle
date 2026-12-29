@@ -1259,6 +1259,9 @@ fn execute_differential_refresh_inner(
     crate::refresh::clear_last_cost_evidence();
     crate::refresh::set_last_ann_churn_operations(None);
     set_effective_mode("DIFFERENTIAL");
+    // Decide once per refresh, before entering the stream owner's context.
+    // Keep timing evidence for strategy selection even with INFO output off.
+    let log_profile = crate::config::pg_trickle_log_refresh_profile();
     validate_differential_refresh_inputs(st, prev_frontier)?;
     crate::api::clear_distance_snapshot();
 
@@ -3718,13 +3721,15 @@ fn execute_differential_refresh_inner(
                 });
             }
 
-            pgrx::info!(
-                "[PGS_PROFILE] decision={:.2}ms insert_exec={:.2}ms total={:.2}ms affected={} mode=APPEND_ONLY",
-                t_decision.as_secs_f64() * 1000.0,
-                t_insert.as_secs_f64() * 1000.0,
-                (t_decision + t_insert).as_secs_f64() * 1000.0,
-                rows_inserted,
-            );
+            if log_profile {
+                pgrx::info!(
+                    "[PGS_PROFILE] decision={:.2}ms insert_exec={:.2}ms total={:.2}ms affected={} mode=APPEND_ONLY",
+                    t_decision.as_secs_f64() * 1000.0,
+                    t_insert.as_secs_f64() * 1000.0,
+                    (t_decision + t_insert).as_secs_f64() * 1000.0,
+                    rows_inserted,
+                );
+            }
 
             // G12-ERM-1: Record the effective mode for this execution path.
             set_effective_mode("APPEND_ONLY");
@@ -4409,19 +4414,21 @@ fn execute_differential_refresh_inner(
                 stats.groups_emitted,
                 stats.bytes_copied,
             );
-            pgrx::info!(
-                "[PGS_VECTOR_AGG] rows={} pages={} groups={} rescans={} bytes={} max_page_bytes={} read_ms={:.3} reduce_ms={:.3} rescan_ms={:.3} apply_ms={:.3}",
-                stats.rows_read,
-                stats.pages_completed,
-                stats.groups_emitted,
-                stats.groups_rescanned,
-                stats.bytes_copied,
-                stats.largest_page_bytes,
-                stats.read_time.as_secs_f64() * 1000.0,
-                stats.reduce_time.as_secs_f64() * 1000.0,
-                stats.rescan_time.as_secs_f64() * 1000.0,
-                stats.apply_time.as_secs_f64() * 1000.0,
-            );
+            if log_profile {
+                pgrx::info!(
+                    "[PGS_VECTOR_AGG] rows={} pages={} groups={} rescans={} bytes={} max_page_bytes={} read_ms={:.3} reduce_ms={:.3} rescan_ms={:.3} apply_ms={:.3}",
+                    stats.rows_read,
+                    stats.pages_completed,
+                    stats.groups_emitted,
+                    stats.groups_rescanned,
+                    stats.bytes_copied,
+                    stats.largest_page_bytes,
+                    stats.read_time.as_secs_f64() * 1000.0,
+                    stats.reduce_time.as_secs_f64() * 1000.0,
+                    stats.rescan_time.as_secs_f64() * 1000.0,
+                    stats.apply_time.as_secs_f64() * 1000.0,
+                );
+            }
             (
                 usize::try_from(stats.applied_rows).map_err(|_| {
                     PgTrickleError::InternalError(
@@ -4614,19 +4621,21 @@ fn execute_differential_refresh_inner(
             })?;
             let t_ins = t_ins_start.elapsed();
 
-            pgrx::info!(
-                "[PGS_PROFILE] delete_insert: materialize={:.2}ms delete={:.2}ms({}) \
-             update={:.2}ms({}) insert={:.2}ms({}) for {}.{}",
-                t_mat.as_secs_f64() * 1000.0,
-                t_del.as_secs_f64() * 1000.0,
-                del_count,
-                t_upd.as_secs_f64() * 1000.0,
-                upd_count,
-                t_ins.as_secs_f64() * 1000.0,
-                ins_count,
-                schema,
-                name,
-            );
+            if log_profile {
+                pgrx::info!(
+                    "[PGS_PROFILE] delete_insert: materialize={:.2}ms delete={:.2}ms({}) \
+                 update={:.2}ms({}) insert={:.2}ms({}) for {}.{}",
+                    t_mat.as_secs_f64() * 1000.0,
+                    t_del.as_secs_f64() * 1000.0,
+                    del_count,
+                    t_upd.as_secs_f64() * 1000.0,
+                    upd_count,
+                    t_ins.as_secs_f64() * 1000.0,
+                    ins_count,
+                    schema,
+                    name,
+                );
+            }
 
             (del_count + upd_count + ins_count, "delete_insert")
         } else if use_agg_fast_path {
@@ -4680,19 +4689,21 @@ fn execute_differential_refresh_inner(
             })?;
             let t_ins = t_ins_start.elapsed();
 
-            pgrx::info!(
-                "[PGS_PROFILE] agg_fast_path: materialize={:.2}ms delete={:.2}ms({}) \
-             update={:.2}ms({}) insert={:.2}ms({}) for {}.{}",
-                t_mat.as_secs_f64() * 1000.0,
-                t_del.as_secs_f64() * 1000.0,
-                del_count,
-                t_upd.as_secs_f64() * 1000.0,
-                upd_count,
-                t_ins.as_secs_f64() * 1000.0,
-                ins_count,
-                schema,
-                name,
-            );
+            if log_profile {
+                pgrx::info!(
+                    "[PGS_PROFILE] agg_fast_path: materialize={:.2}ms delete={:.2}ms({}) \
+                 update={:.2}ms({}) insert={:.2}ms({}) for {}.{}",
+                    t_mat.as_secs_f64() * 1000.0,
+                    t_del.as_secs_f64() * 1000.0,
+                    del_count,
+                    t_upd.as_secs_f64() * 1000.0,
+                    upd_count,
+                    t_ins.as_secs_f64() * 1000.0,
+                    ins_count,
+                    schema,
+                    name,
+                );
+            }
 
             (del_count + upd_count + ins_count, "agg_fast_path")
         } else if use_explicit_dml {
@@ -4845,18 +4856,20 @@ fn execute_differential_refresh_inner(
             })?;
             let t_ins = t_ins_start.elapsed();
 
-            pgrx::info!(
-                "[PGS_PROFILE] explicit_dml: materialize={:.2}ms delete={:.2}ms({}) update={:.2}ms({}) insert={:.2}ms({}) for {}.{}",
-                t_mat.as_secs_f64() * 1000.0,
-                t_del.as_secs_f64() * 1000.0,
-                del_count,
-                t_upd.as_secs_f64() * 1000.0,
-                upd_count,
-                t_ins.as_secs_f64() * 1000.0,
-                ins_count,
-                schema,
-                name,
-            );
+            if log_profile {
+                pgrx::info!(
+                    "[PGS_PROFILE] explicit_dml: materialize={:.2}ms delete={:.2}ms({}) update={:.2}ms({}) insert={:.2}ms({}) for {}.{}",
+                    t_mat.as_secs_f64() * 1000.0,
+                    t_del.as_secs_f64() * 1000.0,
+                    del_count,
+                    t_upd.as_secs_f64() * 1000.0,
+                    upd_count,
+                    t_ins.as_secs_f64() * 1000.0,
+                    ins_count,
+                    schema,
+                    name,
+                );
+            }
 
             if exact_signed_multiset_join
                 && !uses_reconciliation_delta
@@ -5167,20 +5180,22 @@ fn execute_differential_refresh_inner(
     };
 
     // Emit timing breakdown for profiling
-    pgrx::info!(
-        "[PGS_PROFILE] decision={:.2}ms generate+build={:.2}ms merge_exec={:.2}ms cleanup_enqueue={:.2}ms total={:.2}ms affected={} phantom_cleanup={} delta_est={} mode=INCR path={} hints={} strategy={}",
-        t_decision.as_secs_f64() * 1000.0,
-        t1.duration_since(t0).as_secs_f64() * 1000.0,
-        t2.duration_since(t1).as_secs_f64() * 1000.0,
-        t3.duration_since(t2).as_secs_f64() * 1000.0,
-        (t_decision.as_secs_f64() + t3.duration_since(t0).as_secs_f64()) * 1000.0,
-        merge_count,
-        phantom_cleanup_count,
-        total_change_count,
-        cache_path,
-        hint_tier,
-        strategy_label,
-    );
+    if log_profile {
+        pgrx::info!(
+            "[PGS_PROFILE] decision={:.2}ms generate+build={:.2}ms merge_exec={:.2}ms cleanup_enqueue={:.2}ms total={:.2}ms affected={} phantom_cleanup={} delta_est={} mode=INCR path={} hints={} strategy={}",
+            t_decision.as_secs_f64() * 1000.0,
+            t1.duration_since(t0).as_secs_f64() * 1000.0,
+            t2.duration_since(t1).as_secs_f64() * 1000.0,
+            t3.duration_since(t2).as_secs_f64() * 1000.0,
+            (t_decision.as_secs_f64() + t3.duration_since(t0).as_secs_f64()) * 1000.0,
+            merge_count,
+            phantom_cleanup_count,
+            total_change_count,
+            cache_path,
+            hint_tier,
+            strategy_label,
+        );
+    }
 
     // PERF-2 (v0.31.0): Plan-aware delta routing log.
     // When adaptive_merge_strategy = true, log a recommendation if the

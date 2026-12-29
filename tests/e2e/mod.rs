@@ -961,8 +961,7 @@ impl E2eDb {
     /// - 256 MB shared memory (`--shm-size`)
     /// - PostgreSQL tuning: `work_mem`, `effective_cache_size`,
     ///   `synchronous_commit = off`, `max_wal_size`
-    /// - `log_min_messages = info` so `[PGS_PROFILE]` lines appear
-    ///   in the container log
+    /// - Differential refresh profiles at INFO level in the container log
     ///
     /// For CPU pinning (further reduces variance), run the benchmark
     /// with Docker CPU constraints externally:
@@ -1186,7 +1185,9 @@ impl E2eDb {
             .await;
         db.execute("ALTER SYSTEM SET autovacuum_vacuum_cost_limit = '1000'")
             .await;
-        // Enable INFO logging so [PGS_PROFILE] lines appear in server stderr
+        // Benchmark readers parse both [PGS_PROFILE] and [PGS_VECTOR_AGG].
+        db.execute("ALTER SYSTEM SET pg_trickle.log_refresh_profile = on")
+            .await;
         db.execute("ALTER SYSTEM SET log_min_messages = 'info'")
             .await;
         // Raise the scheduler tick interval to its maximum so the background
@@ -1196,6 +1197,8 @@ impl E2eDb {
         db.execute("ALTER SYSTEM SET pg_trickle.scheduler_interval_ms = '60000'")
             .await;
         db.reload_config_and_wait().await;
+        db.wait_for_setting("pg_trickle.log_refresh_profile", "on")
+            .await;
 
         db
     }
