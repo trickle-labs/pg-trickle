@@ -1101,14 +1101,133 @@ async fn test_upgrade_preserves_existing_vector_expression_index() {
     )
     .await;
     db.execute("CREATE INDEX upgrade_existing_ann ON upgrade_index_st USING hnsw ((embedding::vector(3)) vector_l2_ops)").await;
-    // Protected reinitialization can replace index storage without replacing its catalog identity.
-    let before: (i64, String) = sqlx::query_as("SELECT c.oid::bigint, format_type(a.atttypid, a.atttypmod) FROM pg_class c JOIN pg_attribute a ON a.attrelid='upgrade_index_st'::regclass AND a.attname='embedding' WHERE c.oid='upgrade_existing_ann'::regclass")
-        .fetch_one(&db.pool).await.expect("inspect pre-upgrade index and type");
+
+    async fn index_state(db: &E2eDb) -> serde_json::Value {
+        db.query_scalar(
+            r#"
+                SELECT jsonb_build_object(
+                    'index_oid', idx.oid::bigint,
+                    'filenode', pg_relation_filenode(idx.oid)::bigint,
+                    'definition', pg_get_indexdef(idx.oid),
+                    'access_method', am.amname,
+                    'operator_class', format('%I.%I', opn.nspname, op.opcname),
+                    'vector_column_type', format_type(a.atttypid, a.atttypmod),
+                    'valid', i.indisvalid, 'ready', i.indisready, 'live', i.indislive
+                )
+                FROM pg_class idx
+                JOIN pg_index i ON i.indexrelid = idx.oid
+                JOIN pg_am am ON am.oid = idx.relam
+                JOIN pg_opclass op ON op.oid = i.indclass[0]
+                JOIN pg_namespace opn ON opn.oid = op.opcnamespace
+                JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attname = 'embedding'
+                WHERE idx.oid = 'upgrade_existing_ann'::regclass
+            "#,
+        )
+        .await
+    }
+
+    fn assert_index_contract(expected: &serde_json::Value, actual: &serde_json::Value) {
+        for field in [
+            "index_oid",
+            "definition",
+            "access_method",
+            "operator_class",
+            "vector_column_type",
+        ] {
+            assert_eq!(expected[field], actual[field], "ANN index {field} changed");
+        }
+        for field in ["valid", "ready", "live"] {
+            assert_eq!(expected[field], true, "ANN index was not {field}");
+            assert_eq!(actual[field], true, "ANN index is not {field}");
+        }
+    }
+
+    async fn assert_indexed_search(db: &E2eDb, vector: &str, expected_id: i32) {
+        let mut tx = db.pool.begin().await.expect("begin ANN plan check");
+        sqlx::query("SET LOCAL enable_seqscan = off")
+            .execute(&mut *tx)
+            .await
+            .expect("force ANN index eligibility");
+        let plan: serde_json::Value = sqlx::query_scalar(
+            r#"
+                EXPLAIN (FORMAT JSON)
+                SELECT id FROM upgrade_index_st
+                ORDER BY (embedding::vector(3)) <-> $1::vector
+                LIMIT 1
+            "#,
+        )
+        .bind(vector)
+        .fetch_one(&mut *tx)
+        .await
+        .expect("explain vector search");
+        assert!(
+            plan.to_string().contains("upgrade_existing_ann"),
+            "pre-existing ANN index must remain planner-eligible: {plan}"
+        );
+        let nearest: i32 = sqlx::query_scalar(
+            r#"
+                SELECT id FROM upgrade_index_st
+                ORDER BY (embedding::vector(3)) <-> $1::vector
+                LIMIT 1
+            "#,
+        )
+        .bind(vector)
+        .fetch_one(&mut *tx)
+        .await
+        .expect("run indexed vector search");
+        assert_eq!(nearest, expected_id, "indexed vector search result changed");
+        tx.rollback().await.expect("end ANN plan check");
+    }
+
+    let before_migration = index_state(&db).await;
+    assert_eq!(before_migration["access_method"], "hnsw");
+    assert_eq!(before_migration["operator_class"], "public.vector_l2_ops");
+    assert_eq!(before_migration["vector_column_type"], "vector(3)");
+    assert_indexed_search(&db, "[1,0,0]", 1).await;
+    db.assert_st_matches_query(
+        "upgrade_index_st",
+        "SELECT id, embedding FROM upgrade_index_src",
+    )
+    .await;
     install_candidate(&mut db, true).await;
     db.execute(UPDATE_TO_CURRENT).await;
-    db.execute("SELECT pgtrickle.resume_all()").await;
-    db.execute("UPDATE upgrade_index_src SET embedding='[0,0,1]' WHERE id=2")
+
+    // Migration itself must preserve the live index file. Recovery is a
+    // separate authorized operation and may rebuild it while preserving the
+    // logical index contract.
+    let after_migration = index_state(&db).await;
+    assert_index_contract(&before_migration, &after_migration);
+    assert_eq!(
+        before_migration["filenode"], after_migration["filenode"],
+        "extension migration must preserve the existing ANN index filenode"
+    );
+    assert_indexed_search(&db, "[1,0,0]", 1).await;
+    db.assert_st_matches_query(
+        "upgrade_index_st",
+        "SELECT id, embedding FROM upgrade_index_src",
+    )
+    .await;
+
+    let stale_request: i64 = db
+        .query_scalar(
+            "SELECT pgtrickle.request_ann_maintenance(\
+                'upgrade_index_st'::regclass::oid, 'upgrade_existing_ann'::regclass::oid)",
+        )
         .await;
+    let requested_filenode: i64 = sqlx::query_scalar(
+        "SELECT index_filenode::bigint FROM pgtrickle.pgt_ann_maintenance_requests \
+         WHERE request_id = $1",
+    )
+    .bind(stale_request)
+    .fetch_one(&db.pool)
+    .await
+    .expect("read requested index incarnation");
+    assert_eq!(
+        after_migration["filenode"].as_i64(),
+        Some(requested_filenode),
+        "maintenance request must bind to the post-migration physical index"
+    );
+
     let (previous, legacy_unbound): (i64, bool) = sqlx::query_as(
         "SELECT max(h.refresh_id), bool_and(h.contract_generation IS NULL) \
          FROM pgtrickle.pgt_refresh_history h JOIN pgtrickle.pgt_stream_tables s USING (pgt_id) \
@@ -1120,6 +1239,49 @@ async fn test_upgrade_preserves_existing_vector_expression_index() {
     assert!(
         legacy_unbound,
         "migration must leave pre-upgrade history unbound"
+    );
+
+    // Hold the per-stream scheduler barrier across both explicit refreshes.
+    // pause_scheduler drains admitted jobs before returning; resume_all only
+    // releases the upgrade's global capture gate and leaves this node paused.
+    db.execute("SELECT pgtrickle.pause_scheduler(ARRAY['public.upgrade_index_st'])")
+        .await;
+    db.execute("SELECT pgtrickle.resume_all()").await;
+    let active_jobs: i64 = db
+        .query_scalar(
+            r#"
+                SELECT count(*) FROM pgtrickle.pgt_scheduler_jobs j
+                JOIN pgtrickle.pgt_stream_tables s ON j.member_pgt_ids && ARRAY[s.pgt_id]
+                WHERE s.pgt_name = 'upgrade_index_st' AND j.status IN ('QUEUED', 'RUNNING')
+            "#,
+        )
+        .await;
+    assert_eq!(
+        active_jobs, 0,
+        "scheduler pause must drain this stream table"
+    );
+    let after_resume: i64 = db
+        .query_scalar(
+            r#"
+                SELECT COALESCE(max(h.refresh_id), 0)
+                FROM pgtrickle.pgt_refresh_history h
+                JOIN pgtrickle.pgt_stream_tables s USING (pgt_id)
+                WHERE s.pgt_name = 'upgrade_index_st'
+            "#,
+        )
+        .await;
+    assert_eq!(
+        after_resume, previous,
+        "scheduler must not recover or maintain the stream table before the explicit refresh"
+    );
+
+    db.execute("UPDATE upgrade_index_src SET embedding='[0,0,1]' WHERE id=2")
+        .await;
+    let before_reinitialize = index_state(&db).await;
+    assert_index_contract(&after_migration, &before_reinitialize);
+    assert_eq!(
+        after_migration["filenode"], before_reinitialize["filenode"],
+        "source-only writes must not replace the stream table's ANN index"
     );
     db.execute_seq(&[
         "SET pg_trickle.refresh_strategy = 'differential'",
@@ -1160,6 +1322,51 @@ async fn test_upgrade_preserves_existing_vector_expression_index() {
         baseline_equal,
         "protected upgrade recovery must match the source"
     );
+
+    let after_reinitialize = index_state(&db).await;
+    assert_index_contract(&after_migration, &after_reinitialize);
+    assert_ne!(
+        after_migration["filenode"], after_reinitialize["filenode"],
+        "the protected REINITIALIZE must be the operation that rewrites the index"
+    );
+    assert_indexed_search(&db, "[0,0,1]", 2).await;
+    db.assert_st_matches_query(
+        "upgrade_index_st",
+        "SELECT id, embedding FROM upgrade_index_src",
+    )
+    .await;
+
+    let stale_status: serde_json::Value =
+        sqlx::query_scalar("SELECT pgtrickle.ann_maintenance_request($1)")
+            .bind(stale_request)
+            .fetch_one(&db.pool)
+            .await
+            .expect("inspect maintenance intent after physical index replacement");
+    assert_eq!(stale_status["identity_current"], false);
+    let stale_claim =
+        sqlx::query_scalar::<_, serde_json::Value>("SELECT pgtrickle.claim_ann_maintenance($1)")
+            .bind(stale_request)
+            .fetch_one(&db.pool)
+            .await;
+    assert!(
+        stale_claim.is_err(),
+        "a stale index-incarnation request must not claim the replacement index"
+    );
+    let (request_state, claim_count): (String, i64) = sqlx::query_as(
+        r#"
+            SELECT r.state, count(c.request_id)
+            FROM pgtrickle.pgt_ann_maintenance_requests r
+            LEFT JOIN pgtrickle.pgt_ann_maintenance_claims c ON c.request_id = r.request_id
+            WHERE r.request_id = $1
+            GROUP BY r.state
+        "#,
+    )
+    .bind(stale_request)
+    .fetch_one(&db.pool)
+    .await
+    .expect("verify stale request remains unclaimed");
+    assert_eq!((request_state.as_str(), claim_count), ("REQUESTED", 0));
+
     db.execute_seq(&[
         "SET pg_trickle.refresh_strategy = 'differential'",
         "SET pg_trickle.differential_max_change_ratio = 0",
@@ -1193,31 +1400,27 @@ async fn test_upgrade_preserves_existing_vector_expression_index() {
         (true, "DIFFERENTIAL", "COMPLETED", false, true),
         "upgraded stream must catch up differentially after protected recovery"
     );
-    let after: (i64, String, bool) = sqlx::query_as("SELECT c.oid::bigint, format_type(a.atttypid, a.atttypmod), i.indisvalid AND i.indisready FROM pg_class c JOIN pg_index i ON i.indexrelid=c.oid JOIN pg_attribute a ON a.attrelid='upgrade_index_st'::regclass AND a.attname='embedding' WHERE c.oid='upgrade_existing_ann'::regclass")
-        .fetch_one(&db.pool).await.expect("inspect post-upgrade index and type");
-    assert_eq!((after.0, after.1), before);
-    assert!(
-        after.2,
-        "pre-existing ANN index must remain valid and ready"
+    let after_differential = index_state(&db).await;
+    assert_index_contract(&after_reinitialize, &after_differential);
+    assert_eq!(
+        after_reinitialize["filenode"], after_differential["filenode"],
+        "ordinary differential maintenance must preserve the rebuilt index filenode"
+    );
+    println!(
+        "ANN upgrade filenodes: before migration={}, after migration={}, after protected REINITIALIZE={}, after differential={}",
+        before_migration["filenode"],
+        after_migration["filenode"],
+        after_reinitialize["filenode"],
+        after_differential["filenode"],
     );
     let equal: bool = db.query_scalar("SELECT NOT EXISTS ((SELECT id, embedding FROM upgrade_index_st EXCEPT ALL SELECT id, embedding FROM upgrade_index_src) UNION ALL (SELECT id, embedding FROM upgrade_index_src EXCEPT ALL SELECT id, embedding FROM upgrade_index_st))").await;
     assert!(equal, "upgraded stream must match the source");
-    let mut tx = db
-        .pool
-        .begin()
-        .await
-        .expect("begin upgraded index plan check");
-    sqlx::query("SET LOCAL enable_seqscan = off")
-        .execute(&mut *tx)
-        .await
-        .expect("force index eligibility");
-    let plan: serde_json::Value = sqlx::query_scalar("EXPLAIN (FORMAT JSON) SELECT id FROM upgrade_index_st ORDER BY (embedding::vector(3)) <-> '[1,0,0]'::vector LIMIT 1")
-        .fetch_one(&mut *tx).await.expect("explain upgraded vector search");
-    assert!(
-        plan.to_string().contains("upgrade_existing_ann"),
-        "upgraded index must remain eligible: {plan}"
-    );
-    tx.rollback().await.expect("end upgraded plan check");
+    assert_indexed_search(&db, "[0,0,2]", 2).await;
+    db.assert_st_matches_query(
+        "upgrade_index_st",
+        "SELECT id, embedding FROM upgrade_index_src",
+    )
+    .await;
 }
 
 /// A real catalog upgrade must leave old join history unbound so it cannot
