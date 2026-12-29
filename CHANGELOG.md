@@ -173,6 +173,8 @@ follows [Semantic Versioning](https://semver.org/) (see
 
 ### Fixed
 
+- **Report changes to ranked results accurately.** When an ordered stream table uses `LIMIT`, a refresh could report unchanged winners as new rows and omit rows that left the ranking. Downstream tables now receive the changes between the previous and current results, including pages selected with `OFFSET`.
+
 - **Keep outer join counts accurate when both tables change.** A refresh could double-count or drop rows when a key gained its first match or lost its last match while another row with that key arrived. Grouped queries now distinguish keys with the same name and aggregate aliases that reuse a key name. Compare existing results with the original query and [reinitialize](docs/SQL_REFERENCE.md#pgtricklereinitialize_stream_table) affected streams only if the source still contains the required history.
 
 - **See when a differential refresh rebuilt the whole table.** The refresh message now reports a full fallback when the engine switches to a full refresh internally.

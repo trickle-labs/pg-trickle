@@ -7,6 +7,8 @@
 //! Prerequisites: `./tests/build_e2e_image.sh`
 
 mod e2e;
+#[path = "common/topk_capture.rs"]
+mod topk_capture;
 
 use e2e::E2eDb;
 
@@ -1588,4 +1590,11 @@ async fn test_topk_export_definition_offset_differential_verbatim_replay() {
         .await;
     db.refresh_st("topk_exp_off").await;
     db.assert_st_matches_query("topk_exp_off", query).await;
+}
+
+#[tokio::test]
+async fn test_topk_downstream_capture() {
+    let db = E2eDb::new().await.with_extension().await;
+    e2e::disable_scheduler(&db).await;
+    topk_capture::assert_downstream_capture(&db, false).await;
 }

@@ -50,7 +50,10 @@ pub fn execute_topk_refresh(st: &StreamTableMeta) -> Result<(i64, i64), PgTrickl
         schema.replace('"', "\"\""),
         name.replace('"', "\"\""),
     );
-    let pre_table_basename = format!("__pgt_topk_state_{}", st.pgt_id);
+    // Accounting and downstream capture must compare against the same winners.
+    // Create the shared diff's scratch table with bookkeeping privileges, then
+    // copy every occurrence under the stream owner's identity before MERGE.
+    let pre_table_basename = format!("__pgt_pre_{}", st.pgt_id);
     let pre_select = format!("SELECT * FROM {quoted_table}");
     let pre_table = crate::refresh::prepare_owner_temp_table(st, &pre_table_basename, &pre_select)?;
     crate::refresh::with_stream_owner(st, || {
@@ -67,26 +70,6 @@ pub fn execute_topk_refresh(st: &StreamTableMeta) -> Result<(i64, i64), PgTrickl
                 reason: "downstream consumers require at least one user column".to_string(),
             });
         }
-        let col_list = cols
-            .iter()
-            .map(|col| format!("\"{}\"", col.replace('"', "\"\"")))
-            .collect::<Vec<_>>()
-            .join(", ");
-        let pre_select = format!("SELECT __pgt_row_id, {col_list} FROM {quoted_table}");
-        // pre_select only references the ST's own fully-qualified storage
-        // relation, and this table must stay readable by the privileged
-        // downstream-diff capture call later, so this intentionally runs
-        // un-wrapped (privileged).
-        crate::refresh::prepare_owner_temp_table(
-            st,
-            &format!("__pgt_pre_{}", st.pgt_id),
-            &pre_select,
-        )
-        .map_err(|e| PgTrickleError::RefreshFinalizationFailed {
-            pgt_id: st.pgt_id,
-            stage: "topk downstream snapshot".to_string(),
-            reason: e.to_string(),
-        })?;
         Some(cols)
     } else {
         None
@@ -166,7 +149,7 @@ pub fn execute_topk_refresh(st: &StreamTableMeta) -> Result<(i64, i64), PgTrickl
 
     let changed_columns = col_list
         .iter()
-        .map(|col| format!("t.{col} IS DISTINCT FROM p.{col}"))
+        .map(|col| observable_change_sql(&format!("t.{col}"), &format!("p.{col}")))
         .collect::<Vec<_>>()
         .join(" OR ");
     let counts_sql = format!(

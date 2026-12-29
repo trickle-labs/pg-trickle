@@ -24235,6 +24235,18 @@
       "observed_light_s": null,
       "observed_full_s": 4.359
     },
+    "e2e_scheduler_tests::test_scheduler_topk_downstream_capture": {
+      "allocation": "full_only",
+      "features": "pg18",
+      "harness": "custom E2E container (shared_preload_libraries + logical WAL + bgworker)",
+      "risk_surface": "Scheduled TopK with OFFSET and downstream consumers",
+      "assertion": "Compare exact change events before child refresh and check rollback on publication failure",
+      "isolation": "isolated",
+      "dual_reason": null,
+      "cfg_note": null,
+      "observed_light_s": null,
+      "observed_full_s": null
+    },
     "e2e_scheduler_tests::test_scheduler_idle_polling_clients_do_not_trigger_load_shedding": {
       "allocation": "full_only",
       "features": "pg18",
@@ -28301,6 +28313,18 @@
       "dual_reason": null,
       "cfg_note": null,
       "observed_light_s": 0.876,
+      "observed_full_s": null
+    },
+    "e2e_topk_tests::test_topk_downstream_capture": {
+      "allocation": "light_only",
+      "features": "light-e2e",
+      "harness": "stock PG 18.6 with packaged extension",
+      "risk_surface": "Manual TopK refresh with downstream consumers",
+      "assertion": "Compare exact change events before child refresh and check rollback on publication failure",
+      "isolation": "parallel",
+      "dual_reason": null,
+      "cfg_note": null,
+      "observed_light_s": null,
       "observed_full_s": null
     },
     "e2e_topk_tests::test_topk_refresh_delete_top_row": {
