@@ -1401,7 +1401,7 @@ markers returned by the delta insert. Only one summary row crosses SPI.
 `apply_ms` covers target DML, excluding planner preparation and cleanup.
 Insert-only windows keep the ordinary insert without the counts.
 
-**Not eligible:**
+**Not eligible for the algebraic explicit DML path:**
 - Queries with SEMI_ALGEBRAIC aggregates (MIN, MAX) — these may require
   group-rescan on extremum deletion
 - Queries with GROUP_RESCAN aggregates (STRING_AGG, ARRAY_AGG, JSON_AGG, etc.)

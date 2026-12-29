@@ -55,7 +55,7 @@ async fn refresh_differential(db: &E2eDb, stream_table: &str) {
     );
 }
 
-async fn assert_vector_repair(db: &E2eDb, stream_table: &str, requested: u64) {
+async fn assert_vector_repair(db: &E2eDb, stream_table: &str, requested: u64) -> i64 {
     let detail: String = db
         .query_scalar(&format!(
             "SELECT h.refresh_reason_detail FROM pgtrickle.pgt_refresh_history h \
@@ -78,6 +78,7 @@ async fn assert_vector_repair(db: &E2eDb, stream_table: &str, requested: u64) {
     for key in ["finalize_ms", "apply_ms"] {
         assert!(stats[key].as_f64().is_some_and(|ms| ms >= 0.0), "{stats}");
     }
+    evidence["output_rows_changed"].as_i64().expect("DML count")
 }
 
 async fn refresh_vector_st(db: &E2eDb, stream_table: &str) {
@@ -249,6 +250,17 @@ async fn test_vector_aggregate_selected_for_bounded_mixed_pages_and_text_key_fal
         "vector_agg"
     );
     assert_vector_repair(&db, "vector_extreme_st", 0).await;
+
+    // The delete image requests repair, but changing a middle value
+    // preserves both extrema and the count. No delta row should be applied.
+    db.execute("UPDATE vector_extreme_source SET val = 12 WHERE id = 1")
+        .await;
+    refresh_vector_st(&db, "vector_extreme_st").await;
+    db.assert_st_matches_query("vector_extreme_st", extreme_query)
+        .await;
+    let changed = assert_vector_repair(&db, "vector_extreme_st", 1).await;
+    assert_eq!(changed, 0);
+
     db.execute("DELETE FROM vector_extreme_source WHERE id IN (3, 4)")
         .await;
     refresh_vector_st(&db, "vector_extreme_st").await;
