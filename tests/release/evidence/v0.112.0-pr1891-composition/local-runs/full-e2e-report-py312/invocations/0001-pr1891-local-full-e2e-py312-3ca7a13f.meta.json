@@ -1,0 +1,42 @@
+{
+  "schema": "pg-trickle-test-invocation-v1",
+  "invocation_id": "0001-pr1891-local-full-e2e-py312-3ca7a13f",
+  "seq": 1,
+  "label": "pr1891-local-full-e2e-py312",
+  "runner": "nextest",
+  "run_id": "full-e2e-36116-1798515340",
+  "run_attempt": "2",
+  "commit_sha": "6f96304c587dbd20993da9282a9b76004e01213f",
+  "job_name": "pr1891-local-full-e2e-py312",
+  "command": [
+    "cargo",
+    "nextest",
+    "run",
+    "--test",
+    "e2e_*",
+    "--retries",
+    "0",
+    "--no-fail-fast"
+  ],
+  "exit_code": 100,
+  "status": "missing_report",
+  "error": "nextest did not produce /private/tmp/pg-trickle3-pr1891/target/nextest/ci/junit.xml",
+  "expected_targets": [],
+  "expected_cases": [],
+  "missing_expected_cases": [],
+  "allow_zero_tests": false,
+  "attempt": 2,
+  "junit_file": null,
+  "junit_sha256": null,
+  "counts": {
+    "tests": 0,
+    "passed": 0,
+    "failed": 0,
+    "errors": 0,
+    "skipped": 0,
+    "flaky_reruns": 0
+  },
+  "observed_cases": [],
+  "started_at": "2026-12-29T03:36:12.361555+00:00",
+  "completed_at": "2026-12-29T04:38:52.661106+00:00"
+}

@@ -1,0 +1,187 @@
+{
+  "schema": "pg-trickle-test-invocation-v1",
+  "invocation_id": "0001-pr1891-reconciliation-delta-regression-aaba5148",
+  "seq": 1,
+  "label": "pr1891-reconciliation-delta-regression",
+  "runner": "nextest",
+  "run_id": "full-e2e-reconciliation-delta-20261229",
+  "run_attempt": "1",
+  "commit_sha": "6f96304c587dbd20993da9282a9b76004e01213f",
+  "job_name": "pr1891-reconciliation-delta-regression",
+  "command": [
+    "cargo",
+    "nextest",
+    "run",
+    "--profile",
+    "ci",
+    "--test",
+    "e2e_graph_keyless_snapshot_tests",
+    "--retries",
+    "0",
+    "--no-fail-fast",
+    "--test-threads",
+    "1"
+  ],
+  "exit_code": 0,
+  "status": "ok",
+  "error": null,
+  "expected_targets": [],
+  "expected_cases": [],
+  "missing_expected_cases": [],
+  "allow_zero_tests": false,
+  "attempt": 1,
+  "junit_file": "0001-pr1891-reconciliation-delta-regression-aaba5148.junit.xml",
+  "junit_sha256": "d940f7a56857d101dc9f2a9ad97359b5e69b13b3f9db75c6ce3da833548449e9",
+  "counts": {
+    "tests": 14,
+    "passed": 14,
+    "failed": 0,
+    "errors": 0,
+    "skipped": 0,
+    "flaky_reruns": 0
+  },
+  "observed_cases": [
+    {
+      "id": "e2e_graph_keyless_snapshot_tests::e2e::oracle::tests::admission_classification_requires_structured_unsupported_reason",
+      "classname": "pg_trickle::e2e_graph_keyless_snapshot_tests",
+      "name": "e2e::oracle::tests::admission_classification_requires_structured_unsupported_reason",
+      "status": "passed",
+      "time": 0.014,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_graph_keyless_snapshot_tests::e2e::oracle::tests::schema_oracle_checks_names_typmods_and_collations",
+      "classname": "pg_trickle::e2e_graph_keyless_snapshot_tests",
+      "name": "e2e::oracle::tests::schema_oracle_checks_names_typmods_and_collations",
+      "status": "passed",
+      "time": 0.014,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_graph_keyless_snapshot_tests::e2e::oracle::tests::schema_oracle_rejects_type_differences_by_default",
+      "classname": "pg_trickle::e2e_graph_keyless_snapshot_tests",
+      "name": "e2e::oracle::tests::schema_oracle_rejects_type_differences_by_default",
+      "status": "passed",
+      "time": 0.013,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_graph_keyless_snapshot_tests::test_graph_exact_join_serializes_overlapping_refreshes",
+      "classname": "pg_trickle::e2e_graph_keyless_snapshot_tests",
+      "name": "test_graph_exact_join_serializes_overlapping_refreshes",
+      "status": "passed",
+      "time": 10.457,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_graph_keyless_snapshot_tests::test_graph_join_keeps_row_security_admission_barrier_after_reconciled_baseline",
+      "classname": "pg_trickle::e2e_graph_keyless_snapshot_tests",
+      "name": "test_graph_join_keeps_row_security_admission_barrier_after_reconciled_baseline",
+      "status": "passed",
+      "time": 5.06,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_graph_keyless_snapshot_tests::test_graph_keyless_snapshot_preserves_duplicate_multiplicity",
+      "classname": "pg_trickle::e2e_graph_keyless_snapshot_tests",
+      "name": "test_graph_keyless_snapshot_preserves_duplicate_multiplicity",
+      "status": "passed",
+      "time": 5.303,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_graph_keyless_snapshot_tests::test_graph_keyless_snapshots_preserve_exact_connect_split_and_delete",
+      "classname": "pg_trickle::e2e_graph_keyless_snapshot_tests",
+      "name": "test_graph_keyless_snapshots_preserve_exact_connect_split_and_delete",
+      "status": "passed",
+      "time": 5.974,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_graph_keyless_snapshot_tests::test_graph_large_join_delta_preserves_null_duplicates_rollback_and_delivery",
+      "classname": "pg_trickle::e2e_graph_keyless_snapshot_tests",
+      "name": "test_graph_large_join_delta_preserves_null_duplicates_rollback_and_delivery",
+      "status": "passed",
+      "time": 14.699,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_graph_keyless_snapshot_tests::test_graph_no_data_join_uses_defining_owner_search_path",
+      "classname": "pg_trickle::e2e_graph_keyless_snapshot_tests",
+      "name": "test_graph_no_data_join_uses_defining_owner_search_path",
+      "status": "passed",
+      "time": 8.126,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_graph_keyless_snapshot_tests::test_graph_rowwise_join_delivers_bulk_duplicates_across_mutation_cycles",
+      "classname": "pg_trickle::e2e_graph_keyless_snapshot_tests",
+      "name": "test_graph_rowwise_join_delivers_bulk_duplicates_across_mutation_cycles",
+      "status": "passed",
+      "time": 54.532,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_graph_keyless_snapshot_tests::test_graph_rowwise_join_failed_refresh_rolls_back_and_recovers",
+      "classname": "pg_trickle::e2e_graph_keyless_snapshot_tests",
+      "name": "test_graph_rowwise_join_failed_refresh_rolls_back_and_recovers",
+      "status": "passed",
+      "time": 6.835,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_graph_keyless_snapshot_tests::test_graph_rowwise_join_query_alter_replaces_storage_and_refreshes",
+      "classname": "pg_trickle::e2e_graph_keyless_snapshot_tests",
+      "name": "test_graph_rowwise_join_query_alter_replaces_storage_and_refreshes",
+      "status": "passed",
+      "time": 13.073,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_graph_keyless_snapshot_tests::test_graph_rowwise_join_reconciles_stale_contract_baseline",
+      "classname": "pg_trickle::e2e_graph_keyless_snapshot_tests",
+      "name": "test_graph_rowwise_join_reconciles_stale_contract_baseline",
+      "status": "passed",
+      "time": 10.311,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_graph_keyless_snapshot_tests::test_graph_small_projection_delta_preserves_temporal_null_duplicates",
+      "classname": "pg_trickle::e2e_graph_keyless_snapshot_tests",
+      "name": "test_graph_small_projection_delta_preserves_temporal_null_duplicates",
+      "status": "passed",
+      "time": 5.585,
+      "attempts": [
+        "passed"
+      ]
+    }
+  ],
+  "started_at": "2026-12-29T05:20:40.839453+00:00",
+  "completed_at": "2026-12-29T05:23:24.940208+00:00"
+}

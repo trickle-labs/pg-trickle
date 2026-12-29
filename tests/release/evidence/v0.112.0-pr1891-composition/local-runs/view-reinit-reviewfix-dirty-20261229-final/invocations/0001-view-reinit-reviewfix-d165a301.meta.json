@@ -1,0 +1,67 @@
+{
+  "schema": "pg-trickle-test-invocation-v1",
+  "invocation_id": "0001-view-reinit-reviewfix-d165a301",
+  "seq": 1,
+  "label": "view-reinit-reviewfix",
+  "runner": "nextest",
+  "run_id": "pr1891-view-reinit-reviewfix-dirty-final",
+  "run_attempt": "1",
+  "commit_sha": "7260228fd091eb27c3ad210650b5fe5dc44cdd60",
+  "job_name": "view-reinit-reviewfix-dirty-worktree",
+  "command": [
+    "cargo",
+    "nextest",
+    "run",
+    "--profile",
+    "ci",
+    "--test",
+    "e2e_view_tests",
+    "--retries",
+    "0",
+    "--no-fail-fast",
+    "-E",
+    "test(test_view_reinitialize_rejects_changed_source_before_full_refresh) | test(test_view_reinitialize_uses_persisted_search_path)"
+  ],
+  "exit_code": 0,
+  "status": "ok",
+  "error": null,
+  "expected_targets": [],
+  "expected_cases": [],
+  "missing_expected_cases": [],
+  "allow_zero_tests": false,
+  "attempt": 1,
+  "junit_file": "0001-view-reinit-reviewfix-d165a301.junit.xml",
+  "junit_sha256": "14edd3173605198d1cd06441f24cec1f4caff3a21ccb0e1e205c380d9b02a680",
+  "counts": {
+    "tests": 2,
+    "passed": 2,
+    "failed": 0,
+    "errors": 0,
+    "skipped": 0,
+    "flaky_reruns": 0
+  },
+  "observed_cases": [
+    {
+      "id": "e2e_view_tests::test_view_reinitialize_rejects_changed_source_before_full_refresh",
+      "classname": "pg_trickle::e2e_view_tests",
+      "name": "test_view_reinitialize_rejects_changed_source_before_full_refresh",
+      "status": "passed",
+      "time": 8.636,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_view_tests::test_view_reinitialize_uses_persisted_search_path",
+      "classname": "pg_trickle::e2e_view_tests",
+      "name": "test_view_reinitialize_uses_persisted_search_path",
+      "status": "passed",
+      "time": 9.37,
+      "attempts": [
+        "passed"
+      ]
+    }
+  ],
+  "started_at": "2026-12-29T09:26:53.000606+00:00",
+  "completed_at": "2026-12-29T09:27:07.961113+00:00"
+}

@@ -653,6 +653,231 @@ async fn test_view_inline_view_replaced() {
     assert!(runtime_disabled);
 }
 
+/// A protected FULL must not commit against a rewritten view whose physical
+/// source set no longer matches the registered CDC dependencies.
+#[cfg(not(feature = "light-e2e"))]
+#[tokio::test]
+async fn test_view_reinitialize_rejects_changed_source_before_full_refresh() {
+    let db = E2eDb::new_dedicated().await.with_extension().await;
+    db.alter_system_set_and_wait("pg_trickle.scheduler_interval_ms", "1000", "1000")
+        .await;
+    db.alter_system_set_and_wait("pg_trickle.min_schedule_seconds", "1", "1")
+        .await;
+    assert!(
+        db.wait_for_scheduler(std::time::Duration::from_secs(90))
+            .await,
+        "scheduler failed to start"
+    );
+
+    db.execute_seq(&[
+        "CREATE TABLE vi_reinit_source_a (id INT PRIMARY KEY, val INT NOT NULL)",
+        "CREATE TABLE vi_reinit_source_b (id INT PRIMARY KEY, val INT NOT NULL)",
+        "INSERT INTO vi_reinit_source_a VALUES (1, 10)",
+        "INSERT INTO vi_reinit_source_b VALUES (1, 20), (2, 30)",
+        "CREATE VIEW vi_reinit_view AS SELECT id, val FROM vi_reinit_source_a",
+        "SELECT pgtrickle.create_stream_table(\
+            name => 'vi_reinit_st', query => 'SELECT id, val FROM vi_reinit_view',\
+            schedule => '1s', refresh_mode => 'DIFFERENTIAL')",
+    ])
+    .await;
+
+    let original_frontier: String = db
+        .query_scalar(
+            "SELECT frontier::text FROM pgtrickle.pgt_stream_tables \
+             WHERE pgt_name = 'vi_reinit_st'",
+        )
+        .await;
+    db.execute(
+        "CREATE OR REPLACE VIEW vi_reinit_view AS \
+         SELECT id, val FROM vi_reinit_source_b",
+    )
+    .await;
+
+    assert!(
+        db.wait_for_condition(
+            "scheduler rejects changed source before committing reinitialization",
+            "SELECT EXISTS (\
+                SELECT 1 FROM pgtrickle.pgt_refresh_history h \
+                JOIN pgtrickle.pgt_stream_tables s USING (pgt_id) \
+                WHERE s.pgt_name = 'vi_reinit_st' \
+                  AND h.action = 'REINITIALIZE' AND h.status = 'FAILED' \
+                  AND h.initiated_by = 'SCHEDULER' \
+                  AND h.error_message LIKE \
+                      '%changed its registered sources or captured columns%'\
+            ) AND (SELECT needs_reinit FROM pgtrickle.pgt_stream_tables \
+                   WHERE pgt_name = 'vi_reinit_st')",
+            std::time::Duration::from_secs(90),
+            std::time::Duration::from_millis(100),
+        )
+        .await,
+        "changed source should fail closed and retain the reinitialize requirement"
+    );
+
+    let exact: bool = db
+        .query_scalar(
+            "SELECT NOT EXISTS (\
+                (SELECT id, val FROM vi_reinit_st \
+                 EXCEPT ALL SELECT id, val FROM vi_reinit_source_a) \
+                UNION ALL \
+                (SELECT id, val FROM vi_reinit_source_a \
+                 EXCEPT ALL SELECT id, val FROM vi_reinit_st)\
+            )",
+        )
+        .await;
+    let (frontier, needs_reinit, defining_query_unchanged): (String, bool, bool) = sqlx::query_as(
+        "SELECT frontier::text, needs_reinit, \
+                defining_query LIKE '%vi_reinit_source_a%' \
+                    AND defining_query NOT LIKE '%vi_reinit_source_b%' \
+         FROM pgtrickle.pgt_stream_tables \
+         WHERE pgt_name = 'vi_reinit_st'",
+    )
+    .fetch_one(&db.pool)
+    .await
+    .expect("read stream state after rejected scheduler recovery");
+    assert!(exact, "rejected recovery changed the materialized result");
+    assert_eq!(
+        frontier, original_frontier,
+        "rejected recovery advanced frontier"
+    );
+    assert!(needs_reinit, "rejected recovery cleared needs_reinit");
+    assert!(
+        defining_query_unchanged,
+        "rejected recovery changed the persisted defining query"
+    );
+    let latest_state: (String, bool) = sqlx::query_as(
+        "SELECT h.status, h.action = 'REINITIALIZE' \
+         FROM pgtrickle.pgt_refresh_history h \
+         JOIN pgtrickle.pgt_stream_tables s USING (pgt_id) \
+         WHERE s.pgt_name = 'vi_reinit_st' ORDER BY h.refresh_id DESC LIMIT 1",
+    )
+    .fetch_one(&db.pool)
+    .await
+    .expect("read failed protected recovery history");
+    assert_eq!(latest_state, ("FAILED".to_string(), true));
+}
+
+/// Rewriting a persisted query uses its stream-owner search path for both
+/// non-public relation names and unqualified SQL functions.
+#[cfg(not(feature = "light-e2e"))]
+#[tokio::test]
+async fn test_view_reinitialize_uses_persisted_search_path() {
+    let db = E2eDb::new_dedicated().await.with_extension().await;
+    db.alter_system_set_and_wait("pg_trickle.scheduler_interval_ms", "1000", "1000")
+        .await;
+    db.alter_system_set_and_wait("pg_trickle.min_schedule_seconds", "1", "1")
+        .await;
+    assert!(
+        db.wait_for_scheduler(std::time::Duration::from_secs(90))
+            .await,
+        "scheduler failed to start"
+    );
+
+    db.execute_seq(&[
+        "CREATE SCHEMA vi_reinit_data",
+        "CREATE SCHEMA vi_reinit_ops",
+        "CREATE FUNCTION vi_reinit_ops.decorate(v INT) RETURNS INT \
+         LANGUAGE SQL IMMUTABLE AS $$ SELECT v * 2 $$",
+        "CREATE TABLE vi_reinit_data.source (id INT PRIMARY KEY, val INT NOT NULL)",
+        "INSERT INTO vi_reinit_data.source VALUES (1, 4)",
+        "CREATE VIEW vi_reinit_data.readings AS \
+         SELECT id, val FROM vi_reinit_data.source",
+    ])
+    .await;
+    let mut definition = db.pool.begin().await.expect("begin scoped definition");
+    sqlx::query("SELECT set_config('search_path', 'vi_reinit_ops, vi_reinit_data, public', true)")
+        .execute(&mut *definition)
+        .await
+        .expect("set persisted stream search path");
+    sqlx::query(
+        "SELECT pgtrickle.create_stream_table(\
+            name => 'public.vi_reinit_path_st', \
+            query => 'SELECT id, decorate(val) AS val FROM readings', \
+            schedule => '1s', refresh_mode => 'DIFFERENTIAL')",
+    )
+    .execute(&mut *definition)
+    .await
+    .expect("create stream under nondefault persisted search path");
+    definition
+        .commit()
+        .await
+        .expect("commit scoped stream definition");
+
+    let persisted_path: String = db
+        .query_scalar(
+            "SELECT defining_search_path FROM pgtrickle.pgt_stream_tables \
+             WHERE pgt_name = 'vi_reinit_path_st'",
+        )
+        .await;
+    assert!(
+        persisted_path.contains("vi_reinit_ops") && persisted_path.contains("vi_reinit_data"),
+        "stream did not persist its defining search path: {persisted_path}"
+    );
+    db.execute(
+        "CREATE OR REPLACE VIEW vi_reinit_data.readings AS \
+         SELECT id, val + 1 AS val FROM vi_reinit_data.source",
+    )
+    .await;
+    assert!(
+        db.wait_for_condition(
+            "scheduler reinitializes under persisted search path",
+            "SELECT NOT s.needs_reinit AND EXISTS (\
+                SELECT 1 FROM pgtrickle.pgt_refresh_history h \
+                WHERE h.pgt_id = s.pgt_id AND h.action = 'REINITIALIZE' \
+                  AND h.status = 'COMPLETED' AND h.initiated_by = 'SCHEDULER'\
+            ) FROM pgtrickle.pgt_stream_tables s \
+            WHERE s.pgt_name = 'vi_reinit_path_st'",
+            std::time::Duration::from_secs(90),
+            std::time::Duration::from_millis(100),
+        )
+        .await,
+        "view change did not complete protected scheduler reinitialization"
+    );
+
+    let exact: bool = db
+        .query_scalar(
+            "SELECT NOT EXISTS (\
+                (SELECT id, val FROM vi_reinit_path_st \
+                 EXCEPT ALL \
+                 SELECT id, vi_reinit_ops.decorate(val + 1) \
+                 FROM vi_reinit_data.source) \
+                UNION ALL \
+                (SELECT id, vi_reinit_ops.decorate(val + 1) \
+                 FROM vi_reinit_data.source \
+                 EXCEPT ALL SELECT id, val FROM vi_reinit_path_st)\
+            )",
+        )
+        .await;
+    assert!(
+        exact,
+        "reinitialized function and view identities returned stale rows"
+    );
+    let latest: (String, String, String, bool, bool, bool, String) = sqlx::query_as(
+        "SELECT h.action, h.status, h.merge_strategy_used, h.was_full_fallback, \
+                h.plan_identity = s.defining_query_hash, \
+                COALESCE(h.contract_generation = s.contract_generation, false), \
+                s.requested_refresh_mode \
+         FROM pgtrickle.pgt_refresh_history h \
+         JOIN pgtrickle.pgt_stream_tables s USING (pgt_id) \
+         WHERE s.pgt_name = 'vi_reinit_path_st' AND h.action = 'REINITIALIZE' \
+         ORDER BY h.refresh_id DESC LIMIT 1",
+    )
+    .fetch_one(&db.pool)
+    .await
+    .expect("read successful reinitialization strategy");
+    assert_eq!(
+        latest,
+        (
+            "REINITIALIZE".to_string(),
+            "COMPLETED".to_string(),
+            "FULL".to_string(),
+            false,
+            true,
+            true,
+            "DIFFERENTIAL".to_string(),
+        )
+    );
+}
+
 #[tokio::test]
 async fn test_view_inline_view_dropped() {
     let db = E2eDb::new().await.with_extension().await;
@@ -1256,7 +1481,7 @@ async fn test_view_inline_alter_query_nested_view_registers_all_views() {
 }
 
 #[tokio::test]
-async fn test_view_inline_sublink_nested_view_replaced() {
+async fn test_view_inline_sublink_nested_view_replace_rejects_uncaptured_column() {
     let db = E2eDb::new().await.with_extension().await;
 
     db.execute_seq(&[
@@ -1270,6 +1495,23 @@ async fn test_view_inline_sublink_nested_view_replaced() {
     let query = "SELECT id FROM vi_sub_outer";
     db.create_st("vi_sub_st", query, "1m", "DIFFERENTIAL").await;
     db.assert_st_matches_query("vi_sub_st", query).await;
+    let stored_query_before: String = db
+        .query_scalar(
+            "SELECT defining_query FROM pgtrickle.pgt_stream_tables WHERE pgt_name = 'vi_sub_st'",
+        )
+        .await;
+    let captured_columns: Vec<String> = sqlx::query_scalar(
+        "SELECT d.source_relid::regclass::text || '=' || \
+                COALESCE(array_to_string(d.columns_used, ','), '<all>') \
+         FROM pgtrickle.pgt_dependencies d \
+         JOIN pgtrickle.pgt_stream_tables s USING (pgt_id) \
+         WHERE s.pgt_name = 'vi_sub_st' AND d.source_type <> 'VIEW'",
+    )
+    .fetch_all(&db.pool)
+    .await
+    .expect("read captured columns");
+    // The nested SubLink leaves `keep` outside the registered capture set.
+    assert_eq!(captured_columns, vec!["vi_sub_base=id"]);
 
     #[cfg(not(feature = "light-e2e"))]
     db.execute("SELECT pgtrickle.pause_scheduler(ARRAY['public.vi_sub_st'])")
@@ -1299,8 +1541,41 @@ async fn test_view_inline_sublink_nested_view_replaced() {
         .await;
     assert!(needs_reinit);
 
-    db.refresh_st("vi_sub_st").await;
-    db.assert_st_matches_query("vi_sub_st", query).await;
+    let error = sqlx::query("SELECT pgtrickle.refresh_stream_table('vi_sub_st')")
+        .execute(&db.pool)
+        .await
+        .expect_err("reinitialize must reject the uncaptured keep column");
+    assert!(
+        error
+            .to_string()
+            .contains("changed its registered sources or captured columns"),
+        "unexpected reinitialization error: {error}"
+    );
+
+    let needs_reinit_after: bool = db
+        .query_scalar(
+            "SELECT needs_reinit FROM pgtrickle.pgt_stream_tables WHERE pgt_name = 'vi_sub_st'",
+        )
+        .await;
+    assert!(
+        needs_reinit_after,
+        "failed preflight must remain recoverable"
+    );
+    let stored_query_after: String = db
+        .query_scalar(
+            "SELECT defining_query FROM pgtrickle.pgt_stream_tables WHERE pgt_name = 'vi_sub_st'",
+        )
+        .await;
+    assert_eq!(stored_query_after, stored_query_before);
+    let rows_after: Vec<i32> = sqlx::query_scalar("SELECT id FROM vi_sub_st ORDER BY id")
+        .fetch_all(&db.pool)
+        .await
+        .expect("read stream ids after rejected reinitialization");
+    assert_eq!(
+        rows_after,
+        vec![1, 3],
+        "failed preflight must not mutate rows"
+    );
 }
 
 #[tokio::test]

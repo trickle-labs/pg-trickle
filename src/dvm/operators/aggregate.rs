@@ -4343,9 +4343,15 @@ fn agg_merge_expr_mapped(
             };
             let ins = quote_ident(&format!("__ins_{alias}"));
             let del = quote_ident(&format!("__del_{alias}"));
+            // A HAVING-hidden group has no stored row, even if source rows predate this delta.
+            let rescan_condition = if having_rescan {
+                format!("st.__pgt_count IS NULL OR (d.{del} IS NOT NULL AND d.{del} = st.{qt})")
+            } else {
+                format!("d.{del} IS NOT NULL AND d.{del} = st.{qt}")
+            };
             if has_rescan {
                 format!(
-                    "CASE WHEN d.{del} IS NOT NULL AND d.{del} = st.{qt} \
+                    "CASE WHEN {rescan_condition} \
                      THEN r.{r_qt} \
                      ELSE {func}(st.{qt}, d.{ins}) END"
                 )
@@ -5552,6 +5558,44 @@ mod tests {
             result.contains("__ins_max_val"),
             "should reference __ins_max_val: {result}"
         );
+    }
+
+    #[test]
+    fn test_having_rescan_seeds_new_min_max_groups_from_full_rescan() {
+        for agg in [
+            AggExpr {
+                analyzed_argument: None,
+                function: AggFunc::Min,
+                argument: Some(colref("val")),
+                alias: "min_val".to_string(),
+                is_distinct: false,
+                filter: None,
+                second_arg: None,
+                order_within_group: None,
+                statistical_support: None,
+            },
+            AggExpr {
+                analyzed_argument: None,
+                function: AggFunc::Max,
+                argument: Some(colref("val")),
+                alias: "max_val".to_string(),
+                is_distinct: false,
+                filter: None,
+                second_arg: None,
+                order_within_group: None,
+                statistical_support: None,
+            },
+        ] {
+            let merge = agg_merge_expr_mapped(&agg, true, false, true, false, false, &agg.alias);
+            assert!(
+                merge.contains("st.__pgt_count IS NULL OR"),
+                "new HAVING groups must use the full rescan: {merge}"
+            );
+            assert!(
+                merge.contains(&format!("THEN r.{}", quote_ident(&agg.alias))),
+                "rescan value must seed the new extrema: {merge}"
+            );
+        }
     }
 
     // ── MIN/MAX delta expression tests ──────────────────────────────

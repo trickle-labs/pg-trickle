@@ -1,0 +1,30 @@
+{
+  "calls": [
+    {
+      "kind": "f",
+      "oid": "19418",
+      "owner": "timescaledb",
+      "return": "timestamp with time zone",
+      "signature": "time_bucket(interval,timestamp with time zone)",
+      "volatility": "i"
+    },
+    {
+      "kind": "a",
+      "oid": "19416",
+      "owner": "timescaledb",
+      "return": "anyelement",
+      "signature": "last(anyelement,\"any\")",
+      "volatility": "i"
+    },
+    {
+      "kind": "a",
+      "oid": "19415",
+      "owner": "timescaledb",
+      "return": "anyelement",
+      "signature": "first(anyelement,\"any\")",
+      "volatility": "i"
+    }
+  ],
+  "query": "SELECT time_bucket(interval '1 hour', ts) AS bucket, device,\n    first(v,ts) AS opening, last(v,ts) AS closing, min(v) AS lo, max(v) AS hi\n    FROM readings GROUP BY 1,2",
+  "requested": "FULL"
+}

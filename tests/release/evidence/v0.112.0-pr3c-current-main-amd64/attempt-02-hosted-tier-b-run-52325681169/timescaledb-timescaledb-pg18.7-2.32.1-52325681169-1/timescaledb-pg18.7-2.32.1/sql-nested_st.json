@@ -1,0 +1,14 @@
+{
+  "calls": [
+    {
+      "kind": "a",
+      "oid": "19415",
+      "owner": "timescaledb",
+      "return": "anyelement",
+      "signature": "first(anyelement,\"any\")",
+      "volatility": "i"
+    }
+  ],
+  "query": "SELECT abs(first(v,k) FILTER (WHERE v>1)) AS x FROM prices",
+  "requested": "DIFFERENTIAL"
+}

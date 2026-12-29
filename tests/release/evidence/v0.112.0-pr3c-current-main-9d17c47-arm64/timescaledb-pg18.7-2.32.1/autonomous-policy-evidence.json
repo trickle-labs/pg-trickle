@@ -1,0 +1,48 @@
+{
+  "columnstore": {
+    "compressed_chunk_count": 1,
+    "consumer_reinitializations": {
+      "fast": 1,
+      "slow": 1
+    },
+    "hypertable_owner": "postgres",
+    "job_id": 1001,
+    "job_owner": "postgres",
+    "job_owner_matches_hypertable_owner": true,
+    "last_run_started_at": "2026-12-28 14:56:17.70617+00",
+    "last_run_status": "Success",
+    "logical_members_preserved": true,
+    "physical_storage_changed": true,
+    "post_recovery_dml_action": "DIFFERENTIAL",
+    "procedure": "policy_compression",
+    "schedule_interval": "00:00:01"
+  },
+  "manual_run_job_called": false,
+  "retention": {
+    "consumer_actions": [
+      "REINITIALIZE",
+      "REINITIALIZE"
+    ],
+    "consumers_at_different_frontiers": true,
+    "fast_frontier_before_policy": "{\"sources\": {\"18483\": {\"lsn\": \"0/2348C18\", \"snapshot_ts\": \"1798469775Z\"}}, \"data_timestamp\": \"1798469775Z\"}",
+    "hypertable_owner": "postgres",
+    "job_id": 1000,
+    "job_owner": "postgres",
+    "job_owner_matches_hypertable_owner": true,
+    "last_run_started_at": "2026-12-28 14:56:16.698932+00",
+    "last_run_status": "Success",
+    "pending_cdc_preserved_for_slow_consumer": true,
+    "post_recovery_dml_action": "DIFFERENTIAL",
+    "procedure": "policy_retention",
+    "schedule_interval": "00:00:01",
+    "slow_frontier_before_policy": "{\"sources\": {\"18483\": {\"lsn\": \"0/2346D78\", \"snapshot_ts\": \"1798469775Z\"}}, \"data_timestamp\": \"1798469775Z\"}",
+    "source_chunks_remaining": 1,
+    "source_rows_remaining": 1
+  },
+  "scheduler_invocation": "autonomous",
+  "session": {
+    "is_superuser": true,
+    "user": "postgres"
+  },
+  "timescaledb_version": "2.32.1"
+}

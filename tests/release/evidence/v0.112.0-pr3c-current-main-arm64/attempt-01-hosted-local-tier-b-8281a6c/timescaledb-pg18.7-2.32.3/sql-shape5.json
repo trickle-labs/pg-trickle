@@ -1,0 +1,14 @@
+{
+  "calls": [
+    {
+      "kind": "f",
+      "oid": "19419",
+      "owner": "timescaledb",
+      "return": "date",
+      "signature": "time_bucket(interval,date)",
+      "volatility": "i"
+    }
+  ],
+  "query": "WITH b AS (SELECT id,time_bucket(interval '1 day',d) AS bucket FROM events) SELECT id,bucket FROM b WHERE id>1",
+  "requested": "DIFFERENTIAL"
+}

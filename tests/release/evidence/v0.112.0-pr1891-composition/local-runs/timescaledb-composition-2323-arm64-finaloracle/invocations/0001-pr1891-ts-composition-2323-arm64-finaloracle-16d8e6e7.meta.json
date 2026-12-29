@@ -1,0 +1,139 @@
+{
+  "schema": "pg-trickle-test-invocation-v1",
+  "invocation_id": "0001-pr1891-ts-composition-2323-arm64-finaloracle-16d8e6e7",
+  "seq": 1,
+  "label": "pr1891-ts-composition-2323-arm64-finaloracle",
+  "runner": "nextest",
+  "run_id": "full-e2e-ts-composition-2323-arm64-finaloracle-20261229",
+  "run_attempt": "1",
+  "commit_sha": "6f96304c587dbd20993da9282a9b76004e01213f",
+  "job_name": "pr1891-ts-composition-2323-arm64-finaloracle",
+  "command": [
+    "cargo",
+    "nextest",
+    "run",
+    "--profile",
+    "ci",
+    "--run-ignored",
+    "all",
+    "--retries",
+    "0",
+    "--no-fail-fast",
+    "--test",
+    "e2e_timescaledb_composition_tests",
+    "--test-threads",
+    "1"
+  ],
+  "exit_code": 0,
+  "status": "ok",
+  "error": null,
+  "expected_targets": [],
+  "expected_cases": [],
+  "missing_expected_cases": [],
+  "allow_zero_tests": false,
+  "attempt": 1,
+  "junit_file": "0001-pr1891-ts-composition-2323-arm64-finaloracle-16d8e6e7.junit.xml",
+  "junit_sha256": "5e90c6844629b21245772fa2a1adafe30adf12df2f2fcdffb5a66c5856b9c617",
+  "counts": {
+    "tests": 9,
+    "passed": 9,
+    "failed": 0,
+    "errors": 0,
+    "skipped": 0,
+    "flaky_reruns": 0
+  },
+  "observed_cases": [
+    {
+      "id": "e2e_timescaledb_composition_tests::e2e::oracle::tests::admission_classification_requires_structured_unsupported_reason",
+      "classname": "pg_trickle::e2e_timescaledb_composition_tests",
+      "name": "e2e::oracle::tests::admission_classification_requires_structured_unsupported_reason",
+      "status": "passed",
+      "time": 0.023,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_timescaledb_composition_tests::e2e::oracle::tests::schema_oracle_checks_names_typmods_and_collations",
+      "classname": "pg_trickle::e2e_timescaledb_composition_tests",
+      "name": "e2e::oracle::tests::schema_oracle_checks_names_typmods_and_collations",
+      "status": "passed",
+      "time": 0.016,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_timescaledb_composition_tests::e2e::oracle::tests::schema_oracle_rejects_type_differences_by_default",
+      "classname": "pg_trickle::e2e_timescaledb_composition_tests",
+      "name": "e2e::oracle::tests::schema_oracle_rejects_type_differences_by_default",
+      "status": "passed",
+      "time": 0.014,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_timescaledb_composition_tests::test_timescaledb_composition_autonomous_retention_recovers_rollups",
+      "classname": "pg_trickle::e2e_timescaledb_composition_tests",
+      "name": "test_timescaledb_composition_autonomous_retention_recovers_rollups",
+      "status": "passed",
+      "time": 3.639,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_timescaledb_composition_tests::test_timescaledb_composition_full_gapfill_tracks_late_data_and_removal",
+      "classname": "pg_trickle::e2e_timescaledb_composition_tests",
+      "name": "test_timescaledb_composition_full_gapfill_tracks_late_data_and_removal",
+      "status": "passed",
+      "time": 4.135,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_timescaledb_composition_tests::test_timescaledb_composition_non_aligned_removal_recovers_then_diffs",
+      "classname": "pg_trickle::e2e_timescaledb_composition_tests",
+      "name": "test_timescaledb_composition_non_aligned_removal_recovers_then_diffs",
+      "status": "passed",
+      "time": 2.427,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_timescaledb_composition_tests::test_timescaledb_composition_rollups_survive_lifecycle_and_restart",
+      "classname": "pg_trickle::e2e_timescaledb_composition_tests",
+      "name": "test_timescaledb_composition_rollups_survive_lifecycle_and_restart",
+      "status": "passed",
+      "time": 6.013,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_timescaledb_composition_tests::test_timescaledb_composition_storage_and_attachment_recover_aggregates",
+      "classname": "pg_trickle::e2e_timescaledb_composition_tests",
+      "name": "test_timescaledb_composition_storage_and_attachment_recover_aggregates",
+      "status": "passed",
+      "time": 5.611,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_timescaledb_composition_tests::test_timescaledb_composition_typed_bucket_boundaries_remain_differential",
+      "classname": "pg_trickle::e2e_timescaledb_composition_tests",
+      "name": "test_timescaledb_composition_typed_bucket_boundaries_remain_differential",
+      "status": "passed",
+      "time": 2.697,
+      "attempts": [
+        "passed"
+      ]
+    }
+  ],
+  "started_at": "2026-12-29T05:25:55.273319+00:00",
+  "completed_at": "2026-12-29T05:26:22.262544+00:00"
+}

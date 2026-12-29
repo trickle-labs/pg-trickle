@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuites name="nextest-run" tests="2" skipped="0" failures="0" errors="0" uuid="7030cf94-cc72-4de9-a49d-760bc0e43c2a" timestamp="2026-12-29T10:26:58.585+01:00" time="9.371">
+    <testsuite name="pg_trickle::e2e_view_tests" tests="2" skipped="0" errors="0" failures="0">
+        <testcase name="test_view_reinitialize_rejects_changed_source_before_full_refresh" classname="pg_trickle::e2e_view_tests" timestamp="2026-12-29T10:26:58.586+01:00" time="8.636"/>
+        <testcase name="test_view_reinitialize_uses_persisted_search_path" classname="pg_trickle::e2e_view_tests" timestamp="2026-12-29T10:26:58.586+01:00" time="9.370"/>
+    </testsuite>
+</testsuites>
