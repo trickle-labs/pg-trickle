@@ -227,7 +227,12 @@ pub extern "C-unwind" fn pg_trickle_on_ddl_start_wrapper(
         level
     };
     let suspend = || -> Result<(), PgTrickleError> {
-        if let AlterTableHint::InheritanceChange { changes, .. } = &hint {
+        if let AlterTableHint::InheritanceChange {
+            table_oid,
+            changes,
+            other_actions,
+        } = &hint
+        {
             return crate::api::helpers::with_invoker_search_path(
                 "pg_catalog, pgtrickle, pg_temp",
                 || {
@@ -235,6 +240,9 @@ pub extern "C-unwind" fn pg_trickle_on_ddl_start_wrapper(
                     for change in changes {
                         sources.push(change.parent_oid);
                         sources.extend(tracked_partition_ancestors(change.parent_oid)?);
+                    }
+                    if *other_actions {
+                        sources.push(*table_oid);
                     }
                     sources.sort_unstable_by_key(|source| source.to_u32());
                     sources.dedup();

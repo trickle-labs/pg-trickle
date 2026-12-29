@@ -810,6 +810,131 @@ async fn test_inheritance_ddl_waits_before_taking_child_access_exclusive_lock() 
     assert!(needs_reinit);
 }
 
+#[tokio::test]
+async fn test_inheritance_mixed_ddl_locks_direct_child_consumers_before_child_lock() {
+    let db = E2eDb::new().await.with_extension().await;
+    db.execute_seq(&[
+        "CREATE TABLE public.inh_mixed_src (id INT PRIMARY KEY)",
+        "CREATE TABLE public.inh_mixed_child () INHERITS (public.inh_mixed_src)",
+        "INSERT INTO public.inh_mixed_child VALUES (1)",
+        "SELECT pgtrickle.create_stream_table('inh_mixed_child_st', 'SELECT id FROM public.inh_mixed_child', 'calculated', 'IMMEDIATE')",
+    ])
+    .await;
+
+    let mut holder = db.pool.begin().await.unwrap();
+    let _: i64 = sqlx::query_scalar(
+        "SELECT pgt_id FROM pgtrickle.pgt_stream_tables WHERE pgt_name = 'inh_mixed_child_st' FOR UPDATE",
+    )
+    .fetch_one(&mut *holder)
+    .await
+    .unwrap();
+    let holder_pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(&mut *holder)
+        .await
+        .unwrap();
+
+    let mut ddl = db.pool.acquire().await.unwrap();
+    let ddl_pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(&mut *ddl)
+        .await
+        .unwrap();
+    let ddl_task = tokio::spawn(async move {
+        let result = async {
+            sqlx::query("BEGIN").execute(&mut *ddl).await?;
+            sqlx::query("SET LOCAL pg_trickle.block_source_ddl = 'false'")
+                .execute(&mut *ddl)
+                .await?;
+            sqlx::query(
+                "ALTER TABLE public.inh_mixed_child NO INHERIT public.inh_mixed_src, ADD COLUMN transient INT",
+            )
+            .execute(&mut *ddl)
+            .await?;
+            sqlx::query("COMMIT").execute(&mut *ddl).await?;
+            Ok::<_, sqlx::Error>(())
+        }
+        .await;
+        if result.is_err() {
+            let _ = sqlx::query("ROLLBACK").execute(&mut *ddl).await;
+        }
+        (ddl, result)
+    });
+
+    let waiting = db
+        .wait_for_condition(
+            "mixed inheritance DDL reaches its direct-consumer lock boundary",
+            &format!(
+                "SELECT EXISTS (
+                     SELECT 1 FROM pg_catalog.pg_stat_activity a
+                      WHERE a.pid = {ddl_pid}
+                        AND a.wait_event_type = 'Lock'
+                        AND {holder_pid} = ANY(pg_catalog.pg_blocking_pids(a.pid))
+                 )"
+            ),
+            std::time::Duration::from_secs(10),
+            std::time::Duration::from_millis(5),
+        )
+        .await;
+    if !waiting {
+        holder.rollback().await.unwrap();
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(10), ddl_task).await;
+        panic!("mixed inheritance DDL did not wait for its direct child consumer");
+    }
+
+    let child_access_exclusive: bool = db
+        .query_scalar(&format!(
+            "SELECT EXISTS (
+                 SELECT 1 FROM pg_catalog.pg_locks
+                  WHERE pid = {ddl_pid}
+                    AND locktype = 'relation'
+                    AND relation = 'public.inh_mixed_child'::regclass
+                    AND mode = 'AccessExclusiveLock'
+                    AND granted
+             )"
+        ))
+        .await;
+    if child_access_exclusive {
+        holder.commit().await.unwrap();
+        let (_, ddl_result) = tokio::time::timeout(std::time::Duration::from_secs(10), ddl_task)
+            .await
+            .expect("DDL should finish after releasing the blocker")
+            .expect("DDL task should finish");
+        assert!(
+            ddl_result.is_ok(),
+            "DDL failed after releasing blocker: {ddl_result:?}"
+        );
+        panic!(
+            "mixed inheritance DDL held child AccessExclusiveLock while waiting on its consumer"
+        );
+    }
+
+    holder.commit().await.unwrap();
+    let (_, ddl_result) = tokio::time::timeout(std::time::Duration::from_secs(10), ddl_task)
+        .await
+        .expect("DDL should finish after releasing the consumer lock")
+        .expect("DDL task should finish");
+    ddl_result.expect("mixed inheritance DDL should complete without a lock-order deadlock");
+
+    let (detached, added_column): (bool, bool) = sqlx::query_as(
+        "SELECT NOT EXISTS (
+             SELECT 1 FROM pg_catalog.pg_inherits
+              WHERE inhparent = 'public.inh_mixed_src'::regclass
+                AND inhrelid = 'public.inh_mixed_child'::regclass
+         ), EXISTS (
+             SELECT 1 FROM pg_catalog.pg_attribute
+              WHERE attrelid = 'public.inh_mixed_child'::regclass
+                AND attname = 'transient'
+                AND NOT attisdropped
+         )",
+    )
+    .fetch_one(&db.pool)
+    .await
+    .unwrap();
+    assert!(
+        detached && added_column,
+        "both mixed DDL actions must commit"
+    );
+}
+
 #[cfg(not(feature = "light-e2e"))]
 #[tokio::test]
 async fn test_inheritance_scheduler_zero_dml_catches_detach() {
