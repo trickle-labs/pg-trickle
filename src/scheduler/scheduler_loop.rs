@@ -48,6 +48,17 @@ use crate::refresh::orchestrator::{
     backfill_cost_model_summary_nonblocking, update_cost_model_percentiles,
 };
 
+fn freshness_alert(previous: Option<&str>, status: &str) -> Option<monitor::AlertEvent> {
+    use crate::monitor::AlertEvent;
+    match (previous, status) {
+        (Some(old), new) if old == new => None,
+        (_, "BREACHING") => Some(AlertEvent::FreshnessBreach),
+        (_, "INFEASIBLE") => Some(AlertEvent::FreshnessInfeasible),
+        (Some("BREACHING" | "INFEASIBLE"), "MEETING") => Some(AlertEvent::FreshnessRecovered),
+        _ => None,
+    }
+}
+
 fn sample_load_snapshot() -> LoadSnapshot {
     let available_cpus = std::thread::available_parallelism()
         .map(|count| count.get() as u64)
@@ -851,19 +862,7 @@ pub extern "C-unwind" fn pg_trickle_scheduler_main(_arg: pg_sys::Datum) {
         }));
         for (pgt_id, schema, name, target_ms, p95_ms, status) in freshness_transitions {
             let previous = freshness_statuses.insert(pgt_id, status.clone());
-            let event = match (previous.as_deref(), status.as_str()) {
-                (_, "BREACHING") if previous.as_deref() != Some("BREACHING") => {
-                    Some(monitor::AlertEvent::FreshnessBreach)
-                }
-                (_, "INFEASIBLE") if previous.as_deref() != Some("INFEASIBLE") => {
-                    Some(monitor::AlertEvent::FreshnessInfeasible)
-                }
-                (Some("BREACHING" | "INFEASIBLE"), "MEETING") => {
-                    Some(monitor::AlertEvent::FreshnessRecovered)
-                }
-                _ => None,
-            };
-            if let Some(event) = event {
+            if let Some(event) = freshness_alert(previous.as_deref(), &status) {
                 monitor::alert_freshness_transition(
                     event,
                     &schema,
@@ -2267,6 +2266,53 @@ fn update_backpressure_cycles(
 mod tests {
     use super::{buffer_alert_scan_due, update_backpressure_cycles};
     use std::collections::HashMap;
+
+    #[test]
+    fn test_freshness_alerts_follow_distinct_settlements() {
+        use crate::monitor::AlertEvent;
+        use crate::scheduler::controller::{FiniteMs, SlaHysteresis};
+
+        for tokens in [
+            &[101, 101, 102, 102, 103][..],
+            &[101, 102, 102],
+            &[101, 102, 103, 103, 103],
+        ] {
+            let mut state = SlaHysteresis::default();
+            let mut previous = "AT_RISK";
+            for &token in tokens {
+                state.observe_breach_sample(token, true);
+                let cost = Some(FiniteMs::new(1));
+                state.observe_infeasible_sample(token, cost, FiniteMs::new(2), 20);
+                let count = (token - 100) as u8;
+                assert_eq!(state.breach_streak, count);
+                assert_eq!(state.recovery_streak, 0);
+                assert_eq!(state.infeasible_streak, 0);
+                assert_eq!(state.infeasible_recovery_streak, count);
+                let status = if state.is_breaching() {
+                    "BREACHING"
+                } else {
+                    "AT_RISK"
+                };
+                let entered = count == 3 && previous == "AT_RISK";
+                assert_eq!(
+                    super::freshness_alert(Some(previous), status),
+                    entered.then_some(AlertEvent::FreshnessBreach)
+                );
+                previous = status;
+            }
+        }
+        assert_eq!(
+            super::freshness_alert(Some("BREACHING"), "INFEASIBLE"),
+            Some(AlertEvent::FreshnessInfeasible)
+        );
+        for status in ["BREACHING", "INFEASIBLE"] {
+            assert_eq!(super::freshness_alert(Some(status), status), None);
+            assert_eq!(
+                super::freshness_alert(Some(status), "MEETING"),
+                Some(AlertEvent::FreshnessRecovered)
+            );
+        }
+    }
 
     #[test]
     fn test_buffer_alert_scan_due_preserves_scheduler_interval_cadence() {

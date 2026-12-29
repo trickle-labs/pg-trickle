@@ -3011,3 +3011,116 @@ async fn test_backpressure_alert_preserves_consecutive_cycle_contract() {
         "expected >= 1050 pending rows in payload: {alert}"
     );
 }
+
+#[tokio::test]
+async fn test_sla_streaks_count_settled_refreshes_once() {
+    let db = E2eDb::new_on_postgres_db().await.with_extension().await;
+    configure_fast_scheduler(&db).await;
+    assert_eq!(db.show_setting("track_commit_timestamp").await, "on");
+    db.execute("CREATE TABLE sla_src (id int PRIMARY KEY)")
+        .await;
+    db.execute(
+        "SELECT pgtrickle.create_stream_table('sla_st', 'SELECT id FROM sla_src',
+             target_freshness => '1 hour', refresh_mode => 'DIFFERENTIAL')",
+    )
+    .await;
+    let id: i64 = db
+        .query_scalar("SELECT pgt_id FROM pgtrickle.pgt_stream_tables WHERE pgt_name = 'sla_st'")
+        .await;
+
+    // Use the real maintenance transactions. Feed a controlled window to
+    // switch the p95 and minimum cost without depending on wall-clock latency.
+    let mut token = 0_i64;
+    for (step, (latency, cost, status, counters)) in [
+        (4_000_000, 1, "AT_RISK", [1, 0, 0, 1]),
+        (4_000_000, 1, "AT_RISK", [2, 0, 0, 2]),
+        (4_000_000, 1, "BREACHING", [3, 0, 0, 3]),
+        (1, 1, "BREACHING", [0, 1, 0, 3]),
+        (1, 1, "BREACHING", [0, 2, 0, 3]),
+        (1, 1, "MEETING", [0, 3, 0, 3]),
+        (4_000_000, 4_000_000, "AT_RISK", [1, 0, 1, 0]),
+        (4_000_000, 4_000_000, "AT_RISK", [2, 0, 2, 0]),
+        (4_000_000, 4_000_000, "INFEASIBLE", [3, 0, 3, 0]),
+        (1, 1, "INFEASIBLE", [0, 1, 0, 1]),
+        (1, 1, "INFEASIBLE", [0, 2, 0, 2]),
+        (1, 1, "MEETING", [0, 3, 0, 3]),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let rows = if step == 0 { 20 } else { 1 };
+        let next: i64 = db
+            .query_scalar(&format!(
+                "WITH adjusted AS (
+                     UPDATE pgtrickle.pgt_refresh_history
+                        SET commit_to_visible_ms = {latency}, duration_ms = {cost}
+                      WHERE pgt_id = {id} AND status = 'COMPLETED'
+                 ), added AS (
+                     INSERT INTO pgtrickle.pgt_refresh_history
+                         (pgt_id, data_timestamp, start_time, end_time, action, status,
+                          commit_to_visible_ms, duration_ms, plan_identity)
+                     SELECT pgt_id, now(), now(), now(), 'DIFFERENTIAL', 'COMPLETED',
+                            {latency}, {cost}, defining_query_hash
+                       FROM pgtrickle.pgt_stream_tables CROSS JOIN generate_series(1, {rows})
+                      WHERE pgt_id = {id}
+                     RETURNING refresh_id
+                 ) SELECT max(refresh_id) FROM added"
+            ))
+            .await;
+        assert!(next > token);
+        token = next;
+        // Observe the same token across multiple maintenance cycles. A second
+        // advisory write can occur within a tick, so require several updates.
+        for _ in 0..4 {
+            let before: i64 = db
+                .query_scalar("SELECT (extract(epoch FROM clock_timestamp()) * 1000000)::bigint")
+                .await;
+            let changed = db
+                .wait_for_condition(
+                    "SLA maintenance",
+                    &format!(
+                        "SELECT EXISTS (SELECT FROM pgtrickle.pgt_freshness_controller_state
+                          WHERE pgt_id = {id} AND last_settled_refresh_id = {token}
+                            AND extract(epoch FROM last_decision_at) * 1000000 > {before})"
+                    ),
+                    Duration::from_secs(30),
+                    Duration::from_millis(50),
+                )
+                .await;
+            assert!(changed, "step {step}, token {token}");
+            let [breach, recovery, infeasible, feasible] = counters;
+            let matches: bool = db
+                .query_scalar(&format!(
+                    "SELECT sla_status = '{status}' AND last_settled_refresh_id = {token}
+                        AND breach_streak = {breach} AND recovery_streak = {recovery}
+                        AND infeasibility_streak = {infeasible}
+                        AND feasibility_recovery_streak = {feasible}
+                        AND (infeasible_since IS NOT NULL) = (sla_status = 'INFEASIBLE')
+                        AND (breach_started_at IS NOT NULL) = (breach_streak > 0 OR sla_status = 'BREACHING')
+                       FROM pgtrickle.pgt_freshness_controller_state WHERE pgt_id = {id}"
+                ))
+                .await;
+            assert!(matches, "step {step}, expected {status} {counters:?}");
+        }
+    }
+
+    db.execute(&format!(
+        "UPDATE pgtrickle.pgt_refresh_history SET start_time = '-infinity' WHERE pgt_id = {id}"
+    ))
+    .await;
+    let expired = db
+        .wait_for_condition(
+            "expired samples reset counters without reusing old tokens",
+            &format!(
+                "SELECT EXISTS (SELECT FROM pgtrickle.pgt_freshness_controller_state
+                  WHERE pgt_id = {id} AND last_settled_refresh_id = {token}
+                    AND sla_status = 'INSUFFICIENT_DATA' AND sample_count = 0
+                    AND breach_streak = 0 AND recovery_streak = 0
+                    AND infeasibility_streak = 0 AND feasibility_recovery_streak = 0)"
+            ),
+            Duration::from_secs(30),
+            Duration::from_millis(50),
+        )
+        .await;
+    assert!(expired);
+}
