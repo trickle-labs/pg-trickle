@@ -3010,15 +3010,16 @@ pub fn diff_aggregate(ctx: &mut DiffContext, op: &OpTree) -> Result<DiffResult, 
     merge_selects.push("COALESCE(st.__pgt_count, 0) AS old_count".to_string());
 
     // Per-aggregate new values + old values for G-S1 change detection
+    let mut auxiliary_checks = Vec::new();
     for (agg, &(has_special_value_delta, uses_nonfinite)) in aggregates.iter().zip(&agg_flags) {
+        let st_alias = st_col_name(alias_map, &agg.alias);
         // SUM and AVG use rescan values only when deltas contain special
         // numeric values; ordinary changes keep the algebraic path.
         let agg_has_nonnull_aux = matches!(agg.function, AggFunc::Sum) && !agg.is_distinct;
         let sum_nonnull_from_row_count = use_p5 && direct_sum_uses_row_count(agg, child);
         let agg_has_rescan = rescan_config.includes(agg, child);
         let special_state = if uses_nonfinite {
-            let state_col =
-                prefixed_quote_ident("__pgt_aux_special_", st_col_name(alias_map, &agg.alias));
+            let state_col = prefixed_quote_ident("__pgt_aux_special_", st_alias);
             let inserts = quote_ident(&format!("__ins_special_{}", agg.alias));
             let deletes = quote_ident(&format!("__del_special_{}", agg.alias));
             let use_state = format!(
@@ -3038,14 +3039,6 @@ pub fn diff_aggregate(ctx: &mut DiffContext, op: &OpTree) -> Result<DiffResult, 
                 )
             });
             let value = crate::dvm::operators::nonfinite::value_sql(&format!("({state})"));
-            merge_selects.push(format!(
-                "{state} AS {}",
-                quote_ident(&format!("new___pgt_aux_special_{}", agg.alias)),
-            ));
-            merge_selects.push(format!(
-                "st.{state_col} AS {}",
-                quote_ident(&format!("old___pgt_aux_special_{}", agg.alias)),
-            ));
             Some((state, value, use_state))
         } else {
             None
@@ -3057,7 +3050,7 @@ pub fn diff_aggregate(ctx: &mut DiffContext, op: &OpTree) -> Result<DiffResult, 
             use_having_rescan,
             agg_has_nonnull_aux,
             sum_nonnull_from_row_count,
-            st_col_name(alias_map, &agg.alias),
+            st_alias,
         );
         let new_val_expr = if let Some((_, value, use_state)) = &special_state {
             let value = format!("({value})::numeric");
@@ -3065,17 +3058,14 @@ pub fn diff_aggregate(ctx: &mut DiffContext, op: &OpTree) -> Result<DiffResult, 
                 AggFunc::Sum => {
                     let new_nonnull = sum_nonnull_count_expr(
                         &agg.alias,
-                        st_col_name(alias_map, &agg.alias),
+                        st_alias,
                         use_having_rescan,
                         sum_nonnull_from_row_count,
                     );
                     crate::aggregate_lifecycle::aggregate_value_sql(true, &new_nonnull, &value)
                 }
                 AggFunc::Avg => {
-                    let aux_count = prefixed_quote_ident(
-                        "__pgt_aux_count_",
-                        st_col_name(alias_map, &agg.alias),
-                    );
+                    let aux_count = prefixed_quote_ident("__pgt_aux_count_", st_alias);
                     let inserts = quote_ident(&format!("__ins_count_{}", agg.alias));
                     let deletes = quote_ident(&format!("__del_count_{}", agg.alias));
                     format!(
@@ -3098,14 +3088,25 @@ pub fn diff_aggregate(ctx: &mut DiffContext, op: &OpTree) -> Result<DiffResult, 
         // correct: IS DISTINCT FROM will see old=NULL vs new=<value> → changed.
         merge_selects.push(format!(
             "st.{} AS {}",
-            quote_ident(st_col_name(alias_map, &agg.alias)),
+            quote_ident(st_alias),
             prefixed_quote_ident("old_", &agg.alias),
         ));
 
-        // AVG algebraic path: include auxiliary column updates in the merge CTE.
-        // These flow through to the final CTE and ultimately to the MERGE SET.
+        // Equal results can hide a changed accumulator (e.g. AVG of [10, NULL]
+        // becomes AVG of [10, 10]). Register the G-S1 check with each projection.
+        let mut push_aux = |kind: &str, value: &str| {
+            let stored = quote_ident(&format!("__pgt_aux_{kind}_{st_alias}"));
+            let new = quote_ident(&format!("new___pgt_aux_{kind}_{}", agg.alias));
+            let old = quote_ident(&format!("old___pgt_aux_{kind}_{}", agg.alias));
+            merge_selects.push(format!("{value} AS {new}"));
+            merge_selects.push(format!("st.{stored} AS {old}"));
+            auxiliary_checks.push(format!("m.{new} IS DISTINCT FROM m.{old}"));
+        };
+        if let Some((state, _, _)) = &special_state {
+            push_aux("special", state);
+        }
+
         if is_algebraic_via_aux(agg) {
-            let st_alias = st_col_name(alias_map, &agg.alias);
             let aux_sum = prefixed_quote_ident("__pgt_aux_sum_", st_alias);
             let aux_cnt = prefixed_quote_ident("__pgt_aux_count_", st_alias);
             let ins_sum = prefixed_quote_ident("__ins_", &agg.alias);
@@ -3158,21 +3159,12 @@ pub fn diff_aggregate(ctx: &mut DiffContext, op: &OpTree) -> Result<DiffResult, 
                     )
                 },
             );
-            merge_selects.push(format_as_prefixed(
-                &aux_sum_value,
-                "new___pgt_aux_sum_",
-                &agg.alias,
-            ));
-            merge_selects.push(format_as_prefixed(
-                &aux_count_value,
-                "new___pgt_aux_count_",
-                &agg.alias,
-            ));
+            push_aux("sum", &aux_sum_value);
+            push_aux("count", &aux_count_value);
         }
 
         // STDDEV/VAR: also update the sum-of-squares auxiliary column.
         if agg.function.needs_sum_of_squares() && !agg.is_distinct {
-            let st_alias = st_col_name(alias_map, &agg.alias);
             let aux_sum2 = prefixed_quote_ident("__pgt_aux_sum2_", st_alias);
             let ins_sum2 = quote_ident(&format!("__ins_sum2_{}", agg.alias));
             let del_sum2 = quote_ident(&format!("__del_sum2_{}", agg.alias));
@@ -3189,39 +3181,30 @@ pub fn diff_aggregate(ctx: &mut DiffContext, op: &OpTree) -> Result<DiffResult, 
             } else {
                 algebraic
             };
-            merge_selects.push(format!(
-                "{value} AS {}",
-                quote_ident(&format!("new___pgt_aux_sum2_{}", agg.alias)),
-            ));
+            push_aux("sum2", &value);
         }
 
         // P3-2: CORR/COVAR/REGR_* — update cross-product auxiliary columns.
         if agg.function.needs_cross_products() && !agg.is_distinct {
-            let st_alias = st_col_name(alias_map, &agg.alias);
-            for suffix in &["sumx", "sumy", "sumxy", "sumx2", "sumy2"] {
+            for suffix in ["sumx", "sumy", "sumxy", "sumx2", "sumy2"] {
                 let aux = quote_ident(&format!("__pgt_aux_{suffix}_{st_alias}"));
                 let ins = quote_ident(&format!("__ins_{suffix}_{}", agg.alias));
                 let del = quote_ident(&format!("__del_{suffix}_{}", agg.alias));
-                merge_selects.push(format!(
-                    "COALESCE(st.{aux}, 0) + COALESCE(d.{ins}, 0) - COALESCE(d.{del}, 0) AS {}",
-                    quote_ident(&format!("new___pgt_aux_{suffix}_{}", agg.alias)),
-                ));
+                let value =
+                    format!("COALESCE(st.{aux}, 0) + COALESCE(d.{ins}, 0) - COALESCE(d.{del}, 0)");
+                push_aux(suffix, &value);
             }
         }
 
         // Update the SUM nonnull-count auxiliary column.
         if agg_has_nonnull_aux {
-            let st_alias = st_col_name(alias_map, &agg.alias);
             let new_nonnull = sum_nonnull_count_expr(
                 &agg.alias,
                 st_alias,
                 use_having_rescan,
                 sum_nonnull_from_row_count,
             );
-            merge_selects.push(format!(
-                "{new_nonnull} AS {}",
-                quote_ident(&format!("new___pgt_aux_nonnull_{}", agg.alias)),
-            ));
+            push_aux("nonnull", &new_nonnull);
         }
     }
 
@@ -3541,16 +3524,8 @@ END AS __pgt_meta_action"#
 
     // ── G-S1: Build change-detection guard for UPDATE rows ──────────
     //
-    // When a source row changes a non-aggregated column, the group count
-    // and all aggregate values stay identical — emitting a row would
-    // be a no-op MERGE. Skip U rows entirely when nothing changed.
-    //
-    // Guard: (new_count IS DISTINCT FROM old_count)
-    //     OR (new_agg1 IS DISTINCT FROM old_agg1)
-    //     OR ...
-    //
-    // For IS DISTINCT FROM, NULL vs NULL = same, NULL vs value = different.
-    // This is correct for brand-new groups (old = NULL, new = <value>).
+    // Skip the write only if group size, visible results and all state
+    // needed by future refreshes are unchanged. Check visible values first.
     let mut change_checks = vec!["m.new_count IS DISTINCT FROM m.old_count".to_string()];
     for agg in aggregates {
         change_checks.push(format!(
@@ -3558,14 +3533,8 @@ END AS __pgt_meta_action"#
             new = quote_ident(&format!("new_{}", agg.alias)),
             old = quote_ident(&format!("old_{}", agg.alias)),
         ));
-        if agg.uses_incremental_nonfinite_state(child) {
-            change_checks.push(format!(
-                "m.{} IS DISTINCT FROM m.{}",
-                quote_ident(&format!("new___pgt_aux_special_{}", agg.alias)),
-                quote_ident(&format!("old___pgt_aux_special_{}", agg.alias)),
-            ));
-        }
     }
+    change_checks.extend(auxiliary_checks);
     let change_guard = change_checks.join("\n          OR ");
 
     let final_sql = format!(
@@ -4914,14 +4883,24 @@ mod tests {
         let child = scan(1, "t", "public", "t", &["region", "amount"]);
         let tree = aggregate(
             vec![colref("region")],
-            vec![sum_col("amount", "total")],
+            vec![
+                sum_col("amount", "total"),
+                avg_col("amount", "mean"),
+                stddev_pop_col("amount", "sd"),
+            ],
             child,
         );
         let result = diff_aggregate(&mut ctx, &tree).unwrap();
         let sql = ctx.build_with_query(&result.cte_name);
 
-        // G-S1: change detection guard should be present
-        assert_sql_contains(&sql, "IS DISTINCT FROM");
+        assert_sql_contains(&sql, "m.new_count IS DISTINCT FROM m.old_count");
+        for col in result.columns.iter().filter(|c| c.starts_with("__pgt_aux_")) {
+            assert_sql_contains(&sql, &format!(r#"st."{col}" AS "old_{col}""#));
+            assert_sql_contains(
+                &sql,
+                &format!(r#"m."new_{col}" IS DISTINCT FROM m."old_{col}""#),
+            );
+        }
         assert!(!sql.contains("__special_total"));
     }
 
