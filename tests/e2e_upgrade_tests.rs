@@ -1370,11 +1370,54 @@ async fn test_upgrade_v1083_rowwise_keyless_join_reconciles_legacy_baseline() {
              WHERE pgt_name = 'upgrade_rowwise_st'",
         )
         .await;
+    // Legacy nullable provenance columns may have no default for recovery barriers.
+    let left_source_oid = db.table_oid("upgrade_rowwise_left").await;
+    let right_source_oid = db.table_oid("upgrade_rowwise_right").await;
+    let left_buffer = db.change_buffer_table(i64::from(left_source_oid)).await;
+    let right_buffer = db.change_buffer_table(i64::from(right_source_oid)).await;
+    for buffer in [&left_buffer, &right_buffer] {
+        db.execute(&format!(
+            "ALTER TABLE {buffer} ALTER COLUMN source_xid DROP DEFAULT"
+        ))
+        .await;
+    }
 
     install_candidate(&mut db, true).await;
     db.execute(UPDATE_TO_CURRENT).await;
     db.execute("SELECT pgtrickle.resume_all()").await;
     db.execute("SELECT pgtrickle.rebuild_cdc_triggers()").await;
+    for buffer in [&left_buffer, &right_buffer] {
+        let legacy_source_xid_shape: bool = sqlx::query_scalar(
+            "SELECT EXISTS(\
+                 SELECT 1 FROM pg_catalog.pg_attribute a \
+                 WHERE a.attrelid = $1::regclass AND a.attname = 'source_xid' \
+                   AND NOT a.attnotnull AND NOT a.atthasdef)",
+        )
+        .bind(buffer)
+        .fetch_one(&db.pool)
+        .await
+        .expect("inspect migrated source_xid column");
+        assert!(
+            legacy_source_xid_shape,
+            "legacy change buffer should regain nullable source_xid without a default"
+        );
+    }
+    let legacy_topology_unknown: bool = sqlx::query_scalar(
+        "SELECT bool_and(\
+             NOT (d.column_snapshot ? 'source_kind') \
+             AND NOT (d.column_snapshot ? 'is_hypertable') \
+             AND NOT (d.column_snapshot ? 'partition_descendant_oids')) \
+         FROM pgtrickle.pgt_dependencies d \
+         JOIN pgtrickle.pgt_stream_tables s USING (pgt_id) \
+         WHERE s.pgt_name = 'upgrade_rowwise_st' AND d.source_type = 'TABLE'",
+    )
+    .fetch_one(&db.pool)
+    .await
+    .expect("inspect legacy topology metadata");
+    assert!(
+        legacy_topology_unknown,
+        "the 0.108.3 source snapshots must route recovery through conservative CDC rebuild"
+    );
 
     let (legacy_history_unbound, needs_reinit, previous_refresh_id): (bool, bool, i64) =
         sqlx::query_as(
