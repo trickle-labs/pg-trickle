@@ -906,7 +906,10 @@ async fn test_v108_short_payload_aborts_publication_and_allows_retry() {
     .await
     .expect_err("an incomplete payload must abort publication");
     tx.rollback().await.unwrap();
-    assert!(error.to_string().contains("payload count mismatch"), "{error}");
+    assert!(
+        error.to_string().contains("payload count mismatch"),
+        "{error}"
+    );
     let after = reference_clients::validate_consumer(&db.pool, &consumer.consumer_id).await;
     assert_eq!(after.log_head, before.log_head);
     assert_eq!(
