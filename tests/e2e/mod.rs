@@ -1492,7 +1492,9 @@ pub struct VectorAggregateProfile {
     pub max_page_bytes: u64,
     pub read_ms: f64,
     pub reduce_ms: f64,
-    pub rescan_ms: f64,
+    pub rescan_selected: bool,
+    pub rescan_ms: Option<f64>,
+    pub finalize_ms: f64,
     pub apply_ms: f64,
 }
 
@@ -1538,7 +1540,19 @@ pub async fn extract_last_vector_profile(container_id: &str) -> Option<VectorAgg
         max_page_bytes: integer("max_page_bytes")?,
         read_ms: decimal("read_ms")?,
         reduce_ms: decimal("reduce_ms")?,
-        rescan_ms: decimal("rescan_ms")?,
+        rescan_selected: line
+            .split_once("rescan_selected=")?
+            .1
+            .split_whitespace()
+            .next()?
+            .parse()
+            .ok()?,
+        rescan_ms: if line.contains("rescan_ms=unavailable") {
+            None
+        } else {
+            Some(decimal("rescan_ms")?)
+        },
+        finalize_ms: decimal("finalize_ms")?,
         apply_ms: decimal("apply_ms")?,
     })
 }
