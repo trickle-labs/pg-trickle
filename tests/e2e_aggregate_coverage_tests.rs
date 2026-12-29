@@ -70,6 +70,81 @@ async fn refresh_vector_st(db: &E2eDb, stream_table: &str) {
 // Basic aggregates: SUM, AVG, COUNT, MIN, MAX
 // ═══════════════════════════════════════════════════════════════════════
 
+/// #1966: the same change window fits one private map at 17 MiB but
+/// needs a capacity drain at 16 MiB. Verify the actual nested INSERT plan.
+#[tokio::test]
+async fn test_vector_aggregate_drain_boundary_preserves_state() {
+    let db = E2eDb::new().await.with_extension().await;
+    e2e::disable_scheduler(&db).await;
+    db.execute("CREATE TABLE drain_src (id int PRIMARY KEY, grp int, val int)")
+        .await;
+    db.execute("INSERT INTO drain_src VALUES (0, 1, -1)").await;
+    let query = "SELECT grp, SUM(val) AS total, COUNT(*) AS n, AVG(val) AS mean \
+                 FROM drain_src GROUP BY grp";
+    let cases = [("drain_small", 16, true), ("drain_large", 17, false)];
+    for (name, _, _) in cases {
+        db.create_st(name, query, "1h", "DIFFERENTIAL").await;
+    }
+
+    // One key and three aggregates cost 352 bytes per map entry. Half
+    // the 75% pipeline share admits 17,873 or 18,990 groups respectively.
+    // Repeat the 18,000 keys (including NULL) with mixed nullability.
+    db.execute(
+        "INSERT INTO drain_src \
+         SELECT i, NULLIF(i % 18000, 0), \
+                CASE WHEN i <= 18000 AND i % 3 = 0 THEN NULL ELSE 2147483647 END \
+         FROM generate_series(1, 36000) i",
+    )
+    .await;
+
+    for (name, budget, expect_aggregate) in cases {
+        let notices = db
+            .try_execute_with_notices(&format!(
+                "LOAD 'auto_explain'; SET auto_explain.log_level = notice; \
+                 SET auto_explain.log_nested_statements = on; \
+                 SET auto_explain.log_analyze = on; SET auto_explain.log_buffers = on; \
+                 SET auto_explain.log_timing = off; SET auto_explain.log_format = json; \
+                 SET pg_trickle.memory_budget_mb = {budget}; \
+                 SET pg_trickle.aggregate_fast_path = on; \
+                 SET pg_trickle.refresh_strategy = 'differential'; \
+                 SET auto_explain.log_min_duration = 0; \
+                 SELECT pgtrickle.refresh_stream_table('{name}')"
+            ))
+            .await
+            .expect("refresh with nested vector plans");
+        assert_eq!(latest_merge_strategy(&db, name).await, "vector_agg");
+        let plan = notices
+            .iter()
+            .find(|n| n.contains("__pgt_vector_agg_") && n.contains("WITH d0 AS ("))
+            .expect("vector accumulator finalization plan");
+        assert!(plan.contains(r#""Node Type": "ModifyTable""#), "{plan}");
+        assert_eq!(
+            plan.contains(r#""Node Type": "Aggregate""#),
+            expect_aggregate,
+            "{budget} MiB: {plan}"
+        );
+        eprintln!("{budget} MiB: {plan}");
+        db.assert_st_matches_query(name, query).await;
+
+        // Check private state against native SQL independently of the
+        // public result. Include multiplicity, NULL keys and widened sums.
+        let exact: bool = db
+            .query_scalar(&format!(
+                "WITH expected AS (\
+                     SELECT pgtrickle.encode_row_id_v3('GROUP_KEY', ROW(grp)), \
+                            count(*), count(val), sum(val), count(val) FROM drain_src GROUP BY grp\
+                 ), actual AS (\
+                     SELECT __pgt_row_id, __pgt_count, __pgt_aux_nonnull_total, \
+                            __pgt_aux_sum_mean, __pgt_aux_count_mean FROM {name}\
+                 ) SELECT NOT EXISTS (\
+                     (TABLE expected EXCEPT ALL TABLE actual) UNION ALL \
+                     (TABLE actual EXCEPT ALL TABLE expected))"
+            ))
+            .await;
+        assert!(exact, "{name}: row identities or auxiliary values differ");
+    }
+}
+
 #[tokio::test]
 async fn test_vector_aggregate_repeated_commits_bound_backend_cache_growth() {
     let db = E2eDb::new().await.with_extension().await;
