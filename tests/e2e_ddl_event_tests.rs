@@ -337,6 +337,154 @@ async fn test_missing_source_capture_rebuilds_before_frontier_advances() {
     .await;
 }
 
+async fn latest_capture_refresh(db: &E2eDb, stream: &str) -> String {
+    db.query_scalar(&format!(
+        "SELECT h.action || '|' || h.status FROM pgtrickle.pgt_refresh_history h \
+         JOIN pgtrickle.pgt_stream_tables st USING (pgt_id) \
+         WHERE st.pgt_name = '{stream}' ORDER BY h.refresh_id DESC LIMIT 1"
+    ))
+    .await
+}
+
+#[tokio::test]
+async fn test_refresh_rechecks_capture_after_waiting_for_source_lock() {
+    use std::time::Duration;
+
+    let db = E2eDb::new().await.with_extension().await;
+    db.execute_seq(&[
+        "CREATE TABLE evt_lock_src (id INT PRIMARY KEY, val INT)",
+        "INSERT INTO evt_lock_src VALUES (1, 10)",
+        "SELECT pgtrickle.create_stream_table(\
+            name => 'evt_lock_st', query => 'SELECT id, val FROM evt_lock_src', \
+            schedule => '1h', refresh_mode => 'DIFFERENTIAL', cdc_mode => 'trigger')",
+    ])
+    .await;
+
+    let oid = db.table_oid("evt_lock_src").await as i64;
+    let trigger = db.cdc_trigger_name(oid).await;
+    let buffer = db.change_buffer_table(oid).await;
+    let mut writer = db.pool.begin().await.expect("begin source DDL");
+    sqlx::query("LOCK TABLE evt_lock_src IN ACCESS EXCLUSIVE MODE")
+        .execute(&mut *writer)
+        .await
+        .expect("block refresh at the source");
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        "DROP TRIGGER {trigger} ON evt_lock_src"
+    )))
+    .execute(&mut *writer)
+    .await
+    .expect("remove INSERT capture");
+    sqlx::query("INSERT INTO evt_lock_src VALUES (2, 20)")
+        .execute(&mut *writer)
+        .await
+        .expect("write while capture is missing");
+
+    let missed: bool = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "SELECT NOT EXISTS (SELECT FROM {buffer} WHERE action = 'I' AND id = 2)"
+    )))
+    .fetch_one(&mut *writer)
+    .await
+    .expect("check the writer's change buffer");
+    assert!(missed, "the insert must bypass capture before recovery");
+
+    // The trigger removal and its recovery barrier are still invisible to the
+    // refresh. Release the writer only after this backend requests the source.
+    let mut reader = db.pool.acquire().await.expect("acquire refresh connection");
+    let pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(&mut *reader)
+        .await
+        .expect("identify refresh backend");
+    let refresh = async {
+        sqlx::query("SELECT pgtrickle.refresh_stream_table('evt_lock_st')")
+            .execute(&mut *reader)
+            .await
+            .expect("refresh must recover after the lock wait");
+    };
+    let release = async {
+        let waiting = db
+            .wait_for_condition(
+                "manual refresh blocked reading the source",
+                &format!(
+                    "SELECT EXISTS (SELECT FROM pg_catalog.pg_locks \
+                     WHERE pid = {pid} AND locktype = 'relation' AND relation = {oid} \
+                       AND mode = 'AccessShareLock' AND NOT granted)"
+                ),
+                Duration::from_secs(10),
+                Duration::from_millis(20),
+            )
+            .await;
+        assert!(waiting, "refresh never waited for the source lock");
+        writer.commit().await.expect("commit the uncaptured insert");
+    };
+    tokio::time::timeout(Duration::from_secs(30), async {
+        tokio::join!(refresh, release);
+    })
+    .await
+    .expect("source release and refresh must finish");
+
+    let query = "SELECT id, val FROM evt_lock_src";
+    assert_eq!(
+        latest_capture_refresh(&db, "evt_lock_st").await,
+        "REINITIALIZE|COMPLETED"
+    );
+    db.assert_st_matches_query("evt_lock_st", query).await;
+
+    db.execute("INSERT INTO evt_lock_src VALUES (3, 30)").await;
+    let captured: bool = db
+        .query_scalar(&format!(
+            "SELECT EXISTS (SELECT FROM {buffer} WHERE action = 'I' AND id = 3)"
+        ))
+        .await;
+    assert!(captured, "recovery must restore INSERT capture");
+    db.refresh_st("evt_lock_st").await;
+    assert_eq!(
+        latest_capture_refresh(&db, "evt_lock_st").await,
+        "DIFFERENTIAL|COMPLETED"
+    );
+    db.assert_st_matches_query("evt_lock_st", query).await;
+}
+
+#[tokio::test]
+async fn test_keyless_selective_source_capture_health_remains_healthy() {
+    let db = E2eDb::new().await.with_extension().await;
+    db.execute_seq(&[
+        "CREATE TABLE evt_keyless_src (val INT, detail TEXT)",
+        "INSERT INTO evt_keyless_src VALUES (10, 'first'), (10, 'second')",
+        "SELECT pgtrickle.create_stream_table(\
+            name => 'evt_keyless_st', query => 'SELECT val FROM evt_keyless_src', \
+            schedule => '1h', refresh_mode => 'DIFFERENTIAL', cdc_mode => 'trigger')",
+        "INSERT INTO evt_keyless_src VALUES (10, 'third')",
+    ])
+    .await;
+
+    // The projected values are identical. The unprojected column must still
+    // be available for the full keyless identity, including later retractions.
+    let oid = db.table_oid("evt_keyless_src").await as i64;
+    let buffer = db.change_buffer_table(oid).await;
+    let captured: bool = db
+        .query_scalar(&format!(
+            "SELECT EXISTS (SELECT FROM {buffer} WHERE action = 'I' AND detail = 'third')"
+        ))
+        .await;
+    assert!(captured, "keyless capture omitted the unprojected value");
+    db.refresh_st("evt_keyless_st").await;
+    let query = "SELECT val FROM evt_keyless_src";
+    assert_eq!(
+        latest_capture_refresh(&db, "evt_keyless_st").await,
+        "DIFFERENTIAL|COMPLETED"
+    );
+    db.assert_st_matches_query("evt_keyless_st", query).await;
+
+    db.execute("DELETE FROM evt_keyless_src WHERE detail = 'second'")
+        .await;
+    db.refresh_st("evt_keyless_st").await;
+    assert_eq!(
+        latest_capture_refresh(&db, "evt_keyless_st").await,
+        "DIFFERENTIAL|COMPLETED"
+    );
+    db.assert_st_matches_query("evt_keyless_st", query).await;
+}
+
 #[tokio::test]
 async fn test_concurrent_consumers_serialize_source_trigger_rebuild() {
     let db = E2eDb::new().await.with_extension().await;

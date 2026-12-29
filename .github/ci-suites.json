@@ -8336,6 +8336,30 @@
       "observed_light_s": null,
       "observed_full_s": null
     },
+    "e2e_ddl_event_tests::test_refresh_rechecks_capture_after_waiting_for_source_lock": {
+      "allocation": "light_only",
+      "features": "light-e2e",
+      "harness": "stock PG 18.6 with packaged extension",
+      "risk_surface": "Source lock and trigger capture recovery",
+      "assertion": "An uncaptured insert requires reinitialization, followed by healthy differential maintenance",
+      "isolation": "parallel",
+      "dual_reason": null,
+      "cfg_note": null,
+      "observed_light_s": null,
+      "observed_full_s": null
+    },
+    "e2e_ddl_event_tests::test_keyless_selective_source_capture_health_remains_healthy": {
+      "allocation": "light_only",
+      "features": "light-e2e",
+      "harness": "stock PG 18.6 with packaged extension",
+      "risk_surface": "Keyless CDC identity and selective projection",
+      "assertion": "Preserve unprojected identity columns and duplicate multiplicity during differential refresh",
+      "isolation": "parallel",
+      "dual_reason": null,
+      "cfg_note": null,
+      "observed_light_s": null,
+      "observed_full_s": null
+    },
     "e2e_ddl_event_tests::test_concurrent_consumers_serialize_source_trigger_rebuild": {
       "allocation": "light_only",
       "features": "light-e2e",
