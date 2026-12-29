@@ -3011,3 +3011,132 @@ async fn test_backpressure_alert_preserves_consecutive_cycle_contract() {
         "expected >= 1050 pending rows in payload: {alert}"
     );
 }
+
+/// #1918: let the real maintenance loop observe each settlement repeatedly.
+/// Wait for committed decisions instead of inferring tick counts from sleeps.
+#[tokio::test]
+async fn test_scheduler_sla_counts_each_settlement_once() {
+    let db = E2eDb::new_on_postgres_db().await.with_extension().await;
+    configure_fast_scheduler(&db).await;
+    assert_eq!(db.show_setting("track_commit_timestamp").await, "on");
+    db.execute("CREATE TABLE sla_src (id int PRIMARY KEY)").await;
+    db.execute(
+        "SELECT pgtrickle.create_stream_table('sla_st', 'SELECT id FROM sla_src',
+             target_freshness => '1 hour', refresh_mode => 'DIFFERENTIAL')",
+    )
+    .await;
+    let mut listener = sqlx::postgres::PgListener::connect(db.connection_string())
+        .await
+        .unwrap();
+    listener.listen("pg_trickle_alert").await.unwrap();
+
+    // Roll the window forward atomically at the start of each phase. The
+    // other observations each add one settled row with a greater refresh ID.
+    for (step, (status, breach, recovery, infeasible)) in [
+        ("AT_RISK", 1, 0, 0),
+        ("AT_RISK", 2, 0, 0),
+        ("BREACHING", 3, 0, 0),
+        ("BREACHING", 0, 1, 0),
+        ("BREACHING", 0, 2, 0),
+        ("MEETING", 0, 3, 0),
+        ("AT_RISK", 1, 0, 1),
+        ("AT_RISK", 2, 0, 2),
+        ("INFEASIBLE", 3, 0, 3),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut tx = db.pool.begin().await.unwrap();
+        let count = if step % 3 == 0 {
+            sqlx::query(
+                "UPDATE pgtrickle.pgt_refresh_history SET start_time = '2000-01-01'
+                  WHERE pgt_id = (SELECT pgt_id FROM pgtrickle.pgt_stream_tables
+                                  WHERE pgt_name = 'sla_st')",
+            )
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+            20
+        } else {
+            1
+        };
+        let token: i64 = sqlx::query_scalar(
+            "WITH added AS (
+                 INSERT INTO pgtrickle.pgt_refresh_history
+                     (pgt_id, data_timestamp, start_time, action, status, plan_identity,
+                      commit_to_visible_ms, duration_ms)
+                 SELECT pgt_id, now(), now(), 'DIFFERENTIAL', 'COMPLETED', defining_query_hash,
+                        $2, $3
+                   FROM pgtrickle.pgt_stream_tables CROSS JOIN generate_series(1, $1)
+                  WHERE pgt_name = 'sla_st' RETURNING refresh_id
+             ) SELECT max(refresh_id) FROM added",
+        )
+        .bind(count)
+        .bind(if recovery > 0 { 10.0 } else { 5_000_000.0 })
+        .bind(if infeasible > 0 { 4_000_000.0 } else { 1.0 })
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+        tx.commit().await.unwrap();
+
+        let mut last_update = 0_i64;
+        for tick in 0..3 {
+            let condition = format!(
+                "SELECT EXISTS (SELECT FROM pgtrickle.pgt_freshness_controller_state
+                  WHERE last_settled_refresh_id = {token}
+                    AND (extract(epoch FROM updated_at) * 1000000)::bigint > {last_update})"
+            );
+            let observed = db
+                .wait_for_condition(
+                    "new SLA maintenance decision",
+                    &condition,
+                    Duration::from_secs(20),
+                    Duration::from_millis(50),
+                )
+                .await;
+            assert!(observed, "step {step}, tick {tick}");
+            let (actual, b, r, i, timestamp): (String, i16, i16, i16, i64) = sqlx::query_as(
+                "SELECT sla_status, breach_streak, recovery_streak, infeasibility_streak,
+                        (extract(epoch FROM updated_at) * 1000000)::bigint
+                   FROM pgtrickle.pgt_freshness_controller_state WHERE last_settled_refresh_id = $1",
+            )
+            .bind(token)
+            .fetch_one(&db.pool)
+            .await
+            .unwrap();
+            assert_eq!(
+                (actual.as_str(), b, r, i),
+                (status, breach, recovery, infeasible),
+                "step {step}, tick {tick}"
+            );
+            last_update = timestamp;
+        }
+    }
+
+    // A marker on the same channel bounds the read and catches duplicate alerts.
+    db.execute("NOTIFY pg_trickle_alert, 'end-sla-trace'").await;
+    let alerts = tokio::time::timeout(Duration::from_secs(10), async {
+        let mut alerts = Vec::new();
+        loop {
+            let notice = listener.recv().await.unwrap();
+            if notice.payload() == "end-sla-trace" {
+                return alerts;
+            }
+            let payload: serde_json::Value = serde_json::from_str(notice.payload()).unwrap();
+            let event = payload["event"].as_str().unwrap();
+            if payload["pgt_name"] == "sla_st" && event.starts_with("freshness_") {
+                alerts.push(event.to_owned());
+            }
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        alerts,
+        [
+            "freshness_breach",
+            "freshness_recovered",
+            "freshness_infeasible"
+        ]
+    );
+}
