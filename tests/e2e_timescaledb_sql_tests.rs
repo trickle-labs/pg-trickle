@@ -3602,6 +3602,23 @@ async fn test_timescaledb_protected_trim_reconciliation() {
     .fetch_one(&db.pool)
     .await
     .unwrap();
+    db.execute("INSERT INTO public.partial_readings VALUES ('2024-03-02 13:00:00+00',4)")
+        .await;
+    b12a_refresh_incremental(&db, "trim_partial", partial_query).await;
+    let partial_frontier_after_write =
+        ts::consumer_source_frontier(&db, partial_id, partial_source_oid)
+            .await
+            .unwrap();
+    let advanced_before_peer: bool = sqlx::query_scalar("SELECT $1::pg_lsn > $2::pg_lsn")
+        .bind(&partial_frontier_after_write)
+        .bind(&partial_peer_frontier_before)
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
+    assert!(
+        advanced_before_peer,
+        "trim_partial advanced over the identifiable CDC still owned by trim_partial_peer"
+    );
     let partial_peer_before = b12a_committed_snapshot(
         &db,
         "partial_readings",
@@ -3626,7 +3643,11 @@ async fn test_timescaledb_protected_trim_reconciliation() {
         None,
     )
     .await;
-    assert!(partial_pending_peer.iter().any(|event| event.action == "T"));
+    assert_eq!(partial_pending_peer.len(), 1, "{partial_pending_peer:?}");
+    assert_eq!(
+        partial_pending_peer[0].action, "I",
+        "{partial_pending_peer:?}"
+    );
     let partial_result: serde_json::Value =
         sqlx::query_scalar("SELECT pgtrickle.hypertable_trim_reconcile_test($1)")
             .bind(partial_id)
