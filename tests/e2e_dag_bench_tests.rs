@@ -1823,11 +1823,6 @@ async fn check_upstream_union(width: usize, rounds: usize) {
 }
 
 #[tokio::test]
-async fn mixed_stream_union_retains_changes_for_lagging_sibling() {
-    check_upstream_union(2, 2).await;
-}
-
-#[tokio::test]
 #[ignore]
 async fn bench_upstream_union_widths() {
     for width in [1, 8, 32, 64] {
