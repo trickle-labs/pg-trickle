@@ -3576,7 +3576,8 @@ pub(crate) fn hypertable_capture_triggers_healthy(
     .map(|healthy| healthy.unwrap_or(false))
 }
 
-fn scalar_pk_row_id_expr(domain: &str, value: &str, sql_type: &str) -> Option<String> {
+/// Direct V3 frame for a proven non-null scalar integer primary key.
+pub(crate) fn scalar_pk_row_id_expr(domain: &str, value: &str, sql_type: &str) -> Option<String> {
     if domain != "SCAN_KEY" {
         return None;
     }
