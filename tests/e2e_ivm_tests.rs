@@ -272,8 +272,8 @@ async fn test_ivm_filtered_actions_preserve_statement_triggers() {
     // Both zero-row statements must still be observable after adding a trigger.
     db.execute("CREATE TABLE action_log (op text)").await;
     db.execute(
-        "CREATE FUNCTION log_action() RETURNS trigger LANGUAGE plpgsql AS $ \
-         BEGIN INSERT INTO public.action_log VALUES (TG_OP); RETURN NULL; END $",
+        "CREATE FUNCTION log_action() RETURNS trigger LANGUAGE plpgsql AS $action$ \
+         BEGIN INSERT INTO public.action_log VALUES (TG_OP); RETURN NULL; END; $action$",
     )
     .await;
     db.execute(
