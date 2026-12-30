@@ -10,7 +10,8 @@ use std::time::Instant;
 use pgrx::prelude::*;
 
 use crate::dvm::operators::vectorized_agg::{
-    VectorAggregateExprPlan, VectorAggregateFunction, VectorAggregatePlan, VectorType,
+    VectorAggregateExprPlan, VectorAggregateFunction, VectorAggregatePlan, VectorColumnPlan,
+    VectorType,
 };
 use crate::error::PgTrickleError;
 
@@ -144,7 +145,7 @@ impl OwnedColumn {
 pub struct VectorPage {
     pub actions: Vec<i8>,
     pub group_columns: Vec<OwnedColumn>,
-    /// One entry per aggregate. COUNT(*) has `None`.
+    /// One slot per output. COUNT(*) and repeated typed inputs have no column.
     pub aggregate_columns: Vec<Option<OwnedColumn>>,
 }
 
@@ -192,11 +193,124 @@ pub struct ReducedGroup {
     pub transitions: Vec<AggregateTransition>,
 }
 
+// Keep logical output slots stable for accumulator SQL. Only the first
+// reference to a typed input owns a page column. A different output can
+// own its transition, e.g. COUNT(x) preceding SUM(x).
+struct InputLayout<'a> {
+    columns: Vec<Option<&'a VectorColumnPlan>>,
+    active: Vec<(usize, usize)>,
+    derived: Vec<(usize, Option<usize>)>,
+}
+
+impl<'a> InputLayout<'a> {
+    fn new(plan: &'a VectorAggregatePlan) -> Self {
+        use VectorAggregateFunction::{Avg, Count, Sum};
+
+        let mut columns = Vec::new();
+        let mut active = Vec::new();
+        let mut derived = Vec::new();
+        for (index, aggregate) in plan.aggregates.iter().enumerate() {
+            let Some(input) = aggregate.input.as_ref() else {
+                columns.push(None);
+                derived.push((index, None));
+                continue;
+            };
+            let ordinal = columns
+                .iter()
+                .position(|column| *column == Some(input))
+                .unwrap_or(index);
+            columns.push((ordinal == index).then_some(input));
+
+            // Prefer a sum-bearing state even if COUNT occurs first.
+            // A count-only input must never perform arithmetic on its values.
+            let find = |function| {
+                plan.aggregates.iter().position(|candidate| {
+                    candidate.input == aggregate.input && candidate.function == function
+                })
+            };
+            let owner = match aggregate.function {
+                Sum => find(Sum),
+                Avg => find(Sum).or_else(|| find(Avg)),
+                Count => find(Sum).or_else(|| find(Avg)).or_else(|| find(Count)),
+                _ => None,
+            }
+            .unwrap_or(index);
+            if owner == index {
+                active.push((index, ordinal));
+            } else {
+                derived.push((index, Some(owner)));
+            }
+        }
+        Self {
+            columns,
+            active,
+            derived,
+        }
+    }
+
+    // Restore logical transitions once per group, outside the input row loop.
+    fn project(&self, group: &mut ReducedGroup) {
+        use AggregateTransition::{Avg, Count, Sum};
+
+        for &(index, owner) in &self.derived {
+            let Some(owner) = owner else {
+                group.transitions[index] = Count {
+                    inserted: group.inserted_rows,
+                    deleted: group.deleted_rows,
+                };
+                continue;
+            };
+            let source = &group.transitions[owner];
+            group.transitions[index] = match (&group.transitions[index], source) {
+                (
+                    Count { .. },
+                    Sum {
+                        inserted_nonnull,
+                        deleted_nonnull,
+                        ..
+                    }
+                    | Avg {
+                        inserted_count: inserted_nonnull,
+                        deleted_count: deleted_nonnull,
+                        ..
+                    },
+                ) => Count {
+                    inserted: *inserted_nonnull,
+                    deleted: *deleted_nonnull,
+                },
+                (
+                    Avg { .. },
+                    Sum {
+                        inserted,
+                        deleted,
+                        inserted_nonnull,
+                        deleted_nonnull,
+                    },
+                ) => Avg {
+                    inserted_sum: *inserted,
+                    deleted_sum: *deleted,
+                    inserted_count: *inserted_nonnull,
+                    deleted_count: *deleted_nonnull,
+                },
+                _ => source.clone(),
+            };
+        }
+    }
+}
+
 pub fn reduce_page(
     plan: &VectorAggregatePlan,
     page: &VectorPage,
 ) -> Result<Vec<ReducedGroup>, PgTrickleError> {
-    validate_page(plan, page)?;
+    reduce_with_layout(plan, &InputLayout::new(plan), page)
+}
+
+fn reduce_with_layout(
+    plan: &VectorAggregatePlan,
+    layout: &InputLayout<'_>,
+    page: &VectorPage,
+) -> Result<Vec<ReducedGroup>, PgTrickleError> {
+    validate_page(plan, layout, page)?;
     let mut indexes = HashMap::<Vec<Option<ScalarValue>>, usize>::new();
     let mut groups = Vec::<ReducedGroup>::new();
 
@@ -229,12 +343,16 @@ pub fn reduce_page(
         };
         *row_counter = checked_add(*row_counter, 1, "COUNT(*)")?;
 
-        for (index, aggregate) in plan.aggregates.iter().enumerate() {
-            let value = page.aggregate_columns[index]
+        for &(index, ordinal) in &layout.active {
+            let aggregate = &plan.aggregates[index];
+            let value = page.aggregate_columns[ordinal]
                 .as_ref()
                 .and_then(|column| column.value(row));
             accumulate(&mut group.transitions[index], aggregate, value, inserted)?;
         }
+    }
+    for group in &mut groups {
+        layout.project(group);
     }
     Ok(groups)
 }
@@ -362,7 +480,11 @@ fn aggregate_group_limit(plan: &VectorAggregatePlan, byte_limit: u64) -> usize {
     ((byte_limit as usize / 2) / bytes_per_group.max(1)).max(1)
 }
 
-fn validate_page(plan: &VectorAggregatePlan, page: &VectorPage) -> Result<(), PgTrickleError> {
+fn validate_page(
+    plan: &VectorAggregatePlan,
+    layout: &InputLayout<'_>,
+    page: &VectorPage,
+) -> Result<(), PgTrickleError> {
     let rows = page.actions.len();
     if rows > VECTOR_PAGE_ROWS
         || page.group_columns.len() != plan.group_keys.len()
@@ -379,8 +501,8 @@ fn validate_page(plan: &VectorAggregatePlan, page: &VectorPage) -> Result<(), Pg
             "invalid vector aggregate page shape".to_string(),
         ));
     }
-    for (aggregate, column) in plan.aggregates.iter().zip(&page.aggregate_columns) {
-        if aggregate.input.is_some() != column.is_some() {
+    for (input, column) in layout.columns.iter().zip(&page.aggregate_columns) {
+        if input.is_some() != column.is_some() {
             return Err(PgTrickleError::InternalError(
                 "vector aggregate input column mismatch".to_string(),
             ));
@@ -544,8 +666,9 @@ pub fn execute_vectorized_aggregate(
     execution: &VectorAggregateExecution<'_>,
     prepare_apply: impl Fn(&str, usize) -> Result<(), PgTrickleError>,
 ) -> Result<VectorAggregateStats, PgTrickleError> {
-    let fetch_rows = page_row_limit(plan, execution.page_byte_limit);
-    let query = source_query(plan)?;
+    let layout = InputLayout::new(plan);
+    let fetch_rows = page_row_limit(plan, &layout, execution.page_byte_limit);
+    let query = source_query(plan, &layout)?;
     let cursor_name = Spi::connect(|client| {
         client
             .try_open_cursor(
@@ -564,7 +687,7 @@ pub fn execute_vectorized_aggregate(
     let group_limit = aggregate_group_limit(plan, execution.page_byte_limit);
     loop {
         let read_started = Instant::now();
-        let page = fetch_page(&cursor_name, plan, fetch_rows)?;
+        let page = fetch_page(&cursor_name, plan, &layout, fetch_rows)?;
         stats.read_time += read_started.elapsed();
         let Some(page) = page else { break };
         stats.rows_read = checked_stat_add(stats.rows_read, page.actions.len() as u64)?;
@@ -573,7 +696,7 @@ pub fn execute_vectorized_aggregate(
         stats.largest_page_bytes = stats.largest_page_bytes.max(page_bytes);
 
         let reduce_started = Instant::now();
-        let groups = reduce_page(plan, &page)?;
+        let groups = reduce_with_layout(plan, &layout, &page)?;
         for mut group in groups {
             let key = std::mem::take(&mut group.key);
             if !accumulated.contains_key(&key) && accumulated.len() >= group_limit {
@@ -1027,17 +1150,16 @@ fn checked_stat_add(left: u64, right: u64) -> Result<u64, PgTrickleError> {
         .ok_or_else(|| PgTrickleError::InternalError("vector metric overflow".to_string()))
 }
 
-#[cfg(not(test))]
-fn page_row_limit(plan: &VectorAggregatePlan, byte_limit: u64) -> std::os::raw::c_long {
+fn page_row_limit(
+    plan: &VectorAggregatePlan,
+    layout: &InputLayout<'_>,
+    byte_limit: u64,
+) -> std::os::raw::c_long {
     let row_width = 1usize
         + plan
             .group_keys
             .iter()
-            .chain(
-                plan.aggregates
-                    .iter()
-                    .filter_map(|aggregate| aggregate.input.as_ref()),
-            )
+            .chain(layout.columns.iter().flatten().copied())
             .map(|column| match column.value_type {
                 VectorType::Bool => 2,
                 VectorType::Int2 => 3,
@@ -1048,8 +1170,10 @@ fn page_row_limit(plan: &VectorAggregatePlan, byte_limit: u64) -> std::os::raw::
     ((byte_limit as usize / row_width.max(1)).clamp(1, VECTOR_PAGE_ROWS)) as std::os::raw::c_long
 }
 
-#[cfg(not(test))]
-fn source_query(plan: &VectorAggregatePlan) -> Result<String, PgTrickleError> {
+fn source_query(
+    plan: &VectorAggregatePlan,
+    layout: &InputLayout<'_>,
+) -> Result<String, PgTrickleError> {
     let relation = quote_qualified(plan.change_buffer.as_str())?;
     let mut columns = vec!["action::text AS action".to_string()];
     columns.extend(
@@ -1057,12 +1181,13 @@ fn source_query(plan: &VectorAggregatePlan) -> Result<String, PgTrickleError> {
             .iter()
             .map(|column| quote_ident(&column.name)),
     );
-    columns.extend(plan.aggregates.iter().filter_map(|aggregate| {
-        aggregate
-            .input
-            .as_ref()
-            .map(|column| quote_ident(&column.name))
-    }));
+    columns.extend(
+        layout
+            .columns
+            .iter()
+            .flatten()
+            .map(|column| quote_ident(&column.name)),
+    );
     Ok(format!(
         "SELECT {} FROM {relation} WHERE lsn > $1::pg_lsn AND lsn <= $2::pg_lsn AND action IN ('I', 'D')",
         columns.join(", ")
@@ -1073,6 +1198,7 @@ fn source_query(plan: &VectorAggregatePlan) -> Result<String, PgTrickleError> {
 fn fetch_page(
     cursor_name: &str,
     plan: &VectorAggregatePlan,
+    layout: &InputLayout<'_>,
     fetch_rows: std::os::raw::c_long,
 ) -> Result<Option<VectorPage>, PgTrickleError> {
     Spi::connect(|client| {
@@ -1086,7 +1212,7 @@ fn fetch_page(
             drop(cursor);
             return Ok::<Option<VectorPage>, PgTrickleError>(None);
         }
-        let page = copy_page(table, plan)?;
+        let page = copy_page(table, plan, layout)?;
         cursor.detach_into_name();
         Ok(Some(page))
     })
@@ -1096,6 +1222,7 @@ fn fetch_page(
 fn copy_page(
     table: pgrx::spi::SpiTupleTable<'_>,
     plan: &VectorAggregatePlan,
+    layout: &InputLayout<'_>,
 ) -> Result<VectorPage, PgTrickleError> {
     let capacity = table.len();
     let mut page = VectorPage {
@@ -1105,14 +1232,11 @@ fn copy_page(
             .iter()
             .map(|column| OwnedColumn::with_capacity(column.value_type, capacity))
             .collect(),
-        aggregate_columns: plan
-            .aggregates
+        aggregate_columns: layout
+            .columns
             .iter()
-            .map(|aggregate| {
-                aggregate
-                    .input
-                    .as_ref()
-                    .map(|column| OwnedColumn::with_capacity(column.value_type, capacity))
+            .map(|input| {
+                input.map(|column| OwnedColumn::with_capacity(column.value_type, capacity))
             })
             .collect(),
     };
@@ -1135,8 +1259,8 @@ fn copy_page(
             column.push_datum(read_datum(&tuple, ordinal, column_plan.value_type)?);
             ordinal += 1;
         }
-        for (column, aggregate) in page.aggregate_columns.iter_mut().zip(&plan.aggregates) {
-            if let (Some(column), Some(input)) = (column, aggregate.input.as_ref()) {
+        for (column, input) in page.aggregate_columns.iter_mut().zip(&layout.columns) {
+            if let (Some(column), Some(input)) = (column, input) {
                 column.push_datum(read_datum(&tuple, ordinal, input.value_type)?);
                 ordinal += 1;
             }
@@ -1394,7 +1518,7 @@ fn quote_qualified(value: &str) -> Result<String, PgTrickleError> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::dvm::operators::vectorized_agg::{VectorAggregateExprPlan, VectorColumnPlan};
+    use crate::dvm::operators::vectorized_agg::VectorAggregateExprPlan;
 
     fn plan() -> VectorAggregatePlan {
         VectorAggregatePlan {
@@ -1431,6 +1555,87 @@ mod tests {
             frontier_placeholders: ("p".into(), "n".into()),
             output_projection: None,
         }
+    }
+
+    #[test]
+    fn shares_signed_inputs_without_changing_output_slots() {
+        use VectorAggregateFunction::{Avg, Count};
+
+        let mut plan = plan();
+        let mut count = plan.aggregates[1].clone();
+        count.function = Count;
+        count.output_alias = "present".into();
+        count.auxiliary_columns.clear();
+        let mut avg = count.clone();
+        avg.function = Avg;
+        avg.output_alias = "mean".into();
+        avg.result_type_oid = 1700;
+        plan.aggregates.insert(1, count);
+        plan.aggregates.push(avg);
+
+        let layout = InputLayout::new(&plan);
+        assert_eq!(layout.active, vec![(2, 1)]);
+        let sql = source_query(&plan, &layout).expect("valid query");
+        assert_eq!(sql.matches("\"amount\"").count(), 1);
+        assert_eq!(page_row_limit(&plan, &layout, 33), 3);
+        let page = VectorPage {
+            actions: vec![1, -1, 1],
+            group_columns: vec![OwnedColumn::Int4(vec![7; 3], vec![false; 3])],
+            aggregate_columns: vec![
+                None,
+                Some(OwnedColumn::Int4(vec![9, 2, 0], vec![false, false, true])),
+                None,
+                None,
+            ],
+        };
+        assert_eq!(page.bytes(), 33);
+        let mut group = reduce_page(&plan, &page).expect("valid page").remove(0);
+        let second = group.clone();
+        combine_group(&plan, &mut group, &second).expect("compatible groups");
+        assert_eq!(
+            group.transitions,
+            vec![
+                AggregateTransition::Count {
+                    inserted: 4,
+                    deleted: 2,
+                },
+                AggregateTransition::Count {
+                    inserted: 2,
+                    deleted: 2,
+                },
+                AggregateTransition::Sum {
+                    inserted: 18,
+                    deleted: 4,
+                    inserted_nonnull: 2,
+                    deleted_nonnull: 2,
+                },
+                AggregateTransition::Avg {
+                    inserted_sum: 18,
+                    deleted_sum: 4,
+                    inserted_count: 2,
+                    deleted_count: 2,
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn count_only_input_has_no_sum_transition() {
+        let mut plan = plan();
+        plan.aggregates[1].function = VectorAggregateFunction::Count;
+        let page = VectorPage {
+            actions: vec![1, 1],
+            group_columns: vec![OwnedColumn::Int4(vec![1; 2], vec![false; 2])],
+            aggregate_columns: vec![None, Some(OwnedColumn::Int4(vec![0; 2], vec![true; 2]))],
+        };
+        let groups = reduce_page(&plan, &page).expect("valid page");
+        assert_eq!(
+            groups[0].transitions[1],
+            AggregateTransition::Count {
+                inserted: 0,
+                deleted: 0
+            }
+        );
     }
 
     #[test]
