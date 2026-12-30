@@ -3019,7 +3019,8 @@ async fn test_scheduler_sla_counts_each_settlement_once() {
     let db = E2eDb::new_on_postgres_db().await.with_extension().await;
     configure_fast_scheduler(&db).await;
     assert_eq!(db.show_setting("track_commit_timestamp").await, "on");
-    db.execute("CREATE TABLE sla_src (id int PRIMARY KEY)").await;
+    db.execute("CREATE TABLE sla_src (id int PRIMARY KEY)")
+        .await;
     db.execute(
         "SELECT pgtrickle.create_stream_table('sla_st', 'SELECT id FROM sla_src',
              target_freshness => '1 hour', refresh_mode => 'DIFFERENTIAL')",
