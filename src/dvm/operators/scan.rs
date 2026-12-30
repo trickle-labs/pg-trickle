@@ -1054,9 +1054,12 @@ mod tests {
         let result = diff_scan(&mut ctx, &tree).unwrap();
         let sql = ctx.build_with_query(&result.cte_name);
 
-        // Should have DELETE and INSERT event branches
-        assert_sql_contains(&sql, "'D'::TEXT AS __pgt_action");
-        assert_sql_contains(&sql, "'I'::TEXT AS __pgt_action");
+        // The signed scan emits both actions after exact-image cancellation.
+        assert_sql_contains(
+            &sql,
+            "CASE WHEN sub.net_count > 0 THEN 'I' ELSE 'D' END::TEXT AS __pgt_action",
+        );
+        assert_sql_contains(&sql, "sub.net_count <> 0");
     }
 
     #[test]
