@@ -1554,20 +1554,9 @@ fn execute_differential_refresh_inner(
     // compare the physical shared buffer (including another consumer's
     // retained history) to this stream's storage cardinality.
 
-    // C-1: Drain any deferred cleanups from the previous refresh cycle.
-    // This runs before the decision query so stale rows are removed
-    // before we check for new changes.
-    drain_pending_cleanups();
-
-    // C-1b: Frontier-based cleanup — always runs regardless of thread-local
-    // state.  The deferred cleanup (above) relies on PENDING_CLEANUP in
-    // thread-local storage, which is lost when a connection pool dispatches
-    // successive refresh calls to different PostgreSQL backend processes.
-    // This additional pass uses the catalog frontier (persisted in
-    // pgt_stream_tables.frontier) to compute the safe cleanup threshold,
-    // ensuring stale change buffer rows are removed even when the
-    // thread-local queue is empty.
-    cleanup_change_buffers_by_frontier(&change_schema, &catalog_source_oids);
+    // Combine queued work with the unconditional catalog fallback before
+    // the decision query. Pooled backends may have no local queue.
+    drain_pending_cleanups(&change_schema, &catalog_source_oids);
 
     // C-1c: ST buffer cleanup — delete consumed rows from upstream ST
     // change buffers (changes_pgt_{id}) using frontier thresholds.
