@@ -1692,3 +1692,74 @@ async fn test_topk_export_definition_offset_differential_verbatim_replay() {
     db.refresh_st("topk_exp_off").await;
     db.assert_st_matches_query("topk_exp_off", query).await;
 }
+
+#[tokio::test]
+async fn test_immediate_topk_skips_transition_copies_across_query_changes() {
+    let db = E2eDb::new().await.with_extension().await;
+    db.execute("CREATE TABLE podium (id INT PRIMARY KEY, score INT NOT NULL, payload TEXT)")
+        .await;
+    db.execute("CREATE INDEX ON podium (score DESC, id)").await;
+    let ranked = "SELECT id, score FROM podium ORDER BY score DESC, id LIMIT 3";
+    create_immediate_st(&db, "winners", ranked).await;
+
+    // Check both PostgreSQL's transition capture and the generated CTAS.
+    let specialized = "SELECT count(*) = 3 AND bool_and(
+            t.tgoldtable IS NULL AND t.tgnewtable IS NULL
+            AND p.prosrc NOT ILIKE '%CREATE TEMP TABLE%')
+        FROM pg_trigger t JOIN pg_proc p ON p.oid = t.tgfoid
+        WHERE t.tgrelid = 'podium'::regclass
+          AND t.tgname ~ '^pgt_ivm_after_(ins|upd|del)_[0-9]+$'";
+    assert!(db.query_scalar::<bool>(specialized).await);
+    db.execute(
+        "INSERT INTO podium SELECT i, i / 2, repeat('x', 4096) FROM generate_series(1, 1000) i",
+    )
+    .await;
+    db.assert_st_matches_query("winners", ranked).await;
+    db.execute("UPDATE podium SET score = -1 WHERE id < 900")
+        .await;
+    db.assert_st_matches_query("winners", ranked).await;
+    db.execute("UPDATE podium SET score = 999 WHERE id < 100")
+        .await;
+    db.assert_st_matches_query("winners", ranked).await;
+
+    let mut tx = db.pool.begin().await.unwrap();
+    sqlx::query("DELETE FROM podium WHERE id < 100")
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    let best: i32 = sqlx::query_scalar("SELECT max(score) FROM winners")
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+    assert_eq!(best, 500);
+    sqlx::query("INSERT INTO podium VALUES (1001, 777, NULL)")
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    let next: i32 = sqlx::query_scalar("SELECT max(score) FROM winners")
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+    assert_eq!(next, 777);
+    tx.rollback().await.unwrap();
+    db.assert_st_matches_query("winners", ranked).await;
+    db.execute("DELETE FROM podium WHERE id < 900").await;
+    db.assert_st_matches_query("winners", ranked).await;
+
+    let plain = "SELECT id, score FROM podium";
+    db.execute(&format!(
+        "SELECT pgtrickle.alter_stream_table('winners', query => $${plain}$$)"
+    ))
+    .await;
+    assert!(!db.query_scalar::<bool>(specialized).await);
+    db.execute("UPDATE podium SET score = 501 WHERE id = 900")
+        .await;
+    db.assert_st_matches_query("winners", plain).await;
+    db.execute(&format!(
+        "SELECT pgtrickle.alter_stream_table('winners', query => $${ranked}$$)"
+    ))
+    .await;
+    assert!(db.query_scalar::<bool>(specialized).await);
+    db.execute("TRUNCATE podium").await;
+    assert_eq!(db.count("winners").await, 0);
+}
