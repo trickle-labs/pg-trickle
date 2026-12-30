@@ -412,19 +412,88 @@ async fn test_attach_outbox_publish_called_on_refresh() {
     // Insert rows to ensure the refresh produces a non-empty delta.
     db.execute("INSERT INTO ob7f_src VALUES (4, 'd'), (5, 'e')")
         .await;
-    db.execute("SELECT pgtrickle.refresh_stream_table('ob7f_st')")
-        .await;
+    db.refresh_st_until_converged("ob7f_st").await;
+    assert_eq!(db.count("public.tide_publish_log").await, 1);
+}
 
-    let publish_count: i64 = db
-        .query_scalar("SELECT COUNT(*) FROM tide_publish_log")
+#[tokio::test]
+async fn test_publication_pins_binding_until_rollback() {
+    let db = E2eDb::new().await.with_extension().await;
+    make_outbox_st(&db, "ob_lock_src", "ob_lock_st").await;
+    install_pg_tide_stub(&db).await;
+    db.execute("CREATE TABLE tide_publish_log (ts timestamptz DEFAULT now())")
         .await;
+    db.execute("SELECT pgtrickle.attach_outbox('ob_lock_st')")
+        .await;
+    db.execute("INSERT INTO ob_lock_src VALUES (4, 'd')").await;
 
-    assert!(
-        publish_count >= 1,
-        "tide.outbox_publish() should have been called at least once during refresh; \
-         got {} calls",
-        publish_count
+    // Retry in fresh transactions until the writer holdback clears.
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(20);
+    let tx = loop {
+        let mut tx = db.pool.begin().await.unwrap();
+        sqlx::query("SELECT pgtrickle.refresh_stream_table('ob_lock_st')")
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        let calls: i64 = sqlx::query_scalar("SELECT count(*) FROM public.tide_publish_log")
+            .fetch_one(&mut *tx)
+            .await
+            .unwrap();
+        if calls > 0 {
+            assert_eq!(calls, 1);
+            break tx;
+        }
+        tx.rollback().await.unwrap();
+        assert!(tokio::time::Instant::now() < deadline, "no publication");
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    };
+
+    // Probe the exact row detach deletes, independently of stream locks.
+    let err = sqlx::query(
+        "SELECT 1 FROM pgtrickle.pgt_outbox_config
+         WHERE stream_table_oid = 'public.ob_lock_st'::regclass FOR UPDATE NOWAIT",
+    )
+    .execute(&db.pool)
+    .await
+    .expect_err("publication must pin its binding");
+    assert_eq!(
+        err.as_database_error().unwrap().code().as_deref(),
+        Some("55P03")
     );
+    tx.rollback().await.unwrap();
+    assert_eq!(db.count("public.tide_publish_log").await, 0);
+    assert_eq!(db.count("public.ob_lock_st").await, 3);
+    db.execute("SELECT pgtrickle.detach_outbox('ob_lock_st')")
+        .await;
+    db.refresh_st_until_converged("ob_lock_st").await;
+    assert_eq!(db.count("public.tide_publish_log").await, 0);
+}
+
+#[tokio::test]
+async fn test_embedding_publication_uses_current_binding_once() {
+    let db = E2eDb::new().await.with_extension().await;
+    make_outbox_st(&db, "ob_vec_src", "ob_vec_st").await;
+    install_pg_tide_stub(&db).await;
+    db.execute("CREATE TABLE tide_publish_log (payload jsonb, headers jsonb)")
+        .await;
+    db.execute(
+        "CREATE OR REPLACE FUNCTION tide.outbox_publish(p_name text, p_payload jsonb, p_headers jsonb)
+         RETURNS void LANGUAGE plpgsql AS $
+         BEGIN
+             INSERT INTO public.tide_publish_log VALUES (p_payload, p_headers);
+         END; $"
+    ).await;
+    db.execute("SELECT pgtrickle.attach_embedding_outbox('ob_vec_st', 'val')")
+        .await;
+    db.execute("INSERT INTO ob_vec_src VALUES (4, 'd')").await;
+    db.refresh_st_until_converged("ob_vec_st").await;
+    assert_eq!(db.count("public.tide_publish_log").await, 1);
+    let valid: bool = db.query_scalar(
+        r#"SELECT payload @> '{"v":1,"event_type":"embedding_change","vector_column":"val","inserted":1,"source":"public.ob_vec_st"}'
+              AND headers = '{"version":1,"event_type":"embedding_change","vector_column":"val","source":"public.ob_vec_st"}'::jsonb
+           FROM tide_publish_log"#
+    ).await;
+    assert!(valid);
 }
 
 /// TIDE-20: a same-named replacement is rejected instead of receiving the
