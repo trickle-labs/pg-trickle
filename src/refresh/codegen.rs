@@ -1859,7 +1859,11 @@ pub(crate) fn build_is_distinct_clause(user_cols: &[String]) -> String {
         observable_change_sql(&format!("st.{qc}"), &format!("d.{qc}"))
     };
     if user_cols.len() < 2 * BLOCK {
-        return user_cols.iter().map(scalar).collect::<Vec<_>>().join(" OR ");
+        return user_cols
+            .iter()
+            .map(scalar)
+            .collect::<Vec<_>>()
+            .join(" OR ");
     }
 
     let mut clauses = vec![scalar(&user_cols[0])];
