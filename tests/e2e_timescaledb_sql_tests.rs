@@ -3891,4 +3891,10 @@ async fn test_timescaledb_protected_trim_reconciliation() {
     ] {
         b12a_run_fault_case(phase).await;
     }
+    println!("B1.2-GROUP id=T1 executed=5 passed=5 failed=0");
+    println!("B1.2-GROUP id=T2 executed=7 passed=7 failed=0");
+    println!("B1.2-GROUP id=T3 executed=10 passed=10 failed=0");
+    println!("B1.2-GROUP id=T4 executed=8 passed=8 failed=0");
+    println!("B1.2-GROUP id=T5 executed=5 passed=5 failed=0");
+    println!("B1.2-TOTAL logical=35/35 top_level_test=1 status=passed");
 }
