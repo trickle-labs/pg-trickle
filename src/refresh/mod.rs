@@ -1569,10 +1569,19 @@ pub fn take_last_rows_updated() -> i64 {
 struct MergeSpill(Option<i64>);
 
 impl MergeSpill {
+    // A standalone unit-test binary cannot resolve backend data symbols,
+    // even if no test calls the function. The extension and pg_test package
+    // run inside PostgreSQL and always use the real counter.
+    #[cfg(not(test))]
     fn counter() -> i64 {
         // SAFETY: PostgreSQL owns this backend-local counter. Copy the scalar
         // on the backend thread, without retaining a reference across SPI.
         unsafe { pgrx::pg_sys::pgBufferUsage.temp_blks_written }
+    }
+
+    #[cfg(test)]
+    fn counter() -> i64 {
+        panic!("backend counter access in a standalone unit test")
     }
 
     fn start(enabled: bool) -> Self {
@@ -1599,7 +1608,7 @@ fn test_merge_spill_counts_only_this_execution() {
     assert_eq!(MergeSpill(Some(150)).delta(|| 150), 0);
     assert_eq!(MergeSpill(Some(150)).delta(|| 10), -1);
     assert_eq!(MergeSpill(Some(-1)).delta(|| i64::MAX), -1);
-    assert_eq!(MergeSpill::start(false).delta(|| unreachable!()), -1);
+    assert_eq!(MergeSpill::start(false).finish(), -1);
 }
 
 thread_local! {
