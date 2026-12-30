@@ -17,8 +17,9 @@
 | Requirement | Version |
 |---|---|
 | PostgreSQL | 18.x |
+| Python (source builds) | 3.11+ |
 
-> **Building from source** additionally requires Rust 1.85+ (edition 2024) and pgrx 0.18.x.
+> **Building from source** additionally requires Python 3.11+, Rust 1.85+ (edition 2024), and pgrx 0.18.x.
 > Pre-built release artifacts only need a running PostgreSQL 18.x instance.
 
 ---
