@@ -260,16 +260,17 @@ async fn refresh_control_graph(db: &E2eDb, policy: &str) {
 }
 
 async fn assert_case_strategy(db: &E2eDb, name: &str, fallback: bool) {
-    let (query, action, reason, fell_back): (String, String, Option<String>, bool) = sqlx::query_as(
-        "SELECT st.defining_query, h.action, h.refresh_reason, h.was_full_fallback \
+    let (query, action, reason, fell_back): (String, String, Option<String>, bool) =
+        sqlx::query_as(
+            "SELECT st.defining_query, h.action, h.refresh_reason, h.was_full_fallback \
          FROM pgtrickle.pgt_stream_tables st JOIN pgtrickle.pgt_refresh_history h USING (pgt_id) \
          WHERE st.pgt_name = $1 AND h.status = 'COMPLETED' AND h.initiated_by = 'MANUAL' \
          ORDER BY h.refresh_id DESC LIMIT 1",
-    )
-    .bind(name)
-    .fetch_one(&db.pool)
-    .await
-    .unwrap();
+        )
+        .bind(name)
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
     eprintln!("{name}: {query} -> {action}, reason={reason:?}, fallback={fell_back}");
     assert_eq!(fell_back, fallback, "{query}");
     if fallback {
