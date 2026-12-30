@@ -2083,17 +2083,22 @@ SELECT pg_reload_conf();
 
 ### pg_trickle.spill_threshold_blocks
 
-Temp blocks written threshold for spill detection. After each differential
-MERGE, pg\_trickle queries `pg_stat_statements` for the `temp_blks_written`
-metric. If the value exceeds this threshold, the refresh is considered a
-**spill**.
+The scheduler counts a spill when the executing backend writes more than
+this many temporary blocks during a differential MERGE. The measurement
+includes work inside the MERGE, such as triggers. For a pipeline it covers
+the whole pipeline call, including staging and all batches. For a separately
+materialized delta it covers only the target MERGE.
 
-After `spill_consecutive_limit` consecutive spills, the scheduler forces a
-FULL refresh for that stream table to prevent repeated expensive
-differential merges.
+The inline, single-stream scheduler requests a FULL refresh after
+`spill_consecutive_limit` consecutive measured spills on one stream.
+Parallel dispatch and atomic groups do not maintain this streak. A measured
+value at or below the threshold clears that stream's streak. Disabled detection,
+paths without a MERGE and invalid counter samples report `-1` in `temp_blocks_written`
+when that field is present. They leave the streak unchanged.
 
-Requires the `pg_stat_statements` extension to be installed. Set to `0` to
-disable spill detection (default).
+Set to `0` to disable detection (default). Scheduling is independent of
+`pg_stat_statements`. The optional `spill_info` diagnostics still show
+cumulative statement statistics and can differ from a single refresh.
 
 | Property | Value |
 |---|---|
@@ -2115,7 +2120,8 @@ SELECT pg_reload_conf();
 ### pg_trickle.spill_consecutive_limit
 
 Number of consecutive spilling differential refreshes before the scheduler
-automatically forces a FULL refresh. Resets after any non-spilling refresh.
+automatically forces a FULL refresh. A measured MERGE at or below the
+threshold resets the counter.
 
 Only effective when `spill_threshold_blocks > 0`.
 

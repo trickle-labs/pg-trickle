@@ -179,6 +179,8 @@ follows [Semantic Versioning](https://semver.org/) (see
 
 - **See when a differential refresh rebuilt the whole table.** The refresh message now reports a full fallback when the engine switches to a full refresh internally.
 
+- **Avoid unnecessary full refreshes after one disk spill.** With spill detection enabled, the inline scheduler now counts temporary blocks written during each MERGE. Earlier spills no longer count toward later clean refreshes ([#1942](https://github.com/trickle-labs/pg-trickle/issues/1942)).
+
 - **Restore health checks for dashboards.** `pgtrickle.health_summary()` now reports the oldest refresh age in seconds and returns NULL when no table has refreshed. This also fixes a missing-column error in the bundled Prometheus query.
 
 - **Refresh grouped expressions by their SELECT alias.** Differential refresh now resolves grouping aliases and keeps aggregate state through HAVING filters on projected groups. It also rescans groups after changes to NULL inputs and recognizes global user-defined aggregates by their resolved calls ([#1665](https://github.com/trickle-labs/pg-trickle/issues/1665)).

@@ -1256,6 +1256,7 @@ fn execute_differential_refresh_inner(
     new_frontier: &Frontier,
     tuning: &crate::catalog::RefreshRuntimeTuning,
 ) -> Result<(i64, i64), PgTrickleError> {
+    set_last_temp_blks_written(-1);
     crate::dvm::retention::ensure_retention_capture(st.pgt_id)?;
     crate::refresh::clear_last_cost_evidence();
     crate::refresh::set_last_ann_churn_operations(None);
@@ -4076,6 +4077,9 @@ fn execute_differential_refresh_inner(
         && crate::config::pg_trickle_diff_output_format() == crate::config::DiffOutputFormat::Split;
     drop(parsed_query);
 
+    let measure_spill = crate::config::pg_trickle_spill_threshold_blocks() > 0;
+    let mut temp_blks_written = -1;
+
     // A delta's partition keys are not a proof of where the old target
     // identity resides (NULL/default partitions and partition-key moves).
     // Never infer an empty delta from NULL extrema, or restrict target
@@ -4088,6 +4092,7 @@ fn execute_differential_refresh_inner(
         if crate::api::parse_partition_method(pk) == crate::api::PartitionMethod::Hash
             && !use_explicit_dml
         {
+            let spill = MergeSpill::start(measure_spill);
             let count = with_stream_owner(st, || {
                 execute_hash_partitioned_merge(
                     &resolved.merge_sql,
@@ -4099,6 +4104,7 @@ fn execute_differential_refresh_inner(
                     st.pgt_id,
                 )
             })?;
+            temp_blks_written = spill.finish();
             Some((count, "hash_merge"))
         } else {
             None
@@ -4457,14 +4463,17 @@ fn execute_differential_refresh_inner(
                 &crate::refresh::get_st_user_columns(st),
                 st.st_partition_key.is_some(),
             );
+            let spill = MergeSpill::start(measure_spill);
             let applied = Spi::connect_mut(|client| {
                 let result = client
                     .update(&merge_sql, None, &[])
                     .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
                 Ok::<usize, PgTrickleError>(result.len())
             })?;
+            temp_blks_written = spill.finish();
             (applied, "intersect_private_state")
         } else if use_pipeline {
+            let spill = MergeSpill::start(measure_spill);
             let (count, stats) = crate::refresh::pipeline::execute_merge_pipeline(
                 st.pgt_id,
                 &resolved.trigger_using_sql,
@@ -4473,6 +4482,10 @@ fn execute_differential_refresh_inner(
                 crate::config::pg_trickle_memory_budget().delta_pipeline_bytes,
                 |relation, rows| apply_planner.prepare(st, relation, rows),
             )?;
+            // An empty first fetch can perform staging work without a MERGE.
+            if stats.batches_completed > 0 {
+                temp_blks_written = spill.finish();
+            }
             pgrx::debug1!(
                 "[pg_trickle] v0.87 pipeline {}.{} reason={} batches={} rows={} bytes={}",
                 schema,
@@ -4879,12 +4892,14 @@ fn execute_differential_refresh_inner(
                 &resolved.trigger_using_sql,
                 &delta_table,
             )?;
+            let spill = MergeSpill::start(measure_spill);
             let count = Spi::connect_mut(|client| {
                 let result = client
                     .update(&merge_sql, None, &[])
                     .map_err(|e| PgTrickleError::SpiError(format!("[MATERIALIZED-MERGE] {e}")))?;
                 Ok::<usize, PgTrickleError>(result.len())
             })?;
+            temp_blks_written = spill.finish();
             (count, "merge")
         } else if use_prepared {
             // ── D-2: MERGE via prepared statement ────────────────────────
@@ -4895,21 +4910,25 @@ fn execute_differential_refresh_inner(
             let params = build_execute_params(&resolved.source_oids, prev_frontier, new_frontier);
             let execute_sql = format!("EXECUTE {stmt_name}({params})");
 
+            let spill = MergeSpill::start(measure_spill);
             let n = Spi::connect_mut(|client| {
                 let result = client
                     .update(&execute_sql, None, &[])
                     .map_err(|e| PgTrickleError::SpiError(format!("[MERGE-PREPARED] {}", e)))?;
                 Ok::<usize, PgTrickleError>(result.len())
             })?;
+            temp_blks_written = spill.finish();
             (n, "merge_prepared")
         } else {
             // ── MERGE path (default for small deltas) ───────────────────
+            let spill = MergeSpill::start(measure_spill);
             let n = Spi::connect_mut(|client| {
                 let result = client
                     .update(&resolved.merge_sql, None, &[])
                     .map_err(|e| PgTrickleError::SpiError(format!("[MERGE] {}", e)))?;
                 Ok::<usize, PgTrickleError>(result.len())
             })?;
+            temp_blks_written = spill.finish();
             (n, "merge")
         };
         Ok((
@@ -5108,20 +5127,6 @@ fn execute_differential_refresh_inner(
     }
 
     let t3 = Instant::now();
-
-    // PH-E2: Query pg_stat_statements for temp file spill metrics.
-    // Store in thread-local for the scheduler to read after this function returns.
-    let spill_threshold = crate::config::pg_trickle_spill_threshold_blocks();
-    let temp_blks_written = if spill_threshold > 0 {
-        let temp_blks = crate::monitor::query_temp_file_usage(name)
-            .map(|(_read, written)| written)
-            .unwrap_or(0);
-        set_last_temp_blks_written(temp_blks);
-        temp_blks
-    } else {
-        set_last_temp_blks_written(-1);
-        -1
-    };
 
     // Determine cache path and hint tier for profiling
     let cache_path = if was_cache_hit {
@@ -5507,6 +5512,8 @@ fn execute_differential_refresh_inner(
     if let Some((_, accumulator, ..)) = &vector_runtime {
         super::forget_scratch_cache_entries(accumulator);
     }
+    // Publish only after all fallible post-apply work has succeeded.
+    set_last_temp_blks_written(temp_blks_written);
     Ok((effective_count, 0))
 }
 
