@@ -5700,6 +5700,7 @@ mod pg_tests {
                     &change_schema,
                     &format!("changes_{}", source_oid.to_u32()),
                 );
+                // nosemgrep: rust.spi.run.dynamic-format — both relation names are quoted by sql_builder::qualified; the legacy name includes only a numeric OID.
                 Spi::run(&format!(
                     "CREATE TABLE {legacy_buffer} (LIKE {tracked_buffer} INCLUDING ALL)"
                 ))
@@ -5707,18 +5708,20 @@ mod pg_tests {
                 legacy_buffer
             })
             .collect::<Vec<_>>();
-        Spi::run(&format!(
+        Spi::run_with_args(
             "CREATE TEMP TABLE pg_temp.cdc_reinit_frontier_tracking ON COMMIT DROP AS \
              SELECT * FROM pgtrickle.pgt_change_tracking \
              WHERE source_relid IN (SELECT source_relid FROM pgtrickle.pgt_dependencies \
-                                   WHERE pgt_id = {pgt_id})"
-        ))
+                                   WHERE pgt_id = $1)",
+            &[pgt_id.into()],
+        )
         .expect("save source tracking rows");
-        Spi::run(&format!(
+        Spi::run_with_args(
             "DELETE FROM pgtrickle.pgt_change_tracking \
              WHERE source_relid IN (SELECT source_relid FROM pgtrickle.pgt_dependencies \
-                                   WHERE pgt_id = {pgt_id})"
-        ))
+                                   WHERE pgt_id = $1)",
+            &[pgt_id.into()],
+        )
         .expect("model legacy sources without tracking rows");
 
         // Model a graph cut already fixed at 0/1, then emit recovery's T row
@@ -5727,6 +5730,7 @@ mod pg_tests {
         let mut barriers = Vec::with_capacity(source_oids.len());
         for (source_oid, buffer) in source_oids.iter().zip(&legacy_buffers) {
             mark_source_capture_discontinuity(*source_oid).expect("append capture barrier");
+            // nosemgrep: rust.spi.query.dynamic-format — buffer is quoted by sql_builder::qualified from the CDC schema and numeric source OID.
             let (barrier_lsn, barrier_xid) = Spi::get_two::<String, String>(&format!(
                 "SELECT lsn::text, source_xid::text FROM {buffer} \
                  WHERE action = 'T' ORDER BY change_id DESC LIMIT 1"
