@@ -213,6 +213,13 @@ remain enforced.
 The following notes describe unpublished work in `sql/deferred/`. These
 versions are unavailable for installation or upgrade in the current package.
 
+## WAL replay index (deferred for 0.112.0)
+
+Pause WAL capture and replay during the upgrade. Rebuilding
+`pgt_wal_receipts_pending_idx` in receipt order takes an exclusive table lock
+until commit. Budget build time, disk and WAL for the retained receipts.
+The unique source, LSN and data index still identifies rewound messages.
+
 ## 0.110.1 to 0.110.2
 
 Install the v0.110.2 library and extension migration files, then run:
