@@ -1137,8 +1137,7 @@ CREATE TABLE IF NOT EXISTS pgtrickle.pgt_output_delta_resnapshots (
     created_at       TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
-CREATE INDEX IF NOT EXISTS pgt_output_delta_batches_pgt_token_idx
-    ON pgtrickle.pgt_output_delta_batches (pgt_id, batch_token);
+-- The batch primary key already covers ordered token reads within a stream.
 CREATE INDEX IF NOT EXISTS pgt_output_delta_consumers_pgt_state_idx
     ON pgtrickle.pgt_output_delta_consumers (pgt_id, state, acknowledged_batch_token);
 

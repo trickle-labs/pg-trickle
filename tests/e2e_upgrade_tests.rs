@@ -325,6 +325,63 @@ async fn test_upgrade_extension_version_consistency() {
     );
 }
 
+async fn batch_token_indexes(db: &E2eDb) -> (i64, bool) {
+    sqlx::query_as(
+        "SELECT pk.conindid::bigint, \
+                to_regclass('pgtrickle.pgt_output_delta_batches_pgt_token_idx') IS NOT NULL \
+         FROM pg_constraint pk JOIN pg_index i ON i.indexrelid = pk.conindid \
+         WHERE pk.conrelid = 'pgtrickle.pgt_output_delta_batches'::regclass \
+           AND pk.contype = 'p' AND i.indisvalid AND i.indisprimary \
+           AND pg_get_constraintdef(pk.oid) = 'PRIMARY KEY (pgt_id, batch_token)'",
+    )
+    .fetch_one(&db.pool)
+    .await
+    .expect("valid batch token primary key")
+}
+
+#[tokio::test]
+async fn test_fresh_batch_token_index() {
+    let db = E2eDb::new().await.with_extension().await;
+    let (_, secondary) = batch_token_indexes(&db).await;
+    assert!(!secondary);
+}
+
+#[tokio::test]
+#[ignore]
+async fn test_upgrade_removes_only_original_batch_token_index() {
+    if std::env::var("PGS_UPGRADE_FROM").as_deref() != Ok("0.110.0")
+        || std::env::var("PGS_UPGRADE_TO").as_deref() != Ok("0.111.0")
+    {
+        return;
+    }
+    for customized in [false, true] {
+        let db = E2eDb::new_without_extension().await;
+        db.execute("CREATE EXTENSION pg_trickle VERSION '0.110.0' CASCADE")
+            .await;
+        e2e::disable_scheduler(&db).await;
+        let (primary, secondary) = batch_token_indexes(&db).await;
+        assert!(secondary);
+        if customized {
+            db.execute(
+                "ALTER INDEX pgtrickle.pgt_output_delta_batches_pgt_token_idx SET (fillfactor = 80)",
+            )
+            .await;
+        }
+        db.execute(
+            "CREATE INDEX independent_token_idx \
+             ON pgtrickle.pgt_output_delta_batches (pgt_id, batch_token)",
+        )
+        .await;
+        db.execute("ALTER EXTENSION pg_trickle UPDATE TO '0.111.0'")
+            .await;
+        assert_eq!(batch_token_indexes(&db).await, (primary, customized));
+        let independent: bool = db
+            .query_scalar("SELECT to_regclass('pgtrickle.independent_token_idx') IS NOT NULL")
+            .await;
+        assert!(independent);
+    }
+}
+
 // ══════════════════════════════════════════════════════════════════════
 // L5 — Dependencies table schema stability
 // ══════════════════════════════════════════════════════════════════════
