@@ -5683,6 +5683,70 @@ fn matching_job_generation(member_ids: &[i64], generations: &[i64], id: i64) -> 
         .filter(|generation| *generation >= 0)
 }
 
+/// Coordinator-only projection. Active jobs and already handled failures
+/// do not carry member arrays or outcome text across the SPI boundary.
+pub(crate) struct PolledJob {
+    pub status: JobStatus,
+    pub failure: Option<Box<PendingMemberFailure>>,
+}
+
+pub(crate) struct PendingMemberFailure {
+    pub outcome_detail: Option<String>,
+    member_pgt_ids: Vec<i64>,
+    member_recovery_generations: Vec<i64>,
+}
+
+impl PendingMemberFailure {
+    pub fn generation_for_member(&self, pgt_id: i64) -> Option<i64> {
+        matching_job_generation(
+            &self.member_pgt_ids,
+            &self.member_recovery_generations,
+            pgt_id,
+        )
+    }
+}
+
+impl PolledJob {
+    fn decode(row: &SpiHeapTupleData<'_>) -> Result<(i64, Self), PgTrickleError> {
+        let map_spi = |e: pgrx::spi::SpiError| PgTrickleError::SpiError(e.to_string());
+        let missing = |field| PgTrickleError::InternalError(format!("NULL job poll {field}"));
+        let id = row
+            .get::<i64>(1)
+            .map_err(map_spi)?
+            .ok_or_else(|| missing("id"))?;
+        let raw = row
+            .get::<String>(2)
+            .map_err(map_spi)?
+            .ok_or_else(|| missing("status"))?;
+        let status = JobStatus::from_str(&raw);
+        if status.as_str() != raw {
+            return Err(PgTrickleError::InternalError(format!(
+                "unknown status {raw} for job {id}"
+            )));
+        }
+        let needs_fence = row
+            .get::<bool>(3)
+            .map_err(map_spi)?
+            .ok_or_else(|| missing("failure flag"))?;
+        let failure = if needs_fence {
+            Some(Box::new(PendingMemberFailure {
+                outcome_detail: row.get::<String>(4).map_err(map_spi)?,
+                member_pgt_ids: row
+                    .get::<Vec<i64>>(5)
+                    .map_err(map_spi)?
+                    .ok_or_else(|| missing("members"))?,
+                member_recovery_generations: row
+                    .get::<Vec<i64>>(6)
+                    .map_err(map_spi)?
+                    .ok_or_else(|| missing("generations"))?,
+            }))
+        } else {
+            None
+        };
+        Ok((id, Self { status, failure }))
+    }
+}
+
 impl SchedulerJob {
     pub fn generation_for_member(&self, pgt_id: i64) -> Option<i64> {
         matching_job_generation(
@@ -5690,6 +5754,27 @@ impl SchedulerJob {
             &self.member_recovery_generations,
             pgt_id,
         )
+    }
+
+    /// Read a whole dispatch tick before exposing any outcomes. Missing IDs
+    /// are absent only on a successful read. A decode error drops the batch.
+    pub(crate) fn poll_by_ids(
+        ids: Vec<i64>,
+    ) -> Result<std::collections::HashMap<i64, PolledJob>, PgTrickleError> {
+        let mut jobs = std::collections::HashMap::with_capacity(ids.len());
+        if ids.is_empty() {
+            return Ok(jobs);
+        }
+        Spi::connect(|client| {
+            let rows = client
+                .select(include_str!("scheduler/poll_jobs.sql"), None, &[ids.into()])
+                .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
+            for row in rows {
+                let (id, job) = PolledJob::decode(&row)?;
+                jobs.insert(id, job);
+            }
+            Ok(jobs)
+        })
     }
 
     /// Enqueue a new job in QUEUED status. Returns the assigned `job_id`.
@@ -6456,6 +6541,26 @@ mod pg_tests {
         assert_eq!(
             job.generation_for_member(pgt_id),
             Some(resumed_generation + 1)
+        );
+        let queued = SchedulerJob::poll_by_ids(vec![job_id, -1]).expect("poll queued job");
+        assert_eq!(queued.len(), 1);
+        assert_eq!(queued[&job_id].status, JobStatus::Queued);
+        assert!(queued[&job_id].failure.is_none());
+        SchedulerJob::complete_typed(
+            job_id,
+            JobStatus::PermanentFailed,
+            Some("failed"),
+            Some(false),
+            None,
+            None,
+        )
+        .expect("fail job");
+        let failed = SchedulerJob::poll_by_ids(vec![job_id]).expect("poll failed job");
+        let failure = failed[&job_id].failure.as_ref().expect("recovery fence");
+        assert_eq!(failure.outcome_detail.as_deref(), Some("failed"));
+        assert_eq!(
+            failure.generation_for_member(pgt_id),
+            job.generation_for_member(pgt_id)
         );
         assert!(
             !StreamTableMeta::set_error_state_if_generation(pgt_id, "stale", resumed_generation)
