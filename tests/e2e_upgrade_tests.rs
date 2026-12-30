@@ -3058,7 +3058,10 @@ async fn test_upgrade_chain_function_parity_with_fresh_install() {
 
     if let Some(upgraded) = upgraded_index {
         let fresh: String = db.query_scalar(full_index_sql).await;
-        assert_eq!(upgraded, fresh, "effective FULL index differs after upgrade");
+        assert_eq!(
+            upgraded, fresh,
+            "effective FULL index differs after upgrade"
+        );
     }
 
     let fresh_routines = fetch_routines(&db.pool).await;
