@@ -5705,6 +5705,7 @@ mod tests {
                     "CREATE TABLE {legacy_buffer} (LIKE {tracked_buffer} INCLUDING ALL)"
                 ))
                 .expect("create legacy OID-named change buffer");
+                // nosemgrep: rust.spi.run.dynamic-format — both buffer identifiers are quoted by sql_builder::qualified.
                 Spi::run(&format!(
                     "INSERT INTO {legacy_buffer} SELECT * FROM {tracked_buffer}"
                 ))
