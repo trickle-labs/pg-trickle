@@ -302,9 +302,18 @@ async fn test_timescaledb_sql_rollups() {
 #[cfg(feature = "e2e-unsafe-test-hooks")]
 async fn b12a_committed_snapshot(db: &E2eDb, source: &str, consumers: &[&str]) -> Value {
     let source_oid = db.table_oid(source).await as i64;
-    let mut observer = db.pool.acquire().await.unwrap();
+    let observer_pool = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(1)
+        .connect(db.connection_string())
+        .await
+        .unwrap();
+    let mut observer = observer_pool.begin().await.unwrap();
+    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+        .execute(&mut *observer)
+        .await
+        .unwrap();
     let source_rows: Value = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
-        "SELECT coalesce(jsonb_agg(to_jsonb(s) ORDER BY s.ts,s.id), '[]'::jsonb) FROM public.{source} s"
+        "SELECT coalesce(jsonb_agg(to_jsonb(s) ORDER BY s.ts,to_jsonb(s)), '[]'::jsonb) FROM public.{source} s"
     )))
     .fetch_one(&mut *observer)
     .await
@@ -385,8 +394,24 @@ async fn b12a_committed_snapshot(db: &E2eDb, source: &str, consumers: &[&str]) -
             }),
         );
     }
-    let events = ts::change_buffer_events(db, source_oid, None, None).await;
-    let sentinel = ts::change_buffer_sentinel(db, source_oid).await;
+    let buffer = db.change_buffer_table(source_oid).await;
+    let events = sqlx::query_as::<_, ts::ChangeBufferEvent>(sqlx::AssertSqlSafe(format!(
+        "SELECT change_id,lsn::text AS lsn,pg_catalog.btrim(action::text) AS action, \
+                source_xid::text AS source_xid,pg_catalog.encode(__pgt_row_id,'hex') AS row_identity, \
+                COALESCE(to_jsonb(changed_cols),'null'::jsonb) AS changed_cols,capture_relid::text AS capture_relid, \
+                pg_catalog.to_jsonb(c)-ARRAY['change_id','lsn','action','source_xid','source_commit_at', \
+                    '__pgt_row_id','changed_cols','capture_relid','__pgt_trace_context'] AS captured_image \
+           FROM {buffer} c WHERE action IN ('I','D','T') ORDER BY lsn,change_id"
+    )))
+    .fetch_all(&mut *observer)
+    .await
+    .unwrap();
+    let sentinel: Vec<(i64, String, String)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        "SELECT change_id,lsn::text,pg_catalog.encode(__pgt_row_id,'hex') FROM {buffer} WHERE action='S' ORDER BY change_id"
+    )))
+    .fetch_all(&mut *observer)
+    .await
+    .unwrap();
     let chaos_settings: Value = sqlx::query_scalar(
         "SELECT jsonb_build_object( \
              'table',current_setting('pg_trickle.test_chaos_for_table',true), \
@@ -395,7 +420,7 @@ async fn b12a_committed_snapshot(db: &E2eDb, source: &str, consumers: &[&str]) -
     .fetch_one(&mut *observer)
     .await
     .unwrap();
-    json!({
+    let snapshot = json!({
         "source": {"relation": source, "oid": source_oid, "rows": source_rows},
         "consumers": consumer_snapshots,
         "shared_cdc": {
@@ -404,7 +429,941 @@ async fn b12a_committed_snapshot(db: &E2eDb, source: &str, consumers: &[&str]) -
         },
         "test_configuration": chaos_settings,
         "consumer_ids": pgt_ids,
-    })
+    });
+    observer.commit().await.unwrap();
+    observer_pool.close().await;
+    snapshot
+}
+
+#[cfg(feature = "e2e-unsafe-test-hooks")]
+const B12_TRIM_QUERY: &str = "SELECT public.time_bucket(interval '1 hour',ts) AS bucket, \
+                              count(*) AS n,min(v) AS lo,max(v) AS hi \
+                              FROM public.readings GROUP BY 1 HAVING count(*) >= 2";
+
+#[cfg(feature = "e2e-unsafe-test-hooks")]
+struct B12Prepared {
+    source_oid: i64,
+    fast_id: i64,
+    slow_id: i64,
+    fast_frontier: String,
+    slow_frontier: String,
+    pending_fast: Vec<ts::ChangeBufferEvent>,
+    pending_slow: Vec<ts::ChangeBufferEvent>,
+    snapshot: Value,
+    downstream: Value,
+}
+
+#[cfg(feature = "e2e-unsafe-test-hooks")]
+async fn b12a_prepare_trim_pair(db: &E2eDb, slow_first: bool) -> B12Prepared {
+    if slow_first {
+        create(db, "trim_slow", B12_TRIM_QUERY, "DIFFERENTIAL").await;
+        create(db, "trim_fast", B12_TRIM_QUERY, "DIFFERENTIAL").await;
+    } else {
+        create(db, "trim_fast", B12_TRIM_QUERY, "DIFFERENTIAL").await;
+        create(db, "trim_slow", B12_TRIM_QUERY, "DIFFERENTIAL").await;
+    }
+    let fast_id: i64 = sqlx::query_scalar(
+        "SELECT pgt_id FROM pgtrickle.pgt_stream_tables WHERE pgt_name='trim_fast'",
+    )
+    .fetch_one(&db.pool)
+    .await
+    .unwrap();
+    let slow_id: i64 = sqlx::query_scalar(
+        "SELECT pgt_id FROM pgtrickle.pgt_stream_tables WHERE pgt_name='trim_slow'",
+    )
+    .fetch_one(&db.pool)
+    .await
+    .unwrap();
+    assert_ne!(fast_id, slow_id, "consumer identities must be distinct");
+    let source_oid = db.table_oid("public.readings").await as i64;
+    let initial_fast = ts::consumer_source_frontier(db, fast_id, source_oid)
+        .await
+        .expect("trim_fast initial source frontier");
+    let initial_slow = ts::consumer_source_frontier(db, slow_id, source_oid)
+        .await
+        .expect("trim_slow initial source frontier");
+    assert_ne!(
+        initial_fast, initial_slow,
+        "consumer frontiers must be read independently, not inferred from names"
+    );
+    db.create_st(
+        "trim_downstream",
+        "SELECT bucket,n,lo,hi FROM public.trim_fast",
+        "1h",
+        "DIFFERENTIAL",
+    )
+    .await;
+
+    db.execute("INSERT INTO public.readings VALUES (900001,'2024-03-01 05:15:00+00',900001,17)")
+        .await;
+    let shared = ts::change_buffer_events(db, source_oid, Some(&initial_fast), None).await;
+    assert_eq!(
+        shared.len(),
+        1,
+        "one identifiable shared CDC event: {shared:?}"
+    );
+    let shared_identity = shared[0].logical_identity();
+    assert_eq!(
+        ts::change_buffer_events(db, source_oid, Some(&initial_slow), None)
+            .await
+            .iter()
+            .map(ts::ChangeBufferEvent::logical_identity)
+            .collect::<Vec<_>>(),
+        vec![shared_identity.clone()],
+        "both committed frontiers independently own the same source change"
+    );
+    db.refresh_st("trim_fast").await;
+    assert_eq!(
+        ts::change_buffer_events(db, source_oid, Some(&initial_slow), None)
+            .await
+            .iter()
+            .map(ts::ChangeBufferEvent::logical_identity)
+            .collect::<Vec<_>>(),
+        vec![shared_identity.clone()],
+        "fast maintenance cannot clean CDC still owned by slow"
+    );
+    db.refresh_st("trim_slow").await;
+    let shared_lsn = shared[0].lsn.clone();
+    let both_pass_shared: bool = sqlx::query_scalar(
+        "SELECT bool_and((frontier->'sources'->($2::text)->>'lsn')::pg_lsn >= $3::pg_lsn) \
+           FROM pgtrickle.pgt_stream_tables WHERE pgt_id=ANY($1::bigint[])",
+    )
+    .bind(vec![fast_id, slow_id])
+    .bind(source_oid.to_string())
+    .bind(&shared_lsn)
+    .fetch_one(&db.pool)
+    .await
+    .unwrap();
+    assert!(
+        both_pass_shared,
+        "both consumer frontiers consumed {shared_lsn}"
+    );
+    db.refresh_st("trim_fast").await;
+    assert!(
+        !ts::change_buffer_events(db, source_oid, None, None)
+            .await
+            .iter()
+            .any(|event| event.logical_identity() == shared_identity),
+        "cleanup removes the shared event only after both frontiers pass it"
+    );
+
+    // The first row stays hidden by HAVING. The second makes the group visible
+    // to protected reconstruction, exercising the merged MIN/MAX recovery fix.
+    db.execute("INSERT INTO public.readings VALUES (900002,'2024-03-02 10:15:00+00',900002,42)")
+        .await;
+    db.refresh_st("trim_fast").await;
+    assert_eq!(
+        db.query_scalar::<i64>(
+            "SELECT count(*) FROM public.trim_fast WHERE bucket=TIMESTAMPTZ '2024-03-02 10:00+00'",
+        )
+        .await,
+        0,
+        "the one-row group remains hidden before the protected recovery"
+    );
+    db.execute("INSERT INTO public.readings VALUES (900003,'2024-03-02 10:45:00+00',900003,84)")
+        .await;
+    let fast_frontier = ts::consumer_source_frontier(db, fast_id, source_oid)
+        .await
+        .expect("trim_fast advanced frontier");
+    let slow_frontier = ts::consumer_source_frontier(db, slow_id, source_oid)
+        .await
+        .expect("trim_slow lagging frontier");
+    let ordered: bool = sqlx::query_scalar("SELECT $1::pg_lsn > $2::pg_lsn")
+        .bind(&fast_frontier)
+        .bind(&slow_frontier)
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
+    assert!(
+        ordered,
+        "A=trim_fast must be explicitly advanced over B=trim_slow"
+    );
+    let fast_baseline: String =
+        sqlx::query_scalar("SELECT pgtrickle.hypertable_trim_baseline_test($1,$2)")
+            .bind(fast_id)
+            .bind(json!(Bound::Timestamptz(8826 * DAY_US)))
+            .fetch_one(&db.pool)
+            .await
+            .unwrap();
+    let slow_baseline: String =
+        sqlx::query_scalar("SELECT pgtrickle.hypertable_trim_baseline_test($1,$2)")
+            .bind(slow_id)
+            .bind(json!(Bound::Timestamptz(8826 * DAY_US)))
+            .fetch_one(&db.pool)
+            .await
+            .unwrap();
+    assert!(fast_baseline.ends_with("members=3"), "{fast_baseline}");
+    assert!(slow_baseline.ends_with("members=2"), "{slow_baseline}");
+    db.execute(
+        "CREATE TABLE public.trim_expected_reference AS \
+         SELECT public.time_bucket(interval '1 hour',ts) AS bucket,count(*) AS n, \
+                min(v) AS lo,max(v) AS hi \
+         FROM public.readings WHERE ts >= TIMESTAMPTZ '2024-03-01 00:00:00+00' \
+         GROUP BY 1 HAVING count(*) >= 2",
+    )
+    .await;
+    db.execute(
+        "SELECT drop_chunks('public.readings', older_than => TIMESTAMPTZ '2024-03-01 00:00:00+00')",
+    )
+    .await;
+
+    let pending_fast = ts::change_buffer_events(db, source_oid, Some(&fast_frontier), None).await;
+    let pending_slow = ts::change_buffer_events(db, source_oid, Some(&slow_frontier), None).await;
+    assert!(
+        pending_fast.iter().any(|event| event.action == "T")
+            && pending_slow.iter().any(|event| event.action == "T"),
+        "external removal must publish a barrier pending independently for both consumers"
+    );
+    let snapshot = b12a_committed_snapshot(
+        db,
+        "readings",
+        &["trim_fast", "trim_slow", "trim_downstream"],
+    )
+    .await;
+    let downstream = b12a_downstream_snapshot(db, "trim_fast", "trim_downstream").await;
+    B12Prepared {
+        source_oid,
+        fast_id,
+        slow_id,
+        fast_frontier,
+        slow_frontier,
+        pending_fast,
+        pending_slow,
+        snapshot,
+        downstream,
+    }
+}
+
+#[cfg(feature = "e2e-unsafe-test-hooks")]
+async fn b12a_reconcile(db: &E2eDb, pgt_id: i64) -> Value {
+    sqlx::query_scalar("SELECT pgtrickle.hypertable_trim_reconcile_test($1)")
+        .bind(pgt_id)
+        .fetch_one(&db.pool)
+        .await
+        .unwrap()
+}
+
+#[cfg(feature = "e2e-unsafe-test-hooks")]
+async fn b12a_assert_reference(db: &E2eDb, stream: &str, expected: &str) {
+    let exact: bool = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "SELECT NOT EXISTS (SELECT bucket,n,lo,hi FROM public.{stream} EXCEPT ALL SELECT bucket,n,lo,hi FROM public.{expected}) \
+         AND NOT EXISTS (SELECT bucket,n,lo,hi FROM public.{expected} EXCEPT ALL SELECT bucket,n,lo,hi FROM public.{stream})"
+    )))
+    .fetch_one(&db.pool)
+    .await
+    .unwrap();
+    assert!(
+        exact,
+        "{stream} differs from independent cutoff oracle {expected}"
+    );
+}
+
+#[cfg(feature = "e2e-unsafe-test-hooks")]
+async fn b12a_refresh_incremental(db: &E2eDb, stream: &str, query: &str) {
+    let before = ts::refresh_evidence(db, stream).await;
+    db.refresh_st(stream).await;
+    let after = ts::assert_refresh(
+        db,
+        stream,
+        "DIFFERENTIAL",
+        "DIFFERENTIAL",
+        "DIFFERENTIAL",
+        None,
+    )
+    .await;
+    assert!(
+        ts::is_incremental_strategy(after.strategy.as_deref(), after.effective_mode.as_deref()),
+        "{stream} used an unsupported maintenance strategy: {after:?}"
+    );
+    assert_ne!(before.consumer_frontier, after.consumer_frontier);
+    ts::assert_matches_query(db, stream, query).await;
+}
+
+#[cfg(feature = "e2e-unsafe-test-hooks")]
+async fn b12a_refresh_downstream(db: &E2eDb, query: &str) {
+    db.refresh_st("trim_downstream").await;
+    let evidence = ts::refresh_evidence(db, "trim_downstream").await;
+    assert_eq!(evidence.stream_status, "ACTIVE", "{evidence:?}");
+    assert_eq!(evidence.status, "COMPLETED", "{evidence:?}");
+    assert!(!evidence.full_fallback, "{evidence:?}");
+    match evidence.action.as_str() {
+        "DIFFERENTIAL" => assert!(
+            ts::is_incremental_strategy(
+                evidence.strategy.as_deref(),
+                evidence.effective_mode.as_deref()
+            ),
+            "{evidence:?}"
+        ),
+        "REINITIALIZE" | "FULL" => assert_eq!(evidence.strategy.as_deref(), Some("FULL")),
+        action => panic!("unexpected downstream action {action}: {evidence:?}"),
+    }
+    ts::assert_matches_query(db, "trim_downstream", query).await;
+}
+
+#[cfg(feature = "e2e-unsafe-test-hooks")]
+async fn b12a_finish_followup(db: &E2eDb, case_id: &str) {
+    db.execute("INSERT INTO public.readings VALUES (900004,'2024-03-02 10:30:00+00',900004,99)")
+        .await;
+    db.execute(
+        "CREATE TABLE public.trim_expected_followup AS \
+         SELECT public.time_bucket(interval '1 hour',ts) AS bucket,count(*) AS n, \
+                min(v) AS lo,max(v) AS hi \
+         FROM public.readings WHERE ts >= TIMESTAMPTZ '2024-03-01 00:00:00+00' \
+         GROUP BY 1 HAVING count(*) >= 2",
+    )
+    .await;
+    for stream in ["trim_fast", "trim_slow"] {
+        b12a_refresh_incremental(db, stream, B12_TRIM_QUERY).await;
+        b12a_assert_reference(db, stream, "trim_expected_followup").await;
+    }
+    b12a_refresh_downstream(db, "SELECT bucket,n,lo,hi FROM public.trim_fast").await;
+    let source_oid = db.table_oid("public.readings").await as i64;
+    let fast_id: i64 = sqlx::query_scalar(
+        "SELECT pgt_id FROM pgtrickle.pgt_stream_tables WHERE pgt_name='trim_fast'",
+    )
+    .fetch_one(&db.pool)
+    .await
+    .unwrap();
+    let slow_id: i64 = sqlx::query_scalar(
+        "SELECT pgt_id FROM pgtrickle.pgt_stream_tables WHERE pgt_name='trim_slow'",
+    )
+    .fetch_one(&db.pool)
+    .await
+    .unwrap();
+    let fast_frontier = ts::consumer_source_frontier(db, fast_id, source_oid)
+        .await
+        .unwrap();
+    let slow_frontier = ts::consumer_source_frontier(db, slow_id, source_oid)
+        .await
+        .unwrap();
+    assert!(
+        ts::change_buffer_events(db, source_oid, Some(&fast_frontier), None)
+            .await
+            .is_empty()
+            && ts::change_buffer_events(db, source_oid, Some(&slow_frontier), None)
+                .await
+                .is_empty(),
+        "both committed consumers passed the follow-up CDC window"
+    );
+    db.refresh_st("trim_fast").await;
+    assert!(
+        ts::change_buffer_events(db, source_oid, None, None)
+            .await
+            .iter()
+            .all(|event| event.action == "S"),
+        "cleanup removes eligible source CDC and preserves only the sentinel"
+    );
+    println!(
+        "B1.2-CASE id={case_id} status=passed followup=differential downstream=exact cleanup=eligible"
+    );
+}
+
+#[cfg(feature = "e2e-unsafe-test-hooks")]
+async fn b12a_run_fault_case(phase: &str) {
+    let db = measurements().await;
+    let prepared = b12a_prepare_trim_pair(&db, false).await;
+    assert_eq!(
+        prepared.fast_frontier,
+        ts::consumer_source_frontier(&db, prepared.fast_id, prepared.source_oid)
+            .await
+            .unwrap()
+    );
+    assert_eq!(
+        prepared.slow_frontier,
+        ts::consumer_source_frontier(&db, prepared.slow_id, prepared.source_oid)
+            .await
+            .unwrap()
+    );
+    assert!(
+        !prepared.pending_fast.is_empty(),
+        "fault fixture must retain events for A"
+    );
+    assert!(
+        !prepared.pending_slow.is_empty(),
+        "fault fixture must retain events for B"
+    );
+    let initial = prepared.snapshot.clone();
+    let downstream_before = prepared.downstream.clone();
+
+    let mut failed_connection = db.pool.acquire().await.unwrap();
+    sqlx::query("BEGIN")
+        .execute(&mut *failed_connection)
+        .await
+        .unwrap();
+    let failed_pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(&mut *failed_connection)
+        .await
+        .unwrap();
+    sqlx::query("SELECT set_config('pg_trickle.test_chaos_for_table','trim_fast',true)")
+        .execute(&mut *failed_connection)
+        .await
+        .unwrap();
+    sqlx::query("SELECT set_config('pg_trickle.test_chaos_phase',$1,true)")
+        .bind(phase)
+        .execute(&mut *failed_connection)
+        .await
+        .unwrap();
+    let failure =
+        sqlx::query_scalar::<_, Value>("SELECT pgtrickle.hypertable_trim_reconcile_test($1)")
+            .bind(prepared.fast_id)
+            .fetch_one(&mut *failed_connection)
+            .await
+            .expect_err("selected protected-refresh failpoint must abort the SQL call");
+    assert!(
+        failure.to_string().contains(&format!("phase={phase}")),
+        "wrong failure marker: {failure}"
+    );
+    println!("B1.2-T3-FAILURE id={phase} backend={failed_pid} error={failure}");
+    sqlx::query("ROLLBACK")
+        .execute(&mut *failed_connection)
+        .await
+        .unwrap();
+    let hooks_reset: bool = sqlx::query_scalar(
+        "SELECT coalesce(current_setting('pg_trickle.test_chaos_for_table',true),'') = '' \
+             AND coalesce(current_setting('pg_trickle.test_chaos_phase',true),'') IN ('','before_apply')",
+    )
+    .fetch_one(&mut *failed_connection)
+    .await
+    .unwrap();
+    assert!(
+        hooks_reset,
+        "{phase}: test-hook GUCs did not reset on the failed backend"
+    );
+    let locks_released: bool = sqlx::query_scalar(
+        "SELECT NOT EXISTS (SELECT FROM pg_catalog.pg_locks \
+         WHERE pid=pg_backend_pid() AND relation='public.readings'::regclass AND granted)",
+    )
+    .fetch_one(&mut *failed_connection)
+    .await
+    .unwrap();
+    assert!(
+        locks_released,
+        "{phase}: rollback retained protection locks"
+    );
+
+    assert_eq!(
+        initial,
+        b12a_committed_snapshot(
+            &db,
+            "readings",
+            &["trim_fast", "trim_slow", "trim_downstream"]
+        )
+        .await,
+        "{phase} must preserve results, frontiers, baselines, history, CDC, sentinel, and test settings after rollback"
+    );
+    assert_eq!(
+        downstream_before,
+        b12a_downstream_snapshot(&db, "trim_fast", "trim_downstream").await,
+        "{phase} must not publish partial downstream state"
+    );
+    let pending_slow_after_failure = ts::change_buffer_events(
+        &db,
+        prepared.source_oid,
+        Some(&prepared.slow_frontier),
+        None,
+    )
+    .await;
+    assert_eq!(
+        prepared
+            .pending_slow
+            .iter()
+            .map(ts::ChangeBufferEvent::logical_identity)
+            .collect::<Vec<_>>(),
+        pending_slow_after_failure
+            .iter()
+            .map(ts::ChangeBufferEvent::logical_identity)
+            .collect::<Vec<_>>(),
+        "{phase} must preserve exact shared logical CDC still owned by B"
+    );
+
+    let mut retry_tx = db.pool.begin().await.unwrap();
+    let retry_pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(&mut *retry_tx)
+        .await
+        .unwrap();
+    assert_ne!(
+        failed_pid, retry_pid,
+        "retry must use a distinct backend from failed transaction"
+    );
+    let hooks_clear: bool = sqlx::query_scalar(
+        "SELECT coalesce(current_setting('pg_trickle.test_chaos_for_table',true),'') = '' \
+             AND coalesce(current_setting('pg_trickle.test_chaos_phase',true),'') IN ('','before_apply')",
+    )
+    .fetch_one(&mut *retry_tx)
+    .await
+    .unwrap();
+    assert!(
+        hooks_clear,
+        "{phase}: failure-injection settings leaked into retry"
+    );
+    let retry: Value = sqlx::query_scalar("SELECT pgtrickle.hypertable_trim_reconcile_test($1)")
+        .bind(prepared.fast_id)
+        .fetch_one(&mut *retry_tx)
+        .await
+        .unwrap();
+    assert_eq!(retry["history_action"], "Reinitialize", "{phase}: {retry}");
+    assert_eq!(
+        retry["trim_reconciliation"]["strategy"], "PROTECTED_REINITIALIZE",
+        "{phase}: {retry}"
+    );
+    assert_eq!(
+        retry["trim_reconciliation"]["group_proof"]["status"], "qualified",
+        "{phase}: {retry}"
+    );
+    let retry_matches_reference: bool = sqlx::query_scalar(
+        "SELECT NOT EXISTS (SELECT bucket,n,lo,hi FROM public.trim_fast EXCEPT ALL SELECT bucket,n,lo,hi FROM public.trim_expected_reference) \
+         AND NOT EXISTS (SELECT bucket,n,lo,hi FROM public.trim_expected_reference EXCEPT ALL SELECT bucket,n,lo,hi FROM public.trim_fast)",
+    )
+    .fetch_one(&mut *retry_tx)
+    .await
+    .unwrap();
+    assert!(
+        retry_matches_reference,
+        "{phase}: retry result before commit: {retry}"
+    );
+    retry_tx.commit().await.unwrap();
+    b12a_assert_reference(&db, "trim_fast", "trim_expected_reference").await;
+    let after_retry = b12a_committed_snapshot(
+        &db,
+        "readings",
+        &["trim_fast", "trim_slow", "trim_downstream"],
+    )
+    .await;
+    println!(
+        "B1.2-T3-COMMIT id={phase} retry_backend={retry_pid} initial_fast_frontier={} initial_slow_frontier={} committed_fast_frontier={} committed_fast_baseline={} pending_slow_logical_events={:?} retry={retry}",
+        prepared.fast_frontier,
+        prepared.slow_frontier,
+        after_retry["consumers"]["trim_fast"]["frontier"],
+        after_retry["consumers"]["trim_fast"]["retention_baseline"],
+        prepared
+            .pending_slow
+            .iter()
+            .map(ts::ChangeBufferEvent::logical_identity)
+            .collect::<Vec<_>>(),
+    );
+    assert_ne!(
+        initial["consumers"]["trim_fast"]["frontier"],
+        after_retry["consumers"]["trim_fast"]["frontier"],
+        "{phase}: retry must commit A's frontier"
+    );
+    assert_ne!(
+        initial["consumers"]["trim_fast"]["retention_baseline"],
+        after_retry["consumers"]["trim_fast"]["retention_baseline"],
+        "{phase}: qualified retry must commit A's retention baseline"
+    );
+    assert_eq!(
+        initial["consumers"]["trim_slow"], after_retry["consumers"]["trim_slow"],
+        "{phase}: A retry must preserve B's committed state"
+    );
+    assert_eq!(
+        initial["consumers"]["trim_downstream"]["result"],
+        after_retry["consumers"]["trim_downstream"]["result"],
+        "{phase}: upstream retry cannot publish downstream rows before downstream maintenance"
+    );
+    assert_eq!(
+        initial["consumers"]["trim_downstream"]["frontier"],
+        after_retry["consumers"]["trim_downstream"]["frontier"],
+        "{phase}: downstream frontier remains independently committed"
+    );
+    let downstream_after_retry =
+        b12a_downstream_snapshot(&db, "trim_fast", "trim_downstream").await;
+    assert_ne!(
+        downstream_before["upstream_change_buffer"],
+        downstream_after_retry["upstream_change_buffer"],
+        "{phase}: committed upstream recovery publishes its output delta"
+    );
+    assert_eq!(
+        prepared
+            .pending_slow
+            .iter()
+            .map(ts::ChangeBufferEvent::logical_identity)
+            .collect::<Vec<_>>(),
+        ts::change_buffer_events(
+            &db,
+            prepared.source_oid,
+            Some(&prepared.slow_frontier),
+            None
+        )
+        .await
+        .iter()
+        .map(ts::ChangeBufferEvent::logical_identity)
+        .collect::<Vec<_>>(),
+        "{phase}: committed retry must preserve B's required CDC"
+    );
+    drop(failed_connection);
+
+    let slow_recovery = b12a_reconcile(&db, prepared.slow_id).await;
+    assert_eq!(
+        slow_recovery["history_action"], "Reinitialize",
+        "{phase}: {slow_recovery}"
+    );
+    assert!(
+        matches!(
+            slow_recovery["trim_reconciliation"]["group_proof"]["status"].as_str(),
+            Some("qualified" | "incomplete")
+        ),
+        "{phase}: B must report its actual independent recovery disposition: {slow_recovery}"
+    );
+    b12a_assert_reference(&db, "trim_slow", "trim_expected_reference").await;
+    b12a_refresh_downstream(&db, "SELECT bucket,n,lo,hi FROM public.trim_fast").await;
+    db.refresh_st("trim_fast").await;
+    assert!(
+        ts::change_buffer_events(&db, prepared.source_oid, None, None)
+            .await
+            .iter()
+            .all(|event| event.action == "S"),
+        "{phase}: cleanup becomes eligible only after both consumer frontiers pass the shared CDC"
+    );
+    b12a_finish_followup(&db, &format!("T3-{phase}")).await;
+    println!(
+        "B1.2-T3 id={phase} fault=reached rollback=correct retry=committed durable=correct maintenance=committed status=passed"
+    );
+}
+
+#[cfg(feature = "e2e-unsafe-test-hooks")]
+async fn b12a_run_advanced_first_case(case_id: &str, slow_first: bool) {
+    let db = measurements().await;
+    let prepared = b12a_prepare_trim_pair(&db, slow_first).await;
+    assert!(
+        sqlx::query_scalar::<_, bool>("SELECT $1::pg_lsn > $2::pg_lsn")
+            .bind(&prepared.fast_frontier)
+            .bind(&prepared.slow_frontier)
+            .fetch_one(&db.pool)
+            .await
+            .unwrap(),
+        "case {case_id}: A=trim_fast is the advanced consumer"
+    );
+    let fast = b12a_reconcile(&db, prepared.fast_id).await;
+    assert_eq!(fast["history_action"], "Reinitialize", "{case_id}: {fast}");
+    assert_eq!(
+        fast["trim_reconciliation"]["strategy"], "PROTECTED_REINITIALIZE",
+        "{case_id}: {fast}"
+    );
+    assert_eq!(
+        fast["trim_reconciliation"]["group_proof"]["status"], "qualified",
+        "{case_id}: {fast}"
+    );
+    b12a_assert_reference(&db, "trim_fast", "trim_expected_reference").await;
+    let after_fast = b12a_committed_snapshot(
+        &db,
+        "readings",
+        &["trim_fast", "trim_slow", "trim_downstream"],
+    )
+    .await;
+    assert_eq!(
+        prepared.snapshot["consumers"]["trim_slow"], after_fast["consumers"]["trim_slow"],
+        "{case_id}: fast reconciliation leaves slow result, frontier, baseline, and history unchanged"
+    );
+    assert_ne!(
+        prepared.snapshot["consumers"]["trim_fast"]["retention_baseline"],
+        after_fast["consumers"]["trim_fast"]["retention_baseline"],
+        "{case_id}: only qualified A recovery promotes its persisted baseline"
+    );
+    let slow_events = ts::change_buffer_events(
+        &db,
+        prepared.source_oid,
+        Some(&prepared.slow_frontier),
+        None,
+    )
+    .await;
+    assert_eq!(
+        prepared
+            .pending_slow
+            .iter()
+            .map(ts::ChangeBufferEvent::logical_identity)
+            .collect::<Vec<_>>(),
+        slow_events
+            .iter()
+            .map(ts::ChangeBufferEvent::logical_identity)
+            .collect::<Vec<_>>(),
+        "{case_id}: exact CDC still owned by slow survives fast recovery"
+    );
+    db.refresh_st("trim_fast").await;
+    assert_eq!(
+        prepared
+            .pending_slow
+            .iter()
+            .map(ts::ChangeBufferEvent::logical_identity)
+            .collect::<Vec<_>>(),
+        ts::change_buffer_events(
+            &db,
+            prepared.source_oid,
+            Some(&prepared.slow_frontier),
+            None
+        )
+        .await
+        .iter()
+        .map(ts::ChangeBufferEvent::logical_identity)
+        .collect::<Vec<_>>(),
+        "{case_id}: cleanup preserves shared CDC until slow advances"
+    );
+    let slow = b12a_reconcile(&db, prepared.slow_id).await;
+    assert_eq!(slow["history_action"], "Reinitialize", "{case_id}: {slow}");
+    b12a_assert_reference(&db, "trim_slow", "trim_expected_reference").await;
+    db.refresh_st("trim_fast").await;
+    assert!(
+        ts::change_buffer_events(&db, prepared.source_oid, None, None)
+            .await
+            .iter()
+            .all(|event| event.action == "S"),
+        "{case_id}: eligible shared CDC is removed after both consumers pass it"
+    );
+    b12a_finish_followup(&db, case_id).await;
+    println!(
+        "B1.2-CASE id={case_id} status=passed A=trim_fast advanced=true reconcile=first cleanup=consumer-safe followup=differential"
+    );
+}
+
+#[cfg(feature = "e2e-unsafe-test-hooks")]
+async fn b12a_run_lagging_first_case() {
+    let db = measurements().await;
+    let prepared = b12a_prepare_trim_pair(&db, false).await;
+    let slow = b12a_reconcile(&db, prepared.slow_id).await;
+    assert_eq!(
+        slow["history_action"], "Reinitialize",
+        "lagging-first valid recovery: {slow}"
+    );
+    assert!(
+        matches!(
+            slow["trim_reconciliation"]["group_proof"]["status"].as_str(),
+            Some("qualified" | "incomplete")
+        ),
+        "lagging-first recovery must expose its real disposition: {slow}"
+    );
+    b12a_assert_reference(&db, "trim_slow", "trim_expected_reference").await;
+    let slow_baseline_after = b12a_committed_snapshot(
+        &db,
+        "readings",
+        &["trim_fast", "trim_slow", "trim_downstream"],
+    )
+    .await["consumers"]["trim_slow"]["retention_baseline"]
+        .clone();
+    if slow["trim_reconciliation"]["group_proof"]["status"] == "qualified" {
+        assert_ne!(
+            prepared.snapshot["consumers"]["trim_slow"]["retention_baseline"], slow_baseline_after,
+            "qualified lagging-first recovery must persist its own baseline"
+        );
+    } else {
+        assert_eq!(
+            prepared.snapshot["consumers"]["trim_slow"]["retention_baseline"], slow_baseline_after,
+            "ordinary lagging-first recovery cannot promote retention certification"
+        );
+    }
+    let after_slow = b12a_committed_snapshot(
+        &db,
+        "readings",
+        &["trim_fast", "trim_slow", "trim_downstream"],
+    )
+    .await;
+    assert_eq!(
+        prepared.snapshot["consumers"]["trim_fast"], after_slow["consumers"]["trim_fast"],
+        "lagging-first recovery leaves the advanced consumer's durable state independent"
+    );
+    assert_eq!(
+        prepared
+            .pending_fast
+            .iter()
+            .map(ts::ChangeBufferEvent::logical_identity)
+            .collect::<Vec<_>>(),
+        ts::change_buffer_events(
+            &db,
+            prepared.source_oid,
+            Some(&prepared.fast_frontier),
+            None
+        )
+        .await
+        .iter()
+        .map(ts::ChangeBufferEvent::logical_identity)
+        .collect::<Vec<_>>(),
+        "lagging-first recovery preserves shared CDC still owned by fast"
+    );
+    let fast = b12a_reconcile(&db, prepared.fast_id).await;
+    assert_eq!(
+        fast["history_action"], "Reinitialize",
+        "advanced consumer catch-up: {fast}"
+    );
+    b12a_assert_reference(&db, "trim_fast", "trim_expected_reference").await;
+    db.refresh_st("trim_fast").await;
+    assert!(
+        ts::change_buffer_events(&db, prepared.source_oid, None, None)
+            .await
+            .iter()
+            .all(|event| event.action == "S"),
+        "lagging-first sequence removes only CDC eligible after both frontiers pass"
+    );
+    b12a_finish_followup(&db, "T2-C3").await;
+    println!(
+        "B1.2-CASE id=T2-C3 status=passed lagging=trim_slow reconcile=first isolation=preserved followup=differential"
+    );
+}
+
+#[cfg(feature = "e2e-unsafe-test-hooks")]
+async fn b12a_run_independent_abort_case() {
+    let db = measurements().await;
+    let prepared = b12a_prepare_trim_pair(&db, false).await;
+    let mut aborting = db.pool.acquire().await.unwrap();
+    sqlx::query("BEGIN").execute(&mut *aborting).await.unwrap();
+    let aborting_pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(&mut *aborting)
+        .await
+        .unwrap();
+    sqlx::query("SELECT set_config('pg_trickle.test_chaos_for_table','trim_fast',true)")
+        .execute(&mut *aborting)
+        .await
+        .unwrap();
+    sqlx::query("SELECT set_config('pg_trickle.test_chaos_phase','after_protection',true)")
+        .execute(&mut *aborting)
+        .await
+        .unwrap();
+    let failure =
+        sqlx::query_scalar::<_, Value>("SELECT pgtrickle.hypertable_trim_reconcile_test($1)")
+            .bind(prepared.fast_id)
+            .fetch_one(&mut *aborting)
+            .await
+            .expect_err("A's protected transaction must fail at the selected boundary");
+    assert!(
+        failure.to_string().contains("phase=after_protection"),
+        "{failure}"
+    );
+
+    let pool = db.pool.clone();
+    let (started_tx, started_rx) = tokio::sync::oneshot::channel();
+    let maintenance = tokio::spawn(async move {
+        let mut tx = pool.begin().await.unwrap();
+        let pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+            .fetch_one(&mut *tx)
+            .await
+            .unwrap();
+        started_tx.send(pid).unwrap();
+        let result = sqlx::query("SELECT pgtrickle.refresh_stream_table($1)")
+            .bind("trim_slow")
+            .execute(&mut *tx)
+            .await;
+        match result {
+            Ok(_) => tx.commit().await.unwrap(),
+            Err(error) => {
+                tx.rollback().await.unwrap();
+                panic!("independent slow maintenance failed: {error}");
+            }
+        }
+    });
+    let maintenance_pid = started_rx.await.unwrap();
+    assert!(
+        db.wait_for_condition(
+            "slow maintenance waits at A's still-held protected boundary",
+            &format!(
+                "SELECT EXISTS (SELECT FROM pg_catalog.pg_stat_activity a \
+                 WHERE a.pid={maintenance_pid} AND a.wait_event_type='Lock' \
+                   AND {aborting_pid}=ANY(pg_catalog.pg_blocking_pids(a.pid)))"
+            ),
+            Duration::from_secs(5),
+            Duration::from_millis(10),
+        )
+        .await,
+        "independent consumer maintenance must expose its transaction/lock boundary"
+    );
+    sqlx::query("ROLLBACK")
+        .execute(&mut *aborting)
+        .await
+        .unwrap();
+    let hooks_reset: bool = sqlx::query_scalar(
+        "SELECT coalesce(current_setting('pg_trickle.test_chaos_for_table',true),'') = '' \
+             AND coalesce(current_setting('pg_trickle.test_chaos_phase',true),'') IN ('','before_apply')",
+    )
+    .fetch_one(&mut *aborting)
+    .await
+    .unwrap();
+    assert!(
+        hooks_reset,
+        "A's failed-session hook configuration must reset on rollback"
+    );
+    drop(aborting);
+    tokio::time::timeout(Duration::from_secs(15), maintenance)
+        .await
+        .expect("slow maintenance did not resume after A rolled back")
+        .unwrap();
+    let slow_history = ts::refresh_evidence(&db, "trim_slow").await;
+    assert_eq!(slow_history.status, "COMPLETED", "{slow_history:?}");
+    assert!(!slow_history.full_fallback, "{slow_history:?}");
+    match slow_history.action.as_str() {
+        "DIFFERENTIAL" => assert!(
+            ts::is_incremental_strategy(
+                slow_history.strategy.as_deref(),
+                slow_history.effective_mode.as_deref(),
+            ),
+            "independent slow differential maintenance: {slow_history:?}"
+        ),
+        "REINITIALIZE" | "FULL" => assert_eq!(
+            slow_history.strategy.as_deref(),
+            Some("FULL"),
+            "independent slow protected maintenance: {slow_history:?}"
+        ),
+        action => panic!("unexpected independent maintenance action {action}: {slow_history:?}"),
+    }
+    let after_slow = b12a_committed_snapshot(
+        &db,
+        "readings",
+        &["trim_fast", "trim_slow", "trim_downstream"],
+    )
+    .await;
+    assert_eq!(
+        prepared.snapshot["consumers"]["trim_fast"], after_slow["consumers"]["trim_fast"],
+        "A's abort must not publish its result, frontier, or retention baseline"
+    );
+    assert_ne!(
+        prepared.snapshot["consumers"]["trim_slow"]["frontier"],
+        after_slow["consumers"]["trim_slow"]["frontier"],
+        "B's independent committed maintenance must survive A's abort"
+    );
+    ts::assert_matches_query(&db, "trim_slow", B12_TRIM_QUERY).await;
+    let fast_pending = ts::change_buffer_events(
+        &db,
+        prepared.source_oid,
+        Some(&prepared.fast_frontier),
+        None,
+    )
+    .await;
+    assert_eq!(
+        prepared
+            .pending_fast
+            .iter()
+            .map(ts::ChangeBufferEvent::logical_identity)
+            .collect::<Vec<_>>(),
+        fast_pending
+            .iter()
+            .map(ts::ChangeBufferEvent::logical_identity)
+            .collect::<Vec<_>>(),
+        "B's successful maintenance preserves shared CDC required by aborted A"
+    );
+    let fast = b12a_reconcile(&db, prepared.fast_id).await;
+    assert_eq!(
+        fast["history_action"], "Reinitialize",
+        "A's later recovery: {fast}"
+    );
+    assert_eq!(
+        fast["trim_reconciliation"]["strategy"], "PROTECTED_REINITIALIZE",
+        "A's later recovery must report protected recovery: {fast}"
+    );
+    assert!(
+        matches!(
+            fast["trim_reconciliation"]["group_proof"]["status"].as_str(),
+            Some("qualified" | "incomplete")
+        ),
+        "A's later recovery must report its independent retention disposition: {fast}"
+    );
+    b12a_assert_reference(&db, "trim_fast", "trim_expected_reference").await;
+    db.refresh_st("trim_fast").await;
+    assert!(
+        ts::change_buffer_events(&db, prepared.source_oid, None, None)
+            .await
+            .iter()
+            .all(|event| event.action == "S"),
+        "cleanup follows the final consumer's successful catch-up"
+    );
+    b12a_finish_followup(&db, "T2-C7").await;
+    println!(
+        "B1.2-CASE id=T2-C7 status=passed abort=observed independent=committed recovery=exact cleanup=eligible"
+    );
 }
 
 #[ignore = "requires the TimescaleDB qualification image"]
@@ -1251,7 +2210,16 @@ async fn test_timescaledb_retention_alignment() {
 
 #[cfg(feature = "e2e-unsafe-test-hooks")]
 async fn b12a_downstream_snapshot(db: &E2eDb, upstream: &str, downstream: &str) -> Value {
-    let mut observer = db.pool.acquire().await.unwrap();
+    let observer_pool = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(1)
+        .connect(db.connection_string())
+        .await
+        .unwrap();
+    let mut observer = observer_pool.begin().await.unwrap();
+    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+        .execute(&mut *observer)
+        .await
+        .unwrap();
     let upstream_id: i64 =
         sqlx::query_scalar("SELECT pgt_id FROM pgtrickle.pgt_stream_tables WHERE pgt_name=$1")
             .bind(upstream)
@@ -1309,12 +2277,15 @@ async fn b12a_downstream_snapshot(db: &E2eDb, upstream: &str, downstream: &str) 
     .fetch_one(&mut *observer)
     .await
     .unwrap();
-    json!({
+    let snapshot = json!({
         "upstream": {"pgt_id": upstream_id, "result": upstream_rows, "frontier": upstream_frontier},
         "downstream": {"pgt_id": downstream_id, "result": downstream_rows, "frontier": downstream_frontier,
                        "recovery_state": recovery_state},
         "upstream_change_buffer": upstream_buffer,
-    })
+    });
+    observer.commit().await.unwrap();
+    observer_pool.close().await;
+    snapshot
 }
 
 #[cfg(feature = "e2e-unsafe-test-hooks")]
@@ -1720,137 +2691,6 @@ async fn test_timescaledb_protected_trim_reconciliation() {
     .await
     .unwrap();
     assert_eq!(fast_rows_before, fast_rows_after_rollback);
-
-    // Each production-internal checkpoint is independently faulted from the
-    // same committed state. The successful retry is rolled back so the next
-    // case observes the identical input and ownership obligations.
-    for phase in [
-        "before_protection",
-        "after_protection",
-        "after_revalidation",
-        "during_reconstruction",
-        "after_apply",
-        "after_frontier_store",
-        "before_cdc_cleanup",
-        "after_cdc_cleanup",
-        "before_baseline_promotion",
-        "after_baseline_promotion",
-    ] {
-        let mut failed_tx = db.pool.begin().await.unwrap();
-        let failed_pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
-            .fetch_one(&mut *failed_tx)
-            .await
-            .unwrap();
-        sqlx::query("SELECT set_config('pg_trickle.test_chaos_for_table',$1,true)")
-            .bind("trim_slow")
-            .execute(&mut *failed_tx)
-            .await
-            .unwrap();
-        sqlx::query("SELECT set_config('pg_trickle.test_chaos_phase',$1,true)")
-            .bind(phase)
-            .execute(&mut *failed_tx)
-            .await
-            .unwrap();
-        let failure = sqlx::query_scalar::<_, serde_json::Value>(
-            "SELECT pgtrickle.hypertable_trim_reconcile_test($1)",
-        )
-        .bind(pgt_ids[1])
-        .fetch_one(&mut *failed_tx)
-        .await
-        .expect_err("selected protected-refresh failpoint must abort the SQL call");
-        assert!(
-            failure.to_string().contains(&format!("phase={phase}")),
-            "wrong failure for {phase}: {failure}"
-        );
-        failed_tx.rollback().await.unwrap();
-        assert_eq!(
-            snapshot_before_reconcile,
-            b12a_committed_snapshot(
-                &db,
-                "readings",
-                &[
-                    "trim_fast",
-                    "trim_slow",
-                    "trim_without_baseline",
-                    "trim_downstream"
-                ],
-            )
-            .await,
-            "{phase} must roll back result, frontier, baseline, history, dependency, and CDC state"
-        );
-        assert_eq!(
-            downstream_before_reconcile,
-            b12a_downstream_snapshot(&db, "trim_slow", "trim_downstream").await,
-            "{phase} must not publish partial upstream output CDC or downstream state"
-        );
-        assert!(
-            sqlx::query_scalar::<_, bool>(
-                "SELECT NOT EXISTS (SELECT FROM pg_catalog.pg_locks \
-                 WHERE pid=$1 AND relation='public.readings'::regclass AND granted)",
-            )
-            .bind(failed_pid)
-            .fetch_one(&db.pool)
-            .await
-            .unwrap(),
-            "{phase} must release transaction-owned source locks after rollback"
-        );
-        assert_eq!(
-            pending_for_fast_before
-                .iter()
-                .map(ts::ChangeBufferEvent::exact_buffer_identity)
-                .collect::<Vec<_>>(),
-            ts::change_buffer_events(&db, source_oid, Some(&fast_source_frontier_before), None)
-                .await
-                .iter()
-                .map(ts::ChangeBufferEvent::exact_buffer_identity)
-                .collect::<Vec<_>>(),
-            "{phase} must preserve every exact event still required by trim_fast"
-        );
-
-        let mut retry_tx = db.pool.begin().await.unwrap();
-        let retry: serde_json::Value =
-            sqlx::query_scalar("SELECT pgtrickle.hypertable_trim_reconcile_test($1)")
-                .bind(pgt_ids[1])
-                .fetch_one(&mut *retry_tx)
-                .await
-                .unwrap();
-        assert_eq!(
-            retry["trim_reconciliation"]["group_proof"]["status"], "qualified",
-            "valid retry after {phase}: {retry}"
-        );
-        let retry_matches_reference: bool = sqlx::query_scalar(
-            "SELECT NOT EXISTS (SELECT bucket,n FROM public.trim_slow EXCEPT ALL SELECT bucket,n FROM public.trim_expected_reference) \
-             AND NOT EXISTS (SELECT bucket,n FROM public.trim_expected_reference EXCEPT ALL SELECT bucket,n FROM public.trim_slow)",
-        )
-        .fetch_one(&mut *retry_tx)
-        .await
-        .unwrap();
-        assert!(
-            retry_matches_reference,
-            "valid retry after {phase}: {retry}"
-        );
-        retry_tx.rollback().await.unwrap();
-        assert_eq!(
-            snapshot_before_reconcile,
-            b12a_committed_snapshot(
-                &db,
-                "readings",
-                &[
-                    "trim_fast",
-                    "trim_slow",
-                    "trim_without_baseline",
-                    "trim_downstream"
-                ],
-            )
-            .await,
-            "rollback of the successful retry after {phase} must restore the complete committed snapshot"
-        );
-        assert_eq!(
-            downstream_before_reconcile,
-            b12a_downstream_snapshot(&db, "trim_slow", "trim_downstream").await,
-            "full rollback after {phase} must restore upstream-to-downstream CDC and downstream state"
-        );
-    }
 
     // A source-root lock timeout is observed while the protected call is
     // blocked, then the exact committed snapshot and downstream buffer are
@@ -2709,23 +3549,50 @@ async fn test_timescaledb_protected_trim_reconciliation() {
     let partial_query = "SELECT public.time_bucket(interval '1 hour',ts) AS bucket,count(*) AS n \
                          FROM public.partial_readings GROUP BY 1";
     create(&db, "trim_partial", partial_query, "DIFFERENTIAL").await;
+    create(&db, "trim_partial_peer", partial_query, "DIFFERENTIAL").await;
     let partial_id: i64 = sqlx::query_scalar(
         "SELECT pgt_id FROM pgtrickle.pgt_stream_tables WHERE pgt_name='trim_partial'",
     )
     .fetch_one(&db.pool)
     .await
     .unwrap();
+    let partial_peer_id: i64 = sqlx::query_scalar(
+        "SELECT pgt_id FROM pgtrickle.pgt_stream_tables WHERE pgt_name='trim_partial_peer'",
+    )
+    .fetch_one(&db.pool)
+    .await
+    .unwrap();
+    let partial_source_oid = db.table_oid("public.partial_readings").await as i64;
+    let partial_frontier_before = ts::consumer_source_frontier(&db, partial_id, partial_source_oid)
+        .await
+        .unwrap();
+    let partial_peer_frontier_before =
+        ts::consumer_source_frontier(&db, partial_peer_id, partial_source_oid)
+            .await
+            .unwrap();
+    assert_ne!(partial_frontier_before, partial_peer_frontier_before);
     let partial_cutoff = json!(Bound::Timestamptz(8828 * DAY_US)); // 2024-03-03 00:00 UTC.
     let partial_baseline: String =
         sqlx::query_scalar("SELECT pgtrickle.hypertable_trim_baseline_test($1,$2)")
             .bind(partial_id)
-            .bind(partial_cutoff)
+            .bind(partial_cutoff.clone())
             .fetch_one(&db.pool)
             .await
             .unwrap();
     assert!(
         partial_baseline.ends_with("members=3"),
         "{partial_baseline}"
+    );
+    let partial_peer_baseline: String =
+        sqlx::query_scalar("SELECT pgtrickle.hypertable_trim_baseline_test($1,$2)")
+            .bind(partial_peer_id)
+            .bind(partial_cutoff.clone())
+            .fetch_one(&db.pool)
+            .await
+            .unwrap();
+    assert!(
+        partial_peer_baseline.ends_with("members=3"),
+        "{partial_peer_baseline}"
     );
     let partial_baseline_before: serde_json::Value = sqlx::query_scalar(
         "SELECT column_snapshot->'hypertable_trim_baseline' \
@@ -2735,6 +3602,13 @@ async fn test_timescaledb_protected_trim_reconciliation() {
     .fetch_one(&db.pool)
     .await
     .unwrap();
+    let partial_peer_before = b12a_committed_snapshot(
+        &db,
+        "partial_readings",
+        &["trim_partial", "trim_partial_peer"],
+    )
+    .await["consumers"]["trim_partial_peer"]
+        .clone();
     db.execute(
         "CREATE TABLE public.trim_partial_expected AS \
          SELECT public.time_bucket(interval '1 hour',ts) AS bucket,count(*) AS n \
@@ -2745,6 +3619,14 @@ async fn test_timescaledb_protected_trim_reconciliation() {
         "SELECT drop_chunks('public.partial_readings', older_than => TIMESTAMPTZ '2024-03-02 00:00:00+00')",
     )
     .await;
+    let partial_pending_peer = ts::change_buffer_events(
+        &db,
+        partial_source_oid,
+        Some(&partial_peer_frontier_before),
+        None,
+    )
+    .await;
+    assert!(partial_pending_peer.iter().any(|event| event.action == "T"));
     let partial_result: serde_json::Value =
         sqlx::query_scalar("SELECT pgtrickle.hypertable_trim_reconcile_test($1)")
             .bind(partial_id)
@@ -2775,6 +3657,33 @@ async fn test_timescaledb_protected_trim_reconciliation() {
         partial_baseline_before, partial_baseline_after,
         "ordinary protected recovery must not promote a retention baseline when an expired range survives"
     );
+    assert_eq!(
+        partial_peer_before,
+        b12a_committed_snapshot(
+            &db,
+            "partial_readings",
+            &["trim_partial", "trim_partial_peer"],
+        )
+        .await["consumers"]["trim_partial_peer"],
+        "ordinary recovery cannot change the other consumer's result, frontier, baseline, or history"
+    );
+    assert_eq!(
+        partial_pending_peer
+            .iter()
+            .map(ts::ChangeBufferEvent::logical_identity)
+            .collect::<Vec<_>>(),
+        ts::change_buffer_events(
+            &db,
+            partial_source_oid,
+            Some(&partial_peer_frontier_before),
+            None
+        )
+        .await
+        .iter()
+        .map(ts::ChangeBufferEvent::logical_identity)
+        .collect::<Vec<_>>(),
+        "the other consumer's exact shared removal barrier remains protected"
+    );
     let matches_cutoff_reference: bool = sqlx::query_scalar(
         "SELECT NOT EXISTS (SELECT bucket,n FROM public.trim_partial EXCEPT ALL SELECT bucket,n FROM public.trim_partial_expected) \
          AND NOT EXISTS (SELECT bucket,n FROM public.trim_partial_expected EXCEPT ALL SELECT bucket,n FROM public.trim_partial)",
@@ -2800,4 +3709,70 @@ async fn test_timescaledb_protected_trim_reconciliation() {
         1,
         "protected reconstruction retains the surviving March 2 source group"
     );
+    ts::assert_matches_query(&db, "trim_partial", partial_query).await;
+
+    let peer_result = b12a_reconcile(&db, partial_peer_id).await;
+    assert_eq!(
+        peer_result["history_action"], "Reinitialize",
+        "{peer_result}"
+    );
+    assert_eq!(
+        peer_result["trim_reconciliation"]["group_proof"]["reason"], "ExpiredRangeRemains",
+        "{peer_result}"
+    );
+    let peer_baseline_after: serde_json::Value = sqlx::query_scalar(
+        "SELECT column_snapshot->'hypertable_trim_baseline' \
+         FROM pgtrickle.pgt_dependencies WHERE pgt_id=$1",
+    )
+    .bind(partial_peer_id)
+    .fetch_one(&db.pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        partial_peer_before["retention_baseline"], peer_baseline_after,
+        "peer ordinary recovery does not certify expired-range cleanup"
+    );
+    ts::assert_matches_query(&db, "trim_partial_peer", partial_query).await;
+    db.execute("INSERT INTO public.partial_readings VALUES ('2024-03-03 15:00:00+00',4)")
+        .await;
+    db.execute(
+        "CREATE TABLE public.trim_partial_followup AS \
+         SELECT public.time_bucket(interval '1 hour',ts) AS bucket,count(*) AS n \
+         FROM public.partial_readings GROUP BY 1",
+    )
+    .await;
+    for stream in ["trim_partial", "trim_partial_peer"] {
+        b12a_refresh_incremental(&db, stream, partial_query).await;
+        b12a_assert_reference(&db, stream, "trim_partial_followup").await;
+    }
+    db.refresh_st("trim_partial").await;
+    assert!(
+        ts::change_buffer_events(&db, partial_source_oid, None, None)
+            .await
+            .iter()
+            .all(|event| event.action == "S"),
+        "both consumers' followup maintenance makes the shared barrier cleanup-eligible"
+    );
+    println!(
+        "B1.2-CASE id=T2-C6 status=passed reason=ExpiredRangeRemains certification=blocked consumers=isolated maintenance=differential"
+    );
+
+    b12a_run_advanced_first_case("T1-O2", false).await;
+    b12a_run_advanced_first_case("T2-C1", true).await;
+    b12a_run_lagging_first_case().await;
+    b12a_run_independent_abort_case().await;
+    for phase in [
+        "before_protection",
+        "after_protection",
+        "after_revalidation",
+        "during_reconstruction",
+        "after_apply",
+        "after_frontier_store",
+        "before_cdc_cleanup",
+        "after_cdc_cleanup",
+        "before_baseline_promotion",
+        "after_baseline_promotion",
+    ] {
+        b12a_run_fault_case(phase).await;
+    }
 }
