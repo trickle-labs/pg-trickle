@@ -403,8 +403,14 @@ async fn test_attach_outbox_publish_called_on_refresh() {
 
     // Install a stub that counts calls.
     db.execute("CREATE EXTENSION pg_tide").await;
-    db.execute("CREATE TABLE tide_publish_log (ts timestamptz default now())")
+    db.execute("CREATE TABLE tide_publish_log (payload jsonb, headers jsonb)")
         .await;
+    db.execute(
+        "CREATE OR REPLACE FUNCTION tide.outbox_publish(\
+             p_name text, p_payload jsonb, p_headers jsonb) RETURNS void \
+         LANGUAGE sql AS $$ INSERT INTO public.tide_publish_log VALUES ($2, $3) $$",
+    )
+    .await;
 
     db.execute("SELECT pgtrickle.attach_outbox('ob7f_st')")
         .await;
@@ -412,19 +418,81 @@ async fn test_attach_outbox_publish_called_on_refresh() {
     // Insert rows to ensure the refresh produces a non-empty delta.
     db.execute("INSERT INTO ob7f_src VALUES (4, 'd'), (5, 'e')")
         .await;
-    db.execute("SELECT pgtrickle.refresh_stream_table('ob7f_st')")
-        .await;
-
-    let publish_count: i64 = db
-        .query_scalar("SELECT COUNT(*) FROM tide_publish_log")
-        .await;
+    db.refresh_st("ob7f_st").await;
+    assert_eq!(db.count("public.tide_publish_log").await, 1);
 
     assert!(
-        publish_count >= 1,
-        "tide.outbox_publish() should have been called at least once during refresh; \
-         got {} calls",
-        publish_count
+        db.query_scalar::<bool>(
+            "SELECT payload->>'inserted' = '2' AND NOT (payload ? 'event_type') \
+             AND headers = '{\"source\":\"public.ob7f_st\",\"version\":1}'::jsonb \
+             FROM tide_publish_log",
+        )
+        .await
     );
+
+    // A second stream exercises embedding routing in the same backend pool.
+    make_outbox_st(&db, "ob_embed_src", "ob_embed_st").await;
+    db.execute("SELECT pgtrickle.attach_embedding_outbox('ob_embed_st', 'val')")
+        .await;
+    db.execute("INSERT INTO ob_embed_src VALUES (4, 'd')").await;
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(20);
+    let mut tx = loop {
+        let mut tx = db.pool.begin().await.unwrap();
+        sqlx::query("SELECT pgtrickle.refresh_stream_table('ob_embed_st')")
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        let rows: i64 = sqlx::query_scalar("SELECT count(*) FROM ob_embed_st")
+            .fetch_one(&mut *tx)
+            .await
+            .unwrap();
+        if rows == 4 {
+            break tx;
+        }
+        tx.rollback().await.unwrap();
+        assert!(tokio::time::Instant::now() < deadline);
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    };
+    let calls: i64 = sqlx::query_scalar("SELECT count(*) FROM tide_publish_log")
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+    assert_eq!(calls, 2);
+    let routed: bool = sqlx::query_scalar(
+        "SELECT payload->>'vector_column' = 'val' AND headers->>'vector_column' = 'val' \
+         AND payload->>'event_type' = 'embedding_change' \
+         AND headers->>'event_type' = 'embedding_change' FROM tide_publish_log \
+         WHERE payload->>'source' = 'public.ob_embed_st'",
+    )
+    .fetch_one(&mut *tx)
+    .await
+    .unwrap();
+    assert!(routed);
+    // A concurrent detach needs an exclusive lock on this exact mapping.
+    let err = db
+        .try_execute(
+            "SELECT 1 FROM pgtrickle.pgt_outbox_config \
+             WHERE stream_table_oid = 'ob_embed_st'::regclass FOR UPDATE NOWAIT",
+        )
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("could not obtain lock"));
+    tx.rollback().await.unwrap();
+    assert_eq!(db.count("public.tide_publish_log").await, 1);
+    assert_eq!(db.count("public.ob_embed_st").await, 3);
+    db.execute(
+        "UPDATE pgtrickle.pgt_outbox_config SET pg_tide_version = '0.46.0' \
+         WHERE stream_table_oid = 'ob_embed_st'::regclass",
+    )
+    .await;
+    let error = db
+        .try_execute("SELECT pgtrickle.refresh_stream_table('ob_embed_st')")
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("0.46.0"));
+    assert_eq!(db.count("public.ob_embed_st").await, 3);
+    db.execute("SELECT pgtrickle.detach_outbox('ob_embed_st')")
+        .await;
 }
 
 /// TIDE-20: a same-named replacement is rejected instead of receiving the
