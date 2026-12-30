@@ -832,7 +832,7 @@ UNION ALL
 SELECT c.__pgt_row_id, c.action::text AS __pgt_action, {payload}{pair_flag}
   FROM {pairs} d JOIN {pairs} i ON i.__pgt_row_id = d.__pgt_row_id
    AND d.action = 'D' AND i.action = 'I'
-   AND NOT (ROW({old}) OPERATOR(pg_catalog.*=) ROW({new}))
+   AND pg_catalog.record_image_ne(ROW({old}), ROW({new}))
  CROSS JOIN LATERAL ({endpoints}) c{ins_pushed_filter}",
         payload = new_col_refs.join(", "),
         old = image("d"),
@@ -1544,7 +1544,7 @@ mod tests {
             );
             assert_sql_contains(&sql, "p.cnt>1 AND NOT p.is_pair");
             assert_sql_contains(&sql, "d.action = 'D' AND i.action = 'I'");
-            assert_sql_contains(&sql, "OPERATOR(pg_catalog.*=)");
+            assert_sql_contains(&sql, "pg_catalog.record_image_ne(ROW(");
             assert_eq!(sql.contains("SELECT d.* UNION ALL SELECT i.*"), !dedup);
             assert_eq!(result.is_deduplicated, dedup);
         }
