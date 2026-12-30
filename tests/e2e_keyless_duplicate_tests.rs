@@ -228,3 +228,38 @@ async fn test_keyless_mixed_dml_stress() {
     db.refresh_st("kl_stress_st").await;
     db.assert_st_matches_query("kl_stress_st", q).await;
 }
+
+#[tokio::test]
+async fn test_keyless_signed_counts_preserve_numeric_images_and_nulls() {
+    let db = E2eDb::new().await.with_extension().await;
+    db.execute("CREATE TABLE kl_images (v numeric, label text)")
+        .await;
+    db.execute("ALTER TABLE kl_images REPLICA IDENTITY FULL")
+        .await;
+    db.execute("INSERT INTO kl_images SELECT 1.0, NULL FROM generate_series(1, 10)")
+        .await;
+    let query = "SELECT v, label FROM kl_images";
+    db.create_st("kl_images_st", query, "1m", "DIFFERENTIAL")
+        .await;
+
+    // A shared logical numeric key has two distinct physical representations.
+    db.execute("DELETE FROM kl_images WHERE ctid IN (SELECT ctid FROM kl_images LIMIT 9)")
+        .await;
+    db.execute("INSERT INTO kl_images SELECT 1.00, NULL FROM generate_series(1, 10)")
+        .await;
+    db.execute("INSERT INTO kl_images VALUES (NULL, 'cancel'), (NULL, NULL)")
+        .await;
+    db.execute("DELETE FROM kl_images WHERE label = 'cancel'")
+        .await;
+    db.refresh_st_until_converged("kl_images_st").await;
+    db.assert_st_matches_query("kl_images_st", query).await;
+    let exact: bool = db
+        .query_scalar(
+            "SELECT count(*) FILTER (WHERE v::text = '1.0') = 1
+                AND count(*) FILTER (WHERE v::text = '1.00') = 10
+                AND count(*) FILTER (WHERE v IS NULL AND label IS NULL) = 1
+             FROM kl_images_st",
+        )
+        .await;
+    assert!(exact);
+}
