@@ -80,8 +80,7 @@ async fn test_topk_create_differential_mode() {
 /// A duplicate enters, leaves, then changes representation at the cutoff.
 async fn check_topk_bag(db: &E2eDb, immediate: bool) {
     db.execute("CREATE TABLE bag_scores (score numeric)").await;
-    db.execute("INSERT INTO bag_scores VALUES (30), (20)")
-        .await;
+    db.execute("INSERT INTO bag_scores VALUES (30), (20)").await;
     let query = if immediate {
         "SELECT score FROM bag_scores ORDER BY score DESC LIMIT 2"
     } else {
