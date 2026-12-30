@@ -2933,7 +2933,13 @@ fn execute_differential_refresh_inner(
     }
 
     let bind = |template: &str, oids: &[u32]| {
-        resolve_lsn_placeholders(template, oids, prev_frontier, new_frontier, &zero_change_oids)
+        resolve_lsn_placeholders(
+            template,
+            oids,
+            prev_frontier,
+            new_frontier,
+            &zero_change_oids,
+        )
     };
     let mut resolved = if let Some(entry) = cached {
         // ── Cache hit: resolve LSN placeholders ──────────────────────
