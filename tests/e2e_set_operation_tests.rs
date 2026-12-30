@@ -300,14 +300,16 @@ async fn test_intersect_private_only_refresh_and_statement_trigger_rollback() {
     let id = setop_pgt_id(&db, "priv_st").await;
     let counts =
         format!("SELECT __pgt_count_l FROM pgtrickle.\"__pgt_setop_state_{id}\" WHERE v IS NULL");
-    let history = format!(
-        "SELECT merge_strategy_used, delta_row_count FROM pgtrickle.pgt_refresh_history \
-         WHERE pgt_id = {id} AND initiated_by = 'MANUAL' ORDER BY refresh_id DESC LIMIT 1"
-    );
+    let history = "SELECT merge_strategy_used, delta_row_count FROM pgtrickle.pgt_refresh_history \
+                   WHERE pgt_id = $1 AND initiated_by = 'MANUAL' ORDER BY refresh_id DESC LIMIT 1";
     db.execute("INSERT INTO priv_a (v) VALUES (NULL), (1)")
         .await;
     refresh_st_differential(&db, "priv_st").await;
-    let first: (String, i64) = sqlx::query_as(&history).fetch_one(&db.pool).await.unwrap();
+    let first: (String, i64) = sqlx::query_as(history)
+        .bind(id)
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
     assert_eq!(first, ("intersect_private_only".into(), 0));
     db.assert_st_matches_query("priv_st", query).await;
 
@@ -318,7 +320,11 @@ async fn test_intersect_private_only_refresh_and_statement_trigger_rollback() {
     db.assert_st_matches_query("priv_st", query).await;
     db.execute("INSERT INTO priv_a (v) VALUES (NULL)").await;
     refresh_st_differential(&db, "priv_st").await;
-    let second: (String, i64) = sqlx::query_as(&history).fetch_one(&db.pool).await.unwrap();
+    let second: (String, i64) = sqlx::query_as(history)
+        .bind(id)
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
     assert_eq!(second, first);
     assert_eq!(db.query_scalar::<i64>(&counts).await, 2);
 
