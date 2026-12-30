@@ -26731,6 +26731,18 @@
       "observed_light_s": 0.838,
       "observed_full_s": null
     },
+    "e2e_smoke_tests::test_graph_shared_source_keeps_sibling_contracts_and_one_boundary": {
+      "allocation": "light_only",
+      "features": "light-e2e",
+      "harness": "stock PG 18.6 with packaged extension",
+      "risk_surface": "SQL API, catalog metadata, manual DVM refresh, partition/view/error semantics",
+      "assertion": "Manual refresh / extension SQL assertions without bgworker dependency",
+      "isolation": "parallel",
+      "dual_reason": null,
+      "cfg_note": null,
+      "observed_light_s": null,
+      "observed_full_s": null
+    },
     "e2e_smoke_tests::test_v104_graph_contract_rejects_duplicate_roots": {
       "allocation": "light_only",
       "features": "light-e2e",

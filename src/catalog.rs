@@ -828,6 +828,29 @@ impl StreamTableMeta {
         })
     }
 
+    /// Load one graph traversal frontier without filtering by status or mode.
+    pub(crate) fn get_by_relids(
+        relids: &[u32],
+    ) -> Result<std::collections::BTreeMap<u32, Self>, PgTrickleError> {
+        let ids = relids.iter().copied().map(i64::from).collect::<Vec<_>>();
+        Spi::connect(|client| {
+            // nosemgrep: rust.spi.connect_mut.dynamic-format — fixed projection and bound array.
+            let table = client
+                .select(
+                    &format!("{STREAM_TABLE_SELECT} WHERE pgt_relid = ANY($1::oid[])"),
+                    None,
+                    &[ids.into()],
+                )
+                .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
+            let mut members = std::collections::BTreeMap::new();
+            for row in table {
+                let meta = Self::from_spi_heap_tuple(&row)?;
+                members.insert(meta.pgt_relid.to_u32(), meta);
+            }
+            Ok(members)
+        })
+    }
+
     /// Look up a stream table by its catalog `pgt_id`.
     ///
     /// Returns `Ok(Some(meta))` if found, `Ok(None)` if the row doesn't exist.

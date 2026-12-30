@@ -402,3 +402,44 @@ fn test_shared_sql_guard_rejects_cluster_global_alter_system() {
         "SELECT pgtrickle.refresh_stream_table('st_a')"
     ));
 }
+
+#[tokio::test]
+async fn test_graph_shared_source_keeps_sibling_contracts_and_one_boundary() {
+    let db = E2eDb::new().await.with_extension().await;
+    db.execute("CREATE TABLE graph_src (id int PRIMARY KEY, a int, b int)")
+        .await;
+    for col in ["a", "b"] {
+        db.execute(&format!(
+            "SELECT pgtrickle.create_stream_table(
+                name => 'graph_{col}', query => 'SELECT id, {col} FROM public.graph_src',
+                schedule => '1m', refresh_mode => 'DIFFERENTIAL',
+                orchestration_mode => 'EXTERNAL')"
+        ))
+        .await;
+    }
+    let roots = "ARRAY['public.graph_a'::regclass, 'public.graph_b'::regclass]";
+    let reverse = "ARRAY['public.graph_b'::regclass, 'public.graph_a'::regclass]";
+    let stable: bool = db
+        .query_scalar(&format!(
+            "SELECT x.graph_digest = y.graph_digest AND x.contract = y.contract
+             FROM pgtrickle.graph_contract({roots}) x, pgtrickle.graph_contract({reverse}) y"
+        ))
+        .await;
+    assert!(stable);
+    db.execute("INSERT INTO graph_src VALUES (1, 11, 22)").await;
+    for _ in 0..2 {
+        let proven: bool = db
+            .query_scalar(&format!(
+                "SELECT jsonb_array_length(r.source_boundary->'sources') = 1
+                    AND r.source_boundary #>> '{{sources,0,completeness}}' = 'PROVEN'
+                 FROM pgtrickle.graph_contract({roots}) c
+                 CROSS JOIN LATERAL pgtrickle.refresh_graph_strict({roots}, c.graph_digest) r"
+            ))
+            .await;
+        assert!(proven);
+        db.assert_st_matches_query("graph_a", "SELECT id, a FROM graph_src")
+            .await;
+        db.assert_st_matches_query("graph_b", "SELECT id, b FROM graph_src")
+            .await;
+    }
+}
