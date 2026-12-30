@@ -1302,17 +1302,23 @@ async fn b12a_run_independent_abort_case() {
         .await,
         "independent consumer maintenance must reach an observable transaction boundary"
     );
-    let aborting_tx_open: bool = sqlx::query_scalar(
-        "SELECT state='idle in transaction (aborted)' AND xact_start IS NOT NULL \
-         FROM pg_catalog.pg_stat_activity WHERE pid=$1",
+    let (aborting_state, aborting_source_lock): (String, bool) = sqlx::query_as(
+        "SELECT a.state, EXISTS (SELECT FROM pg_catalog.pg_locks l \
+         WHERE l.pid=a.pid AND l.relation=$2::oid AND l.granted) \
+         FROM pg_catalog.pg_stat_activity a WHERE a.pid=$1",
     )
     .bind(aborting_pid)
+    .bind(prepared.source_oid)
     .fetch_one(&db.pool)
     .await
     .unwrap();
+    assert_eq!(
+        aborting_state, "idle in transaction (aborted)",
+        "A's failed transaction must remain open until explicit rollback"
+    );
     assert!(
-        aborting_tx_open,
-        "A's failed transaction must retain its boundary until explicit rollback"
+        aborting_source_lock,
+        "A's failed transaction must retain its source lock until explicit rollback"
     );
     let slow_waiting: bool = sqlx::query_scalar(
         "SELECT EXISTS (SELECT FROM pg_catalog.pg_stat_activity a \
