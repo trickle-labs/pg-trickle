@@ -185,7 +185,10 @@ async fn test_manual_differential_refresh_records_history() {
                  AND merge_strategy_used IS NOT NULL",
         )
         .await;
-    assert_eq!(completed, 2, "both refreshes should retain strategy history");
+    assert_eq!(
+        completed, 2,
+        "both refreshes should retain strategy history"
+    );
 }
 
 // ── ERG-E: quick_health view ─────────────────────────────────────────
