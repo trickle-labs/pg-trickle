@@ -792,7 +792,9 @@ fn apply_ivm_owner_delta(
 /// catalog on each statement so DDL cannot leave an obsolete key in the cache.
 fn ivm_visibility_predicate(source_oid: pg_sys::Oid) -> Result<(String, String), PgTrickleError> {
     let (table, key) = Spi::get_two_with_args::<String, String>(
-        "SELECT pg_catalog.format('%I.%I', ns.nspname, r.relname), a.attname::text \
+        "SELECT candidate.table_name, candidate.key_name FROM (SELECT 1) seed \
+         LEFT JOIN LATERAL (SELECT pg_catalog.format('%I.%I', ns.nspname, r.relname) AS table_name, \
+                                   a.attname::text AS key_name \
          FROM pg_catalog.pg_constraint c \
          JOIN pg_catalog.pg_class r ON r.oid = c.conrelid \
          JOIN pg_catalog.pg_namespace ns ON ns.oid = r.relnamespace \
@@ -802,7 +804,7 @@ fn ivm_visibility_predicate(source_oid: pg_sys::Oid) -> Result<(String, String),
            AND pg_catalog.cardinality(c.conkey) = 1 AND r.relkind = 'r' AND NOT r.relispartition \
            AND a.atttypid = 'pg_catalog.int4'::regtype AND NOT a.attisdropped \
            AND i.indisprimary AND i.indisvalid AND i.indimmediate \
-           AND NOT EXISTS (SELECT 1 FROM pgtrickle.pgt_stream_tables WHERE pgt_relid = $1)",
+           AND NOT EXISTS (SELECT 1 FROM pgtrickle.pgt_stream_tables WHERE pgt_relid = $1)) candidate ON true",
         &[source_oid.into()],
     )
     .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
