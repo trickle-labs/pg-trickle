@@ -549,9 +549,24 @@ CROSS JOIN generate_series(1, -sub.net_count) gs",
 
     // ── PK-based tables: standard pk_stats / single / multi pipeline ─
     let pk_stats_cte = ctx.next_cte_name(&format!("pk_stats_{alias}"));
+    // NULL masks denote complete images. A different non-null width may
+    // come from an older capture layout. Leave those keys on the general path.
+    let mask_guard = ctx
+        .source_cdc_columns()
+        .get(&table_oid)
+        .filter(|cols| {
+            key_change_expr.is_some() || compute_varbit_changed_cols_mask(columns, cols).is_some()
+        })
+        .map_or(String::new(), |cols| {
+            format!(
+                " AND bool_and(c.changed_cols IS NULL OR bit_length(c.changed_cols) = {})",
+                cols.len()
+            )
+        });
     let pk_stats_sql = format!(
         "\
-SELECT {pk_hash_expr} AS __pk_hash, count(*) AS cnt
+SELECT {pk_hash_expr} AS __pk_hash, count(*) AS cnt,
+       count(*) = 2 AND count(*) FILTER (WHERE c.action = 'D') = 1{mask_guard} AS is_pair
 FROM {change_table} c
 WHERE {lsn_filter}
 GROUP BY {pk_hash_expr}",
@@ -580,6 +595,20 @@ JOIN {pk_stats_cte} p ON p.__pk_hash = {pk_hash_expr} AND p.cnt = 1
 WHERE {lsn_filter}",
     );
     ctx.add_cte(single_cte.clone(), single_sql);
+
+    // The window already excludes actions other than D and I. Exactly two
+    // images with one D therefore have one endpoint of each sign. Isolate
+    // those rows before ranking and reuse the same filtered input twice.
+    let pairs = ctx.next_cte_name(&format!("pairs_{alias}"));
+    ctx.add_materialized_cte(
+        pairs.clone(),
+        format!(
+            "SELECT {pk_hash_expr}, c.action, {typed_col_refs_str}{key_col_single}
+               FROM {change_table} c
+               JOIN {pk_stats_cte} p ON p.__pk_hash = {pk_hash_expr} AND p.is_pair
+              WHERE {lsn_filter}"
+        ),
+    );
 
     // Reentrant AFTER triggers can capture I(new), D(old). Cancel equal
     // opposite images first. For a unique identity the only possible
@@ -622,7 +651,7 @@ WHERE {lsn_filter}",
                SELECT {pk_hash_expr} AS rid, c.action AS sign, c.change_id{inputs},
                       dense_rank() OVER (PARTITION BY {pk_hash_expr}
                           ORDER BY ROW({typed_col_refs_str}) USING OPERATOR(pg_catalog.*<)) AS image_rank{key_flag}
-                 FROM {change_table} c JOIN {pk_stats_cte} p ON p.__pk_hash={pk_hash_expr} AND p.cnt>1
+                 FROM {change_table} c JOIN {pk_stats_cte} p ON p.__pk_hash={pk_hash_expr} AND p.cnt>1 AND NOT p.is_pair
                 WHERE {lsn_filter}
              ) r
            ) w
@@ -771,6 +800,39 @@ FROM (
         )
     };
 
+    // Pair by complete identity and sign, never capture order. Record image
+    // equality has the same NULL and representation semantics as the image
+    // ordering above (including numeric scale). Unique endpoints need no
+    // DISTINCT ON. Apply any pushed predicate to each emitted image as usual.
+    let image = |side: &str| {
+        columns
+            .iter()
+            .map(|col| format!("{side}.{}", quote_ident(&crate::cdc::cb_col_name(&col.name))))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    let endpoints = if is_deduplicated {
+        "SELECT i.*"
+    } else {
+        "SELECT d.* UNION ALL SELECT i.*"
+    };
+    let pair_flag = if key_change_expr.is_some() {
+        ", (d.__pgt_key_changed OR i.__pgt_key_changed) AS __pgt_key_changed"
+    } else {
+        ""
+    };
+    let sql = format!(
+        "{sql}
+UNION ALL
+SELECT c.__pgt_row_id, c.action::text AS __pgt_action, {payload}{pair_flag}
+  FROM {pairs} d JOIN {pairs} i ON i.__pgt_row_id = d.__pgt_row_id
+   AND d.action = 'D' AND i.action = 'I'
+   AND NOT (ROW({old}) OPERATOR(pg_catalog.*=) ROW({new}))
+ CROSS JOIN LATERAL ({endpoints}) c{ins_pushed_filter}",
+        payload = new_col_refs.join(", "),
+        old = image("d"),
+        new = image("i"),
+    );
     ctx.add_cte(cte_name.clone(), sql);
 
     // EC01B-1: Record this scan's delta CTE name so that
@@ -1047,6 +1109,7 @@ mod tests {
         assert!(result.has_key_changed);
         assert_sql_contains(&sql, "c.action::text AS __pgt_action");
         assert_sql_contains(&sql, "TRUE AS __pgt_key_changed");
+        assert_sql_not_contains(&sql, "p.is_pair");
         assert!(!sql.contains("FIRST_VALUE"), "{sql}");
         assert!(!sql.contains("DISTINCT ON"), "{sql}");
     }
@@ -1463,6 +1526,26 @@ mod tests {
     }
 
     #[test]
+    fn keyed_pairs_bypass_ranking_and_preserve_endpoint_mode() {
+        for dedup in [false, true] {
+            let mut ctx = test_ctx();
+            ctx.merge_safe_dedup = dedup;
+            let tree = scan_with_pk(100, "orders", "public", "o", &["id", "v"], &["id"]);
+            let result = diff_scan(&mut ctx, &tree).unwrap();
+            let sql = ctx.build_with_query(&result.cte_name);
+            assert_sql_contains(
+                &sql,
+                "count(*) = 2 AND count(*) FILTER (WHERE c.action = 'D') = 1",
+            );
+            assert_sql_contains(&sql, "p.cnt>1 AND NOT p.is_pair");
+            assert_sql_contains(&sql, "d.action = 'D' AND i.action = 'I'");
+            assert_sql_contains(&sql, "OPERATOR(pg_catalog.*=)");
+            assert_eq!(sql.contains("SELECT d.* UNION ALL SELECT i.*"), !dedup);
+            assert_eq!(result.is_deduplicated, dedup);
+        }
+    }
+
+    #[test]
     fn test_diff_scan_pk_based_uses_distinct_on() {
         let mut ctx = test_ctx();
         let tree = scan_with_pk(100, "orders", "public", "o", &["id", "amount"], &["id"]);
@@ -1828,6 +1911,8 @@ mod tests {
         );
         let result = diff_scan(&mut ctx, &tree).unwrap();
         let sql = ctx.build_with_query(&result.cte_name);
+        assert_sql_contains(&sql, "d.__pgt_key_changed OR i.__pgt_key_changed");
+        assert_sql_contains(&sql, "bit_length(c.changed_cols) = 3) AS is_pair");
         assert!(
             sql.contains("__pgt_key_changed"),
             "delta SQL should contain __pgt_key_changed column when key cols are set"
