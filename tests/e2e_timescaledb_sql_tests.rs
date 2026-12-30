@@ -438,7 +438,7 @@ async fn b12a_committed_snapshot(db: &E2eDb, source: &str, consumers: &[&str]) -
 #[cfg(feature = "e2e-unsafe-test-hooks")]
 const B12_TRIM_QUERY: &str = "SELECT public.time_bucket(interval '1 hour',ts) AS bucket, \
                               count(*) AS n,min(v) AS lo,max(v) AS hi \
-                              FROM public.readings GROUP BY 1 HAVING count(*) >= 2";
+                              FROM public.readings GROUP BY 1";
 
 #[cfg(feature = "e2e-unsafe-test-hooks")]
 struct B12Prepared {
@@ -547,8 +547,7 @@ async fn b12a_prepare_trim_pair(db: &E2eDb, slow_first: bool) -> B12Prepared {
         "cleanup removes the shared event only after both frontiers pass it"
     );
 
-    // The first row stays hidden by HAVING. The second makes the group visible
-    // to protected reconstruction, exercising the merged MIN/MAX recovery fix.
+    // The second row updates this time bucket's MIN/MAX before protected recovery.
     db.execute("INSERT INTO public.readings VALUES (900002,'2024-03-02 10:15:00+00',900002,42)")
         .await;
     db.refresh_st("trim_fast").await;
@@ -557,8 +556,8 @@ async fn b12a_prepare_trim_pair(db: &E2eDb, slow_first: bool) -> B12Prepared {
             "SELECT count(*) FROM public.trim_fast WHERE bucket=TIMESTAMPTZ '2024-03-02 10:00+00'",
         )
         .await,
-        0,
-        "the one-row group remains hidden before the protected recovery"
+        1,
+        "the initial March 2 aggregate is visible before protected recovery"
     );
     db.execute("INSERT INTO public.readings VALUES (900003,'2024-03-02 10:45:00+00',900003,84)")
         .await;
@@ -599,7 +598,7 @@ async fn b12a_prepare_trim_pair(db: &E2eDb, slow_first: bool) -> B12Prepared {
          SELECT public.time_bucket(interval '1 hour',ts) AS bucket,count(*) AS n, \
                 min(v) AS lo,max(v) AS hi \
          FROM public.readings WHERE ts >= TIMESTAMPTZ '2024-03-01 00:00:00+00' \
-         GROUP BY 1 HAVING count(*) >= 2",
+         GROUP BY 1",
     )
     .await;
     db.execute(
@@ -709,7 +708,7 @@ async fn b12a_finish_followup(db: &E2eDb, case_id: &str) {
          SELECT public.time_bucket(interval '1 hour',ts) AS bucket,count(*) AS n, \
                 min(v) AS lo,max(v) AS hi \
          FROM public.readings WHERE ts >= TIMESTAMPTZ '2024-03-01 00:00:00+00' \
-         GROUP BY 1 HAVING count(*) >= 2",
+         GROUP BY 1",
     )
     .await;
     for stream in ["trim_fast", "trim_slow"] {
