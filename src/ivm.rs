@@ -793,7 +793,7 @@ fn apply_ivm_owner_delta(
 /// each time, independently of the cached delta SQL.
 fn ivm_visibility_probe(source_oid: pg_sys::Oid) -> Result<(String, String), PgTrickleError> {
     let indexed = Spi::get_one_with_args::<Vec<String>>(
-        "SELECT ARRAY[pg_catalog.format('%I.%I', n.nspname, c.relname), a.attname::text] \
+        "SELECT (SELECT ARRAY[pg_catalog.format('%I.%I', n.nspname, c.relname), a.attname::text] \
          FROM pg_catalog.pg_class c \
          JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
          JOIN pg_catalog.pg_index i ON i.indrelid = c.oid \
@@ -803,7 +803,7 @@ fn ivm_visibility_probe(source_oid: pg_sys::Oid) -> Result<(String, String), PgT
            AND i.indisprimary AND i.indisvalid AND i.indisready AND i.indimmediate \
            AND i.indnkeyatts = 1 AND a.atttypid = 'pg_catalog.int4'::regtype \
            AND a.attnotnull AND NOT a.attisdropped \
-           AND NOT EXISTS (SELECT 1 FROM pgtrickle.pgt_stream_tables WHERE pgt_relid = $1)",
+           AND NOT EXISTS (SELECT 1 FROM pgtrickle.pgt_stream_tables WHERE pgt_relid = $1))",
         &[source_oid.into()],
     )
     .map_err(|e| PgTrickleError::SpiError(format!("Checking IVM visibility key: {e}")))?;
