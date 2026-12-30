@@ -695,7 +695,7 @@ async fn test_row_id_v2_bpchar_identity_matches_postgres_equality() {
 }
 
 #[tokio::test]
-async fn keyed_pairs_preserve_exact_images_in_projection_and_join() {
+async fn test_keyed_pairs_preserve_exact_images_in_projection_and_join() {
     let db = E2eDb::new().await.with_extension().await;
     e2e::disable_scheduler(&db).await;
     db.execute("CREATE TABLE pair_src(id int PRIMARY KEY, v numeric, k int)")
