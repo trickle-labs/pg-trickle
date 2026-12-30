@@ -1232,12 +1232,12 @@ fn pending_wal_prefix_count(
     // Keep the aggregate in a separate subquery. An outer count(*) would
     // scan the entire prefix before CASE, even for a completed transaction.
     Spi::get_one_with_args::<i64>(
-        "SELECT CASE WHEN data LIKE 'COMMIT %' THEN 0 ELSE ( \
+        "SELECT COALESCE((SELECT CASE WHEN data LIKE 'COMMIT %' THEN 0 ELSE ( \
              SELECT count(*) FROM pgtrickle.pgt_wal_receipts \
               WHERE source_relid = $1 AND slot_name = $2 AND status = 'RECEIVED' \
          ) END FROM pgtrickle.pgt_wal_receipts \
          WHERE source_relid = $1 AND slot_name = $2 AND status = 'RECEIVED' \
-         ORDER BY receipt_id DESC LIMIT 1",
+         ORDER BY receipt_id DESC LIMIT 1), 0)",
         &[source_oid.into(), slot_name.into()],
     )
     .map(|count| count.unwrap_or(0))
