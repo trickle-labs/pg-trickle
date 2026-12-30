@@ -1909,7 +1909,8 @@ async fn test_scheduler_balanced_refresh_does_not_dispatch_calculated_child() {
     tokio::time::sleep(Duration::from_secs(2)).await;
     assert_eq!(db.query_scalar::<i64>(child_runs).await, before);
 
-    db.execute("UPDATE amounts SET v = v + 1 WHERE id = 1").await;
+    db.execute("UPDATE amounts SET v = v + 1 WHERE id = 1")
+        .await;
     db.execute(due).await;
     assert!(
         db.wait_for_condition(

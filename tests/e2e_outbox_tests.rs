@@ -474,7 +474,8 @@ async fn test_outbox_balanced_refresh_advances_only_the_frontier() {
     assert!(consumed, "expected work but no output change");
     assert_eq!(db.count("tide_publish_log").await, 0);
 
-    db.execute("UPDATE amounts SET v = v + 1 WHERE id = 1").await;
+    db.execute("UPDATE amounts SET v = v + 1 WHERE id = 1")
+        .await;
     db.execute_seq(&refresh).await;
     assert_eq!(db.count("tide_publish_log").await, 1);
     db.assert_st_matches_query("totals", query).await;
