@@ -4228,10 +4228,32 @@ pub fn get_slot_positions_at_bound(
             context: format!("source OID {}", oid.to_u32()),
             reason: e.to_string(),
         })?;
+        let untracked_full_buffer = if full_baseline && tracking_slot.is_none() {
+            let change_schema = crate::config::pg_trickle_change_buffer_schema();
+            let buffer = buffer_qualified_name_for_oid(&change_schema, *oid);
+            let exists = Spi::get_one_with_args::<bool>(
+                "SELECT pg_catalog.to_regclass($1) IS NOT NULL",
+                &[buffer.as_str().into()],
+            )
+            .map_err(|e| PgTrickleError::SafeFrontierUnavailable {
+                context: format!("protected source OID {}", oid.to_u32()),
+                reason: format!("change-buffer existence lookup failed: {e}"),
+            })?
+            .unwrap_or(false);
+            Some((buffer, exists))
+        } else {
+            None
+        };
         let position = match wal_position {
             Some(_) if full_baseline => protected_full_baseline_position(*oid, safe_bound)?,
             Some(lsn) => confirmed_wal_position(*oid, &lsn)?,
-            None if tracking_slot.is_none() => safe_bound.to_string(),
+            None if tracking_slot.is_none()
+                && !untracked_full_buffer
+                    .as_ref()
+                    .is_some_and(|(_, exists)| *exists) =>
+            {
+                safe_bound.to_string()
+            }
             None if full_baseline
                 && tracking_slot
                     .as_deref()
@@ -4266,7 +4288,9 @@ pub fn get_slot_positions_at_bound(
                 // DIFFERENTIAL instead uses its immutable, holdback-aware
                 // visibility bound and caps the visible buffer high-water mark.
                 let change_schema = crate::config::pg_trickle_change_buffer_schema();
-                let buffer = buffer_qualified_name_for_oid(&change_schema, *oid);
+                let buffer = untracked_full_buffer
+                    .map(|(buffer, _)| buffer)
+                    .unwrap_or_else(|| buffer_qualified_name_for_oid(&change_schema, *oid));
                 // nosemgrep: rust.spi.get_one_with_args.dynamic-format — buffer is a quoted catalog-derived identifier; safe_bound is a parameter.
                 Spi::get_one_with_args::<String>(
                     &format!(
@@ -5617,5 +5641,248 @@ mod tests {
             msg.contains("DIFFERENTIAL") && msg.contains("FULL") && msg.contains("AUTO"),
             "expected alternative modes in {msg}"
         );
+    }
+}
+
+#[cfg(feature = "pg_test")]
+#[pgrx::pg_schema]
+mod pg_tests {
+    use super::*;
+    use crate::catalog::{StDependency, StreamTableMeta};
+
+    #[pg_test]
+    fn protected_reinitialize_covers_same_transaction_capture_barrier() {
+        Spi::run("CREATE TABLE public.cdc_reinit_frontier_left (id INT PRIMARY KEY, value TEXT)")
+            .expect("create left source");
+        Spi::run("CREATE TABLE public.cdc_reinit_frontier_right (id INT PRIMARY KEY, value TEXT)")
+            .expect("create right source");
+        Spi::run("INSERT INTO public.cdc_reinit_frontier_left VALUES (1, 'left-before')")
+            .expect("seed left source");
+        Spi::run("INSERT INTO public.cdc_reinit_frontier_right VALUES (2, 'right-before')")
+            .expect("seed right source");
+        Spi::run("SET LOCAL pg_trickle.cdc_mode = 'trigger'").expect("select trigger CDC");
+        Spi::run(
+            "SELECT pgtrickle.create_stream_table(\
+                name => 'public.cdc_reinit_frontier_st',\
+                query => 'SELECT id, value FROM public.cdc_reinit_frontier_left \
+                          UNION ALL \
+                          SELECT id, value FROM public.cdc_reinit_frontier_right',\
+                schedule => '1h', refresh_mode => 'DIFFERENTIAL', initialize => false)",
+        )
+        .expect("create stream table");
+        Spi::run("RESET pg_trickle.cdc_mode").expect("reset CDC mode");
+        Spi::run("SELECT pgtrickle.refresh_stream_table('public.cdc_reinit_frontier_st')")
+            .expect("establish initial baseline");
+
+        let pgt_id = Spi::get_one::<i64>(
+            "SELECT pgt_id FROM pgtrickle.pgt_stream_tables WHERE pgt_name = 'cdc_reinit_frontier_st'",
+        )
+        .expect("read stream table ID")
+        .expect("stream table exists");
+        let source_xid =
+            Spi::get_one::<String>("SELECT pg_catalog.pg_current_xact_id()::xid::text")
+                .expect("read current transaction ID")
+                .expect("transaction ID exists");
+        let source_oids = StDependency::get_for_st(pgt_id)
+            .expect("load dependencies")
+            .into_iter()
+            .filter(|dependency| dependency.source_type == "TABLE")
+            .map(|dependency| dependency.source_relid)
+            .collect::<Vec<_>>();
+        assert_eq!(source_oids.len(), 2, "both base sources must be tracked");
+
+        let change_schema = crate::config::pg_trickle_change_buffer_schema();
+        let legacy_buffers = source_oids
+            .iter()
+            .map(|source_oid| {
+                let tracked_buffer = buffer_qualified_name_for_oid(&change_schema, *source_oid);
+                let legacy_buffer = crate::sql_builder::qualified(
+                    &change_schema,
+                    &format!("changes_{}", source_oid.to_u32()),
+                );
+                Spi::run(&format!(
+                    "CREATE TABLE {legacy_buffer} (LIKE {tracked_buffer} INCLUDING ALL)"
+                ))
+                .expect("create legacy OID-named change buffer");
+                legacy_buffer
+            })
+            .collect::<Vec<_>>();
+        Spi::run(&format!(
+            "CREATE TEMP TABLE pg_temp.cdc_reinit_frontier_tracking ON COMMIT DROP AS \
+             SELECT * FROM pgtrickle.pgt_change_tracking \
+             WHERE source_relid IN (SELECT source_relid FROM pgtrickle.pgt_dependencies \
+                                   WHERE pgt_id = {pgt_id})"
+        ))
+        .expect("save source tracking rows");
+        Spi::run(&format!(
+            "DELETE FROM pgtrickle.pgt_change_tracking \
+             WHERE source_relid IN (SELECT source_relid FROM pgtrickle.pgt_dependencies \
+                                   WHERE pgt_id = {pgt_id})"
+        ))
+        .expect("model legacy sources without tracking rows");
+
+        // Model a graph cut already fixed at 0/1, then emit recovery's T row
+        // in that same transaction before the protected FULL refresh runs.
+        let stale_bound = "0/1";
+        let mut barriers = Vec::with_capacity(source_oids.len());
+        for (source_oid, buffer) in source_oids.iter().zip(&legacy_buffers) {
+            mark_source_capture_discontinuity(*source_oid).expect("append capture barrier");
+            let (barrier_lsn, barrier_xid) = Spi::get_two::<String, String>(&format!(
+                "SELECT lsn::text, source_xid::text FROM {buffer} \
+                 WHERE action = 'T' ORDER BY change_id DESC LIMIT 1"
+            ))
+            .expect("read same-transaction capture barrier");
+            let barrier_lsn = barrier_lsn.expect("barrier LSN exists");
+            assert_eq!(barrier_xid.as_deref(), Some(source_xid.as_str()));
+            assert!(
+                crate::lsn::Lsn::parse(&barrier_lsn).expect("valid barrier LSN")
+                    > crate::lsn::Lsn::parse(stale_bound).expect("valid stale LSN")
+            );
+            barriers.push((*source_oid, barrier_lsn));
+        }
+
+        StreamTableMeta::mark_for_reinitialize(pgt_id).expect("request protected reinitialization");
+        let st = StreamTableMeta::get_by_id(pgt_id)
+            .expect("load stream table")
+            .expect("stream table exists");
+        let result = crate::refresh::with_refresh_context(
+            crate::refresh::RefreshContext::graph(stale_bound, crate::refresh::FullPolicy::Allow),
+            || {
+                crate::api::refresh_ops::execute_manual_refresh(
+                    &st,
+                    "public",
+                    "cdc_reinit_frontier_st",
+                    &source_oids,
+                )
+            },
+        );
+        result.expect("protected reinitialization must complete");
+
+        for (source_oid, barrier_lsn) in &barriers {
+            let frontier_covers_barrier = Spi::get_one_with_args::<bool>(
+                "SELECT h.action = 'REINITIALIZE' AND h.xmin::text = $1 \
+                        AND (s.frontier->'sources'->($2::oid::text)->>'lsn')::pg_lsn >= $3::pg_lsn \
+                 FROM pgtrickle.pgt_refresh_history h \
+                 JOIN pgtrickle.pgt_stream_tables s USING (pgt_id) \
+                 WHERE s.pgt_id = $4 ORDER BY h.refresh_id DESC LIMIT 1",
+                &[
+                    source_xid.as_str().into(),
+                    (*source_oid).into(),
+                    barrier_lsn.as_str().into(),
+                    pgt_id.into(),
+                ],
+            )
+            .expect("verify protected frontier")
+            .expect("reinitialization history exists");
+            assert!(
+                frontier_covers_barrier,
+                "protected frontier must cover its own transaction's capture barrier for OID {}",
+                source_oid.to_u32()
+            );
+        }
+
+        Spi::run(
+            "INSERT INTO pgtrickle.pgt_change_tracking \
+             SELECT * FROM pg_temp.cdc_reinit_frontier_tracking",
+        )
+        .expect("restore source tracking rows");
+
+        let exact_sql = "WITH expected AS (\
+                SELECT id, value FROM public.cdc_reinit_frontier_left \
+                UNION ALL \
+                SELECT id, value FROM public.cdc_reinit_frontier_right\
+            ), differences AS (\
+                (SELECT id, value FROM public.cdc_reinit_frontier_st EXCEPT ALL SELECT id, value FROM expected) \
+                UNION ALL \
+                (SELECT id, value FROM expected EXCEPT ALL SELECT id, value FROM public.cdc_reinit_frontier_st)\
+            ) SELECT NOT EXISTS (SELECT 1 FROM differences)";
+        let exact_after_reinitialize = Spi::get_one::<bool>(exact_sql)
+            .expect("compare reinitialized stream table")
+            .expect("comparison result exists");
+        assert!(
+            exact_after_reinitialize,
+            "reinitialize must match both sources"
+        );
+
+        Spi::run("UPDATE public.cdc_reinit_frontier_left SET value = 'left-after' WHERE id = 1")
+            .expect("mutate left source after recovery");
+        Spi::run("UPDATE public.cdc_reinit_frontier_right SET value = 'right-after' WHERE id = 2")
+            .expect("mutate right source after recovery");
+        let st = StreamTableMeta::get_by_id(pgt_id)
+            .expect("reload stream table")
+            .expect("stream table exists");
+        crate::refresh::with_refresh_context(crate::refresh::RefreshContext::manual(), || {
+            crate::api::refresh_ops::execute_manual_refresh(
+                &st,
+                "public",
+                "cdc_reinit_frontier_st",
+                &source_oids,
+            )
+        })
+        .expect("differential maintenance after recovery");
+
+        let differential_completed = Spi::get_one_with_args::<bool>(
+            "SELECT action = 'DIFFERENTIAL' AND status = 'COMPLETED' AND NOT was_full_fallback \
+             FROM pgtrickle.pgt_refresh_history WHERE pgt_id = $1 \
+             ORDER BY refresh_id DESC LIMIT 1",
+            &[pgt_id.into()],
+        )
+        .expect("inspect differential history")
+        .expect("differential history exists");
+        assert!(
+            differential_completed,
+            "ordinary maintenance after recovery must stay differential"
+        );
+        let exact_after_differential = Spi::get_one::<bool>(exact_sql)
+            .expect("compare stream table with source")
+            .expect("comparison result exists");
+        assert!(
+            exact_after_differential,
+            "differential follow-up must preserve exact source rows"
+        );
+    }
+
+    #[pg_test]
+    fn immediate_full_baseline_without_change_buffer_uses_safe_bound() {
+        Spi::run("CREATE TABLE public.cdc_reinit_immediate_source (id INT PRIMARY KEY)")
+            .expect("create immediate source");
+        Spi::run(
+            "SELECT pgtrickle.create_stream_table(\
+                name => 'public.cdc_reinit_immediate_st',\
+                query => 'SELECT id FROM public.cdc_reinit_immediate_source',\
+                schedule => '1h', refresh_mode => 'IMMEDIATE', initialize => false)",
+        )
+        .expect("create IMMEDIATE stream table");
+
+        let source_oid = Spi::get_one::<pg_sys::Oid>(
+            "SELECT source_relid FROM pgtrickle.pgt_dependencies \
+             WHERE pgt_id = (SELECT pgt_id FROM pgtrickle.pgt_stream_tables \
+                            WHERE pgt_name = 'cdc_reinit_immediate_st')",
+        )
+        .expect("read immediate source dependency")
+        .expect("immediate source dependency exists");
+        let tracking_absent = Spi::get_one_with_args::<bool>(
+            "SELECT NOT EXISTS(SELECT 1 FROM pgtrickle.pgt_change_tracking WHERE source_relid = $1)",
+            &[source_oid.into()],
+        )
+        .expect("inspect immediate source tracking")
+        .expect("tracking inspection result exists");
+        let buffer = buffer_qualified_name_for_oid(
+            &crate::config::pg_trickle_change_buffer_schema(),
+            source_oid,
+        );
+        let buffer_absent = Spi::get_one_with_args::<bool>(
+            "SELECT pg_catalog.to_regclass($1) IS NULL",
+            &[buffer.as_str().into()],
+        )
+        .expect("inspect immediate source buffer")
+        .expect("buffer inspection result exists");
+        assert!(tracking_absent, "IMMEDIATE source has no CDC tracking row");
+        assert!(buffer_absent, "IMMEDIATE source has no CDC buffer");
+        let positions = get_slot_positions_at_bound(&[source_oid], "0/1", true)
+            .expect("untracked IMMEDIATE source has no CDC buffer")
+            .get(&source_oid.to_u32())
+            .cloned();
+        assert_eq!(positions.as_deref(), Some("0/1"));
     }
 }
