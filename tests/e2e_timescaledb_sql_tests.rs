@@ -623,17 +623,34 @@ async fn b12a_prepare_trim_pair(db: &E2eDb, slow_first: bool) -> B12Prepared {
          GROUP BY 1",
     )
     .await;
-    db.execute(
-        "SELECT drop_chunks('public.readings', older_than => TIMESTAMPTZ '2024-03-01 00:00:00+00')",
+    let removed_chunks: Vec<String> = sqlx::query_scalar(
+        "SELECT drop_chunks('public.readings', older_than => TIMESTAMPTZ '2024-03-01 00:00:00+00')::text",
     )
-    .await;
+    .fetch_all(&db.pool)
+    .await
+    .unwrap();
+    assert!(
+        !removed_chunks.is_empty(),
+        "external source removal: {removed_chunks:?}"
+    );
 
     let pending_fast = ts::change_buffer_events(db, source_oid, Some(&fast_frontier), None).await;
     let pending_slow = ts::change_buffer_events(db, source_oid, Some(&slow_frontier), None).await;
+    let fast_pending_identities: Vec<_> = pending_fast
+        .iter()
+        .map(ts::ChangeBufferEvent::logical_identity)
+        .collect();
+    let slow_pending_identities: Vec<_> = pending_slow
+        .iter()
+        .map(ts::ChangeBufferEvent::logical_identity)
+        .collect();
     assert!(
-        pending_fast.iter().any(|event| event.action == "T")
-            && pending_slow.iter().any(|event| event.action == "T"),
-        "external removal must publish a barrier pending independently for both consumers"
+        pending_fast.iter().any(|event| event.action == "I")
+            && pending_slow.iter().any(|event| event.action == "I")
+            && fast_pending_identities
+                .iter()
+                .all(|identity| slow_pending_identities.contains(identity)),
+        "A's shared captured changes remain owned by lagging B after removing chunks; fast={pending_fast:?} slow={pending_slow:?}"
     );
     let snapshot = b12a_committed_snapshot(
         db,
@@ -3653,10 +3670,16 @@ async fn test_timescaledb_protected_trim_reconciliation() {
          FROM public.partial_readings WHERE ts >= TIMESTAMPTZ '2024-03-03 00:00:00+00' GROUP BY 1",
     )
     .await;
-    db.execute(
-        "SELECT drop_chunks('public.partial_readings', older_than => TIMESTAMPTZ '2024-03-02 00:00:00+00')",
+    let partial_removed_chunks: Vec<String> = sqlx::query_scalar(
+        "SELECT drop_chunks('public.partial_readings', older_than => TIMESTAMPTZ '2024-03-02 00:00:00+00')::text",
     )
-    .await;
+    .fetch_all(&db.pool)
+    .await
+    .unwrap();
+    assert!(
+        !partial_removed_chunks.is_empty(),
+        "the ExpiredRangeRemains fixture must remove a real chunk: {partial_removed_chunks:?}"
+    );
     let partial_pending_peer = ts::change_buffer_events(
         &db,
         partial_source_oid,
