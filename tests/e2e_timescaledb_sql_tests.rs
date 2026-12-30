@@ -587,12 +587,34 @@ async fn b12a_prepare_trim_pair(db: &E2eDb, slow_first: bool) -> B12Prepared {
     let slow_baseline: String =
         sqlx::query_scalar("SELECT pgtrickle.hypertable_trim_baseline_test($1,$2)")
             .bind(slow_id)
-            .bind(json!(Bound::Timestamptz(8826 * DAY_US)))
+            .bind(json!(Bound::Timestamptz(8827 * DAY_US)))
             .fetch_one(&db.pool)
             .await
             .unwrap();
     assert!(fast_baseline.ends_with("members=3"), "{fast_baseline}");
-    assert!(slow_baseline.ends_with("members=2"), "{slow_baseline}");
+    assert!(slow_baseline.ends_with("members=3"), "{slow_baseline}");
+    let fast_baseline_state: Value = sqlx::query_scalar(
+        "SELECT column_snapshot->'hypertable_trim_baseline' \
+         FROM pgtrickle.pgt_dependencies WHERE pgt_id=$1 AND source_relid=$2::oid",
+    )
+    .bind(fast_id)
+    .bind(source_oid)
+    .fetch_one(&db.pool)
+    .await
+    .unwrap();
+    let slow_baseline_state: Value = sqlx::query_scalar(
+        "SELECT column_snapshot->'hypertable_trim_baseline' \
+         FROM pgtrickle.pgt_dependencies WHERE pgt_id=$1 AND source_relid=$2::oid",
+    )
+    .bind(slow_id)
+    .bind(source_oid)
+    .fetch_one(&db.pool)
+    .await
+    .unwrap();
+    assert_ne!(
+        fast_baseline_state["cutoff"], slow_baseline_state["cutoff"],
+        "consumer retention baselines must be independently persisted"
+    );
     db.execute(
         "CREATE TABLE public.trim_expected_reference AS \
          SELECT public.time_bucket(interval '1 hour',ts) AS bucket,count(*) AS n, \
