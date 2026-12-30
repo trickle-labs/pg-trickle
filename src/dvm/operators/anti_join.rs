@@ -20,8 +20,7 @@
 
 use crate::dvm::diff::{DiffContext, DiffResult, quote_ident};
 use crate::dvm::operators::join_common::{
-    build_snapshot_sql, make_null_aware_condition, membership_key_filters,
-    rewrite_join_condition,
+    build_snapshot_sql, make_null_aware_condition, membership_key_filters, rewrite_join_condition,
 };
 use crate::dvm::parser::OpTree;
 use crate::error::PgTrickleError;
