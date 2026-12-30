@@ -119,14 +119,31 @@ fn diff_scan_transition(
     };
 
     let hash_args: Vec<String> = hash_cols.iter().map(|c| quote_ident(c)).collect();
-    let row_id_expr = crate::hash::build_row_identity_expr(
-        if pk_columns.is_empty() {
+    // Match trigger capture without constructing a record per transition row.
+    // Only trust a resolved, non-null built-in type on the actual key column.
+    let scalar_id = match pk_columns {
+        [key] => columns
+            .iter()
+            .find(|col| &col.name == key && !col.is_nullable)
+            .and_then(|col| {
+                let sql_type = match col.type_oid {
+                    21 => "smallint",
+                    23 => "integer",
+                    20 => "bigint",
+                    _ => return None,
+                };
+                crate::cdc::scalar_pk_row_id_expr("SCAN_KEY", &hash_args[0], sql_type)
+            }),
+        _ => None,
+    };
+    let row_id_expr = scalar_id.unwrap_or_else(|| {
+        let domain = if pk_columns.is_empty() {
             "KEYLESS_ROW"
         } else {
             "SCAN_KEY"
-        },
-        &hash_args,
-    );
+        };
+        crate::hash::build_row_identity_expr(domain, &hash_args)
+    });
 
     // Column list for SELECT
     let col_refs: Vec<String> = columns.iter().map(|c| quote_ident(&c.name)).collect();
@@ -1295,6 +1312,29 @@ mod tests {
         // Should compute row_id from PK column
         assert_sql_contains(&sql, "pgtrickle.encode_row_id_v3('SCAN_KEY'");
         assert_sql_contains(&sql, "\"id\"");
+    }
+
+    #[test]
+    fn transition_integer_frames_require_a_proven_non_null_key() {
+        for (oid, nullable, expected) in [
+            (21, false, "pg_catalog.int2send"),
+            (23, false, "pg_catalog.int4send"),
+            (20, false, "pg_catalog.int8send"),
+            (23, true, "pgtrickle.encode_row_id_v3"),
+            (25, false, "pgtrickle.encode_row_id_v3"),
+            (0, false, "pgtrickle.encode_row_id_v3"),
+        ] {
+            let mut tree = scan_with_pk(100, "orders", "public", "o", &["v", "id"], &["id"]);
+            let OpTree::Scan { columns, .. } = &mut tree else {
+                unreachable!()
+            };
+            columns[1].type_oid = oid;
+            columns[1].is_nullable = nullable;
+            let mut ctx = transition_ctx(100, Some("old_rows"), Some("new_rows"));
+            let result = diff_scan(&mut ctx, &tree).unwrap();
+            let sql = ctx.build_with_query(&result.cte_name);
+            assert_eq!(sql.matches(expected).count(), 2, "{sql}");
+        }
     }
 
     #[test]

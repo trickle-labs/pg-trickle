@@ -8,6 +8,9 @@ use e2e::E2eDb;
 async fn test_identity_scalar_frames_preserve_installed_v2_v3_bytes() {
     let db = E2eDb::new_dedicated().await.with_extension().await;
     for (value, tail) in [
+        ("NULL::smallint", "0200ff"),
+        ("NULL::integer", "0300ff"),
+        ("NULL::bigint", "0400ff"),
         ("true::boolean", "010101ff"),
         ("NULL::boolean", "0100ff"),
         ("1::smallint", "02018001ff"),
@@ -33,6 +36,42 @@ async fn test_identity_scalar_frames_preserve_installed_v2_v3_bytes() {
                     "{version}/{domain}/{value}"
                 );
             }
+        }
+    }
+}
+
+#[tokio::test]
+async fn immediate_integer_keys_match_population_and_generic_v3() {
+    let db = E2eDb::new_dedicated().await.with_extension().await;
+    for (ty, min, max) in [
+        ("int2", "-32768", "32767"),
+        ("int4", "-2147483648", "2147483647"),
+        ("int8", "-9223372036854775808", "9223372036854775807"),
+    ] {
+        let query = format!("SELECT id,v FROM src_{ty}");
+        let stream = format!("st_{ty}");
+        db.execute(&format!("CREATE TABLE src_{ty}(id {ty} PRIMARY KEY,v int)"))
+            .await;
+        db.execute(&format!("INSERT INTO src_{ty} VALUES ({min},0),(0,0)"))
+            .await;
+        db.execute(&format!(
+            "SELECT pgtrickle.create_stream_table('{stream}', $${query}$$, NULL, 'IMMEDIATE')"
+        ))
+        .await;
+        for mutation in [
+            format!("INSERT INTO src_{ty} VALUES (-1,1),(1,1),({max},1)"),
+            format!("UPDATE src_{ty} SET v=v+1"),
+            format!("DELETE FROM src_{ty} WHERE id IN ({min},{max})"),
+        ] {
+            db.execute(&mutation).await;
+            e2e::oracle::assert_st_query_exact(&db, &stream, &query, &mutation).await;
+            let mismatches: i64 = db
+                .query_scalar(&format!(
+                    "SELECT count(*) FROM {stream} WHERE __pgt_row_id IS DISTINCT FROM \
+                     pgtrickle.encode_row_id_v3('SCAN_KEY',ROW(id))"
+                ))
+                .await;
+            assert_eq!(mismatches, 0, "{mutation}");
         }
     }
 }
