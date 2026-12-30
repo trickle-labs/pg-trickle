@@ -111,6 +111,13 @@ Available tags:
 | `latest` | Most recent release |
 | `pg18` | Floating alias for the latest PostgreSQL 18 build |
 | `<version>-pg18.6` | Immutable tag, e.g. `0.110.0-pg18.6` |
+| `main` | Rolling development build from the main branch |
+| `main-<full commit SHA>` | Development build for a specific revision |
+
+To try a merged fix, run `docker pull ghcr.io/trickle-labs/pg_trickle:main`.
+Both amd64 and arm64 must pass startup checks before publication. Development
+images skip release qualification. Use a disposable database for testing and
+pin the image digest for reproducible runs.
 
 Override any GUC at runtime without rebuilding:
 
