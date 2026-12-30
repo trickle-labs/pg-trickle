@@ -2886,6 +2886,17 @@ async fn test_issue_1486_forced_diff_counts_the_complete_window() {
 #[cfg(not(feature = "light-e2e"))]
 #[tokio::test]
 async fn test_issue_1486_pipeline_apply_uses_indexed_target_probes() {
+    check_sparse_pipeline(128).await;
+}
+
+#[cfg(not(feature = "light-e2e"))]
+#[tokio::test]
+async fn test_issue_1928_pipeline_combines_fetches_and_flushes_tail() {
+    check_sparse_pipeline(257).await;
+}
+
+#[cfg(not(feature = "light-e2e"))]
+async fn check_sparse_pipeline(batch_size: usize) {
     let db = E2eDb::new_dedicated_instance().await.with_extension().await;
     db.execute("CREATE TABLE plan1486_src (id int PRIMARY KEY, v int)")
         .await;
@@ -2898,8 +2909,14 @@ async fn test_issue_1486_pipeline_apply_uses_indexed_target_probes() {
     db.execute("SELECT pgtrickle.pause_scheduler(ARRAY['public.plan1486_st'])")
         .await;
     db.execute("ANALYZE plan1486_st").await;
-    db.execute("UPDATE plan1486_src SET v = -v WHERE id <= 600")
-        .await;
+    if batch_size == 257 {
+        // Exactly 600 distinct inserts yield two full batches and an 86-row tail.
+        db.execute("INSERT INTO plan1486_src SELECT g, g FROM generate_series(100001, 100600) g")
+            .await;
+    } else {
+        db.execute("UPDATE plan1486_src SET v = -v WHERE id <= 600")
+            .await;
+    }
 
     let mut tx = db.pool.begin().await.expect("begin inspected refresh");
     for statement in [
@@ -2914,7 +2931,7 @@ async fn test_issue_1486_pipeline_apply_uses_indexed_target_probes() {
         "SET LOCAL pg_trickle.merge_join_strategy = 'auto'",
         "SET LOCAL pg_trickle.planner_aggressive = on",
         "SET LOCAL pg_trickle.analyze_before_delta = on",
-        "SET LOCAL pg_trickle.pipeline_batch_size = 128",
+        &format!("SET LOCAL pg_trickle.pipeline_batch_size = {batch_size}"),
         "SET LOCAL pg_trickle.merge_seqscan_threshold = 0.01",
         "SET LOCAL enable_nestloop = on",
         "SET LOCAL enable_seqscan = on",
@@ -2974,6 +2991,9 @@ async fn test_issue_1486_pipeline_apply_uses_indexed_target_probes() {
         plans.len() > 1,
         "expected several actual pipeline MERGE plans"
     );
+    if batch_size == 257 {
+        assert_eq!(plans.len(), 3, "expected 257 + 257 + 86 rows");
+    }
     for plan in plans {
         let indexed_target = plan.lines().any(|line| {
             (line.contains("Index Scan using") || line.contains("Bitmap Heap Scan on"))
