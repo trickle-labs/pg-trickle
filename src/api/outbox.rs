@@ -123,7 +123,8 @@ fn load_private_binding(
                          WHERE st.pgt_id = $1";
     Spi::connect_mut(|client| {
         let rows = if publishing {
-            client.update(&format!("{LOOKUP} FOR SHARE OF oc"), None, &[pgt_id.into()])
+            let locked_lookup = [LOOKUP, " FOR SHARE OF oc"].concat();
+            client.update(&locked_lookup, None, &[pgt_id.into()])
         } else {
             client.select(LOOKUP, None, &[pgt_id.into()])
         }
