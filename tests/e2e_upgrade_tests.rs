@@ -349,8 +349,11 @@ async fn test_fresh_batch_token_index() {
 #[tokio::test]
 #[ignore]
 async fn test_upgrade_removes_only_original_batch_token_index() {
-    if std::env::var("PGS_UPGRADE_FROM").as_deref() != Ok("0.110.0")
-        || std::env::var("PGS_UPGRADE_TO").as_deref() != Ok("0.111.0")
+    // This regression targets the specific migration that removes the index, not a version fallback.
+    const FROM_VERSION: &str = "0.110.0";
+    const TO_VERSION: &str = "0.111.0";
+    if std::env::var("PGS_UPGRADE_FROM").as_deref() != Ok(FROM_VERSION)
+        || std::env::var("PGS_UPGRADE_TO").as_deref() != Ok(TO_VERSION)
     {
         return;
     }
