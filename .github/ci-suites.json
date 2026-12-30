@@ -16903,6 +16903,18 @@
       "observed_light_s": null,
       "observed_full_s": 5.1
     },
+    "e2e_outbox_tests::test_outbox_balanced_refresh_advances_only_the_frontier": {
+      "allocation": "full_only",
+      "features": "pg18",
+      "harness": "custom E2E container (shared_preload_libraries + logical WAL + bgworker)",
+      "risk_surface": "extension runtime / regression witness",
+      "assertion": "Balanced aggregate consumes input without changing data time or publishing a summary, then publishes one real change",
+      "isolation": "parallel",
+      "dual_reason": null,
+      "cfg_note": null,
+      "observed_light_s": null,
+      "observed_full_s": null
+    },
     "e2e_outbox_tests::test_outbox_detach_if_exists_removes_stale_tide_binding": {
       "allocation": "full_only",
       "features": "pg18",
@@ -24127,6 +24139,18 @@
       "observed_light_s": null,
       "observed_full_s": null
     },
+    "e2e_scheduler_tests::test_scheduler_balanced_refresh_does_not_dispatch_calculated_child": {
+      "allocation": "full_only",
+      "features": "pg18",
+      "harness": "custom E2E container (shared_preload_libraries + logical WAL + bgworker)",
+      "risk_surface": "bgworker scheduler / shmem / concurrency",
+      "assertion": "Count child scheduler runs after a balanced group update and verify subsequent real propagation",
+      "isolation": "isolated",
+      "dual_reason": null,
+      "cfg_note": null,
+      "observed_light_s": null,
+      "observed_full_s": null
+    },
     "e2e_scheduler_tests::test_scheduler_clock_auto_cron_expires_without_writes": {
       "allocation": "full_only",
       "features": "pg18",
@@ -30354,6 +30378,18 @@
       "cfg_note": null,
       "observed_light_s": null,
       "observed_full_s": 39.779
+    },
+    "e2e_v108_conformance_tests::test_v108_cancelled_input_still_publishes_an_empty_exact_batch": {
+      "allocation": "full_only",
+      "features": "pg18",
+      "harness": "custom E2E container (shared_preload_libraries + logical WAL + bgworker)",
+      "risk_surface": "extension runtime / regression witness",
+      "assertion": "Graph reports a no-op while the exact zero-row batch remains available for acknowledgement",
+      "isolation": "parallel",
+      "dual_reason": null,
+      "cfg_note": null,
+      "observed_light_s": null,
+      "observed_full_s": null
     },
     "e2e_v108_conformance_tests::test_v108_capability_details_publish_graph_1_2_and_delta_1_1": {
       "allocation": "full_only",

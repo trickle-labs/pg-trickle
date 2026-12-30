@@ -177,6 +177,8 @@ follows [Semantic Versioning](https://semver.org/) (see
 
 - **See when a differential refresh rebuilt the whole table.** The refresh message now reports a full fallback when the engine switches to a full refresh internally.
 
+- **Avoid false change notifications.** When a differential refresh processes changes that cancel out and writes no rows, it can now advance its input position without changing the data timestamp, waking dependent streams or sending an outbox summary.
+
 - **Restore health checks for dashboards.** `pgtrickle.health_summary()` now reports the oldest refresh age in seconds and returns NULL when no table has refreshed. This also fixes a missing-column error in the bundled Prometheus query.
 
 - **Refresh grouped expressions by their SELECT alias.** Differential refresh now resolves grouping aliases and keeps aggregate state through HAVING filters on projected groups. It also rescans groups after changes to NULL inputs and recognizes global user-defined aggregates by their resolved calls ([#1665](https://github.com/trickle-labs/pg-trickle/issues/1665)).

@@ -427,6 +427,61 @@ async fn test_attach_outbox_publish_called_on_refresh() {
     );
 }
 
+#[tokio::test]
+async fn test_outbox_balanced_refresh_advances_only_the_frontier() {
+    let db = E2eDb::new().await.with_extension().await;
+    db.execute("CREATE TABLE amounts (id int PRIMARY KEY, g int, v int)")
+        .await;
+    db.execute("INSERT INTO amounts VALUES (1, 1, 10), (2, 1, 20)")
+        .await;
+    let query = "SELECT g, count(*) AS n, sum(v) AS total FROM amounts GROUP BY g";
+    db.create_st("totals", query, "1h", "DIFFERENTIAL").await;
+    // A child forces the materialized explicit DML path.
+    let child = "SELECT g, n, total FROM totals";
+    db.create_st("copy_totals", child, "1h", "DIFFERENTIAL")
+        .await;
+    install_pg_tide_stub(&db).await;
+    db.execute("CREATE TABLE tide_publish_log (ts timestamptz default now())")
+        .await;
+    db.execute("SELECT pgtrickle.attach_outbox('totals')").await;
+    db.execute(
+        "CREATE TABLE baseline AS SELECT data_timestamp, \
+         (frontier->'sources'->('amounts'::regclass::oid::text)->>'lsn')::pg_lsn AS cut \
+         FROM pgtrickle.pgt_stream_tables WHERE pgt_name = 'totals'",
+    )
+    .await;
+    let refresh = [
+        "SET pg_trickle.refresh_strategy = 'differential'",
+        "SET pg_trickle.differential_max_change_ratio = 0",
+        "SELECT pgtrickle.refresh_stream_table('totals')",
+    ];
+    db.execute("UPDATE amounts SET v = v + CASE id WHEN 1 THEN 1 ELSE -1 END")
+        .await;
+    db.execute_seq(&refresh).await;
+    db.assert_st_matches_query("totals", query).await;
+    let consumed: bool = db
+        .query_scalar(
+            "SELECT h.status = 'COMPLETED' AND h.action = 'DIFFERENTIAL' \
+             AND h.merge_strategy_used = 'explicit_dml' AND h.delta_row_count = 1 \
+             AND (h.refresh_reason_detail::jsonb->>'input_delta_rows')::bigint > 0 \
+             AND h.rows_inserted + h.rows_updated + h.rows_deleted = 0 \
+             AND t.data_timestamp IS NOT DISTINCT FROM b.data_timestamp \
+             AND (t.frontier->'sources'->('amounts'::regclass::oid::text)->>'lsn')::pg_lsn > b.cut \
+             FROM pgtrickle.pgt_stream_tables t JOIN pgtrickle.pgt_refresh_history h USING (pgt_id) \
+             CROSS JOIN baseline b WHERE t.pgt_name = 'totals' ORDER BY h.refresh_id DESC LIMIT 1",
+        )
+        .await;
+    assert!(consumed, "expected work but no output change");
+    assert_eq!(db.count("tide_publish_log").await, 0);
+
+    db.execute("UPDATE amounts SET v = v + 1 WHERE id = 1").await;
+    db.execute_seq(&refresh).await;
+    assert_eq!(db.count("tide_publish_log").await, 1);
+    db.assert_st_matches_query("totals", query).await;
+    db.refresh_st("copy_totals").await;
+    db.assert_st_matches_query("copy_totals", child).await;
+}
+
 /// TIDE-20: a same-named replacement is rejected instead of receiving the
 /// original stream table's events.
 #[tokio::test]

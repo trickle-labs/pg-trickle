@@ -2722,7 +2722,7 @@ fn execute_differential_refresh_inner(
                         crate::refresh::set_last_ann_churn_operations(Some(applied));
                         crate::shmem::record_diff_refresh(true);
                         crate::shmem::record_refresh_mode(true);
-                        return Ok((applied.max(1), 0));
+                        return Ok((applied, 0));
                     }
                     Err(reason) => {
                         subtxn.rollback();
@@ -5247,8 +5247,18 @@ fn execute_differential_refresh_inner(
     if materializes_delta && merge_count == 0 && phantom_cleanup_count == 0 {
         crate::api::output_delta::record_empty_apply(st.pgt_id);
     }
-    // Preserve the legacy work counter independently of proven empty output capture.
-    let effective_count = (merge_count as i64).max(1);
+    // A nonempty CDC window can produce no target writes. Do not turn
+    // consumed input into a synthetic insert. Keep a conservative signal
+    // for repair-only work and effects we cannot observe on the target.
+    let effective_count = if user_triggers_active
+        || phantom_cleanup_count > 0
+        || st.st_partition_key.is_some()
+        || is_distributed_st
+    {
+        (merge_count as i64).max(1)
+    } else {
+        merge_count as i64
+    };
     crate::refresh::set_last_ann_churn_operations(if user_triggers_active {
         None
     } else {
