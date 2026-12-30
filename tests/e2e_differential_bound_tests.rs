@@ -44,6 +44,7 @@ async fn test_issue_1761_native_error_fields_survive_preloaded_hooks() {
         .await
         .expect("start PostgreSQL control");
     let port = control.get_host_port_ipv4(5432).await.unwrap();
+    e2e::wait_for_postgres_host_port(port).await;
     let native_url = format!("postgres://postgres:postgres@127.0.0.1:{port}/postgres");
     let native = PgPool::connect(&native_url).await.unwrap();
     let (native_driver, native_connection) =
