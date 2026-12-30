@@ -22,6 +22,7 @@ pub mod columns;
 pub mod conflict;
 pub mod delete;
 pub mod insert;
+mod saturation;
 pub mod update;
 
 // Re-export sub-module items into merge namespace so callers don't need
@@ -2402,74 +2403,50 @@ fn execute_differential_refresh_inner(
         return result;
     }
 
-    // ── D-2: Aggregate saturation check ─────────────────────────────
-    // For aggregate stream tables (GROUP BY queries), if the number of
-    // changes exceeds the number of groups (= rows in the materialized
-    // stream table), all groups are likely affected.  In that case FULL
-    // refresh is cheaper than MERGE because it avoids per-row IS DISTINCT
-    // FROM checks.  This catches the common "few groups, many changes"
-    // pattern that falls below the global ratio threshold.
-    //
-    // Skip when:
-    // - `skip_ratio_check` is true (user explicitly forces DIFFERENTIAL
-    //   via the `pg_trickle.refresh_strategy` GUC)
-    // - group count is very small (< 10): the comparison is unreliable
-    //   because a handful of INSERTs for new groups easily triggers the
-    //   threshold without actually saturating existing groups
+    // D-2: AUTO may prefer FULL when changes meet or exceed the group
+    // count. Ignore tiny groups where a few inserts can trip the heuristic.
     if !skip_ratio_check
-        && total_change_count > 0
-        && effective_defining_query
-            .to_ascii_uppercase()
-            .contains("GROUP BY")
-    {
-        // Try pg_class.reltuples first (cheap); fall back to COUNT(*) if
-        // the stream table has never been analyzed (reltuples = -1 or 0).
-        let st_group_count: i64 = Spi::get_one::<i64>(&format!(
-            "SELECT CASE WHEN reltuples >= 1 THEN reltuples::bigint \
-                    ELSE (SELECT COUNT(*) FROM \"{}\".\"{}\" ) END \
-             FROM pg_class WHERE oid = {}::oid",
-            schema.replace('"', "\"\""),
-            name.replace('"', "\"\""),
+        && let Some(sql) = saturation::probe_sql(
+            total_change_count,
+            &effective_defining_query,
+            schema,
+            name,
             st.pgt_relid.to_u32(),
-        ))
-        .unwrap_or(Some(0))
-        .unwrap_or(0);
-
-        if st_group_count >= 10 && total_change_count >= st_group_count {
-            pgrx::warning!(
-                "[pg_trickle] Falling back to FULL refresh for {}.{}: aggregate saturation \
-                 — {} changes >= {} groups.\n\
-                 When the number of source changes meets or exceeds the number of aggregate \
-                 groups, FULL recomputation is faster than per-group differential MERGE. \n\
-                 Suggestion: if this happens regularly, the workload may suit FULL refresh \
-                 mode. Otherwise, refresh more frequently to keep the per-cycle change count \
-                 below the group count.",
-                schema,
-                name,
-                total_change_count,
-                st_group_count,
-            );
-            let reason = crate::refresh::FullRefreshReason::new(
-                crate::refresh::FullRefreshReasonCode::AggregateSaturation,
-                format!(
-                    "{} changes affected at least {} aggregate groups.",
-                    total_change_count, st_group_count
-                ),
-            );
-            crate::refresh::set_pending_elective_full_reason(Some(reason.clone()));
-            StreamTableMeta::set_refresh_reason(st.pgt_id, &reason)?;
-            let t_full_start = Instant::now();
-            let result = execute_full_refresh(st);
-            let full_ms = t_full_start.elapsed().as_secs_f64() * 1000.0;
-            if let Err(e) = StreamTableMeta::update_adaptive_threshold(
-                st.pgt_id,
-                st.auto_threshold,
-                Some(full_ms),
-            ) {
-                pgrx::debug1!("[pg_trickle] Failed to update last_full_ms: {}", e);
-            }
-            return result;
+        )
+        && let Ok(Some(st_group_count)) = Spi::get_one::<i64>(&sql)
+        && (saturation::MIN_GROUPS..=total_change_count).contains(&st_group_count)
+    {
+        pgrx::warning!(
+            "[pg_trickle] Falling back to FULL refresh for {}.{}: aggregate saturation \
+             — {} changes >= {} groups.\n\
+             When the number of source changes meets or exceeds the number of aggregate \
+             groups, FULL recomputation is faster than per-group differential MERGE. \n\
+             Suggestion: if this happens regularly, the workload may suit FULL refresh \
+             mode. Otherwise, refresh more frequently to keep the per-cycle change count \
+             below the group count.",
+            schema,
+            name,
+            total_change_count,
+            st_group_count,
+        );
+        let reason = crate::refresh::FullRefreshReason::new(
+            crate::refresh::FullRefreshReasonCode::AggregateSaturation,
+            format!(
+                "{} changes affected at least {} aggregate groups.",
+                total_change_count, st_group_count
+            ),
+        );
+        crate::refresh::set_pending_elective_full_reason(Some(reason.clone()));
+        StreamTableMeta::set_refresh_reason(st.pgt_id, &reason)?;
+        let t_full_start = Instant::now();
+        let result = execute_full_refresh(st);
+        let full_ms = t_full_start.elapsed().as_secs_f64() * 1000.0;
+        if let Err(e) =
+            StreamTableMeta::update_adaptive_threshold(st.pgt_id, st.auto_threshold, Some(full_ms))
+        {
+            pgrx::debug1!("[pg_trickle] Failed to update last_full_ms: {}", e);
         }
+        return result;
     }
 
     // Per-leaf snapshot strategy is not a second interpretation of the
@@ -5708,6 +5685,17 @@ fn build_exact_invariant_sql(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_aggregate_saturation_probe_limits() {
+        let probe = |changes| saturation::probe_sql(changes, "group by g", "a.b", "s\"t", 42);
+        for changes in [0, 1, 9] {
+            assert!(probe(changes).is_none());
+        }
+        assert!(saturation::probe_sql(10, "SELECT 1", "a", "b", 42).is_none());
+        assert!(probe(10).unwrap().contains(r#"FROM "a.b"."s""t" LIMIT 11"#));
+        assert!(probe(i64::MAX).unwrap().contains("LIMIT ALL"));
+    }
 
     #[test]
     fn test_independent_union_all_changes_use_combined_denominator() {
