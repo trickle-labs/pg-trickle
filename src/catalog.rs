@@ -6072,7 +6072,7 @@ pub fn find_group_containing_member(
 }
 
 #[cfg(test)]
-mod tests {
+mod unit_tests {
     use super::*;
 
     // ── CdcMode tests ──────────────────────────────────────────────────
@@ -6298,7 +6298,7 @@ mod recovery_generation_unit_tests {
 
 #[cfg(feature = "pg_test")]
 #[pgrx::pg_schema]
-mod pg_tests {
+mod tests {
     use super::*;
 
     #[pg_test]

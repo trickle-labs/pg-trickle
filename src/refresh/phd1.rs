@@ -757,7 +757,7 @@ pub fn cleanup_cross_cycle_phantoms(
 }
 
 #[cfg(test)]
-mod tests {
+mod unit_tests {
     #[test]
     fn test_reconciliation_query_removes_only_unused_false_join_suffix() {
         use crate::dvm::operators::test_helpers::*;
@@ -1030,7 +1030,7 @@ mod tests {
 
 #[cfg(feature = "pg_test")]
 #[pgrx::pg_schema]
-mod pg_tests {
+mod tests {
     use super::*;
 
     #[pgrx::pg_test]
