@@ -1290,7 +1290,8 @@ async fn b12a_run_independent_abort_case() {
         db.wait_for_condition(
             "slow maintenance either waits on A or commits while A's failed transaction remains open",
             &format!(
-                "SELECT NOT EXISTS (SELECT FROM pg_catalog.pg_stat_activity WHERE pid={maintenance_pid}) \
+                "SELECT EXISTS (SELECT FROM pg_catalog.pg_stat_activity a \
+                   WHERE a.pid={maintenance_pid} AND a.state='idle' AND a.xact_start IS NULL) \
                  OR EXISTS (SELECT FROM pg_catalog.pg_stat_activity a \
                    WHERE a.pid={maintenance_pid} AND a.wait_event_type='Lock' \
                      AND {aborting_pid}=ANY(pg_catalog.pg_blocking_pids(a.pid)))"
