@@ -94,6 +94,12 @@ class LightE2eRunnerOptionsTests(unittest.TestCase):
         self.assertEqual(args[args.index("--message-format") + 1], "libtest-json-plus")
         self.assertEqual(args[args.index("--retries") + 1], "0")
 
+    def test_machine_format_empty_capture_args_stay_optional(self):
+        args = self.run_runner(["--test", "e2e_smoke_tests"], machine_format=True)
+        self.assertNotIn("--no-capture", args)
+        self.assertEqual(args[args.index("--message-format") + 1], "libtest-json-plus")
+        self.assertEqual(args[args.index("--retries") + 1], "0")
+
     def test_cargo_fallback_preserves_no_capture_and_ignored_options(self):
         args = self.run_runner(
             ["--test", "e2e_smoke_tests", "--no-capture", "--ignored"],

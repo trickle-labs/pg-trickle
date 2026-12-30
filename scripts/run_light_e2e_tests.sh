@@ -587,13 +587,14 @@ fi
 
 
 if [[ "${PGT_RELEASE_MACHINE_FORMAT:-0}" == "1" ]]; then
+    capture_args=()
     if [[ "$ignored_only" == true ]]; then
         cargo_args+=(--run-ignored only)
     fi
     if [[ "$no_capture" == true ]]; then
-        cargo_args+=(--no-capture)
+        capture_args+=(--no-capture)
     fi
-    NEXTEST_EXPERIMENTAL_LIBTEST_JSON=1 cargo nextest run "${cargo_args[@]}" \
+    NEXTEST_EXPERIMENTAL_LIBTEST_JSON=1 cargo nextest run "${cargo_args[@]}" ${capture_args[@]+"${capture_args[@]}"} \
         --message-format libtest-json-plus \
         --no-fail-fast \
         --retries "${PGT_RELEASE_NEXTEST_RETRIES:-2}"
