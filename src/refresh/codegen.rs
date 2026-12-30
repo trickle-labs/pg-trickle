@@ -1849,17 +1849,44 @@ pub(crate) fn observable_change_sql(old: &str, new: &str) -> String {
     )
 }
 
-/// Never use lossy hash equality to suppress a storage update, irrespective
-/// of output width.
+/// Keep the first comparison cheap, then amortize record construction on wide
+/// projections. Each CASE checks every field type before comparing images, so
+/// a widened delta still forces an update. Never use a lossy hash here.
 pub(crate) fn build_is_distinct_clause(user_cols: &[String]) -> String {
-    user_cols
+    const BLOCK: usize = 8;
+    let prefix = if user_cols.len() <= BLOCK {
+        user_cols.len()
+    } else {
+        1
+    };
+    let (single, rest) = user_cols.split_at(prefix);
+    let mut clauses = single
         .iter()
         .map(|c| {
             let qc = crate::sql_builder::ident(c);
             observable_change_sql(&format!("st.{qc}"), &format!("d.{qc}"))
         })
-        .collect::<Vec<_>>()
-        .join(" OR ")
+        .collect::<Vec<_>>();
+    for group in rest.chunks(BLOCK) {
+        let mut types = Vec::new();
+        let mut old = Vec::new();
+        let mut new = Vec::new();
+        for col in group {
+            let qc = crate::sql_builder::ident(col);
+            types.push(format!(
+                "pg_catalog.pg_typeof(st.{qc}) = pg_catalog.pg_typeof(d.{qc})"
+            ));
+            old.push(format!("st.{qc}"));
+            new.push(format!("d.{qc}"));
+        }
+        clauses.push(format!(
+            "(CASE WHEN {} THEN pg_catalog.record_image_ne(ROW({}), ROW({})) ELSE TRUE END)",
+            types.join(" AND "),
+            old.join(", "),
+            new.join(", "),
+        ));
+    }
+    clauses.join(" OR ")
 }
 
 /// B3-2: Build a USING clause with weight aggregation for cross-source
