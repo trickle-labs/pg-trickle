@@ -348,7 +348,8 @@ async fn test_topk_consumes_shared_source_even_when_winners_stay_put() {
     };
 
     // The first change is below the cutoff. Rollback must restore the old cut.
-    db.execute("UPDATE scores SET points = 1 WHERE id = 3").await;
+    db.execute("UPDATE scores SET points = 1 WHERE id = 3")
+        .await;
     let mut tx = db.pool.begin().await.unwrap();
     sqlx::query("SELECT pgtrickle.refresh_stream_table('winners')")
         .execute(&mut *tx)
@@ -395,7 +396,8 @@ async fn test_topk_tracks_upstream_stream_position() {
     let db = E2eDb::new().await.with_extension().await;
     db.execute("CREATE TABLE scores (id INT PRIMARY KEY, points INT)")
         .await;
-    db.execute("INSERT INTO scores VALUES (1, 30), (2, 20)").await;
+    db.execute("INSERT INTO scores VALUES (1, 30), (2, 20)")
+        .await;
     let projection = "SELECT id, points FROM scores";
     db.create_st("upstream", projection, "1h", "DIFFERENTIAL")
         .await;

@@ -1796,7 +1796,8 @@ async fn test_scheduler_topk_advances_past_below_cutoff_insert() {
         .await;
     db.execute("CREATE TABLE scores (id INT PRIMARY KEY, points INT)")
         .await;
-    db.execute("INSERT INTO scores VALUES (1, 30), (2, 20)").await;
+    db.execute("INSERT INTO scores VALUES (1, 30), (2, 20)")
+        .await;
     let query = "SELECT id, points FROM scores ORDER BY points DESC, id LIMIT 2";
     let projection = "SELECT id, points FROM scores";
     db.create_st("sibling", projection, "1h", "DIFFERENTIAL")
