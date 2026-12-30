@@ -1100,10 +1100,24 @@ fn test_determine_refresh_action_immediate_falls_back_to_full() {
 
 #[test]
 fn test_build_is_distinct_clause_retains_every_column_at_any_width() {
-    for width in [1, 50, 51, 100, 188] {
+    for width in [1_usize, 4, 15, 16, 17, 18, 32, 50, 51, 100, 128, 188] {
         let cols: Vec<String> = (0..width).map(|i| format!("col{i}")).collect();
         let sql = build_is_distinct_clause(&cols);
-        assert_eq!(sql.matches("pg_catalog.record_image_ne(").count(), width);
+        let comparisons = if width < 16 {
+            width
+        } else {
+            1 + (width - 1).div_ceil(8)
+        };
+        assert_eq!(sql.matches("pg_catalog.record_image_ne(").count(), comparisons);
+        assert_eq!(sql.matches("ELSE TRUE END").count(), comparisons);
+        assert_eq!(sql.matches("pg_catalog.pg_typeof(").count(), 2 * width);
+        for col in &cols {
+            for alias in ["st", "d"] {
+                let field = format!(r#"{alias}."{col}""#);
+                assert_eq!(sql.matches(&field).count(), 2);
+                assert!(sql.contains(&format!("pg_catalog.pg_typeof({field})")));
+            }
+        }
         assert!(!sql.contains("pg_trickle_hash"));
         assert!(!sql.contains("COALESCE"));
         assert!(sql.contains(&format!("st.\"col{}\"", width - 1)));
