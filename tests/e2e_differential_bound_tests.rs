@@ -1769,6 +1769,24 @@ async fn polling_rescan_uses_the_captured_matview_image() {
     assert_no_full_fallback(&db, "bound_poll_st").await;
 }
 
+// Count statements, including D/I scans that returned no rows. Timings
+// alone cannot distinguish a skipped scan from a very cheap one.
+#[cfg(not(feature = "light-e2e"))]
+async fn assert_polling_comparisons(db: &E2eDb, proofs: i64, deltas: i64) {
+    let counts: (i64, i64, i64) = sqlx::query_as(
+        "SELECT
+             COALESCE(sum(calls) FILTER (WHERE query ILIKE 'SELECT NOT EXISTS (%record_send%UNION ALL%'), 0)::bigint,
+             COALESCE(sum(calls) FILTER (WHERE query ILIKE 'INSERT INTO %changes_%' AND query ILIKE '%EXCEPT ALL%'), 0)::bigint,
+             COALESCE(sum(calls) FILTER (WHERE query ILIKE 'SELECT NOT EXISTS (%record_send%EXCEPT ALL%'), 0)::bigint
+         FROM pg_stat_statements
+         WHERE dbid = (SELECT oid FROM pg_database WHERE datname = current_database())",
+    )
+    .fetch_one(&db.pool)
+    .await
+    .expect("count polling comparison statements");
+    assert_eq!(counts, (proofs, deltas, 0), "early, delta and late scans");
+}
+
 #[cfg(not(feature = "light-e2e"))]
 #[tokio::test]
 async fn polling_snapshot_noop_performance_witness() {
@@ -1777,6 +1795,14 @@ async fn polling_snapshot_noop_performance_witness() {
         .await;
     db.execute("ALTER SYSTEM SET pg_stat_statements.track = 'all'")
         .await;
+    // Opt in to the million-row spill control without changing the release fixture.
+    let stress = std::env::var("PGT_POLLING_STRESS").as_deref() == Ok("1");
+    let rows: i32 = if stress { 1_000_000 } else { 25_000 };
+    let total = i64::from(rows);
+    let step = rows * 4;
+    if stress {
+        db.execute("ALTER SYSTEM SET work_mem = '1MB'").await;
+    }
     let restart = tokio::process::Command::new("docker")
         .args(["restart", db.container_id()])
         .output()
@@ -1791,9 +1817,9 @@ async fn polling_snapshot_noop_performance_witness() {
     db.execute("CREATE EXTENSION pg_stat_statements").await;
     db.execute("CREATE TABLE mv_in(id int PRIMARY KEY, v int NOT NULL, payload text)")
         .await;
-    db.execute(
-        "INSERT INTO mv_in SELECT i, i, repeat(md5(i::text), 8) FROM generate_series(1, 25000) i",
-    )
+    db.execute(&format!(
+        "INSERT INTO mv_in SELECT i, i, repeat(md5(i::text), 8) FROM generate_series(1, {rows}) i"
+    ))
     .await;
     db.execute("CREATE MATERIALIZED VIEW mv AS SELECT * FROM mv_in")
         .await;
@@ -1861,7 +1887,7 @@ async fn polling_snapshot_noop_performance_witness() {
         .expect("read unchanged stream table result");
 
     eprintln!(
-        "polling-snapshot-1677 rows=25000 width=~272B polls=2 \
+        "polling-snapshot-1677 rows={rows} width=~272B polls=2 \
          source_rows={} source_ms={:.2} delta_rows={} delta_wal_bytes={} delta_ms={:.2} delta_temp_read={} delta_temp_written={} \
          snapshot_insert_rows={} snapshot_insert_wal_bytes={} truncate_calls={} truncate_wal_bytes={} \
          representation_support_ms={:.2} exact_image_ms={:.2} proof_ms={:.2} total_wal_bytes={} total_temp_read={} total_temp_written={} \
@@ -1890,11 +1916,12 @@ async fn polling_snapshot_noop_performance_witness() {
         refresh_history,
         result,
     );
-    assert_eq!(metrics.0, 50_000, "each poll must read the source once");
+    assert_eq!(metrics.0, 2 * total, "each poll must read the source once");
     let expect_skip = std::env::var("PGT_EXPECT_POLLING_SNAPSHOT_SKIP")
         .map(|value| value != "0")
         .unwrap_or(true);
     if expect_skip {
+        assert_polling_comparisons(&db, 2, 0).await;
         assert_eq!(
             metrics.2, 0,
             "unchanged polls must not reinsert snapshot rows"
@@ -1908,13 +1935,13 @@ async fn polling_snapshot_noop_performance_witness() {
             "snapshot heap must stay intact"
         );
     } else {
-        assert_eq!(metrics.2, 50_000);
+        assert_eq!(metrics.2, 2 * total);
         assert_eq!(metrics.4, 2);
         assert_ne!(snapshot_after.0, snapshot_before.0);
     }
     assert_eq!(metrics.6, 0, "unchanged polls must emit no CDC rows");
     assert!(refresh_history.contains("NO_DATA:COMPLETED"));
-    assert_eq!(result, (25_000, 25_000));
+    assert_eq!(result, (rows, total));
 
     db.execute("CREATE TABLE mv_small_in(id int PRIMARY KEY, v int NOT NULL)")
         .await;
@@ -1983,6 +2010,9 @@ async fn polling_snapshot_noop_performance_witness() {
         small_before,
         small_after,
     );
+    if expect_skip {
+        assert_polling_comparisons(&db, 2, 0).await;
+    }
     assert_eq!(small_metrics.0, 200);
     assert_eq!(small_metrics.2, if expect_skip { 0 } else { 200 });
     assert_eq!(small_metrics.4, if expect_skip { 0 } else { 2 });
@@ -1995,7 +2025,7 @@ async fn polling_snapshot_noop_performance_witness() {
     .fetch_one(&db.pool)
     .await
     .expect("inspect large snapshot before mostly unchanged poll");
-    db.execute("UPDATE mv_in SET v = v + 100000 WHERE id = 1")
+    db.execute(&format!("UPDATE mv_in SET v = v + {step} WHERE id = 1"))
         .await;
     db.execute("REFRESH MATERIALIZED VIEW CONCURRENTLY mv")
         .await;
@@ -2020,7 +2050,7 @@ async fn polling_snapshot_noop_performance_witness() {
     .await
     .expect("inspect large snapshot after mostly unchanged poll");
     eprintln!(
-        "polling-snapshot-1677 case=mostly-changed rows=25000 width=~272B changed_source_rows=1 source_rows={} source_ms={:.2} delta_rows={} delta_wal_bytes={} delta_ms={:.2} snapshot_insert_rows={} snapshot_insert_wal_bytes={} truncate_calls={} truncate_wal_bytes={} proof_ms={:.2} total_wal_bytes={} temp_read={} temp_written={} refresh_ms={:.2} snapshot_before={:?} snapshot_after={:?}",
+        "polling-snapshot-1677 case=mostly-changed rows={rows} width=~272B changed_source_rows=1 source_rows={} source_ms={:.2} delta_rows={} delta_wal_bytes={} delta_ms={:.2} snapshot_insert_rows={} snapshot_insert_wal_bytes={} truncate_calls={} truncate_wal_bytes={} proof_ms={:.2} total_wal_bytes={} temp_read={} temp_written={} refresh_ms={:.2} snapshot_before={:?} snapshot_after={:?}",
         mostly_metrics.0,
         mostly_metrics.1,
         mostly_metrics.6,
@@ -2038,11 +2068,11 @@ async fn polling_snapshot_noop_performance_witness() {
         large_before,
         large_after,
     );
-    assert_eq!(mostly_metrics.0, 25_000);
+    assert_eq!(mostly_metrics.0, total);
     assert_eq!(mostly_metrics.6, 2);
-    assert_eq!(mostly_metrics.2, 25_000);
+    assert_eq!(mostly_metrics.2, total);
     assert_eq!(mostly_metrics.4, 1);
-    assert_eq!(mostly_metrics.11 + mostly_metrics.12, 0.0);
+    assert_polling_comparisons(&db, i64::from(expect_skip), 2).await;
     assert_ne!(large_after, large_before);
     let first_change_action: String = db
         .query_scalar(
@@ -2076,10 +2106,11 @@ async fn polling_snapshot_noop_performance_witness() {
             .fetch_one(&db.pool)
             .await
             .expect("read result after one captured mutation"),
-        (100_001, 25_000)
+        (step + 1, total)
     );
 
-    db.execute("UPDATE mv_in SET v = v + 100000").await;
+    db.execute(&format!("UPDATE mv_in SET v = v + {step}"))
+        .await;
     db.execute("REFRESH MATERIALIZED VIEW CONCURRENTLY mv")
         .await;
     db.execute("SELECT pg_stat_statements_reset()").await;
@@ -2103,7 +2134,7 @@ async fn polling_snapshot_noop_performance_witness() {
     .await
     .expect("inspect large snapshot after changed poll");
     eprintln!(
-        "polling-snapshot-1677 case=changed rows=25000 width=~272B changed_source_rows=25000 source_rows={} source_ms={:.2} delta_rows={} delta_wal_bytes={} delta_ms={:.2} snapshot_insert_rows={} snapshot_insert_wal_bytes={} truncate_calls={} truncate_wal_bytes={} proof_ms={:.2} total_wal_bytes={} temp_read={} temp_written={} refresh_ms={:.2} snapshot_before={:?} snapshot_after={:?}",
+        "polling-snapshot-1677 case=changed rows={rows} width=~272B changed_source_rows={rows} source_rows={} source_ms={:.2} delta_rows={} delta_wal_bytes={} delta_ms={:.2} snapshot_insert_rows={} snapshot_insert_wal_bytes={} truncate_calls={} truncate_wal_bytes={} proof_ms={:.2} total_wal_bytes={} temp_read={} temp_written={} refresh_ms={:.2} snapshot_before={:?} snapshot_after={:?}",
         changed_metrics.0,
         changed_metrics.1,
         changed_metrics.6,
@@ -2121,18 +2152,18 @@ async fn polling_snapshot_noop_performance_witness() {
         large_after,
         changed_snapshot,
     );
-    assert_eq!(changed_metrics.0, 25_000);
-    assert_eq!(changed_metrics.6, 50_000);
-    assert_eq!(changed_metrics.2, 25_000);
+    assert_eq!(changed_metrics.0, total);
+    assert_eq!(changed_metrics.6, 2 * total);
+    assert_eq!(changed_metrics.2, total);
     assert_eq!(changed_metrics.4, 1);
-    assert_eq!(changed_metrics.11 + changed_metrics.12, 0.0);
+    assert_polling_comparisons(&db, i64::from(expect_skip), 2).await;
     assert_ne!(changed_snapshot.0, large_after.0);
     assert_eq!(
         sqlx::query_as::<_, (i32, i64)>("SELECT mx, n FROM mv_st")
             .fetch_one(&db.pool)
             .await
             .expect("read result after fully changed poll"),
-        (200_001, 25_000)
+        (2 * step + 1, total)
     );
 
     if let Ok(path) = std::env::var("PGS_RELEASE_MEASUREMENT_JSON") {
@@ -2156,6 +2187,8 @@ async fn polling_snapshot_noop_performance_witness() {
                     "snapshot_truncate_wal_bytes": metrics.5,
                     "representation_support_ms": metrics.12,
                     "exact_image_ms": metrics.11,
+                    "temp_read": metrics.14,
+                    "temp_written": metrics.15,
                     "total_wal_bytes": metrics.13,
                     "refresh_ms": [first_ms, second_ms],
                     "snapshot_before": snapshot_before,
@@ -2179,6 +2212,10 @@ async fn polling_snapshot_noop_performance_witness() {
                     "source_capture_ms": mostly_metrics.1,
                     "delta_rows": mostly_metrics.6,
                     "delta_scan_ms": mostly_metrics.8,
+                    "exact_image_ms": mostly_metrics.11,
+                    "representation_support_ms": mostly_metrics.12,
+                    "temp_read": mostly_metrics.14,
+                    "temp_written": mostly_metrics.15,
                     "snapshot_insert_rows": mostly_metrics.2,
                     "snapshot_insert_wal_bytes": mostly_metrics.3,
                     "snapshot_truncate_calls": mostly_metrics.4,
@@ -2192,6 +2229,10 @@ async fn polling_snapshot_noop_performance_witness() {
                     "source_capture_ms": changed_metrics.1,
                     "delta_rows": changed_metrics.6,
                     "delta_scan_ms": changed_metrics.8,
+                    "exact_image_ms": changed_metrics.11,
+                    "representation_support_ms": changed_metrics.12,
+                    "temp_read": changed_metrics.14,
+                    "temp_written": changed_metrics.15,
                     "snapshot_insert_rows": changed_metrics.2,
                     "snapshot_insert_wal_bytes": changed_metrics.3,
                     "snapshot_truncate_calls": changed_metrics.4,
@@ -2265,6 +2306,27 @@ async fn polling_snapshot_proof_preserves_numeric_scale_and_replaces_unsupported
         "numeric scale changes are not representation-equivalent"
     );
     assert_eq!(captured_scale, "1.00");
+
+    db.execute("UPDATE poll_repr_src SET amount = 1.000 WHERE id = 1")
+        .await;
+    db.execute("INSERT INTO poll_repr_src VALUES (2, 2.0)")
+        .await;
+    db.execute("REFRESH MATERIALIZED VIEW poll_repr_mv").await;
+    db.try_execute_with_config(
+        &["SET pg_trickle.matview_polling = on"],
+        "SELECT pgtrickle.refresh_stream_table('poll_repr_st')",
+    )
+    .await
+    .expect("poll mixed scale and cardinality changes");
+    let amounts: Vec<String> = sqlx::query_scalar(AssertSqlSafe(format!(
+        "SELECT amount::text FROM {numeric_snapshot} ORDER BY id"
+    )))
+    .fetch_all(&db.pool)
+    .await
+    .expect("read both updated representations");
+    assert_eq!(amounts, ["1.000", "2.0"]);
+    let count: i64 = db.query_scalar("SELECT n FROM poll_repr_st").await;
+    assert_eq!(count, 2);
 
     db.execute("CREATE TYPE poll_unsupported_value AS (amount numeric, label text)")
         .await;
@@ -2464,6 +2526,26 @@ async fn polling_multiset_preserves_duplicate_and_null_deltas() {
             .await
             .expect("read exact duplicate and NULL multiset result");
     assert_eq!(rows, vec![(None, 1), (Some(5), 2), (Some(7), 1)]);
+
+    // Keep the same distinct values, then exercise each empty side and
+    // an unchanged empty poll. A one-way subset check misses pure additions.
+    for mutation in [
+        "INSERT INTO poll_multiset_src VALUES (6, NULL), (7, 5)",
+        "DELETE FROM poll_multiset_src",
+        "DELETE FROM poll_multiset_src",
+        "INSERT INTO poll_multiset_src VALUES (8, NULL), (9, NULL)",
+    ] {
+        db.execute(mutation).await;
+        db.execute("REFRESH MATERIALIZED VIEW poll_multiset_mv")
+            .await;
+        db.try_execute_with_config(
+            &["SET pg_trickle.matview_polling = on"],
+            "SELECT pgtrickle.refresh_stream_table('poll_multiset_st')",
+        )
+        .await
+        .expect("poll duplicate or empty multiset");
+        db.assert_st_matches_query("poll_multiset_st", query).await;
+    }
 }
 
 #[tokio::test]
