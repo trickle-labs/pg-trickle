@@ -338,6 +338,7 @@ async fn test_topk_consumes_shared_source_even_when_winners_stay_put() {
              FROM pgtrickle.pgt_change_tracking WHERE source_relid = 'scores'::regclass",
         )
         .await;
+    let live = format!("SELECT count(*) FROM {buffer} WHERE action IN ('I', 'D', 'T')");
     let pending = |name: &str| {
         format!(
             "SELECT count(*) FROM {buffer} WHERE lsn > (\
@@ -368,7 +369,7 @@ async fn test_topk_consumes_shared_source_even_when_winners_stay_put() {
         assert_eq!(db.query_scalar::<i64>(&pending("winners")).await, 0);
         assert!(db.query_scalar::<i64>(&pending("sibling")).await > 0);
         // The current UPDATE pair is still pinned, earlier batches are not.
-        assert!(db.count(&buffer).await <= 2);
+        assert_eq!(db.query_scalar::<i64>(&live).await, 2);
         db.refresh_st("sibling").await;
         assert_eq!(db.query_scalar::<i64>(&pending("sibling")).await, 0);
     }
