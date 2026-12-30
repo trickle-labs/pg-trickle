@@ -754,7 +754,7 @@ async fn b12a_finish_followup(db: &E2eDb, case_id: &str) {
         "cleanup removes eligible source CDC and preserves only the sentinel"
     );
     println!(
-        "B1.2-CASE id={case_id} status=passed followup=differential downstream=exact cleanup=eligible"
+        "B1.2-FOLLOWUP id={case_id} status=passed differential=true downstream=exact cleanup=eligible"
     );
 }
 
