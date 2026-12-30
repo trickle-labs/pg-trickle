@@ -1520,6 +1520,34 @@ pub(crate) fn has_downstream_st_consumers_checked(pgt_id: i64) -> Result<bool, P
     crate::cdc::sync_st_change_buffer_capture(pgt_id)
 }
 
+/// MERGE contains USING, which contains exactly one shared delta. Both
+/// cache builders preserve that nesting, including weight aggregation.
+pub(crate) struct DeltaWrappers {
+    pub(crate) merge: Arc<str>,
+    pub(crate) using: Arc<str>,
+    pub(crate) delta: Arc<str>,
+}
+
+impl DeltaWrappers {
+    pub(crate) fn compose(self, bound: &str) -> Result<(String, String), PgTrickleError> {
+        let wrap = |template: &str| -> Result<String, PgTrickleError> {
+            let (prefix, suffix) = template
+                .split_once(self.delta.as_ref())
+                .filter(|(_, suffix)| {
+                    !self.delta.is_empty() && !suffix.contains(self.delta.as_ref())
+                })
+                .ok_or_else(|| {
+                    PgTrickleError::InternalError("expected one delta in SQL wrapper".into())
+                })?;
+            for span in [prefix, suffix] {
+                dvm::check_no_remaining_placeholders_for(span, "delta wrapper", &["__PGS_"])?;
+            }
+            Ok([prefix, bound, suffix].concat())
+        };
+        Ok((wrap(&self.merge)?, wrap(&self.using)?))
+    }
+}
+
 /// Resolve LSN placeholders in a SQL template with actual frontier values.
 ///
 /// B3-1: When `zero_change_oids` contains a source OID, the entire LSN-range
@@ -1528,7 +1556,7 @@ pub(crate) fn has_downstream_st_consumers_checked(pgt_id: i64) -> Result<bool, P
 /// downstream join branches.
 ///
 /// Returns `Err(PgTrickleError::UnresolvedPlaceholder)` if any
-/// `__PGS_[A-Z0-9_]+__` or `__PGT_[A-Z0-9_]+__` token remains after
+/// `__PGS_[A-Z0-9_]+__` token remains after
 /// all substitution passes (A41-2).
 pub(crate) fn resolve_lsn_placeholders(
     template: &str,
@@ -1537,109 +1565,83 @@ pub(crate) fn resolve_lsn_placeholders(
     new_frontier: &Frontier,
     zero_change_oids: &std::collections::HashSet<u32>,
 ) -> Result<String, PgTrickleError> {
-    // C-2: For every source OID whose LSN placeholders appear in the template,
-    // assert that BOTH halves (PREV and NEW) are present before substituting.
-    // If a template contains one half but not the other, the codegen produced
-    // an asymmetric LSN window that would miss changes or double-count them.
-    //
-    // We intentionally do NOT require that every OID in source_oids has tokens
-    // in the template — valid delta SQL may omit a source table entirely (e.g.
-    // delete-rederivation paths that reference only some sources).
-    //
-    // Exception: ST-to-ST sources use a "pgt_" key prefix and are handled
-    // by the separate pgt_prefix block below — skip the check for those.
-    for &oid in source_oids {
-        let prev_tok = format!("__PGS_PREV_LSN_{oid}__");
-        let new_tok = format!("__PGS_NEW_LSN_{oid}__");
-        let has_prev = template.contains(&prev_tok);
-        let has_new = template.contains(&new_tok);
-        if has_prev && !has_new {
-            return Err(PgTrickleError::UnresolvedPlaceholder {
-                token: new_tok.clone(),
-                context: format!(
-                    "C-2: source OID {oid} has PREV LSN placeholder but NEW LSN \
-                     placeholder ({new_tok}) is absent — asymmetric LSN window in \
-                     the delta template"
-                ),
-            });
-        }
-        if has_new && !has_prev {
-            return Err(PgTrickleError::UnresolvedPlaceholder {
-                token: prev_tok.clone(),
-                context: format!(
-                    "C-2: source OID {oid} has NEW LSN placeholder but PREV LSN \
-                     placeholder ({prev_tok}) is absent — asymmetric LSN window in \
-                     the delta template"
-                ),
-            });
-        }
+    use crate::version::FrontierSourceKey;
+
+    if !template.contains("__PGS_") {
+        return Ok(template.to_owned());
     }
 
-    let mut sql = template.to_string();
-    for &oid in source_oids {
-        if zero_change_oids.contains(&oid) {
-            // B3-1: Replace the full LSN range predicate with FALSE so
-            // PG can prune the change-buffer scan CTE at plan time.
-            let lsn_pred = format!(
-                "'__PGS_PREV_LSN_{oid}__'::pg_lsn AND c.lsn <= '__PGS_NEW_LSN_{oid}__'::pg_lsn"
-            );
-            if sql.contains(&lsn_pred) {
-                sql = sql.replace(
-                    &format!("c.lsn > {lsn_pred}"),
-                    "FALSE /* B3-1: zero-change source pruned */",
-                );
-            } else {
-                // Cleanup SQL or other patterns that don't use `c.lsn` alias.
-                sql = sql.replace(
-                    &format!("__PGS_PREV_LSN_{oid}__"),
-                    &prev_frontier.get_base_lsn(oid),
-                );
-                sql = sql.replace(
-                    &format!("__PGS_NEW_LSN_{oid}__"),
-                    &new_frontier.get_base_lsn(oid),
-                );
-            }
+    // Scan literal spans once. Only base sources from this plan are legal,
+    // while stream sources are identified by the token namespace itself.
+    let allowed: HashSet<_> = source_oids.iter().copied().collect();
+    let mut seen = HashMap::<FrontierSourceKey, u8>::new();
+    let mut sql = String::with_capacity(template.len());
+    let mut rest = template;
+    while let Some(at) = rest.find("__PGS_") {
+        let (literal, token) = rest.split_at(at);
+        let (previous, tail) = if let Some(tail) = token.strip_prefix("__PGS_PREV_LSN_") {
+            (true, tail)
+        } else if let Some(tail) = token.strip_prefix("__PGS_NEW_LSN_") {
+            (false, tail)
         } else {
-            sql = sql.replace(
-                &format!("__PGS_PREV_LSN_{oid}__"),
-                &prev_frontier.get_base_lsn(oid),
-            );
-            sql = sql.replace(
-                &format!("__PGS_NEW_LSN_{oid}__"),
-                &new_frontier.get_base_lsn(oid),
-            );
+            // Leave unrelated markers for the final unresolved-token check.
+            sql.push_str(literal);
+            sql.push_str("__PGS_");
+            rest = &token["__PGS_".len()..];
+            continue;
+        };
+        let Some((id, after)) = tail.split_once("__") else {
+            break;
+        };
+        let key = FrontierSourceKey::parse(id)
+            .filter(|key| key.encoded() == id)
+            .filter(|key| match key {
+                FrontierSourceKey::BaseRelation(oid) => allowed.contains(oid),
+                FrontierSourceKey::StreamTable(_) => true,
+            })
+            .ok_or_else(|| PgTrickleError::UnresolvedPlaceholder {
+                token: token[..token.len() - after.len()].to_owned(),
+                context: "unknown LSN source in refresh template".into(),
+            })?;
+
+        let halves = seen.entry(key).or_default();
+        // Prune only the exact generated predicate. Other occurrences for
+        // the same source (e.g. cleanup bounds) still need substitution.
+        if previous
+            && let FrontierSourceKey::BaseRelation(oid) = key
+            && zero_change_oids.contains(&oid)
+            && let Some(prefix) = literal.strip_suffix("c.lsn > '")
+            && let Some(suffix) = after.strip_prefix(&format!(
+                "'::pg_lsn AND c.lsn <= '__PGS_NEW_LSN_{oid}__'::pg_lsn"
+            ))
+        {
+            *halves = 3;
+            sql.push_str(prefix);
+            sql.push_str("FALSE /* B3-1: zero-change source pruned */");
+            rest = suffix;
+            continue;
         }
+
+        *halves |= if previous { 1 } else { 2 };
+        let frontier = if previous {
+            prev_frontier
+        } else {
+            new_frontier
+        };
+        sql.push_str(literal);
+        sql.push_str(frontier.source(key).map_or("0/0", |v| v.lsn.as_str()));
+        rest = after;
     }
+    sql.push_str(rest);
 
-    // ST-ST-4: Resolve pgt_-prefixed placeholders for ST source frontiers.
-    // These use the format `__PGS_PREV_LSN_pgt_{id}__` / `__PGS_NEW_LSN_pgt_{id}__`.
-    // The frontier stores ST sources under the key "pgt_{id}".
-    let pgt_prefix = "__PGS_PREV_LSN_pgt_";
-    if sql.contains(pgt_prefix) {
-        // Extract all pgt_ IDs from the template
-        let mut search_from = 0usize;
-        let mut pgt_ids: Vec<i64> = Vec::new();
-        while let Some(pos) = sql[search_from..].find(pgt_prefix) {
-            let start = search_from + pos + pgt_prefix.len();
-            let end = sql[start..]
-                .find("__")
-                .map(|p| start + p)
-                .unwrap_or(sql.len());
-            if let Ok(id) = sql[start..end].parse::<i64>()
-                && !pgt_ids.contains(&id)
-            {
-                pgt_ids.push(id);
-            }
-            search_from = end;
-        }
-
-        for pgt_id in &pgt_ids {
-            let frontier_key = crate::version::FrontierSourceKey::StreamTable(*pgt_id);
-            let prev_lsn = prev_frontier.get_lsn(frontier_key);
-            let new_lsn = new_frontier.get_lsn(frontier_key);
-
-            sql = sql.replace(&format!("__PGS_PREV_LSN_pgt_{pgt_id}__"), &prev_lsn);
-            sql = sql.replace(&format!("__PGS_NEW_LSN_pgt_{pgt_id}__"), &new_lsn);
+    // C-2: sources omitted entirely are legal, one-sided windows are not.
+    for (key, halves) in seen {
+        if halves != 3 {
+            let missing = if halves == 1 { "NEW" } else { "PREV" };
+            return Err(PgTrickleError::UnresolvedPlaceholder {
+                token: format!("__PGS_{missing}_LSN_{}__", key.encoded()),
+                context: "C-2: asymmetric LSN window in the delta template".into(),
+            });
         }
     }
 

@@ -605,6 +605,96 @@ fn test_resolve_lsn_preserves_other_text() {
 }
 
 #[test]
+fn test_union_delta_binding_matches_expected_windows() {
+    for width in [1_u32, 8, 32, 128] {
+        let sources: Vec<_> = (1..=width).collect();
+        for active in [1, width] {
+            let mut prev = Frontier::new();
+            let mut next = Frontier::new();
+            let mut branches = Vec::new();
+            let mut expected = Vec::new();
+            for &oid in &sources {
+                prev.set_base_source(oid, "0/0".into(), "ts".into());
+                next.set_base_source(oid, format!("0/{oid:X}"), "ts".into());
+                branches.push(format!(
+                    "SELECT {oid} WHERE c.lsn > '__PGS_PREV_LSN_{oid}__'::pg_lsn \
+                     AND c.lsn <= '__PGS_NEW_LSN_{oid}__'::pg_lsn"
+                ));
+                expected.push(if oid <= active {
+                    format!(
+                        "SELECT {oid} WHERE c.lsn > '0/0'::pg_lsn AND c.lsn <= '0/{oid:X}'::pg_lsn"
+                    )
+                } else {
+                    format!("SELECT {oid} WHERE FALSE /* B3-1: zero-change source pruned */")
+                });
+            }
+            let zero = (active + 1..=width).collect();
+            let template = branches.join(" UNION ALL ");
+            let sql = resolve_lsn_placeholders(&template, &sources, &prev, &next, &zero).unwrap();
+            assert_eq!(sql, expected.join(" UNION ALL "));
+        }
+    }
+}
+
+#[test]
+fn test_shared_delta_binding_across_refreshes() {
+    let delta = "SELECT '__PGS_PREV_LSN_1__', '__PGS_NEW_LSN_1__', '__PGS_PREV_LSN_1__', \
+                 '__PGS_PREV_LSN_10__', '__PGS_NEW_LSN_10__', \
+                 '__PGS_PREV_LSN_pgt_1__', '__PGS_NEW_LSN_pgt_1__'";
+    let using = format!("({delta})");
+    let merge = format!("MERGE INTO t USING {using} AS d ON true __PGT_PART_PRED__");
+    let mut prev = make_frontier(&[(1, "0/A"), (10, "0/B")]);
+    prev.set_stream_source(1, "0/C".into(), "ts".into());
+    for high in ["0/D", "0/E"] {
+        let mut next = make_frontier(&[(1, high), (10, "0/F")]);
+        next.set_stream_source(1, "1/0".into(), "ts".into());
+        let bound = resolve_lsn_placeholders_test(delta, &[1, 10], &prev, &next);
+        assert_eq!(
+            bound,
+            format!("SELECT '0/A', '{high}', '0/A', '0/B', '0/F', '0/C', '1/0'")
+        );
+        let wrappers = DeltaWrappers {
+            merge: merge.as_str().into(),
+            using: using.as_str().into(),
+            delta: delta.into(),
+        };
+        let (statement, source) = wrappers.compose(&bound).unwrap();
+        assert_eq!(source, format!("({bound})"));
+        assert_eq!(statement, merge.replace(delta, &bound));
+    }
+}
+
+#[test]
+fn test_lsn_binding_rejects_partial_windows_and_unknown_sources() {
+    let f = Frontier::new();
+    for template in [
+        "__PGS_PREV_LSN_1__",
+        "__PGS_NEW_LSN_1__",
+        "__PGS_PREV_LSN_pgt_1__",
+        "__PGS_NEW_LSN_pgt_1__",
+        "__PGS_PREV_LSN_10__ __PGS_NEW_LSN_10__",
+    ] {
+        assert!(matches!(
+            resolve_lsn_placeholders(template, &[1], &f, &f, &Default::default()),
+            Err(PgTrickleError::UnresolvedPlaceholder { .. })
+        ));
+    }
+}
+
+#[test]
+fn test_pruned_window_keeps_other_bounds_for_same_source() {
+    let predicate =
+        "c.lsn > '__PGS_PREV_LSN_1__'::pg_lsn AND c.lsn <= '__PGS_NEW_LSN_1__'::pg_lsn";
+    let template =
+        format!("{predicate} OR {predicate} OR '__PGS_PREV_LSN_1__' = '__PGS_NEW_LSN_1__'");
+    let prev = make_frontier(&[(1, "0/A")]);
+    let next = make_frontier(&[(1, "0/B")]);
+    let sql = resolve_lsn_placeholders(&template, &[1], &prev, &next, &[1].into()).unwrap();
+    assert_eq!(sql.matches("FALSE").count(), 2);
+    assert!(sql.ends_with("OR '0/A' = '0/B'"));
+}
+
+#[test]
 fn test_resolve_lsn_placeholders_single_source() {
     let template = "DELETE FROM changes_12345 WHERE lsn > '__PGS_PREV_LSN_12345__'::pg_lsn AND lsn <= '__PGS_NEW_LSN_12345__'::pg_lsn";
     let prev = make_frontier(&[(12345, "0/1000")]);
