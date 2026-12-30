@@ -27991,6 +27991,18 @@
       "observed_light_s": 1.35,
       "observed_full_s": null
     },
+    "e2e_topk_tests::test_immediate_topk_skips_transition_copies_across_query_changes": {
+      "allocation": "light_only",
+      "features": "light-e2e",
+      "harness": "stock PG 18.6 with packaged extension",
+      "risk_surface": "SQL API, catalog metadata, manual DVM refresh, partition/view/error semantics",
+      "assertion": "Verify IMMEDIATE TopK trigger shape, exact winners, transactional rollback and query replacement",
+      "isolation": "parallel",
+      "dual_reason": null,
+      "cfg_note": null,
+      "observed_light_s": null,
+      "observed_full_s": null
+    },
     "e2e_topk_tests::test_topk_immediate_basic_creation": {
       "allocation": "light_only",
       "features": "light-e2e",
