@@ -3727,8 +3727,8 @@ async fn test_timescaledb_protected_trim_reconciliation() {
             "SELECT count(*) FROM public.trim_partial WHERE bucket < TIMESTAMPTZ '2024-03-03 00:00:00+00'",
         )
         .await,
-        1,
-        "protected reconstruction retains the surviving March 2 source group"
+        2,
+        "protected reconstruction retains both surviving March 2 source groups"
     );
     ts::assert_matches_query(&db, "trim_partial", partial_query).await;
 
