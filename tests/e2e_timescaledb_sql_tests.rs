@@ -1073,6 +1073,7 @@ async fn b12a_run_fault_case(phase: &str) {
     drop(failed_connection);
 
     let slow_recovery = b12a_reconcile(&db, prepared.slow_id).await;
+    println!("B1.2-T3-PEER id={phase} consumer=trim_slow result={slow_recovery}");
     assert_eq!(
         slow_recovery["history_action"], "Reinitialize",
         "{phase}: {slow_recovery}"
@@ -1115,6 +1116,7 @@ async fn b12a_run_advanced_first_case(case_id: &str, slow_first: bool) {
         "case {case_id}: A=trim_fast is the advanced consumer"
     );
     let fast = b12a_reconcile(&db, prepared.fast_id).await;
+    println!("B1.2-RECOVERY id={case_id} consumer=trim_fast result={fast}");
     assert_eq!(fast["history_action"], "Reinitialize", "{case_id}: {fast}");
     assert_eq!(
         fast["trim_reconciliation"]["strategy"], "PROTECTED_REINITIALIZE",
@@ -1179,6 +1181,7 @@ async fn b12a_run_advanced_first_case(case_id: &str, slow_first: bool) {
         "{case_id}: cleanup preserves shared CDC until slow advances"
     );
     let slow = b12a_reconcile(&db, prepared.slow_id).await;
+    println!("B1.2-RECOVERY id={case_id} consumer=trim_slow result={slow}");
     assert_eq!(slow["history_action"], "Reinitialize", "{case_id}: {slow}");
     b12a_assert_reference(&db, "trim_slow", "trim_expected_reference").await;
     db.refresh_st("trim_fast").await;
@@ -1201,6 +1204,7 @@ async fn b12a_run_lagging_first_case() {
     let prepared = b12a_prepare_trim_pair(&db, false).await;
     b12a_log_initial_state("T2-C3", &prepared);
     let slow = b12a_reconcile(&db, prepared.slow_id).await;
+    println!("B1.2-RECOVERY id=T2-C3 consumer=trim_slow result={slow}");
     assert_eq!(
         slow["history_action"], "Reinitialize",
         "lagging-first valid recovery: {slow}"
@@ -1260,6 +1264,7 @@ async fn b12a_run_lagging_first_case() {
         "lagging-first recovery preserves shared CDC still owned by fast"
     );
     let fast = b12a_reconcile(&db, prepared.fast_id).await;
+    println!("B1.2-RECOVERY id=T2-C3 consumer=trim_fast result={fast}");
     assert_eq!(
         fast["history_action"], "Reinitialize",
         "advanced consumer catch-up: {fast}"
@@ -1392,8 +1397,8 @@ async fn b12a_run_independent_abort_case() {
         Some(snapshot)
     };
     println!(
-        "B1.2-C7-ORDER trim_slow_waited_for_A={slow_waiting} committed_before_A_rollback={}",
-        slow_before_rollback.is_some()
+        "B1.2-C7-ORDER trim_slow_waited_for_A={slow_waiting} committed_before_A_rollback={} state_before_rollback={slow_before_rollback:?}",
+        slow_before_rollback.is_some(),
     );
     sqlx::query("ROLLBACK")
         .execute(&mut *aborting)
@@ -1435,6 +1440,14 @@ async fn b12a_run_independent_abort_case() {
         ),
         action => panic!("unexpected independent maintenance action {action}: {slow_history:?}"),
     }
+    println!(
+        "B1.2-RECOVERY id=T2-C7 consumer=trim_slow action={} strategy={:?} effective_mode={:?} status={} full_fallback={}",
+        slow_history.action,
+        slow_history.strategy,
+        slow_history.effective_mode,
+        slow_history.status,
+        slow_history.full_fallback,
+    );
     let after_slow = b12a_committed_snapshot(
         &db,
         "readings",
@@ -1477,6 +1490,7 @@ async fn b12a_run_independent_abort_case() {
         "B's successful maintenance preserves shared CDC required by aborted A"
     );
     let fast = b12a_reconcile(&db, prepared.fast_id).await;
+    println!("B1.2-RECOVERY id=T2-C7 consumer=trim_fast result={fast}");
     assert_eq!(
         fast["history_action"], "Reinitialize",
         "A's later recovery: {fast}"
@@ -3810,6 +3824,7 @@ async fn test_timescaledb_protected_trim_reconciliation() {
             .fetch_one(&db.pool)
             .await
             .unwrap();
+    println!("B1.2-RECOVERY id=T2-C6 consumer=trim_partial result={partial_result}");
     assert_eq!(
         partial_result["history_action"], "Reinitialize",
         "{partial_result}"
@@ -3889,6 +3904,7 @@ async fn test_timescaledb_protected_trim_reconciliation() {
     ts::assert_matches_query(&db, "trim_partial", partial_query).await;
 
     let peer_result = b12a_reconcile(&db, partial_peer_id).await;
+    println!("B1.2-RECOVERY id=T2-C6 consumer=trim_partial_peer result={peer_result}");
     assert_eq!(
         peer_result["history_action"], "Reinitialize",
         "{peer_result}"
