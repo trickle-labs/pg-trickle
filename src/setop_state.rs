@@ -320,7 +320,10 @@ pub(crate) fn can_skip_empty_merge(
     quoted_table: &str,
 ) -> Result<bool, PgTrickleError> {
     // nosemgrep: rust.spi.run.dynamic-format -- schema and relation are separately quoted.
-    Spi::run(&format!("LOCK TABLE ONLY {quoted_table} IN ROW EXCLUSIVE MODE")).map_err(spi_error)?;
+    Spi::run(&format!(
+        "LOCK TABLE ONLY {quoted_table} IN ROW EXCLUSIVE MODE"
+    ))
+    .map_err(spi_error)?;
     Spi::get_one_with_args::<bool>(
         "SELECT c.relkind = 'r' AND NOT c.relhassubclass AND NOT c.relhasrules \
                 AND NOT c.relrowsecurity AND NOT EXISTS ( \

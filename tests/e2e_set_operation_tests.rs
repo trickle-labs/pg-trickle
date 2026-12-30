@@ -298,9 +298,8 @@ async fn test_intersect_private_only_refresh_and_statement_trigger_rollback() {
         .await;
     db.refresh_st_with_retry("priv_st").await;
     let id = setop_pgt_id(&db, "priv_st").await;
-    let counts = format!(
-        "SELECT __pgt_count_l FROM pgtrickle.\"__pgt_setop_state_{id}\" WHERE v IS NULL"
-    );
+    let counts =
+        format!("SELECT __pgt_count_l FROM pgtrickle.\"__pgt_setop_state_{id}\" WHERE v IS NULL");
     let history = format!(
         "SELECT merge_strategy_used, delta_row_count FROM pgtrickle.pgt_refresh_history \
          WHERE pgt_id = {id} AND initiated_by = 'MANUAL' ORDER BY refresh_id DESC LIMIT 1"
