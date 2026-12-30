@@ -316,6 +316,111 @@ async fn test_topk_refresh_new_row_below_cutoff() {
     assert_eq!(min_score, 200, "Top-2 should be unchanged");
 }
 
+#[tokio::test]
+async fn test_topk_consumes_shared_source_even_when_winners_stay_put() {
+    let db = E2eDb::new().await.with_extension().await;
+    db.execute("CREATE TABLE scores (id INT PRIMARY KEY, points INT)")
+        .await;
+    db.execute("INSERT INTO scores VALUES (1, 30), (2, 20), (3, 0)")
+        .await;
+    let query = "SELECT id, points FROM scores ORDER BY points DESC, id LIMIT 2";
+    let projection = "SELECT id, points FROM scores";
+    for (name, sql) in [("winners", query), ("sibling", projection)] {
+        db.execute(&format!(
+            "SELECT pgtrickle.create_stream_table('{name}', '{sql}', '1h', \
+             'DIFFERENTIAL', cdc_mode => 'trigger')"
+        ))
+        .await;
+    }
+    let buffer: String = db
+        .query_scalar(
+            "SELECT 'pgtrickle_changes.changes_' || source_stable_name \
+             FROM pgtrickle.pgt_change_tracking WHERE source_relid = 'scores'::regclass",
+        )
+        .await;
+    let pending = |name: &str| {
+        format!(
+            "SELECT count(*) FROM {buffer} WHERE lsn > (\
+             SELECT (frontier->'sources'->('scores'::regclass::oid::text)->>'lsn')::pg_lsn \
+             FROM pgtrickle.pgt_stream_tables WHERE pgt_name = '{name}')"
+        )
+    };
+
+    // The first change is below the cutoff. Rollback must restore the old cut.
+    db.execute("UPDATE scores SET points = 1 WHERE id = 3").await;
+    let mut tx = db.pool.begin().await.unwrap();
+    sqlx::query("SELECT pgtrickle.refresh_stream_table('winners')")
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    tx.rollback().await.unwrap();
+    assert!(db.query_scalar::<i64>(&pending("winners")).await > 0);
+
+    for step in 0..100 {
+        if step > 0 {
+            let points = if step % 2 == 0 { 1 } else { step + 30 };
+            db.execute(&format!("UPDATE scores SET points = {points} WHERE id = 3"))
+                .await;
+        }
+        assert!(db.query_scalar::<i64>(&pending("winners")).await > 0);
+        db.refresh_st("winners").await;
+        db.assert_st_matches_query("winners", query).await;
+        assert_eq!(db.query_scalar::<i64>(&pending("winners")).await, 0);
+        assert!(db.query_scalar::<i64>(&pending("sibling")).await > 0);
+        // The current UPDATE pair is still pinned, earlier batches are not.
+        assert!(db.count(&buffer).await <= 2);
+        db.refresh_st("sibling").await;
+        assert_eq!(db.query_scalar::<i64>(&pending("sibling")).await, 0);
+    }
+
+    // Hold an older uncommitted image open while a later one becomes visible.
+    let mut writer = db.pool.begin().await.unwrap();
+    sqlx::query("INSERT INTO scores VALUES (4, 500)")
+        .execute(&mut *writer)
+        .await
+        .unwrap();
+    db.execute("INSERT INTO scores VALUES (5, 400)").await;
+    db.refresh_st("winners").await;
+    db.assert_st_matches_query("winners", query).await;
+    writer.commit().await.unwrap();
+    assert!(db.query_scalar::<i64>(&pending("winners")).await >= 2);
+    db.refresh_st("winners").await;
+    db.assert_st_matches_query("winners", query).await;
+    assert_eq!(db.query_scalar::<i64>(&pending("winners")).await, 0);
+}
+
+#[tokio::test]
+async fn test_topk_tracks_upstream_stream_position() {
+    let db = E2eDb::new().await.with_extension().await;
+    db.execute("CREATE TABLE scores (id INT PRIMARY KEY, points INT)")
+        .await;
+    db.execute("INSERT INTO scores VALUES (1, 30), (2, 20)").await;
+    let projection = "SELECT id, points FROM scores";
+    db.create_st("upstream", projection, "1h", "DIFFERENTIAL")
+        .await;
+    let query = "SELECT id, points FROM upstream ORDER BY points DESC, id LIMIT 2";
+    db.create_st("winners", query, "1h", "DIFFERENTIAL").await;
+    let id: i64 = db
+        .query_scalar("SELECT pgt_id FROM pgtrickle.pgt_stream_tables WHERE pgt_name = 'upstream'")
+        .await;
+    db.execute("INSERT INTO scores VALUES (3, 40)").await;
+    db.refresh_st("upstream").await;
+    let high: String = db
+        .query_scalar(&format!(
+            "SELECT max(lsn)::text FROM pgtrickle_changes.changes_pgt_{id}"
+        ))
+        .await;
+    db.refresh_st("winners").await;
+    db.assert_st_matches_query("winners", query).await;
+    let cut: String = db
+        .query_scalar(&format!(
+            "SELECT frontier->'sources'->'pgt_{id}'->>'lsn' \
+             FROM pgtrickle.pgt_stream_tables WHERE pgt_name = 'winners'"
+        ))
+        .await;
+    assert_eq!(cut, high);
+}
+
 // ── Refresh — Updates ──────────────────────────────────────────────────
 
 #[tokio::test]

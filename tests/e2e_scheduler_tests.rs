@@ -1789,6 +1789,39 @@ async fn test_scheduler_missing_frontier_baseline_does_not_replay_upstream_chang
 }
 
 #[tokio::test]
+async fn test_scheduler_topk_advances_past_below_cutoff_insert() {
+    let db = E2eDb::new_on_postgres_db().await.with_extension().await;
+    configure_fast_scheduler(&db).await;
+    db.alter_system_set_and_wait("pg_trickle.cdc_mode", "trigger", "trigger")
+        .await;
+    db.execute("CREATE TABLE scores (id INT PRIMARY KEY, points INT)")
+        .await;
+    db.execute("INSERT INTO scores VALUES (1, 30), (2, 20)").await;
+    let query = "SELECT id, points FROM scores ORDER BY points DESC, id LIMIT 2";
+    let projection = "SELECT id, points FROM scores";
+    db.create_st("sibling", projection, "1h", "DIFFERENTIAL")
+        .await;
+    db.create_st("winners", query, "1s", "DIFFERENTIAL").await;
+    let oid = db.table_oid("scores").await;
+    let buffer = db.change_buffer_table(i64::from(oid)).await;
+    db.execute("INSERT INTO scores VALUES (3, 1)").await;
+    let caught_up = format!(
+        "SELECT (frontier->'sources'->'{oid}'->>'lsn')::pg_lsn >= (SELECT max(lsn) FROM {buffer}) \
+         FROM pgtrickle.pgt_stream_tables WHERE pgt_name = 'winners'"
+    );
+    assert!(
+        db.wait_for_condition(
+            "scheduled TopK consumes the below-cutoff insert",
+            &caught_up,
+            Duration::from_secs(60),
+            Duration::from_millis(100),
+        )
+        .await
+    );
+    db.assert_st_matches_query("winners", query).await;
+}
+
+#[tokio::test]
 async fn test_scheduler_unchanged_upstream_baseline_preserves_counts() {
     assert_scheduler_baseline_does_not_replay("REINITIALIZE", false).await;
 }

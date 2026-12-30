@@ -963,6 +963,27 @@ pub(crate) fn build_differential_cost_evidence(
     })
 }
 
+/// TopK recomputes the ranking instead of running the ordinary frontier-writing
+/// executors. Only acknowledge the input cut captured before that query. A
+/// writer fence or a pruned upstream buffer can put it behind the previous cut.
+pub(crate) fn completion_frontier(
+    st: &StreamTableMeta,
+    topk_cut: Option<crate::version::Frontier>,
+) -> Result<Option<crate::version::Frontier>, PgTrickleError> {
+    let Some(mut cut) = topk_cut else {
+        return StreamTableMeta::get_frontier(st.pgt_id);
+    };
+    if let Some(previous) = &st.frontier {
+        cut.merge_from(previous).map_err(|e| {
+            PgTrickleError::InvalidArgument(format!(
+                "stored frontier for {}.{} contains an invalid LSN: {e}",
+                st.pgt_schema, st.pgt_name
+            ))
+        })?;
+    }
+    Ok(Some(cut))
+}
+
 pub(crate) fn effective_action_for_mode(
     requested_action: RefreshAction,
     effective_mode: &str,
@@ -1343,7 +1364,8 @@ pub fn finalize_success(
     if matches!(
         history_action,
         RefreshAction::Full | RefreshAction::Reinitialize
-    ) {
+    ) || execution.effective_mode == "TOP_K"
+    {
         post_full_refresh_cleanup(st);
     }
 
