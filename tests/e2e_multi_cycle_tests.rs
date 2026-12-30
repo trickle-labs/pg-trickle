@@ -1120,7 +1120,10 @@ async fn test_merge_cache_byte_budget_on_prewarm_and_miss() {
     ] {
         sqlx::query(sql).execute(&mut *conn).await.unwrap();
     }
-    let prewarm: i64 = sqlx::query_scalar(bytes).fetch_one(&mut *conn).await.unwrap();
+    let prewarm: i64 = sqlx::query_scalar(bytes)
+        .fetch_one(&mut *conn)
+        .await
+        .unwrap();
     assert_eq!(prewarm, 0);
 
     for (setting, admitted) in [
@@ -1141,7 +1144,10 @@ async fn test_merge_cache_byte_budget_on_prewarm_and_miss() {
                 .execute(&mut *conn)
                 .await
                 .unwrap();
-            let used: i64 = sqlx::query_scalar(bytes).fetch_one(&mut *conn).await.unwrap();
+            let used: i64 = sqlx::query_scalar(bytes)
+                .fetch_one(&mut *conn)
+                .await
+                .unwrap();
             assert_eq!(used > 0, admitted, "{setting}, used={used}");
             db.assert_st_matches_query("budget_st", "SELECT id, val FROM budget_src")
                 .await;
