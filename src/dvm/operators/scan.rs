@@ -807,7 +807,12 @@ FROM (
     let image = |side: &str| {
         columns
             .iter()
-            .map(|col| format!("{side}.{}", quote_ident(&crate::cdc::cb_col_name(&col.name))))
+            .map(|col| {
+                format!(
+                    "{side}.{}",
+                    quote_ident(&crate::cdc::cb_col_name(&col.name))
+                )
+            })
             .collect::<Vec<_>>()
             .join(", ")
     };
