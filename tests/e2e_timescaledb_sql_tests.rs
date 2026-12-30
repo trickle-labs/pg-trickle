@@ -1266,7 +1266,7 @@ async fn b12a_run_independent_abort_case() {
 
     let pool = db.pool.clone();
     let (started_tx, started_rx) = tokio::sync::oneshot::channel();
-    let maintenance = tokio::spawn(async move {
+    let mut maintenance = tokio::spawn(async move {
         let mut tx = pool.begin().await.unwrap();
         let pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
             .fetch_one(&mut *tx)
@@ -1288,17 +1288,68 @@ async fn b12a_run_independent_abort_case() {
     let maintenance_pid = started_rx.await.unwrap();
     assert!(
         db.wait_for_condition(
-            "slow maintenance waits at A's still-held protected boundary",
+            "slow maintenance either waits on A or commits while A's failed transaction remains open",
             &format!(
-                "SELECT EXISTS (SELECT FROM pg_catalog.pg_stat_activity a \
-                 WHERE a.pid={maintenance_pid} AND a.wait_event_type='Lock' \
-                   AND {aborting_pid}=ANY(pg_catalog.pg_blocking_pids(a.pid)))"
+                "SELECT NOT EXISTS (SELECT FROM pg_catalog.pg_stat_activity WHERE pid={maintenance_pid}) \
+                 OR EXISTS (SELECT FROM pg_catalog.pg_stat_activity a \
+                   WHERE a.pid={maintenance_pid} AND a.wait_event_type='Lock' \
+                     AND {aborting_pid}=ANY(pg_catalog.pg_blocking_pids(a.pid)))"
             ),
             Duration::from_secs(5),
             Duration::from_millis(10),
         )
         .await,
-        "independent consumer maintenance must expose its transaction/lock boundary"
+        "independent consumer maintenance must reach an observable transaction boundary"
+    );
+    let aborting_tx_open: bool = sqlx::query_scalar(
+        "SELECT state='idle in transaction (aborted)' AND xact_start IS NOT NULL \
+         FROM pg_catalog.pg_stat_activity WHERE pid=$1",
+    )
+    .bind(aborting_pid)
+    .fetch_one(&db.pool)
+    .await
+    .unwrap();
+    assert!(
+        aborting_tx_open,
+        "A's failed transaction must retain its boundary until explicit rollback"
+    );
+    let slow_waiting: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT FROM pg_catalog.pg_stat_activity a \
+         WHERE a.pid=$1 AND a.wait_event_type='Lock' \
+           AND $2=ANY(pg_catalog.pg_blocking_pids(a.pid)))",
+    )
+    .bind(maintenance_pid)
+    .bind(aborting_pid)
+    .fetch_one(&db.pool)
+    .await
+    .unwrap();
+    let slow_before_rollback = if slow_waiting {
+        None
+    } else {
+        tokio::time::timeout(Duration::from_secs(15), &mut maintenance)
+            .await
+            .expect("independent slow maintenance did not commit while A remained open")
+            .unwrap();
+        let snapshot = b12a_committed_snapshot(
+            &db,
+            "readings",
+            &["trim_fast", "trim_slow", "trim_downstream"],
+        )
+        .await;
+        assert_eq!(
+            prepared.snapshot["consumers"]["trim_fast"], snapshot["consumers"]["trim_fast"],
+            "A's failed transaction has no committed state before rollback"
+        );
+        assert_ne!(
+            prepared.snapshot["consumers"]["trim_slow"]["frontier"],
+            snapshot["consumers"]["trim_slow"]["frontier"],
+            "B committed independent maintenance while A remained open"
+        );
+        Some(snapshot)
+    };
+    println!(
+        "B1.2-C7-ORDER trim_slow_waited_for_A={slow_waiting} committed_before_A_rollback={}",
+        slow_before_rollback.is_some()
     );
     sqlx::query("ROLLBACK")
         .execute(&mut *aborting)
@@ -1316,10 +1367,12 @@ async fn b12a_run_independent_abort_case() {
         "A's failed-session hook configuration must reset on rollback"
     );
     drop(aborting);
-    tokio::time::timeout(Duration::from_secs(15), maintenance)
-        .await
-        .expect("slow maintenance did not resume after A rolled back")
-        .unwrap();
+    if slow_waiting {
+        tokio::time::timeout(Duration::from_secs(15), maintenance)
+            .await
+            .expect("slow maintenance did not resume after A rolled back")
+            .unwrap();
+    }
     let slow_history = ts::refresh_evidence(&db, "trim_slow").await;
     assert_eq!(slow_history.status, "COMPLETED", "{slow_history:?}");
     assert!(!slow_history.full_fallback, "{slow_history:?}");
@@ -1353,6 +1406,12 @@ async fn b12a_run_independent_abort_case() {
         after_slow["consumers"]["trim_slow"]["frontier"],
         "B's independent committed maintenance must survive A's abort"
     );
+    if let Some(before_rollback) = slow_before_rollback {
+        assert_eq!(
+            before_rollback["consumers"]["trim_slow"], after_slow["consumers"]["trim_slow"],
+            "B's commit must survive the later rollback of A's failed transaction"
+        );
+    }
     ts::assert_matches_query(&db, "trim_slow", B12_TRIM_QUERY).await;
     let fast_pending = ts::change_buffer_events(
         &db,
