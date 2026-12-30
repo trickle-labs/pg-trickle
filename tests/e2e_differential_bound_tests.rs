@@ -3090,9 +3090,10 @@ async fn test_issue_1486_downstream_capture_uses_indexed_target_probes() {
             })
         })
         .collect();
-    assert!(
-        plans.len() >= 2,
-        "expected delete and insert downstream CDC capture plans, got {}:\n{logs}",
+    assert_eq!(
+        plans.len(),
+        1,
+        "expected one combined downstream CDC capture plan, got {}:\n{logs}",
         plans.len()
     );
     for plan in plans {
