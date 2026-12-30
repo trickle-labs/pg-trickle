@@ -723,7 +723,7 @@ CREATE TABLE IF NOT EXISTS pgtrickle.pgt_wal_receipts (
 );
 
 CREATE INDEX IF NOT EXISTS pgt_wal_receipts_pending_idx
-    ON pgtrickle.pgt_wal_receipts (source_relid, status, lsn, receipt_id);
+    ON pgtrickle.pgt_wal_receipts (source_relid, status, receipt_id);
 
 REVOKE ALL ON TABLE pgtrickle.pgt_wal_receipts FROM PUBLIC;
 SELECT pg_catalog.pg_extension_config_dump('pgtrickle.pgt_wal_receipts', '');
