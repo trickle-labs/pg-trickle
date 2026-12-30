@@ -788,6 +788,45 @@ fn apply_ivm_owner_delta(
     result
 }
 
+/// Resolve the table and key together for ordinary int4 primary keys. The
+/// triggering DML holds the source relation lock. Recheck the live catalogs
+/// each time, independently of the cached delta SQL.
+fn ivm_visibility_probe(source_oid: pg_sys::Oid) -> Result<(String, String), PgTrickleError> {
+    let indexed = Spi::get_one_with_args::<Vec<String>>(
+        "SELECT ARRAY[pg_catalog.format('%I.%I', n.nspname, c.relname), a.attname::text] \
+         FROM pg_catalog.pg_class c \
+         JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
+         JOIN pg_catalog.pg_index i ON i.indrelid = c.oid \
+         JOIN pg_catalog.pg_attribute a ON a.attrelid = c.oid AND a.attnum = i.indkey[0] \
+         WHERE c.oid = $1 AND c.relkind = 'r' AND NOT c.relispartition \
+           AND NOT c.relhassubclass AND NOT c.relrowsecurity \
+           AND i.indisprimary AND i.indisvalid AND i.indisready AND i.indimmediate \
+           AND i.indnkeyatts = 1 AND a.atttypid = 'pg_catalog.int4'::regtype \
+           AND a.attnotnull AND NOT a.attisdropped \
+           AND NOT EXISTS (SELECT 1 FROM pgtrickle.pgt_stream_tables WHERE pgt_relid = $1)",
+        &[source_oid.into()],
+    )
+    .map_err(|e| PgTrickleError::SpiError(format!("Checking IVM visibility key: {e}")))?;
+
+    if let Some([table, key]) = indexed.as_deref() {
+        let column = quote_identifier(key);
+        let residual = ivm_visibility_identity(std::slice::from_ref(key));
+        return Ok((
+            table.clone(),
+            format!("s.{column} OPERATOR(pg_catalog.=) n.{column} AND {residual}"),
+        ));
+    }
+
+    let (table, columns) = crate::refresh::source_visibility_key(source_oid)?;
+    Ok((table, ivm_visibility_identity(&columns)))
+}
+
+fn ivm_visibility_identity(columns: &[String]) -> String {
+    let source = crate::refresh::codegen::build_content_hash_expr("s.", columns);
+    let transition = crate::refresh::codegen::build_content_hash_expr("n.", columns);
+    format!("{source} = {transition}")
+}
+
 fn prepare_ivm_owner_transition_tables(
     st: &crate::catalog::StreamTableMeta,
     source_oid: u32,
@@ -811,17 +850,14 @@ fn prepare_ivm_owner_transition_tables(
     }
 
     if has_new {
-        let (source_table, hash_columns) =
-            crate::refresh::source_visibility_key(pg_sys::Oid::from(source_oid))?;
-        let source_hash = crate::refresh::codegen::build_content_hash_expr("s.", &hash_columns);
-        let transition_hash = crate::refresh::codegen::build_content_hash_expr("n.", &hash_columns);
+        let (source_table, predicate) = ivm_visibility_probe(pg_sys::Oid::from(source_oid))?;
         let new_table = format!(
             "pg_temp.{}",
             quote_identifier(&format!("__pgt_newtable_{source_oid}"))
         );
         let filter_sql = format!(
             "DELETE FROM {new_table} n WHERE NOT EXISTS (\
-               SELECT 1 FROM {source_table} s WHERE {source_hash} = {transition_hash}\
+               SELECT 1 FROM {source_table} s WHERE {predicate}\
              )"
         );
         crate::refresh::with_stream_owner(st, || {
