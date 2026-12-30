@@ -1,0 +1,61 @@
+{
+  "schema": "pg-trickle-test-invocation-v1",
+  "invocation_id": "0001-ddl-event-isolated-47d2f616",
+  "seq": 1,
+  "label": "ddl-event-isolated",
+  "runner": "nextest",
+  "run_id": "pr1891-7260228-ddl-event-serial",
+  "run_attempt": "1",
+  "commit_sha": "7260228fd091eb27c3ad210650b5fe5dc44cdd60",
+  "job_name": "ddl-event-serial",
+  "command": [
+    "cargo",
+    "nextest",
+    "run",
+    "--profile",
+    "ci",
+    "--test",
+    "e2e_ddl_event_tests",
+    "--run-ignored",
+    "all",
+    "--retries",
+    "0",
+    "--no-fail-fast",
+    "-j",
+    "1",
+    "-E",
+    "test(test_alter_column_type_suspends_with_reason_code)"
+  ],
+  "exit_code": 0,
+  "status": "ok",
+  "error": null,
+  "expected_targets": [],
+  "expected_cases": [],
+  "missing_expected_cases": [],
+  "allow_zero_tests": false,
+  "attempt": 1,
+  "junit_file": "0001-ddl-event-isolated-47d2f616.junit.xml",
+  "junit_sha256": "8d43cc830940c9afaa58f381697e3ab0adb4489353ebebd5594caf5c9fcf43f8",
+  "counts": {
+    "tests": 1,
+    "passed": 1,
+    "failed": 0,
+    "errors": 0,
+    "skipped": 0,
+    "flaky_reruns": 0
+  },
+  "observed_cases": [
+    {
+      "id": "e2e_ddl_event_tests::test_alter_column_type_suspends_with_reason_code",
+      "classname": "pg_trickle::e2e_ddl_event_tests",
+      "name": "test_alter_column_type_suspends_with_reason_code",
+      "status": "passed",
+      "time": 2.06,
+      "attempts": [
+        "passed"
+      ]
+    }
+  ],
+  "started_at": "2026-12-29T07:25:00.080148+00:00",
+  "completed_at": "2026-12-29T07:25:03.340206+00:00"
+}

@@ -1,0 +1,372 @@
+Validating upgrade chain: 0.108.3 → 0.111.0
+  Found: pg_trickle--0.108.3--0.108.4.sql
+  Found: pg_trickle--0.108.4--0.109.0.sql
+  Found: pg_trickle--0.109.0--0.110.0.sql
+  Found: pg_trickle--0.110.0--0.111.0.sql
+  Chain validated: 4 step(s)
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+  Building upgrade E2E image: pg_trickle_upgrade_e2e:pr1891-srcguard-7260228-01083-amd64
+  Upgrade path: 0.108.3 → 0.111.0
+  Base image:   pg_trickle_e2e:pr1891-srcguard-7260228-amd64
+  Dockerfile:   /private/tmp/pg-trickle3-pr1891/tests/Dockerfile.e2e-upgrade
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+#0 building with "desktop-linux" instance using docker driver
+
+#1 [internal] load build definition from Dockerfile.e2e-upgrade
+#1 transferring dockerfile: 3.25kB 0.0s done
+#1 DONE 0.0s
+
+#2 [internal] load metadata for docker.io/library/pg_trickle_e2e:pr1891-srcguard-7260228-amd64
+#2 DONE 0.0s
+
+#3 [internal] load .dockerignore
+#3 transferring context: 904B done
+#3 DONE 0.0s
+
+#4 [1/6] FROM docker.io/library/pg_trickle_e2e:pr1891-srcguard-7260228-amd64@sha256:c1df9384ad76a90b33fdf0120eda7bee58fb86972beceb8b48de4a68a320b29b
+#4 resolve docker.io/library/pg_trickle_e2e:pr1891-srcguard-7260228-amd64@sha256:c1df9384ad76a90b33fdf0120eda7bee58fb86972beceb8b48de4a68a320b29b 0.0s done
+#4 DONE 0.0s
+
+#5 [internal] load build context
+#5 transferring context: 16.41MB 0.2s done
+#5 DONE 0.2s
+
+#6 [2/6] COPY sql/archive/pg_trickle--*.sql /tmp/archives/
+#6 DONE 0.1s
+
+#7 [3/6] RUN set -eu; dir=/usr/share/postgresql/18/extension;     current=$(sed -n "s/^default_version = '\(.*\)'$/\1/p" "$dir/pg_trickle.control");     test -s "$dir/pg_trickle--$current.sql";     for file in /tmp/archives/*.sql; do         version=${file##*--}; version=${version%.sql};         if [ "$version" != "$current" ] && printf '%s\n%s\n' "$version" "$current" | sort -V -C; then             cp "$file" "$dir/";         fi;     done;     rm -r /tmp/archives
+#7 DONE 4.9s
+
+#8 [4/6] COPY sql/pg_trickle--*--*.sql /usr/share/postgresql/18/extension/
+#8 DONE 0.0s
+
+#9 [5/6] RUN rm -f /docker-entrypoint-initdb.d/00-create-pg-trickle.sql
+#9 DONE 0.1s
+
+#10 [6/6] RUN echo "=== Extension files for upgrade testing ===" &&     ls -la /usr/share/postgresql/18/extension/pg_trickle* &&     echo "==========================================="
+#10 0.112 === Extension files for upgrade testing ===
+#10 0.144 -rw-r--r-- 1 root root    872 Dec 29 06:17 /usr/share/postgresql/18/extension/pg_trickle--0.100.0--0.101.0.sql
+#10 0.144 -rw-r--r-- 1 root root  10680 Dec 29 06:17 /usr/share/postgresql/18/extension/pg_trickle--0.10.0--0.11.0.sql
+#10 0.144 -rw-r--r-- 1 root root 174612 Dec 29 09:07 /usr/share/postgresql/18/extension/pg_trickle--0.100.0.sql
+#10 0.144 -rw-r--r-- 1 root root  41101 Dec 29 09:07 /usr/share/postgresql/18/extension/pg_trickle--0.10.0.sql
+#10 0.144 -rw-r--r-- 1 root root    275 Dec 29 06:17 /usr/share/postgresql/18/extension/pg_trickle--0.101.0--0.102.0.sql
+#10 0.144 -rw-r--r-- 1 root root 174815 Dec 29 09:07 /usr/share/postgresql/18/extension/pg_trickle--0.101.0.sql
+#10 0.144 -rw-r--r-- 1 root root   1386 Dec 29 06:17 /usr/share/postgresql/18/extension/pg_trickle--0.102.0--0.103.0.sql
+#10 0.144 -rw-r--r-- 1 root root 174815 Dec 29 09:07 /usr/share/postgresql/18/extension/pg_trickle--0.102.0.sql
+#10 0.144 -rw-r--r-- 1 root root    651 Dec 29 06:17 /usr/share/postgresql/18/extension/pg_trickle--0.103.0--0.104.0.sql
+#10 0.144 -rw-r--r-- 1 root root 175940 Dec 29 09:07 /usr/share/postgresql/18/extension/pg_trickle--0.103.0.sql
+#10 0.144 -rw-r--r-- 1 root root    307 Dec 29 06:17 /usr/share/postgresql/18/extension/pg_trickle--0.104.0--0.105.0.sql
+#10 0.144 -rw-r--r-- 1 root root 176161 Dec 29 09:07 /usr/share/postgresql/18/extension/pg_trickle--0.104.0.sql
+#10 0.144 -rw-r--r-- 1 root root    290 Dec 29 06:17 /usr/share/postgresql/18/extension/pg_trickle--0.105.0--0.105.1.sql
+#10 0.144 -rw-r--r-- 1 root root 176161 Dec 29 09:07 /usr/share/postgresql/18/extension/pg_trickle--0.105.0.sql
+#10 0.144 -rw-r--r-- 1 root root    305 Dec 29 06:17 /usr/share/postgresql/18/extension/pg_trickle--0.105.1--0.105.2.sql
+#10 0.144 -rw-r--r-- 1 root root 176161 Dec 29 09:07 /usr/share/postgresql/18/extension/pg_trickle--0.105.1.sql
+#10 0.144 -rw-r--r-- 1 root root    299 Dec 29 06:17 /usr/share/postgresql/18/extension/pg_trickle--0.105.2--0.105.3.sql
+#10 0.144 -rw-r--r-- 1 root root 176161 Dec 29 09:07 /usr/share/postgresql/18/extension/pg_trickle--0.105.2.sql
+#10 0.144 -rw-r--r-- 1 root root    321 Dec 29 06:17 /usr/share/postgresql/18/extension/pg_trickle--0.105.3--0.106.0.sql
+#10 0.144 -rw-r--r-- 1 root root 176160 Dec 29 09:07 /usr/share/postgresql/18/extension/pg_trickle--0.105.3.sql
+#10 0.144 -rw-r--r-- 1 root root    349 Dec 29 06:17 /usr/share/postgresql/18/extension/pg_trickle--0.106.0--0.106.1.sql
+#10 0.144 -rw-r--r-- 1 root root 175957 Dec 29 09:07 /usr/share/postgresql/18/extension/pg_trickle--0.106.0.sql
+#10 0.144 -rw-r--r-- 1 root root    279 Dec 29 06:17 /usr/share/postgresql/18/extension/pg_trickle--0.106.1--0.107.0.sql
+#10 0.144 -rw-r--r-- 1 root root 175957 Dec 29 09:07 /usr/share/postgresql/18/extension/pg_trickle--0.106.1.sql
+#10 0.144 -rw-r--r-- 1 root root   3101 Dec 29 06:17 /usr/share/postgresql/18/extension/pg_trickle--0.107.0--0.108.0.sql
+#10 0.144 -rw-r--r-- 1 root root 175957 Dec 29 09:07 /usr/share/postgresql/18/extension/pg_trickle--0.107.0.sql
+#10 0.144 -rw-r--r-- 1 root root   2551 Dec 29 06:17 /usr/share/postgresql/18/extension/pg_trickle--0.108.0--0.108.1.sql
+#10 0.144 -rw-r--r-- 1 root root 178603 Dec 29 09:07 /usr/share/postgresql/18/extension/pg_trickle--0.108.0.sql
+#10 0.144 -rw-r--r-- 1 root root   1739 Dec 29 06:17 /usr/share/postgresql/18/extension/pg_trickle--0.108.1--0.108.2.sql
+#10 0.144 -rw-r--r-- 1 root root   2925 Dec 29 06:17 /usr/share/postgresql/18/extension/pg_trickle--0.108.1--0.108.3.sql
+#10 0.144 -rw-r--r-- 1 root root 179260 Dec 29 09:07 /usr/share/postgresql/18/extension/pg_trickle--0.108.1.sql
+#10 0.144 -rw-r--r-- 1 root root   1467 Dec 29 06:17 /usr/share/postgresql/18/extension/pg_trickle--0.108.2--0.108.3.sql
+#10 0.144 -rw-r--r-- 1 root root 179739 Dec 29 09:07 /usr/share/postgresql/18/extension/pg_trickle--0.108.2.sql
+#10 0.144 -rw-r--r-- 1 root root    529 Dec 29 06:17 /usr/share/postgresql/18/extension/pg_trickle--0.108.3--0.108.4.sql
+#10 0.144 -rw-r--r-- 1 root root  43079 Dec 29 06:17 /usr/share/postgresql/18/extension/pg_trickle--0.108.3--0.109.0.sql
+#10 0.144 -rw-r--r-- 1 root root 181866 Dec 29 09:07 /usr/share/postgresql/18/extension/pg_trickle--0.108.3.sql
+#10 0.144 -rw-r--r-- 1 root root  41992 Dec 29 06:17 /usr/share/postgresql/18/extension/pg_trickle--0.108.4--0.109.0.sql
+#10 0.144 -rw-r--r-- 1 root root 182573 Dec 29 09:07 /usr/share/postgresql/18/extension/pg_trickle--0.108.4.sql
+#10 0.144 -rw-r--r-- 1 root root    661 Dec 29 06:17 /usr/share/postgresql/18/extension/pg_trickle--0.109.0--0.110.0.sql
+#10 0.144 -rw-r--r-- 1 root root 210896 Dec 29 09:07 /usr/share/postgresql/18/extension/pg_trickle--0.109.0.sql
+#10 0.144 -rw-r--r-- 1 root root    123 Dec 29 06:17 /usr/share/postgresql/18/extension/pg_trickle--0.110.0--0.111.0.sql
+#10 0.144 -rw-r--r-- 1 root root   4337 Dec 29 06:17 /usr/share/postgresql/18/extension/pg_trickle--0.11.0--0.12.0.sql
+#10 0.144 -rw-r--r-- 1 root root 211285 Dec 29 09:07 /usr/share/postgresql/18/extension/pg_trickle--0.110.0.sql
+#10 0.144 -rw-r--r-- 1 root root 189913 Dec 29 09:07 /usr/share/postgresql/18/extension/pg_trickle--0.110.1.sql
+#10 0.144 -rw-r--r-- 1 root root 192715 Dec 29 09:07 /usr/share/postgresql/18/extension/pg_trickle--0.110.2.sql
+#10 0.144 -rw-r--r-- 1 root root  42933 Dec 29 09:07 /usr/share/postgresql/18/extension/pg_trickle--0.11.0.sql
+#10 0.144 -rw-r--r-- 1 root root 217713 Dec 29 09:07 /usr/share/postgresql/18/extension/pg_trickle--0.111.0.sql
+#10 0.144 -rw-r--r-- 1 root root  12316 Dec 29 06:17 /usr/share/postgresql/18/extension/pg_trickle--0.12.0--0.13.0.sql
+#10 0.144 -rw-r--r-- 1 root root  42522 Dec 29 09:07 /usr/share/postgresql/18/extension/pg_trickle--0.12.0.sql
+#10 0.144 -rw-r--r-- 1 root root   5392 Dec 29 06:17 /usr/share/postgresql/18/extension/pg_trickle--0.13.0--0.14.0.sql
+#10 0.144 -rw-r--r-- 1 root root   5451 Dec 29 06:17 /usr/share/postgresql/18/extension/pg_trickle--0.1.3--0.2.0.sql
+#10 0.144 -rw-r--r-- 1 root root  47668 Dec 29 09:07 /usr/share/postgresql/18/extension/pg_trickle--0.13.0.sql
+#10 0.144 -rw-r--r-- 1 root root  18392 Dec 29 09:07 /usr/share/postgresql/18/extension/pg_trickle--0.1.3.sql
+#10 0.144 -rw-r--r-- 1 root root   2415 Dec 29 06:17 /usr/share/postgresql/18/extension/pg_trickle--0.14.0--0.15.0.sql
+#10 0.144 -rw-r--r-- 1 root root  50457 Dec 29 09:07 /usr/share/postgresql/18/extension/pg_trickle--0.14.0.sql
+#10 0.144 -rw-r--r-- 1 root root   1925 Dec 29 06:17 /usr/share/postgresql/18/extension/pg_trickle--0.15.0--0.16.0.sql
+#10 0.144 -rw-r--r-- 1 root root  50827 Dec 29 09:07 /usr/share/postgresql/18/extension/pg_trickle--0.15.0.sql
+#10 0.144 -rw-r--r-- 1 root root    113 Dec 29 06:17 /usr/share/postgresql/18/extension/pg_trickle--0.16.0--0.17.0.sql
+#10 0.144 -rw-r--r-- 1 root root  51405 Dec 29 09:07 /usr/share/postgresql/18/extension/pg_trickle--0.16.0.sql
+#10 0.144 -rw-r--r-- 1 root root   1187 Dec 29 06:17 /usr/share/postgresql/18/extension/pg_trickle--0.17.0--0.18.0.sql
+#10 0.144 -rw-r--r-- 1 root root  51405 Dec 29 09:07 /usr/share/postgresql/18/extension/pg_trickle--0.17.0.sql
+#10 0.144 -rw-r--r-- 1 root root   4256 Dec 29 06:17 /usr/share/postgresql/18/extension/pg_trickle--0.18.0--0.19.0.sql
+#10 0.144 -rw-r--r-- 1 root root  53251 Dec 29 09:07 /usr/share/postgresql/18/extension/pg_trickle--0.18.0.sql
+#10 0.144 -rw-r--r-- 1 root root   3675 Dec 29 06:17 /usr/share/postgresql/18/extension/pg_trickle--0.19.0--0.20.0.sql
+#10 0.144 -rw-r--r-- 1 root root  54186 Dec 29 09:07 /usr/share/postgresql/18/extension/pg_trickle--0.19.0.sql
+#10 0.144 -rw-r--r-- 1 root root   9199 Dec 29 06:17 /usr/share/postgresql/18/extension/pg_trickle--0.20.0--0.21.0.sql
+#10 0.144 -rw-r--r-- 1 root root   1346 Dec 29 06:17 /usr/share/postgresql/18/extension/pg_trickle--0.2.0--0.2.1.sql
+#10 0.144 -rw-r--r-- 1 root root  56700 Dec 29 09:07 /usr/share/postgresql/18/extension/pg_trickle--0.20.0.sql
+#10 0.144 -rw-r--r-- 1 root root  22647 Dec 29 09:07 /usr/share/postgresql/18/extension/pg_trickle--0.2.0.sql
+#10 0.144 -rw-r--r-- 1 root root   3661 Dec 29 06:17 /usr/share/postgresql/18/extension/pg_trickle--0.21.0--0.22.0.sql
+#10 0.144 -rw-r--r-- 1 root root   2289 Dec 29 06:17 /usr/share/postgresql/18/extension/pg_trickle--0.2.1--0.2.2.sql
+#10 0.144 -rw-r--r-- 1 root root  65899 Dec 29 09:07 /usr/share/postgresql/18/extension/pg_trickle--0.21.0.sql
+#10 0.144 -rw-r--r-- 1 root root  22753 Dec 29 09:07 /usr/share/postgresql/18/extension/pg_trickle--0.2.1.sql
+#10 0.144 -rw-r--r-- 1 root root   1710 Dec 29 06:17 /usr/share/postgresql/18/extension/pg_trickle--0.22.0--0.23.0.sql
+#10 0.144 -rw-r--r-- 1 root root   4966 Dec 29 06:17 /usr/share/postgresql/18/extension/pg_trickle--0.2.2--0.2.3.sql
+#10 0.144 -rw-r--r-- 1 root root  65864 Dec 29 09:07 /usr/share/postgresql/18/extension/pg_trickle--0.22.0.sql
+#10 0.144 -rw-r--r-- 1 root root  22819 Dec 29 09:07 /usr/share/postgresql/18/extension/pg_trickle--0.2.2.sql
+#10 0.144 -rw-r--r-- 1 root root   3894 Dec 29 06:17 /usr/share/postgresql/18/extension/pg_trickle--0.23.0--0.24.0.sql
+#10 0.144 -rw-r--r-- 1 root root   1360 Dec 29 06:17 /usr/share/postgresql/18/extension/pg_trickle--0.2.3--0.3.0.sql
+#10 0.144 -rw-r--r-- 1 root root  66888 Dec 29 09:07 /usr/share/postgresql/18/extension/pg_trickle--0.23.0.sql
+#10 0.144 -rw-r--r-- 1 root root  23867 Dec 29 09:07 /usr/share/postgresql/18/extension/pg_trickle--0.2.3.sql
+#10 0.144 -rw-r--r-- 1 root root   3080 Dec 29 06:17 /usr/share/postgresql/18/extension/pg_trickle--0.24.0--0.25.0.sql
+#10 0.144 -rw-r--r-- 1 root root  66961 Dec 29 09:07 /usr/share/postgresql/18/extension/pg_trickle--0.24.0.sql
+#10 0.144 -rw-r--r-- 1 root root   1877 Dec 29 06:17 /usr/share/postgresql/18/extension/pg_trickle--0.25.0--0.26.0.sql
+#10 0.144 -rw-r--r-- 1 root root  67499 Dec 29 09:07 /usr/share/postgresql/18/extension/pg_trickle--0.25.0.sql
+#10 0.144 -rw-r--r-- 1 root root   7661 Dec 29 06:17 /usr/share/postgresql/18/extension/pg_trickle--0.26.0--0.27.0.sql
+#10 0.144 -rw-r--r-- 1 root root  67791 Dec 29 09:07 /usr/share/postgresql/18/extension/pg_trickle--0.26.0.sql
+#10 0.144 -rw-r--r-- 1 root root  26413 Dec 29 06:17 /usr/share/postgresql/18/extension/pg_trickle--0.27.0--0.28.0.sql
+#10 0.144 -rw-r--r-- 1 root root  67200 Dec 29 09:07 /usr/share/postgresql/18/extension/pg_trickle--0.27.0.sql
+#10 0.144 -rw-r--r-- 1 root root  17309 Dec 29 06:17 /usr/share/postgresql/18/extension/pg_trickle--0.28.0--0.29.0.sql
+#10 0.144 -rw-r--r-- 1 root root  84625 Dec 29 09:07 /usr/share/postgresql/18/extension/pg_trickle--0.28.0.sql
+#10 0.144 -rw-r--r-- 1 root root    786 Dec 29 06:17 /usr/share/postgresql/18/extension/pg_trickle--0.29.0--0.30.0.sql
+#10 0.144 -rw-r--r-- 1 root root  93838 Dec 29 09:07 /usr/share/postgresql/18/extension/pg_trickle--0.29.0.sql
+#10 0.144 -rw-r--r-- 1 root root   1924 Dec 29 06:17 /usr/share/postgresql/18/extension/pg_trickle--0.30.0--0.31.0.sql
+#10 0.144 -rw-r--r-- 1 root root   3550 Dec 29 06:17 /usr/share/postgresql/18/extension/pg_trickle--0.3.0--0.4.0.sql
+#10 0.144 -rw-r--r-- 1 root root  94321 Dec 29 09:07 /usr/share/postgresql/18/extension/pg_trickle--0.30.0.sql
+#10 0.144 -rw-r--r-- 1 root root  23867 Dec 29 09:07 /usr/share/postgresql/18/extension/pg_trickle--0.3.0.sql
+#10 0.144 -rw-r--r-- 1 root root  14428 Dec 29 06:17 /usr/share/postgresql/18/extension/pg_trickle--0.31.0--0.32.0.sql
+#10 0.144 -rw-r--r-- 1 root root  94877 Dec 29 09:07 /usr/share/postgresql/18/extension/pg_trickle--0.31.0.sql
+#10 0.144 -rw-r--r-- 1 root root   9670 Dec 29 06:17 /usr/share/postgresql/18/extension/pg_trickle--0.32.0--0.33.0.sql
+#10 0.144 -rw-r--r-- 1 root root  95969 Dec 29 09:07 /usr/share/postgresql/18/extension/pg_trickle--0.32.0.sql
+#10 0.144 -rw-r--r-- 1 root root   3718 Dec 29 06:17 /usr/share/postgresql/18/extension/pg_trickle--0.33.0--0.34.0.sql
+#10 0.144 -rw-r--r-- 1 root root  98536 Dec 29 09:07 /usr/share/postgresql/18/extension/pg_trickle--0.33.0.sql
+#10 0.144 -rw-r--r-- 1 root root   3584 Dec 29 06:17 /usr/share/postgresql/18/extension/pg_trickle--0.34.0--0.35.0.sql
+#10 0.144 -rw-r--r-- 1 root root  99187 Dec 29 09:07 /usr/share/postgresql/18/extension/pg_trickle--0.34.0.sql
+#10 0.144 -rw-r--r-- 1 root root   4928 Dec 29 06:17 /usr/share/postgresql/18/extension/pg_trickle--0.35.0--0.36.0.sql
+#10 0.144 -rw-r--r-- 1 root root 102015 Dec 29 09:07 /usr/share/postgresql/18/extension/pg_trickle--0.35.0.sql
+#10 0.144 -rw-r--r-- 1 root root   2957 Dec 29 06:17 /usr/share/postgresql/18/extension/pg_trickle--0.36.0--0.37.0.sql
+#10 0.144 -rw-r--r-- 1 root root 103970 Dec 29 09:07 /usr/share/postgresql/18/extension/pg_trickle--0.36.0.sql
+#10 0.144 -rw-r--r-- 1 root root    184 Dec 29 06:17 /usr/share/postgresql/18/extension/pg_trickle--0.37.0--0.38.0.sql
+#10 0.144 -rw-r--r-- 1 root root 103970 Dec 29 09:07 /usr/share/postgresql/18/extension/pg_trickle--0.37.0.sql
+#10 0.144 -rw-r--r-- 1 root root   1485 Dec 29 06:17 /usr/share/postgresql/18/extension/pg_trickle--0.38.0--0.39.0.sql
+#10 0.144 -rw-r--r-- 1 root root 103970 Dec 29 09:07 /usr/share/postgresql/18/extension/pg_trickle--0.38.0.sql
+#10 0.144 -rw-r--r-- 1 root root   1499 Dec 29 06:17 /usr/share/postgresql/18/extension/pg_trickle--0.39.0--0.40.0.sql
+#10 0.144 -rw-r--r-- 1 root root 104331 Dec 29 09:07 /usr/share/postgresql/18/extension/pg_trickle--0.39.0.sql
+#10 0.144 -rw-r--r-- 1 root root  25968 Dec 29 06:17 /usr/share/postgresql/18/extension/pg_trickle--0.40.0--0.47.0.sql
+#10 0.144 -rw-r--r-- 1 root root  31981 Dec 29 06:17 /usr/share/postgresql/18/extension/pg_trickle--0.40.0--0.48.0.sql
+#10 0.144 -rw-r--r-- 1 root root  32631 Dec 29 06:17 /usr/share/postgresql/18/extension/pg_trickle--0.40.0--0.49.0.sql
+#10 0.144 -rw-r--r-- 1 root root   5646 Dec 29 06:17 /usr/share/postgresql/18/extension/pg_trickle--0.4.0--0.5.0.sql
+#10 0.144 -rw-r--r-- 1 root root 104331 Dec 29 09:07 /usr/share/postgresql/18/extension/pg_trickle--0.40.0.sql
+#10 0.144 -rw-r--r-- 1 root root  26995 Dec 29 09:07 /usr/share/postgresql/18/extension/pg_trickle--0.4.0.sql
+#10 0.144 -rw-r--r-- 1 root root  24658 Dec 29 06:17 /usr/share/postgresql/18/extension/pg_trickle--0.41.0--0.47.0.sql
+#10 0.144 -rw-r--r-- 1 root root  30680 Dec 29 06:17 /usr/share/postgresql/18/extension/pg_trickle--0.41.0--0.48.0.sql
+#10 0.144 -rw-r--r-- 1 root root  31330 Dec 29 06:17 /usr/share/postgresql/18/extension/pg_trickle--0.41.0--0.49.0.sql
+#10 0.144 -rw-r--r-- 1 root root 104331 Dec 29 09:07 /usr/share/postgresql/18/extension/pg_trickle--0.41.0.sql
+#10 0.144 -rw-r--r-- 1 root root  23819 Dec 29 06:17 /usr/share/postgresql/18/extension/pg_trickle--0.42.0--0.47.0.sql
+#10 0.144 -rw-r--r-- 1 root root  29850 Dec 29 06:17 /usr/share/postgresql/18/extension/pg_trickle--0.42.0--0.48.0.sql
+#10 0.144 -rw-r--r-- 1 root root  30500 Dec 29 06:17 /usr/share/postgresql/18/extension/pg_trickle--0.42.0--0.49.0.sql
+#10 0.144 -rw-r--r-- 1 root root 104644 Dec 29 09:07 /usr/share/postgresql/18/extension/pg_trickle--0.42.0.sql
+#10 0.144 -rw-r--r-- 1 root root  21683 Dec 29 06:17 /usr/share/postgresql/18/extension/pg_trickle--0.43.0--0.47.0.sql
+#10 0.144 -rw-r--r-- 1 root root  27723 Dec 29 06:17 /usr/share/postgresql/18/extension/pg_trickle--0.43.0--0.48.0.sql
+#10 0.144 -rw-r--r-- 1 root root  28373 Dec 29 06:17 /usr/share/postgresql/18/extension/pg_trickle--0.43.0--0.49.0.sql
+#10 0.144 -rw-r--r-- 1 root root 105316 Dec 29 09:07 /usr/share/postgresql/18/extension/pg_trickle--0.43.0.sql
+#10 0.144 -rw-r--r-- 1 root root  19542 Dec 29 06:17 /usr/share/postgresql/18/extension/pg_trickle--0.44.0--0.47.0.sql
+#10 0.144 -rw-r--r-- 1 root root  25591 Dec 29 06:17 /usr/share/postgresql/18/extension/pg_trickle--0.44.0--0.48.0.sql
+#10 0.144 -rw-r--r-- 1 root root  26241 Dec 29 06:17 /usr/share/postgresql/18/extension/pg_trickle--0.44.0--0.49.0.sql
+#10 0.144 -rw-r--r-- 1 root root 105316 Dec 29 09:07 /usr/share/postgresql/18/extension/pg_trickle--0.44.0.sql
+#10 0.144 -rw-r--r-- 1 root root  10133 Dec 29 06:17 /usr/share/postgresql/18/extension/pg_trickle--0.45.0--0.46.0.sql
+#10 0.144 -rw-r--r-- 1 root root 105757 Dec 29 09:07 /usr/share/postgresql/18/extension/pg_trickle--0.45.0.sql
+#10 0.144 -rw-r--r-- 1 root root   4987 Dec 29 06:17 /usr/share/postgresql/18/extension/pg_trickle--0.46.0--0.47.0.sql
+#10 0.144 -rw-r--r-- 1 root root  11148 Dec 29 06:17 /usr/share/postgresql/18/extension/pg_trickle--0.46.0--0.48.0.sql
+#10 0.144 -rw-r--r-- 1 root root  11798 Dec 29 06:17 /usr/share/postgresql/18/extension/pg_trickle--0.46.0--0.49.0.sql
+#10 0.144 -rw-r--r-- 1 root root  80254 Dec 29 09:07 /usr/share/postgresql/18/extension/pg_trickle--0.46.0.sql
+#10 0.144 -rw-r--r-- 1 root root   6065 Dec 29 06:17 /usr/share/postgresql/18/extension/pg_trickle--0.47.0--0.48.0.sql
+#10 0.144 -rw-r--r-- 1 root root   6715 Dec 29 06:17 /usr/share/postgresql/18/extension/pg_trickle--0.47.0--0.49.0.sql
+#10 0.144 -rw-r--r-- 1 root root  81695 Dec 29 09:07 /usr/share/postgresql/18/extension/pg_trickle--0.47.0.sql
+#10 0.144 -rw-r--r-- 1 root root    650 Dec 29 06:17 /usr/share/postgresql/18/extension/pg_trickle--0.48.0--0.49.0.sql
+#10 0.144 -rw-r--r-- 1 root root  85621 Dec 29 09:07 /usr/share/postgresql/18/extension/pg_trickle--0.48.0.sql
+#10 0.144 -rw-r--r-- 1 root root    571 Dec 29 06:17 /usr/share/postgresql/18/extension/pg_trickle--0.49.0--0.49.1.sql
+#10 0.144 -rw-r--r-- 1 root root  85621 Dec 29 09:07 /usr/share/postgresql/18/extension/pg_trickle--0.49.0.sql
+#10 0.144 -rw-r--r-- 1 root root   1581 Dec 29 06:17 /usr/share/postgresql/18/extension/pg_trickle--0.49.1--0.50.0.sql
+#10 0.144 -rw-r--r-- 1 root root  85621 Dec 29 09:07 /usr/share/postgresql/18/extension/pg_trickle--0.49.1.sql
+#10 0.144 -rw-r--r-- 1 root root   1173 Dec 29 06:17 /usr/share/postgresql/18/extension/pg_trickle--0.50.0--0.51.0.sql
+#10 0.144 -rw-r--r-- 1 root root   2194 Dec 29 06:17 /usr/share/postgresql/18/extension/pg_trickle--0.5.0--0.6.0.sql
+#10 0.144 -rw-r--r-- 1 root root  86052 Dec 29 09:07 /usr/share/postgresql/18/extension/pg_trickle--0.50.0.sql
+#10 0.144 -rw-r--r-- 1 root root  31489 Dec 29 09:07 /usr/share/postgresql/18/extension/pg_trickle--0.5.0.sql
+#10 0.144 -rw-r--r-- 1 root root   1003 Dec 29 06:17 /usr/share/postgresql/18/extension/pg_trickle--0.51.0--0.52.0.sql
+#10 0.144 -rw-r--r-- 1 root root  86052 Dec 29 09:07 /usr/share/postgresql/18/extension/pg_trickle--0.51.0.sql
+#10 0.144 -rw-r--r-- 1 root root    997 Dec 29 06:17 /usr/share/postgresql/18/extension/pg_trickle--0.52.0--0.53.0.sql
+#10 0.144 -rw-r--r-- 1 root root  86052 Dec 29 09:07 /usr/share/postgresql/18/extension/pg_trickle--0.52.0.sql
+#10 0.144 -rw-r--r-- 1 root root    747 Dec 29 06:17 /usr/share/postgresql/18/extension/pg_trickle--0.53.0--0.54.0.sql
+#10 0.144 -rw-r--r-- 1 root root  86052 Dec 29 09:07 /usr/share/postgresql/18/extension/pg_trickle--0.53.0.sql
+#10 0.144 -rw-r--r-- 1 root root    826 Dec 29 06:17 /usr/share/postgresql/18/extension/pg_trickle--0.54.0--0.55.0.sql
+#10 0.144 -rw-r--r-- 1 root root  86052 Dec 29 09:07 /usr/share/postgresql/18/extension/pg_trickle--0.54.0.sql
+#10 0.144 -rw-r--r-- 1 root root   1161 Dec 29 06:17 /usr/share/postgresql/18/extension/pg_trickle--0.55.0--0.56.0.sql
+#10 0.144 -rw-r--r-- 1 root root  86052 Dec 29 09:07 /usr/share/postgresql/18/extension/pg_trickle--0.55.0.sql
+#10 0.144 -rw-r--r-- 1 root root   1401 Dec 29 06:17 /usr/share/postgresql/18/extension/pg_trickle--0.56.0--0.57.0.sql
+#10 0.144 -rw-r--r-- 1 root root  86052 Dec 29 09:07 /usr/share/postgresql/18/extension/pg_trickle--0.56.0.sql
+#10 0.144 -rw-r--r-- 1 root root   1424 Dec 29 06:17 /usr/share/postgresql/18/extension/pg_trickle--0.57.0--0.58.0.sql
+#10 0.144 -rw-r--r-- 1 root root  86052 Dec 29 09:07 /usr/share/postgresql/18/extension/pg_trickle--0.57.0.sql
+#10 0.144 -rw-r--r-- 1 root root    844 Dec 29 06:17 /usr/share/postgresql/18/extension/pg_trickle--0.58.0--0.59.0.sql
+#10 0.144 -rw-r--r-- 1 root root  86052 Dec 29 09:07 /usr/share/postgresql/18/extension/pg_trickle--0.58.0.sql
+#10 0.144 -rw-r--r-- 1 root root    227 Dec 29 06:17 /usr/share/postgresql/18/extension/pg_trickle--0.59.0--0.60.0.sql
+#10 0.144 -rw-r--r-- 1 root root  86457 Dec 29 09:07 /usr/share/postgresql/18/extension/pg_trickle--0.59.0.sql
+#10 0.144 -rw-r--r-- 1 root root    296 Dec 29 06:17 /usr/share/postgresql/18/extension/pg_trickle--0.60.0--0.61.0.sql
+#10 0.144 -rw-r--r-- 1 root root   4804 Dec 29 06:17 /usr/share/postgresql/18/extension/pg_trickle--0.6.0--0.7.0.sql
+#10 0.144 -rw-r--r-- 1 root root  86457 Dec 29 09:07 /usr/share/postgresql/18/extension/pg_trickle--0.60.0.sql
+#10 0.144 -rw-r--r-- 1 root root  33199 Dec 29 09:07 /usr/share/postgresql/18/extension/pg_trickle--0.6.0.sql
+#10 0.144 -rw-r--r-- 1 root root   3393 Dec 29 06:17 /usr/share/postgresql/18/extension/pg_trickle--0.61.0--0.62.0.sql
+#10 0.144 -rw-r--r-- 1 root root  86457 Dec 29 09:07 /usr/share/postgresql/18/extension/pg_trickle--0.61.0.sql
+#10 0.144 -rw-r--r-- 1 root root   1273 Dec 29 06:17 /usr/share/postgresql/18/extension/pg_trickle--0.62.0--0.63.0.sql
+#10 0.144 -rw-r--r-- 1 root root  87860 Dec 29 09:07 /usr/share/postgresql/18/extension/pg_trickle--0.62.0.sql
+#10 0.144 -rw-r--r-- 1 root root   1375 Dec 29 06:17 /usr/share/postgresql/18/extension/pg_trickle--0.63.0--0.64.0.sql
+#10 0.144 -rw-r--r-- 1 root root  87860 Dec 29 09:07 /usr/share/postgresql/18/extension/pg_trickle--0.63.0.sql
+#10 0.144 -rw-r--r-- 1 root root   3245 Dec 29 06:17 /usr/share/postgresql/18/extension/pg_trickle--0.64.0--0.65.0.sql
+#10 0.144 -rw-r--r-- 1 root root  87860 Dec 29 09:07 /usr/share/postgresql/18/extension/pg_trickle--0.64.0.sql
+#10 0.144 -rw-r--r-- 1 root root   8457 Dec 29 06:17 /usr/share/postgresql/18/extension/pg_trickle--0.65.0--0.66.0.sql
+#10 0.144 -rw-r--r-- 1 root root  88073 Dec 29 09:07 /usr/share/postgresql/18/extension/pg_trickle--0.65.0.sql
+#10 0.144 -rw-r--r-- 1 root root   3597 Dec 29 06:17 /usr/share/postgresql/18/extension/pg_trickle--0.66.0--0.67.0.sql
+#10 0.144 -rw-r--r-- 1 root root  88995 Dec 29 09:07 /usr/share/postgresql/18/extension/pg_trickle--0.66.0.sql
+#10 0.144 -rw-r--r-- 1 root root   1684 Dec 29 06:17 /usr/share/postgresql/18/extension/pg_trickle--0.67.0--0.68.0.sql
+#10 0.144 -rw-r--r-- 1 root root  89870 Dec 29 09:07 /usr/share/postgresql/18/extension/pg_trickle--0.67.0.sql
+#10 0.144 -rw-r--r-- 1 root root   3558 Dec 29 06:17 /usr/share/postgresql/18/extension/pg_trickle--0.68.0--0.69.0.sql
+#10 0.144 -rw-r--r-- 1 root root  89889 Dec 29 09:07 /usr/share/postgresql/18/extension/pg_trickle--0.68.0.sql
+#10 0.144 -rw-r--r-- 1 root root   3690 Dec 29 06:17 /usr/share/postgresql/18/extension/pg_trickle--0.69.0--0.70.0.sql
+#10 0.144 -rw-r--r-- 1 root root  90600 Dec 29 09:07 /usr/share/postgresql/18/extension/pg_trickle--0.69.0.sql
+#10 0.144 -rw-r--r-- 1 root root   1117 Dec 29 06:17 /usr/share/postgresql/18/extension/pg_trickle--0.70.0--0.71.0.sql
+#10 0.144 -rw-r--r-- 1 root root    116 Dec 29 06:17 /usr/share/postgresql/18/extension/pg_trickle--0.7.0--0.8.0.sql
+#10 0.144 -rw-r--r-- 1 root root  91075 Dec 29 09:07 /usr/share/postgresql/18/extension/pg_trickle--0.70.0.sql
+#10 0.144 -rw-r--r-- 1 root root  37989 Dec 29 09:07 /usr/share/postgresql/18/extension/pg_trickle--0.7.0.sql
+#10 0.144 -rw-r--r-- 1 root root   2741 Dec 29 06:17 /usr/share/postgresql/18/extension/pg_trickle--0.71.0--0.72.0.sql
+#10 0.144 -rw-r--r-- 1 root root  91075 Dec 29 09:07 /usr/share/postgresql/18/extension/pg_trickle--0.71.0.sql
+#10 0.144 -rw-r--r-- 1 root root   7181 Dec 29 06:17 /usr/share/postgresql/18/extension/pg_trickle--0.72.0--0.73.0.sql
+#10 0.144 -rw-r--r-- 1 root root  92543 Dec 29 09:07 /usr/share/postgresql/18/extension/pg_trickle--0.72.0.sql
+#10 0.144 -rw-r--r-- 1 root root   1357 Dec 29 06:17 /usr/share/postgresql/18/extension/pg_trickle--0.73.0--0.74.0.sql
+#10 0.144 -rw-r--r-- 1 root root  94388 Dec 29 09:07 /usr/share/postgresql/18/extension/pg_trickle--0.73.0.sql
+#10 0.144 -rw-r--r-- 1 root root    954 Dec 29 06:17 /usr/share/postgresql/18/extension/pg_trickle--0.74.0--0.75.0.sql
+#10 0.144 -rw-r--r-- 1 root root  94158 Dec 29 09:07 /usr/share/postgresql/18/extension/pg_trickle--0.74.0.sql
+#10 0.144 -rw-r--r-- 1 root root   4566 Dec 29 06:17 /usr/share/postgresql/18/extension/pg_trickle--0.75.0--0.76.0.sql
+#10 0.144 -rw-r--r-- 1 root root  94158 Dec 29 09:07 /usr/share/postgresql/18/extension/pg_trickle--0.75.0.sql
+#10 0.144 -rw-r--r-- 1 root root   1724 Dec 29 06:17 /usr/share/postgresql/18/extension/pg_trickle--0.76.0--0.77.0.sql
+#10 0.144 -rw-r--r-- 1 root root  90185 Dec 29 09:07 /usr/share/postgresql/18/extension/pg_trickle--0.76.0.sql
+#10 0.144 -rw-r--r-- 1 root root   3411 Dec 29 06:17 /usr/share/postgresql/18/extension/pg_trickle--0.77.0--0.78.0.sql
+#10 0.144 -rw-r--r-- 1 root root  90185 Dec 29 09:07 /usr/share/postgresql/18/extension/pg_trickle--0.77.0.sql
+#10 0.144 -rw-r--r-- 1 root root   5708 Dec 29 06:17 /usr/share/postgresql/18/extension/pg_trickle--0.78.0--0.79.0.sql
+#10 0.144 -rw-r--r-- 1 root root  90897 Dec 29 09:07 /usr/share/postgresql/18/extension/pg_trickle--0.78.0.sql
+#10 0.144 -rw-r--r-- 1 root root   3050 Dec 29 06:17 /usr/share/postgresql/18/extension/pg_trickle--0.79.0--0.80.0.sql
+#10 0.144 -rw-r--r-- 1 root root  92720 Dec 29 09:07 /usr/share/postgresql/18/extension/pg_trickle--0.79.0.sql
+#10 0.144 -rw-r--r-- 1 root root   6934 Dec 29 06:17 /usr/share/postgresql/18/extension/pg_trickle--0.80.0--0.81.0.sql
+#10 0.144 -rw-r--r-- 1 root root    800 Dec 29 06:17 /usr/share/postgresql/18/extension/pg_trickle--0.8.0--0.9.0.sql
+#10 0.144 -rw-r--r-- 1 root root  92830 Dec 29 09:07 /usr/share/postgresql/18/extension/pg_trickle--0.80.0.sql
+#10 0.144 -rw-r--r-- 1 root root  37989 Dec 29 09:07 /usr/share/postgresql/18/extension/pg_trickle--0.8.0.sql
+#10 0.144 -rw-r--r-- 1 root root   3957 Dec 29 06:17 /usr/share/postgresql/18/extension/pg_trickle--0.81.0--0.81.1.sql
+#10 0.144 -rw-r--r-- 1 root root  96467 Dec 29 09:07 /usr/share/postgresql/18/extension/pg_trickle--0.81.0.sql
+#10 0.144 -rw-r--r-- 1 root root   6011 Dec 29 06:17 /usr/share/postgresql/18/extension/pg_trickle--0.81.1--0.82.0.sql
+#10 0.144 -rw-r--r-- 1 root root  97064 Dec 29 09:07 /usr/share/postgresql/18/extension/pg_trickle--0.81.1.sql
+#10 0.144 -rw-r--r-- 1 root root   4909 Dec 29 06:17 /usr/share/postgresql/18/extension/pg_trickle--0.82.0--0.83.0.sql
+#10 0.144 -rw-r--r-- 1 root root  98086 Dec 29 09:07 /usr/share/postgresql/18/extension/pg_trickle--0.82.0.sql
+#10 0.144 -rw-r--r-- 1 root root  15514 Dec 29 06:17 /usr/share/postgresql/18/extension/pg_trickle--0.83.0--0.84.0.sql
+#10 0.144 -rw-r--r-- 1 root root  99033 Dec 29 09:07 /usr/share/postgresql/18/extension/pg_trickle--0.83.0.sql
+#10 0.144 -rw-r--r-- 1 root root   4579 Dec 29 06:17 /usr/share/postgresql/18/extension/pg_trickle--0.84.0--0.85.0.sql
+#10 0.144 -rw-r--r-- 1 root root 112368 Dec 29 09:07 /usr/share/postgresql/18/extension/pg_trickle--0.84.0.sql
+#10 0.144 -rw-r--r-- 1 root root   8945 Dec 29 06:17 /usr/share/postgresql/18/extension/pg_trickle--0.85.0--0.86.0.sql
+#10 0.144 -rw-r--r-- 1 root root 114497 Dec 29 09:07 /usr/share/postgresql/18/extension/pg_trickle--0.85.0.sql
+#10 0.144 -rw-r--r-- 1 root root    458 Dec 29 06:17 /usr/share/postgresql/18/extension/pg_trickle--0.86.0--0.87.0.sql
+#10 0.144 -rw-r--r-- 1 root root 118932 Dec 29 09:07 /usr/share/postgresql/18/extension/pg_trickle--0.86.0.sql
+#10 0.144 -rw-r--r-- 1 root root    158 Dec 29 06:17 /usr/share/postgresql/18/extension/pg_trickle--0.87.0--0.87.1.sql
+#10 0.144 -rw-r--r-- 1 root root 119003 Dec 29 09:07 /usr/share/postgresql/18/extension/pg_trickle--0.87.0.sql
+#10 0.144 -rw-r--r-- 1 root root   1442 Dec 29 06:17 /usr/share/postgresql/18/extension/pg_trickle--0.87.10--0.87.11.sql
+#10 0.144 -rw-r--r-- 1 root root    164 Dec 29 06:17 /usr/share/postgresql/18/extension/pg_trickle--0.87.1--0.87.2.sql
+#10 0.144 -rw-r--r-- 1 root root 120766 Dec 29 09:07 /usr/share/postgresql/18/extension/pg_trickle--0.87.10.sql
+#10 0.144 -rw-r--r-- 1 root root   4346 Dec 29 06:17 /usr/share/postgresql/18/extension/pg_trickle--0.87.11--0.87.12.sql
+#10 0.144 -rw-r--r-- 1 root root 121036 Dec 29 09:07 /usr/share/postgresql/18/extension/pg_trickle--0.87.11.sql
+#10 0.144 -rw-r--r-- 1 root root   2828 Dec 29 06:17 /usr/share/postgresql/18/extension/pg_trickle--0.87.12--0.87.13.sql
+#10 0.144 -rw-r--r-- 1 root root 122139 Dec 29 09:07 /usr/share/postgresql/18/extension/pg_trickle--0.87.12.sql
+#10 0.144 -rw-r--r-- 1 root root    189 Dec 29 06:17 /usr/share/postgresql/18/extension/pg_trickle--0.87.13--0.87.14.sql
+#10 0.144 -rw-r--r-- 1 root root 124032 Dec 29 09:07 /usr/share/postgresql/18/extension/pg_trickle--0.87.13.sql
+#10 0.144 -rw-r--r-- 1 root root    462 Dec 29 06:17 /usr/share/postgresql/18/extension/pg_trickle--0.87.14--0.87.15.sql
+#10 0.144 -rw-r--r-- 1 root root 123856 Dec 29 09:07 /usr/share/postgresql/18/extension/pg_trickle--0.87.14.sql
+#10 0.144 -rw-r--r-- 1 root root   1158 Dec 29 06:17 /usr/share/postgresql/18/extension/pg_trickle--0.87.15--0.87.16.sql
+#10 0.144 -rw-r--r-- 1 root root 124595 Dec 29 09:07 /usr/share/postgresql/18/extension/pg_trickle--0.87.15.sql
+#10 0.144 -rw-r--r-- 1 root root  18140 Dec 29 06:17 /usr/share/postgresql/18/extension/pg_trickle--0.87.16--0.87.17.sql
+#10 0.144 -rw-r--r-- 1 root root 124927 Dec 29 09:07 /usr/share/postgresql/18/extension/pg_trickle--0.87.16.sql
+#10 0.144 -rw-r--r-- 1 root root    651 Dec 29 06:17 /usr/share/postgresql/18/extension/pg_trickle--0.87.17--0.88.0.sql
+#10 0.144 -rw-r--r-- 1 root root 143151 Dec 29 09:07 /usr/share/postgresql/18/extension/pg_trickle--0.87.17.sql
+#10 0.144 -rw-r--r-- 1 root root 119162 Dec 29 09:07 /usr/share/postgresql/18/extension/pg_trickle--0.87.1.sql
+#10 0.144 -rw-r--r-- 1 root root    159 Dec 29 06:17 /usr/share/postgresql/18/extension/pg_trickle--0.87.2--0.87.3.sql
+#10 0.144 -rw-r--r-- 1 root root 118991 Dec 29 09:07 /usr/share/postgresql/18/extension/pg_trickle--0.87.2.sql
+#10 0.144 -rw-r--r-- 1 root root    168 Dec 29 06:17 /usr/share/postgresql/18/extension/pg_trickle--0.87.3--0.87.4.sql
+#10 0.144 -rw-r--r-- 1 root root 118991 Dec 29 09:07 /usr/share/postgresql/18/extension/pg_trickle--0.87.3.sql
+#10 0.144 -rw-r--r-- 1 root root    167 Dec 29 06:17 /usr/share/postgresql/18/extension/pg_trickle--0.87.4--0.87.5.sql
+#10 0.144 -rw-r--r-- 1 root root 118991 Dec 29 09:07 /usr/share/postgresql/18/extension/pg_trickle--0.87.4.sql
+#10 0.144 -rw-r--r-- 1 root root    180 Dec 29 06:17 /usr/share/postgresql/18/extension/pg_trickle--0.87.5--0.87.6.sql
+#10 0.144 -rw-r--r-- 1 root root 119162 Dec 29 09:07 /usr/share/postgresql/18/extension/pg_trickle--0.87.5.sql
+#10 0.144 -rw-r--r-- 1 root root   1845 Dec 29 06:17 /usr/share/postgresql/18/extension/pg_trickle--0.87.6--0.87.7.sql
+#10 0.144 -rw-r--r-- 1 root root 119162 Dec 29 09:07 /usr/share/postgresql/18/extension/pg_trickle--0.87.6.sql
+#10 0.144 -rw-r--r-- 1 root root    294 Dec 29 06:17 /usr/share/postgresql/18/extension/pg_trickle--0.87.7--0.87.8.sql
+#10 0.144 -rw-r--r-- 1 root root 119447 Dec 29 09:07 /usr/share/postgresql/18/extension/pg_trickle--0.87.7.sql
+#10 0.144 -rw-r--r-- 1 root root   2337 Dec 29 06:17 /usr/share/postgresql/18/extension/pg_trickle--0.87.8--0.87.9.sql
+#10 0.144 -rw-r--r-- 1 root root 119447 Dec 29 09:07 /usr/share/postgresql/18/extension/pg_trickle--0.87.8.sql
+#10 0.144 -rw-r--r-- 1 root root   6527 Dec 29 06:17 /usr/share/postgresql/18/extension/pg_trickle--0.87.9--0.87.10.sql
+#10 0.144 -rw-r--r-- 1 root root 119648 Dec 29 09:07 /usr/share/postgresql/18/extension/pg_trickle--0.87.9.sql
+#10 0.144 -rw-r--r-- 1 root root   1508 Dec 29 06:17 /usr/share/postgresql/18/extension/pg_trickle--0.88.0--0.89.0.sql
+#10 0.144 -rw-r--r-- 1 root root 143695 Dec 29 09:07 /usr/share/postgresql/18/extension/pg_trickle--0.88.0.sql
+#10 0.144 -rw-r--r-- 1 root root  10202 Dec 29 06:17 /usr/share/postgresql/18/extension/pg_trickle--0.89.0--0.90.0.sql
+#10 0.144 -rw-r--r-- 1 root root 145452 Dec 29 09:07 /usr/share/postgresql/18/extension/pg_trickle--0.89.0.sql
+#10 0.144 -rw-r--r-- 1 root root    961 Dec 29 06:17 /usr/share/postgresql/18/extension/pg_trickle--0.90.0--0.91.0.sql
+#10 0.144 -rw-r--r-- 1 root root   4898 Dec 29 06:17 /usr/share/postgresql/18/extension/pg_trickle--0.9.0--0.10.0.sql
+#10 0.144 -rw-r--r-- 1 root root 150232 Dec 29 09:07 /usr/share/postgresql/18/extension/pg_trickle--0.90.0.sql
+#10 0.144 -rw-r--r-- 1 root root  38725 Dec 29 09:07 /usr/share/postgresql/18/extension/pg_trickle--0.9.0.sql
+#10 0.144 -rw-r--r-- 1 root root   3214 Dec 29 06:17 /usr/share/postgresql/18/extension/pg_trickle--0.91.0--0.92.0.sql
+#10 0.144 -rw-r--r-- 1 root root 151252 Dec 29 09:07 /usr/share/postgresql/18/extension/pg_trickle--0.91.0.sql
+#10 0.144 -rw-r--r-- 1 root root  11232 Dec 29 06:17 /usr/share/postgresql/18/extension/pg_trickle--0.92.0--0.93.0.sql
+#10 0.144 -rw-r--r-- 1 root root 153878 Dec 29 09:07 /usr/share/postgresql/18/extension/pg_trickle--0.92.0.sql
+#10 0.144 -rw-r--r-- 1 root root    946 Dec 29 06:17 /usr/share/postgresql/18/extension/pg_trickle--0.93.0--0.94.0.sql
+#10 0.144 -rw-r--r-- 1 root root 159475 Dec 29 09:07 /usr/share/postgresql/18/extension/pg_trickle--0.93.0.sql
+#10 0.144 -rw-r--r-- 1 root root   7348 Dec 29 06:17 /usr/share/postgresql/18/extension/pg_trickle--0.94.0--0.95.0.sql
+#10 0.144 -rw-r--r-- 1 root root 160136 Dec 29 09:07 /usr/share/postgresql/18/extension/pg_trickle--0.94.0.sql
+#10 0.144 -rw-r--r-- 1 root root   4425 Dec 29 06:17 /usr/share/postgresql/18/extension/pg_trickle--0.95.0--0.96.0.sql
+#10 0.144 -rw-r--r-- 1 root root 169471 Dec 29 09:07 /usr/share/postgresql/18/extension/pg_trickle--0.95.0.sql
+#10 0.144 -rw-r--r-- 1 root root    369 Dec 29 06:17 /usr/share/postgresql/18/extension/pg_trickle--0.96.0--0.97.0.sql
+#10 0.144 -rw-r--r-- 1 root root 174333 Dec 29 09:07 /usr/share/postgresql/18/extension/pg_trickle--0.96.0.sql
+#10 0.144 -rw-r--r-- 1 root root   1397 Dec 29 06:17 /usr/share/postgresql/18/extension/pg_trickle--0.97.0--0.98.0.sql
+#10 0.144 -rw-r--r-- 1 root root 174528 Dec 29 09:07 /usr/share/postgresql/18/extension/pg_trickle--0.97.0.sql
+#10 0.144 -rw-r--r-- 1 root root    200 Dec 29 06:17 /usr/share/postgresql/18/extension/pg_trickle--0.98.0--0.98.1.sql
+#10 0.144 -rw-r--r-- 1 root root 174815 Dec 29 09:07 /usr/share/postgresql/18/extension/pg_trickle--0.98.0.sql
+#10 0.144 -rw-r--r-- 1 root root    188 Dec 29 06:17 /usr/share/postgresql/18/extension/pg_trickle--0.98.1--0.99.0.sql
+#10 0.144 -rw-r--r-- 1 root root 174815 Dec 29 09:07 /usr/share/postgresql/18/extension/pg_trickle--0.98.1.sql
+#10 0.144 -rw-r--r-- 1 root root    187 Dec 29 06:17 /usr/share/postgresql/18/extension/pg_trickle--0.99.0--0.100.0.sql
+#10 0.144 -rw-r--r-- 1 root root 174612 Dec 29 09:07 /usr/share/postgresql/18/extension/pg_trickle--0.99.0.sql
+#10 0.144 -rw-r--r-- 1 root root    205 Dec 29 09:07 /usr/share/postgresql/18/extension/pg_trickle.control
+#10 0.146 ===========================================
+#10 DONE 0.2s
+
+#11 exporting to image
+#11 exporting layers
+#11 exporting layers 0.3s done
+#11 exporting manifest sha256:51f0e595a9f19e951987b80b438b46d1421355a879f7678510bd1e10974b3053 done
+#11 exporting config sha256:5fdc244eca816b177df351fbd32b1e41499ea617b8fdbf67457a66be22054fc6 done
+#11 exporting attestation manifest sha256:0c463a6f397233bab90f7c2a1471b124af98f1f77dab34510a0b4a5df19fe88c done
+#11 exporting manifest list sha256:97253e758c1f68bc6b85b6f77e03ffe71da15aa2a0b08012f17c83e4b396fb5d done
+#11 naming to docker.io/library/pg_trickle_upgrade_e2e:pr1891-srcguard-7260228-01083-amd64 done
+#11 DONE 0.4s
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+  ✓ Image built: pg_trickle_upgrade_e2e:pr1891-srcguard-7260228-01083-amd64
+  Upgrade path: 0.108.3 → 0.111.0
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+To test manually:
+  docker run --rm -d --name pgs-upgrade -e POSTGRES_PASSWORD=postgres -p 15432:5432 pg_trickle_upgrade_e2e:pr1891-srcguard-7260228-01083-amd64
+  sleep 3
+  psql -h localhost -p 15432 -U postgres -c "CREATE EXTENSION pg_trickle VERSION '0.108.3';"
+  psql -h localhost -p 15432 -U postgres -c "ALTER EXTENSION pg_trickle UPDATE TO '0.111.0';"
+  docker stop pgs-upgrade

@@ -1,0 +1,1074 @@
+{
+  "schema": "pg-trickle-test-invocation-v1",
+  "invocation_id": "0001-dvm-component-7260228-9e822b35",
+  "seq": 1,
+  "label": "dvm-component-7260228",
+  "runner": "nextest",
+  "run_id": "pr1891-7260228-dvm-component",
+  "run_attempt": "1",
+  "commit_sha": "7260228fd091eb27c3ad210650b5fe5dc44cdd60",
+  "job_name": "dvm-component",
+  "command": [
+    "cargo",
+    "nextest",
+    "run",
+    "--test",
+    "dvm_aggregate_execution_tests",
+    "--test",
+    "dvm_full_join_tests",
+    "--test",
+    "dvm_join_tests",
+    "--test",
+    "dvm_natural_join_tests",
+    "--test",
+    "dvm_nested_full_join_tests",
+    "--test",
+    "dvm_nested_left_join_tests",
+    "--test",
+    "dvm_nested_natural_join_tests",
+    "--test",
+    "dvm_outer_join_tests",
+    "--test",
+    "dvm_semijoin_antijoin_tests",
+    "--test",
+    "dvm_set_multiset_tests",
+    "--test",
+    "dvm_window_scalar_subquery_tests",
+    "--features",
+    "pg18"
+  ],
+  "exit_code": 0,
+  "status": "ok",
+  "error": null,
+  "expected_targets": [
+    "dvm_aggregate_execution_tests",
+    "dvm_full_join_tests",
+    "dvm_join_tests",
+    "dvm_natural_join_tests",
+    "dvm_nested_full_join_tests",
+    "dvm_nested_left_join_tests",
+    "dvm_nested_natural_join_tests",
+    "dvm_outer_join_tests",
+    "dvm_semijoin_antijoin_tests",
+    "dvm_set_multiset_tests",
+    "dvm_window_scalar_subquery_tests"
+  ],
+  "expected_cases": [],
+  "missing_expected_cases": [],
+  "allow_zero_tests": false,
+  "attempt": 1,
+  "junit_file": "0001-dvm-component-7260228-9e822b35.junit.xml",
+  "junit_sha256": "4cca9bfc14017b2af35a07a9d6dc60e66d742ea7298fd30e7471be170b296249",
+  "counts": {
+    "tests": 100,
+    "passed": 100,
+    "failed": 0,
+    "errors": 0,
+    "skipped": 0,
+    "flaky_reruns": 0
+  },
+  "observed_cases": [
+    {
+      "id": "dvm_aggregate_execution_tests::cdc_elision::tests::unknown_types_and_unequal_images_retain_changes",
+      "classname": "pg_trickle::dvm_aggregate_execution_tests",
+      "name": "cdc_elision::tests::unknown_types_and_unequal_images_retain_changes",
+      "status": "passed",
+      "time": 0.018,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "dvm_aggregate_execution_tests::join_plan::tests::admits_bytea_equality_and_rejects_unknown_types",
+      "classname": "pg_trickle::dvm_aggregate_execution_tests",
+      "name": "join_plan::tests::admits_bytea_equality_and_rejects_unknown_types",
+      "status": "passed",
+      "time": 0.018,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "dvm_aggregate_execution_tests::cdc_elision::tests::test_cdc_scan_endpoints_require_matching_initial_final_and_event_actions",
+      "classname": "pg_trickle::dvm_aggregate_execution_tests",
+      "name": "cdc_elision::tests::test_cdc_scan_endpoints_require_matching_initial_final_and_event_actions",
+      "status": "passed",
+      "time": 0.018,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "dvm_aggregate_execution_tests::cdc_elision::tests::fixed_width_cdc_types_skip_binary_serialization",
+      "classname": "pg_trickle::dvm_aggregate_execution_tests",
+      "name": "cdc_elision::tests::fixed_width_cdc_types_skip_binary_serialization",
+      "status": "passed",
+      "time": 0.018,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "dvm_aggregate_execution_tests::cdc_elision::tests::compaction_prune_decision_matches_endpoint_sql_for_ranked_rows",
+      "classname": "pg_trickle::dvm_aggregate_execution_tests",
+      "name": "cdc_elision::tests::compaction_prune_decision_matches_endpoint_sql_for_ranked_rows",
+      "status": "passed",
+      "time": 0.019,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "dvm_aggregate_execution_tests::join_plan::tests::nested_correction_emits_checked_action_polarity",
+      "classname": "pg_trickle::dvm_aggregate_execution_tests",
+      "name": "join_plan::tests::nested_correction_emits_checked_action_polarity",
+      "status": "passed",
+      "time": 0.019,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "dvm_aggregate_execution_tests::cdc_elision::tests::keyed_action_priority_prefers_the_final_insert_image",
+      "classname": "pg_trickle::dvm_aggregate_execution_tests",
+      "name": "cdc_elision::tests::keyed_action_priority_prefers_the_final_insert_image",
+      "status": "passed",
+      "time": 0.019,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "dvm_aggregate_execution_tests::join_plan::tests::rejects_mixed_snapshots_wrong_signs_and_occurrences",
+      "classname": "pg_trickle::dvm_aggregate_execution_tests",
+      "name": "join_plan::tests::rejects_mixed_snapshots_wrong_signs_and_occurrences",
+      "status": "passed",
+      "time": 0.02,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "dvm_aggregate_execution_tests::cdc_elision::tests::compaction_rejects_missing_identity_shared_consumers_and_truncate_barriers",
+      "classname": "pg_trickle::dvm_aggregate_execution_tests",
+      "name": "cdc_elision::tests::compaction_rejects_missing_identity_shared_consumers_and_truncate_barriers",
+      "status": "passed",
+      "time": 0.027,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "dvm_aggregate_execution_tests::cdc_elision::tests::signed_event_weights_match_complete_image_actions",
+      "classname": "pg_trickle::dvm_aggregate_execution_tests",
+      "name": "cdc_elision::tests::signed_event_weights_match_complete_image_actions",
+      "status": "passed",
+      "time": 0.027,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "dvm_aggregate_execution_tests::lifecycle::tests::test_group_plan_separates_rows_arguments_and_global_empty_output",
+      "classname": "pg_trickle::dvm_aggregate_execution_tests",
+      "name": "lifecycle::tests::test_group_plan_separates_rows_arguments_and_global_empty_output",
+      "status": "passed",
+      "time": 0.018,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "dvm_aggregate_execution_tests::lifecycle::tests::test_visibility_actions_truth_table_payload_and_absent_groups",
+      "classname": "pg_trickle::dvm_aggregate_execution_tests",
+      "name": "lifecycle::tests::test_visibility_actions_truth_table_payload_and_absent_groups",
+      "status": "passed",
+      "time": 0.019,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "dvm_aggregate_execution_tests::test_cdc_keyed_weight_uses_complete_images_without_scalar_equality",
+      "classname": "pg_trickle::dvm_aggregate_execution_tests",
+      "name": "test_cdc_keyed_weight_uses_complete_images_without_scalar_equality",
+      "status": "passed",
+      "time": 1.587,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "dvm_aggregate_execution_tests::test_cdc_keyed_weight_matches_multiro_image_bag_oracle",
+      "classname": "pg_trickle::dvm_aggregate_execution_tests",
+      "name": "test_cdc_keyed_weight_matches_multiro_image_bag_oracle",
+      "status": "passed",
+      "time": 1.624,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "dvm_aggregate_execution_tests::test_diff_aggregate_executes_max_rescan_on_deleted_extremum",
+      "classname": "pg_trickle::dvm_aggregate_execution_tests",
+      "name": "test_diff_aggregate_executes_max_rescan_on_deleted_extremum",
+      "status": "passed",
+      "time": 1.606,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "dvm_aggregate_execution_tests::test_diff_aggregate_executes_json_object_agg_rescan_update",
+      "classname": "pg_trickle::dvm_aggregate_execution_tests",
+      "name": "test_diff_aggregate_executes_json_object_agg_rescan_update",
+      "status": "passed",
+      "time": 1.616,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "dvm_aggregate_execution_tests::test_diff_aggregate_executes_jsonb_agg_rescan_update",
+      "classname": "pg_trickle::dvm_aggregate_execution_tests",
+      "name": "test_diff_aggregate_executes_jsonb_agg_rescan_update",
+      "status": "passed",
+      "time": 1.618,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "dvm_aggregate_execution_tests::test_diff_aggregate_executes_count_star_gain_and_loss",
+      "classname": "pg_trickle::dvm_aggregate_execution_tests",
+      "name": "test_diff_aggregate_executes_count_star_gain_and_loss",
+      "status": "passed",
+      "time": 1.625,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "dvm_aggregate_execution_tests::test_cdc_image_policy_preserves_native_scalar_observations",
+      "classname": "pg_trickle::dvm_aggregate_execution_tests",
+      "name": "test_cdc_image_policy_preserves_native_scalar_observations",
+      "status": "passed",
+      "time": 1.629,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "dvm_aggregate_execution_tests::test_diff_aggregate_executes_avg_rescan_update",
+      "classname": "pg_trickle::dvm_aggregate_execution_tests",
+      "name": "test_diff_aggregate_executes_avg_rescan_update",
+      "status": "passed",
+      "time": 1.629,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "dvm_aggregate_execution_tests::test_diff_aggregate_executes_filtered_count_update",
+      "classname": "pg_trickle::dvm_aggregate_execution_tests",
+      "name": "test_diff_aggregate_executes_filtered_count_update",
+      "status": "passed",
+      "time": 1.628,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "dvm_aggregate_execution_tests::test_diff_aggregate_executes_jsonb_object_agg_rescan_update",
+      "classname": "pg_trickle::dvm_aggregate_execution_tests",
+      "name": "test_diff_aggregate_executes_jsonb_object_agg_rescan_update",
+      "status": "passed",
+      "time": 1.719,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "dvm_aggregate_execution_tests::test_lifecycle_having_sql_uses_total_truth_tests_and_identity_guards",
+      "classname": "pg_trickle::dvm_aggregate_execution_tests",
+      "name": "test_lifecycle_having_sql_uses_total_truth_tests_and_identity_guards",
+      "status": "passed",
+      "time": 0.017,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "dvm_aggregate_execution_tests::test_diff_aggregate_executes_min_rescan_on_deleted_extremum",
+      "classname": "pg_trickle::dvm_aggregate_execution_tests",
+      "name": "test_diff_aggregate_executes_min_rescan_on_deleted_extremum",
+      "status": "passed",
+      "time": 1.188,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "dvm_aggregate_execution_tests::test_lifecycle_visibility_decisions_match_postgresql_bag_differences",
+      "classname": "pg_trickle::dvm_aggregate_execution_tests",
+      "name": "test_lifecycle_visibility_decisions_match_postgresql_bag_differences",
+      "status": "passed",
+      "time": 1.023,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "dvm_aggregate_execution_tests::test_join_endpoint_sql_preserves_images_retractions_and_bag_duplicates",
+      "classname": "pg_trickle::dvm_aggregate_execution_tests",
+      "name": "test_join_endpoint_sql_preserves_images_retractions_and_bag_duplicates",
+      "status": "passed",
+      "time": 1.147,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "dvm_aggregate_execution_tests::test_diff_aggregate_executes_multi_group_mixed_family",
+      "classname": "pg_trickle::dvm_aggregate_execution_tests",
+      "name": "test_diff_aggregate_executes_multi_group_mixed_family",
+      "status": "passed",
+      "time": 1.154,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "dvm_aggregate_execution_tests::test_diff_aggregate_executes_percentile_cont_rescan_update",
+      "classname": "pg_trickle::dvm_aggregate_execution_tests",
+      "name": "test_diff_aggregate_executes_percentile_cont_rescan_update",
+      "status": "passed",
+      "time": 1.155,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "dvm_aggregate_execution_tests::test_diff_aggregate_executes_sum_update_with_balanced_delta",
+      "classname": "pg_trickle::dvm_aggregate_execution_tests",
+      "name": "test_diff_aggregate_executes_sum_update_with_balanced_delta",
+      "status": "passed",
+      "time": 1.152,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "dvm_aggregate_execution_tests::test_diff_aggregate_executes_mode_rescan_update",
+      "classname": "pg_trickle::dvm_aggregate_execution_tests",
+      "name": "test_diff_aggregate_executes_mode_rescan_update",
+      "status": "passed",
+      "time": 1.156,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "dvm_aggregate_execution_tests::test_diff_aggregate_executes_percentile_disc_rescan_update",
+      "classname": "pg_trickle::dvm_aggregate_execution_tests",
+      "name": "test_diff_aggregate_executes_percentile_disc_rescan_update",
+      "status": "passed",
+      "time": 1.154,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "dvm_aggregate_execution_tests::test_lifecycle_group_and_null_plans_match_postgresql_small_bags",
+      "classname": "pg_trickle::dvm_aggregate_execution_tests",
+      "name": "test_lifecycle_group_and_null_plans_match_postgresql_small_bags",
+      "status": "passed",
+      "time": 1.279,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "dvm_aggregate_execution_tests::test_diff_aggregate_executes_string_agg_rescan_update",
+      "classname": "pg_trickle::dvm_aggregate_execution_tests",
+      "name": "test_diff_aggregate_executes_string_agg_rescan_update",
+      "status": "passed",
+      "time": 1.283,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "dvm_aggregate_execution_tests::test_semantic_ternary_partition_and_plan_variation_preserve_bags",
+      "classname": "pg_trickle::dvm_aggregate_execution_tests",
+      "name": "test_semantic_ternary_partition_and_plan_variation_preserve_bags",
+      "status": "passed",
+      "time": 1.159,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "dvm_aggregate_execution_tests::test_semantic_sql_controls_reject_predicate_count_payload_and_join_mutants",
+      "classname": "pg_trickle::dvm_aggregate_execution_tests",
+      "name": "test_semantic_sql_controls_reject_predicate_count_payload_and_join_mutants",
+      "status": "passed",
+      "time": 1.164,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "dvm_aggregate_execution_tests::test_nonfinite_aggregate_state_uses_frozen_delta_and_restores_avg_auxiliary",
+      "classname": "pg_trickle::dvm_aggregate_execution_tests",
+      "name": "test_nonfinite_aggregate_state_uses_frozen_delta_and_restores_avg_auxiliary",
+      "status": "passed",
+      "time": 1.169,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "dvm_full_join_tests::test_diff_full_join_executes_left_delete_matched_row",
+      "classname": "pg_trickle::dvm_full_join_tests",
+      "name": "test_diff_full_join_executes_left_delete_matched_row",
+      "status": "passed",
+      "time": 1.163,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "dvm_full_join_tests::test_diff_full_join_ec01_concurrent_left_delete_right_delete",
+      "classname": "pg_trickle::dvm_full_join_tests",
+      "name": "test_diff_full_join_ec01_concurrent_left_delete_right_delete",
+      "status": "passed",
+      "time": 1.164,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "dvm_full_join_tests::test_diff_full_join_executes_right_delete_unmatched_row",
+      "classname": "pg_trickle::dvm_full_join_tests",
+      "name": "test_diff_full_join_executes_right_delete_unmatched_row",
+      "status": "passed",
+      "time": 1.17,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "dvm_full_join_tests::test_diff_full_join_executes_left_insert_with_matching_right",
+      "classname": "pg_trickle::dvm_full_join_tests",
+      "name": "test_diff_full_join_executes_left_insert_with_matching_right",
+      "status": "passed",
+      "time": 1.21,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "dvm_full_join_tests::test_diff_full_join_executes_left_insert_with_no_matching_right",
+      "classname": "pg_trickle::dvm_full_join_tests",
+      "name": "test_diff_full_join_executes_left_insert_with_no_matching_right",
+      "status": "passed",
+      "time": 1.214,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "dvm_full_join_tests::test_diff_full_join_executes_right_insert_with_no_matching_left",
+      "classname": "pg_trickle::dvm_full_join_tests",
+      "name": "test_diff_full_join_executes_right_insert_with_no_matching_left",
+      "status": "passed",
+      "time": 1.165,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "dvm_full_join_tests::test_diff_full_join_left_delete_restores_null_padded_right",
+      "classname": "pg_trickle::dvm_full_join_tests",
+      "name": "test_diff_full_join_left_delete_restores_null_padded_right",
+      "status": "passed",
+      "time": 1.17,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "dvm_full_join_tests::test_diff_full_join_left_insert_removes_null_padded_right",
+      "classname": "pg_trickle::dvm_full_join_tests",
+      "name": "test_diff_full_join_left_insert_removes_null_padded_right",
+      "status": "passed",
+      "time": 1.207,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "dvm_join_tests::test_diff_inner_join_ec01_left_delete_with_concurrent_right_delete",
+      "classname": "pg_trickle::dvm_join_tests",
+      "name": "test_diff_inner_join_ec01_left_delete_with_concurrent_right_delete",
+      "status": "passed",
+      "time": 1.189,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "dvm_join_tests::test_diff_inner_join_executes_right_delete_fans_out_to_left",
+      "classname": "pg_trickle::dvm_join_tests",
+      "name": "test_diff_inner_join_executes_right_delete_fans_out_to_left",
+      "status": "passed",
+      "time": 1.186,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "dvm_join_tests::test_diff_inner_join_executes_left_insert_for_existing_right",
+      "classname": "pg_trickle::dvm_join_tests",
+      "name": "test_diff_inner_join_executes_left_insert_for_existing_right",
+      "status": "passed",
+      "time": 1.19,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "dvm_join_tests::test_diff_inner_join_executes_simultaneous_left_and_right_inserts",
+      "classname": "pg_trickle::dvm_join_tests",
+      "name": "test_diff_inner_join_executes_simultaneous_left_and_right_inserts",
+      "status": "passed",
+      "time": 1.183,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "dvm_join_tests::test_diff_inner_join_executes_left_delete_for_existing_right",
+      "classname": "pg_trickle::dvm_join_tests",
+      "name": "test_diff_inner_join_executes_left_delete_for_existing_right",
+      "status": "passed",
+      "time": 1.192,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "dvm_join_tests::test_diff_inner_join_right_insert_with_no_matching_left_emits_nothing",
+      "classname": "pg_trickle::dvm_join_tests",
+      "name": "test_diff_inner_join_right_insert_with_no_matching_left_emits_nothing",
+      "status": "passed",
+      "time": 1.188,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "dvm_join_tests::test_diff_inner_join_matches_multiset_oracle_and_rejects_part2_mutant",
+      "classname": "pg_trickle::dvm_join_tests",
+      "name": "test_diff_inner_join_matches_multiset_oracle_and_rejects_part2_mutant",
+      "status": "passed",
+      "time": 1.27,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "dvm_join_tests::test_diff_inner_join_three_table_chain_category_delete_fires_part2",
+      "classname": "pg_trickle::dvm_join_tests",
+      "name": "test_diff_inner_join_three_table_chain_category_delete_fires_part2",
+      "status": "passed",
+      "time": 1.191,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "dvm_join_tests::test_diff_inner_join_three_table_chain_order_insert_fires_part1",
+      "classname": "pg_trickle::dvm_join_tests",
+      "name": "test_diff_inner_join_three_table_chain_order_insert_fires_part1",
+      "status": "passed",
+      "time": 1.186,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "dvm_natural_join_tests::test_diff_natural_full_join_department_insert_with_no_employees",
+      "classname": "pg_trickle::dvm_natural_join_tests",
+      "name": "test_diff_natural_full_join_department_insert_with_no_employees",
+      "status": "passed",
+      "time": 1.201,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "dvm_natural_join_tests::test_diff_natural_left_join_employee_insert_with_no_department",
+      "classname": "pg_trickle::dvm_natural_join_tests",
+      "name": "test_diff_natural_left_join_employee_insert_with_no_department",
+      "status": "passed",
+      "time": 1.198,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "dvm_natural_join_tests::test_diff_natural_inner_join_employee_insert_matches_department",
+      "classname": "pg_trickle::dvm_natural_join_tests",
+      "name": "test_diff_natural_inner_join_employee_insert_matches_department",
+      "status": "passed",
+      "time": 1.2,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "dvm_natural_join_tests::test_diff_natural_inner_join_employee_delete_emits_d_row",
+      "classname": "pg_trickle::dvm_natural_join_tests",
+      "name": "test_diff_natural_inner_join_employee_delete_emits_d_row",
+      "status": "passed",
+      "time": 1.202,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "dvm_natural_join_tests::test_diff_natural_inner_join_department_delete_fans_out",
+      "classname": "pg_trickle::dvm_natural_join_tests",
+      "name": "test_diff_natural_inner_join_department_delete_fans_out",
+      "status": "passed",
+      "time": 1.205,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "dvm_nested_full_join_tests::test_diff_nested_full_join_innermost_insert_fully_matched",
+      "classname": "pg_trickle::dvm_nested_full_join_tests",
+      "name": "test_diff_nested_full_join_innermost_insert_fully_matched",
+      "status": "passed",
+      "time": 1.194,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "dvm_nested_full_join_tests::test_diff_nested_full_join_outermost_right_insert_unmatched",
+      "classname": "pg_trickle::dvm_nested_full_join_tests",
+      "name": "test_diff_nested_full_join_outermost_right_insert_unmatched",
+      "status": "passed",
+      "time": 1.271,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "dvm_nested_left_join_tests::test_diff_nested_left_join_insert_with_no_dept",
+      "classname": "pg_trickle::dvm_nested_left_join_tests",
+      "name": "test_diff_nested_left_join_insert_with_no_dept",
+      "status": "passed",
+      "time": 1.185,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "dvm_nested_left_join_tests::test_diff_nested_left_join_outermost_delete",
+      "classname": "pg_trickle::dvm_nested_left_join_tests",
+      "name": "test_diff_nested_left_join_outermost_delete",
+      "status": "passed",
+      "time": 1.195,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "dvm_nested_left_join_tests::test_diff_nested_left_join_innermost_insert_fully_matched",
+      "classname": "pg_trickle::dvm_nested_left_join_tests",
+      "name": "test_diff_nested_left_join_innermost_insert_fully_matched",
+      "status": "passed",
+      "time": 1.228,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "dvm_outer_join_tests::test_diff_left_join_executes_left_delete_unmatched_row",
+      "classname": "pg_trickle::dvm_outer_join_tests",
+      "name": "test_diff_left_join_executes_left_delete_unmatched_row",
+      "status": "passed",
+      "time": 1.16,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "dvm_outer_join_tests::test_diff_left_join_executes_left_insert_with_no_matching_right",
+      "classname": "pg_trickle::dvm_outer_join_tests",
+      "name": "test_diff_left_join_executes_left_insert_with_no_matching_right",
+      "status": "passed",
+      "time": 1.079,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "dvm_outer_join_tests::test_diff_left_join_executes_left_delete_matched_row",
+      "classname": "pg_trickle::dvm_outer_join_tests",
+      "name": "test_diff_left_join_executes_left_delete_matched_row",
+      "status": "passed",
+      "time": 1.194,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "dvm_outer_join_tests::test_diff_left_join_ec01_left_delete_with_concurrent_right_delete",
+      "classname": "pg_trickle::dvm_outer_join_tests",
+      "name": "test_diff_left_join_ec01_left_delete_with_concurrent_right_delete",
+      "status": "passed",
+      "time": 1.201,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "dvm_outer_join_tests::test_diff_left_join_executes_left_insert_with_matching_right",
+      "classname": "pg_trickle::dvm_outer_join_tests",
+      "name": "test_diff_left_join_executes_left_insert_with_matching_right",
+      "status": "passed",
+      "time": 1.202,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "dvm_outer_join_tests::test_diff_left_join_right_insert_gains_first_match",
+      "classname": "pg_trickle::dvm_outer_join_tests",
+      "name": "test_diff_left_join_right_insert_gains_first_match",
+      "status": "passed",
+      "time": 1.079,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "dvm_outer_join_tests::test_diff_left_join_right_delete_loses_last_match",
+      "classname": "pg_trickle::dvm_outer_join_tests",
+      "name": "test_diff_left_join_right_delete_loses_last_match",
+      "status": "passed",
+      "time": 1.211,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "dvm_nested_natural_join_tests::test_diff_nested_natural_join_innermost_insert_fully_matched",
+      "classname": "pg_trickle::dvm_nested_natural_join_tests",
+      "name": "test_diff_nested_natural_join_innermost_insert_fully_matched",
+      "status": "passed",
+      "time": 1.196,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "dvm_nested_natural_join_tests::test_diff_nested_natural_join_outermost_delete",
+      "classname": "pg_trickle::dvm_nested_natural_join_tests",
+      "name": "test_diff_nested_natural_join_outermost_delete",
+      "status": "passed",
+      "time": 1.195,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "dvm_semijoin_antijoin_tests::test_diff_anti_join_emits_unmatched_left_insert",
+      "classname": "pg_trickle::dvm_semijoin_antijoin_tests",
+      "name": "test_diff_anti_join_emits_unmatched_left_insert",
+      "status": "passed",
+      "time": 1.18,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "dvm_semijoin_antijoin_tests::test_diff_anti_join_executes_simultaneous_left_and_right_deltas",
+      "classname": "pg_trickle::dvm_semijoin_antijoin_tests",
+      "name": "test_diff_anti_join_executes_simultaneous_left_and_right_deltas",
+      "status": "passed",
+      "time": 1.141,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "dvm_semijoin_antijoin_tests::test_diff_anti_join_executes_match_gain_and_loss",
+      "classname": "pg_trickle::dvm_semijoin_antijoin_tests",
+      "name": "test_diff_anti_join_executes_match_gain_and_loss",
+      "status": "passed",
+      "time": 1.189,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "dvm_semijoin_antijoin_tests::test_diff_semi_join_executes_simultaneous_left_and_right_deltas",
+      "classname": "pg_trickle::dvm_semijoin_antijoin_tests",
+      "name": "test_diff_semi_join_executes_simultaneous_left_and_right_deltas",
+      "status": "passed",
+      "time": 1.152,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "dvm_semijoin_antijoin_tests::test_diff_semi_join_executes_nested",
+      "classname": "pg_trickle::dvm_semijoin_antijoin_tests",
+      "name": "test_diff_semi_join_executes_nested",
+      "status": "passed",
+      "time": 1.156,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "dvm_semijoin_antijoin_tests::test_diff_anti_join_executes_nested",
+      "classname": "pg_trickle::dvm_semijoin_antijoin_tests",
+      "name": "test_diff_anti_join_executes_nested",
+      "status": "passed",
+      "time": 1.166,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "dvm_semijoin_antijoin_tests::test_diff_anti_join_null_absence",
+      "classname": "pg_trickle::dvm_semijoin_antijoin_tests",
+      "name": "test_diff_anti_join_null_absence",
+      "status": "passed",
+      "time": 1.164,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "dvm_semijoin_antijoin_tests::test_diff_semi_join_executes_match_gain_and_loss",
+      "classname": "pg_trickle::dvm_semijoin_antijoin_tests",
+      "name": "test_diff_semi_join_executes_match_gain_and_loss",
+      "status": "passed",
+      "time": 1.164,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "dvm_semijoin_antijoin_tests::test_diff_semi_join_ignores_unmatched_left_insert",
+      "classname": "pg_trickle::dvm_semijoin_antijoin_tests",
+      "name": "test_diff_semi_join_ignores_unmatched_left_insert",
+      "status": "passed",
+      "time": 1.24,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "dvm_set_multiset_tests::test_diff_distinct_multiplicity_transitions_and_negative_control",
+      "classname": "pg_trickle::dvm_set_multiset_tests",
+      "name": "test_diff_distinct_multiplicity_transitions_and_negative_control",
+      "status": "passed",
+      "time": 1.261,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "dvm_set_multiset_tests::test_diff_except_and_except_all_hidden_state_and_negative_controls",
+      "classname": "pg_trickle::dvm_set_multiset_tests",
+      "name": "test_diff_except_and_except_all_hidden_state_and_negative_controls",
+      "status": "passed",
+      "time": 1.322,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "dvm_set_multiset_tests::test_diff_intersect_and_except_read_right_branch_duplicate_columns_by_position",
+      "classname": "pg_trickle::dvm_set_multiset_tests",
+      "name": "test_diff_intersect_and_except_read_right_branch_duplicate_columns_by_position",
+      "status": "passed",
+      "time": 1.204,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "dvm_set_multiset_tests::test_diff_intersect_multi_round_transitions_nulls_and_negative_control",
+      "classname": "pg_trickle::dvm_set_multiset_tests",
+      "name": "test_diff_intersect_multi_round_transitions_nulls_and_negative_control",
+      "status": "passed",
+      "time": 1.201,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "dvm_set_multiset_tests::test_diff_union_all_reads_later_branch_columns_by_position",
+      "classname": "pg_trickle::dvm_set_multiset_tests",
+      "name": "test_diff_union_all_reads_later_branch_columns_by_position",
+      "status": "passed",
+      "time": 1.194,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "dvm_set_multiset_tests::test_diff_union_all_preserves_cross_branch_duplicates_and_rejects_prefix_collision_mutant",
+      "classname": "pg_trickle::dvm_set_multiset_tests",
+      "name": "test_diff_union_all_preserves_cross_branch_duplicates_and_rejects_prefix_collision_mutant",
+      "status": "passed",
+      "time": 1.196,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "dvm_set_multiset_tests::test_diff_union_all_reads_later_branch_duplicate_columns_by_position",
+      "classname": "pg_trickle::dvm_set_multiset_tests",
+      "name": "test_diff_union_all_reads_later_branch_duplicate_columns_by_position",
+      "status": "passed",
+      "time": 1.203,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "dvm_set_multiset_tests::test_diff_union_all_pk_hidden_behind_duplicate_alias_keeps_distinct_row_ids",
+      "classname": "pg_trickle::dvm_set_multiset_tests",
+      "name": "test_diff_union_all_pk_hidden_behind_duplicate_alias_keeps_distinct_row_ids",
+      "status": "passed",
+      "time": 1.306,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "dvm_window_scalar_subquery_tests::test_diff_scalar_subquery_executes_inner_change_recompute",
+      "classname": "pg_trickle::dvm_window_scalar_subquery_tests",
+      "name": "test_diff_scalar_subquery_executes_inner_change_recompute",
+      "status": "passed",
+      "time": 1.192,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "dvm_window_scalar_subquery_tests::test_diff_scalar_subquery_executes_outer_insert_with_current_scalar",
+      "classname": "pg_trickle::dvm_window_scalar_subquery_tests",
+      "name": "test_diff_scalar_subquery_executes_outer_insert_with_current_scalar",
+      "status": "passed",
+      "time": 1.109,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "dvm_window_scalar_subquery_tests::test_diff_scalar_subquery_executes_shared_source_outer_insert_stable_scalar",
+      "classname": "pg_trickle::dvm_window_scalar_subquery_tests",
+      "name": "test_diff_scalar_subquery_executes_shared_source_outer_insert_stable_scalar",
+      "status": "passed",
+      "time": 0.97,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "dvm_window_scalar_subquery_tests::test_diff_scalar_subquery_executes_simultaneous_outer_and_inner_change",
+      "classname": "pg_trickle::dvm_window_scalar_subquery_tests",
+      "name": "test_diff_scalar_subquery_executes_simultaneous_outer_and_inner_change",
+      "status": "passed",
+      "time": 1.003,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "dvm_window_scalar_subquery_tests::test_diff_window_executes_partition_local_row_number_recompute",
+      "classname": "pg_trickle::dvm_window_scalar_subquery_tests",
+      "name": "test_diff_window_executes_partition_local_row_number_recompute",
+      "status": "passed",
+      "time": 0.934,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "dvm_window_scalar_subquery_tests::test_diff_scalar_subquery_matches_multiset_oracle_and_rejects_c0_mutant",
+      "classname": "pg_trickle::dvm_window_scalar_subquery_tests",
+      "name": "test_diff_scalar_subquery_matches_multiset_oracle_and_rejects_c0_mutant",
+      "status": "passed",
+      "time": 0.949,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "dvm_window_scalar_subquery_tests::test_diff_window_exact_partition_and_identity_checks_survive_forced_hash_collisions",
+      "classname": "pg_trickle::dvm_window_scalar_subquery_tests",
+      "name": "test_diff_window_exact_partition_and_identity_checks_survive_forced_hash_collisions",
+      "status": "passed",
+      "time": 0.938,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "dvm_window_scalar_subquery_tests::test_diff_window_executes_partition_move_recomputes_both_partitions",
+      "classname": "pg_trickle::dvm_window_scalar_subquery_tests",
+      "name": "test_diff_window_executes_partition_move_recomputes_both_partitions",
+      "status": "passed",
+      "time": 0.936,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "dvm_window_scalar_subquery_tests::test_diff_window_executes_unpartitioned_global_recompute",
+      "classname": "pg_trickle::dvm_window_scalar_subquery_tests",
+      "name": "test_diff_window_executes_unpartitioned_global_recompute",
+      "status": "passed",
+      "time": 0.93,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "dvm_window_scalar_subquery_tests::test_diff_window_executes_multi_window_expression_recompute",
+      "classname": "pg_trickle::dvm_window_scalar_subquery_tests",
+      "name": "test_diff_window_executes_multi_window_expression_recompute",
+      "status": "passed",
+      "time": 0.941,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "dvm_window_scalar_subquery_tests::test_diff_window_executes_frame_sensitive_running_sum_recompute",
+      "classname": "pg_trickle::dvm_window_scalar_subquery_tests",
+      "name": "test_diff_window_executes_frame_sensitive_running_sum_recompute",
+      "status": "passed",
+      "time": 0.972,
+      "attempts": [
+        "passed"
+      ]
+    }
+  ],
+  "started_at": "2026-12-29T07:35:23.183458+00:00",
+  "completed_at": "2026-12-29T07:35:48.660568+00:00"
+}

@@ -1015,18 +1015,18 @@ pub fn refresh_graph_strict(
         }
         let locks_elapsed = locks_started.elapsed();
         let BuiltGraphContract {
-            digest: graph_digest,
-            json: graph,
+            digest: locked_digest,
+            json: locked_graph,
             members: mut fresh_members,
-            dependencies: graph_dependencies,
+            ..
         } = graph_contract_data(&roots)?;
-        if expected_graph_digest != graph_digest {
+        if expected_graph_digest != locked_digest {
             return Err(integration_error(
                 "PGT_EXT_CONTRACT_MISMATCH",
                 "graph contract changed while the graph locks were acquired",
             ));
         }
-        member_ids = graph["topological_order"]
+        member_ids = locked_graph["topological_order"]
             .as_array()
             .ok_or_else(|| {
                 integration_error(
@@ -1060,6 +1060,64 @@ pub fn refresh_graph_strict(
                 "graph member identity changed while the graph locks were acquired",
             ));
         }
+        let consumers = locked_member_ids.values().copied().collect::<Vec<_>>();
+        // Rebuild capture and append any discontinuity barriers before choosing
+        // source locks, preserving topology-recovery lock ordering.
+        for (_, meta) in &mut member_ids {
+            match crate::catalog::reconcile_source_descendants(meta.pgt_id)? {
+                crate::catalog::DescendantReconcileOutcome::NoActionNeeded => {}
+                crate::catalog::DescendantReconcileOutcome::RequiresReinitialize => {
+                    StreamTableMeta::mark_for_reinitialize(meta.pgt_id)?;
+                    meta.needs_reinit = true;
+                }
+                crate::catalog::DescendantReconcileOutcome::Suspended(reason) => {
+                    return Err(PgTrickleError::InvalidArgument(reason));
+                }
+            }
+        }
+        crate::cdc::lock_consumer_sources(&consumers)?;
+        // Reconciliation may change a dependency from WAL to trigger capture.
+        // Rebuild the contract so its digest and boundary use the same capture mode.
+        let BuiltGraphContract {
+            digest: graph_digest,
+            json: graph,
+            members: mut reconciled_members,
+            dependencies: graph_dependencies,
+        } = graph_contract_data(&roots)?;
+        member_ids = graph["topological_order"]
+            .as_array()
+            .ok_or_else(|| {
+                integration_error(
+                    "PGT_EXT_GRAPH_INVALID",
+                    "graph contract has no topological order after source reconciliation",
+                )
+            })?
+            .iter()
+            .map(|value| {
+                let relid = value.as_u64().ok_or_else(|| {
+                    integration_error("PGT_EXT_GRAPH_INVALID", "graph member identity is invalid")
+                })? as u32;
+                Ok((
+                    relid,
+                    reconciled_members.remove(&relid).ok_or_else(|| {
+                        integration_error(
+                            "PGT_EXT_GRAPH_INVALID",
+                            "reconciled graph contract member is missing",
+                        )
+                    })?,
+                ))
+            })
+            .collect::<Result<Vec<_>, PgTrickleError>>()?;
+        if member_ids.len() != locked_member_ids.len()
+            || member_ids
+                .iter()
+                .any(|(relid, meta)| locked_member_ids.get(relid) != Some(&meta.pgt_id))
+        {
+            return Err(integration_error(
+                "PGT_EXT_CONTRACT_MISMATCH",
+                "graph member identity changed during source reconciliation",
+            ));
+        }
         let dependencies_for = |relid: u32| {
             graph_dependencies.get(&relid).ok_or_else(|| {
                 integration_error(
@@ -1086,8 +1144,6 @@ pub fn refresh_graph_strict(
             .values()
             .flatten()
             .all(|dependency| matches!(dependency.source_type.as_str(), "TABLE" | "STREAM_TABLE"));
-        let consumers = locked_member_ids.values().copied().collect::<Vec<_>>();
-        crate::cdc::lock_consumer_sources(&consumers)?;
         let safe_bound = crate::cdc::get_current_wal_lsn()?;
         let graph_refresh_id =
             Spi::get_one::<i64>("SELECT nextval('pgtrickle.pgt_graph_refresh_id_seq')::bigint")

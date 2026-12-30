@@ -1,0 +1,8 @@
+{
+  "schema": "pg-trickle-test-report-manifest-v1",
+  "commit_sha": "6f96304c587dbd20993da9282a9b76004e01213f",
+  "run_id": "full-e2e-partition-repro-20261229",
+  "run_attempt": "1",
+  "job_name": "pr1891-partition-repro",
+  "created_at": "2026-12-29T04:40:05.596994+00:00"
+}

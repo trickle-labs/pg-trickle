@@ -1,0 +1,486 @@
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	﻿2026-12-29T07:00:40.9035615Z ##[group]Run cargo nextest run --profile ci --test e2e_upgrade_tests --run-ignored all
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:00:40.9036260Z ^[[36;1mcargo nextest run --profile ci --test e2e_upgrade_tests --run-ignored all^[[0m
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:00:40.9074410Z shell: /usr/bin/bash -e {0}
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:00:40.9074666Z env:
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:00:40.9074863Z   CARGO_TERM_COLOR: always
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:00:40.9075071Z   NEXTEST_PROFILE: ci
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:00:40.9075266Z   NEXTEST_RETRIES: 0
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:00:40.9075472Z   PGT_RELEASE_NEXTEST_RETRIES: 0
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:00:40.9075680Z   PG_VERSION: 18
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:00:40.9075877Z   CARGO_HOME: /home/runner/.cargo
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:00:40.9076098Z   CARGO_INCREMENTAL: 0
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:00:40.9076381Z   PGS_UPGRADE_HISTORICAL_DIR: /home/runner/work/_temp/upgrade-history/package
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:00:40.9076767Z   PGT_EXTENSION_DIR: /home/runner/work/_temp/upgrade-candidate
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:00:40.9077088Z   PGS_E2E_IMAGE: pg_trickle_upgrade_e2e:latest
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:00:40.9077328Z   PGS_UPGRADE_FROM: 0.108.3
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:00:40.9077582Z   PGS_UPGRADE_TO: 0.111.0
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:00:40.9077781Z ##[endgroup]
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:00:42.0757730Z ^[[1m^[[92m   Compiling^[[0m proc-macro2 v1.0.106
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:00:42.0759661Z ^[[1m^[[92m   Compiling^[[0m quote v1.0.45
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:00:42.0759998Z ^[[1m^[[92m   Compiling^[[0m unicode-ident v1.0.24
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:00:42.0760320Z ^[[1m^[[92m   Compiling^[[0m libc v0.2.191
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:00:42.1361932Z ^[[1m^[[92m   Compiling^[[0m serde v1.0.230
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:00:42.3451660Z ^[[1m^[[92m   Compiling^[[0m cfg-if v1.0.4
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:00:42.3482532Z ^[[1m^[[92m   Compiling^[[0m serde_core v1.0.230
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:00:42.3656076Z ^[[1m^[[92m   Compiling^[[0m memchr v2.8.0
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:00:43.0173821Z ^[[1m^[[92m   Compiling^[[0m syn v2.0.117
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:00:43.0499663Z ^[[1m^[[92m   Compiling^[[0m syn v3.0.5
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:00:43.1083827Z ^[[1m^[[92m   Compiling^[[0m itoa v1.0.18
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:00:43.2114033Z ^[[1m^[[92m   Compiling^[[0m once_cell v1.21.4
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:00:43.3177834Z ^[[1m^[[92m   Compiling^[[0m bytes v1.11.1
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:00:43.8943897Z ^[[1m^[[92m   Compiling^[[0m pin-project-lite v0.2.17
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:00:43.9363799Z ^[[1m^[[92m   Compiling^[[0m futures-core v0.3.32
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:00:44.0344069Z ^[[1m^[[92m   Compiling^[[0m stable_deref_trait v1.2.1
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:00:44.0623887Z ^[[1m^[[92m   Compiling^[[0m equivalent v1.0.2
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:00:44.0893616Z ^[[1m^[[92m   Compiling^[[0m socket2 v0.6.3
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:00:44.4170439Z ^[[1m^[[92m   Compiling^[[0m mio v1.2.0
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:00:44.6940453Z ^[[1m^[[92m   Compiling^[[0m serde_derive v1.0.230
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:00:44.7555131Z ^[[1m^[[92m   Compiling^[[0m foldhash v0.2.0
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:00:44.8420797Z ^[[1m^[[92m   Compiling^[[0m percent-encoding v2.3.2
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:00:44.9323661Z ^[[1m^[[92m   Compiling^[[0m log v0.4.29
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:00:45.0253777Z ^[[1m^[[92m   Compiling^[[0m autocfg v1.5.0
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:00:45.2434165Z ^[[1m^[[92m   Compiling^[[0m writeable v0.6.3
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:00:45.3455199Z ^[[1m^[[92m   Compiling^[[0m litemap v0.8.2
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:00:45.4623698Z ^[[1m^[[92m   Compiling^[[0m icu_normalizer_data v2.2.0
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:00:45.5283996Z ^[[1m^[[92m   Compiling^[[0m utf8_iter v1.0.4
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:00:45.5635661Z ^[[1m^[[92m   Compiling^[[0m zmij v1.0.21
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:00:45.5914035Z ^[[1m^[[92m   Compiling^[[0m synstructure v0.13.2
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:00:45.6840172Z ^[[1m^[[92m   Compiling^[[0m errno v0.3.14
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:00:45.7396840Z ^[[1m^[[92m   Compiling^[[0m futures-task v0.3.32
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:00:45.8214444Z ^[[1m^[[92m   Compiling^[[0m icu_properties_data v2.2.0
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:00:45.8964132Z ^[[1m^[[92m   Compiling^[[0m futures-io v0.3.32
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:00:45.9663665Z ^[[1m^[[92m   Compiling^[[0m signal-hook-registry v1.4.8
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:00:46.1224061Z ^[[1m^[[92m   Compiling^[[0m futures-sink v0.3.32
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:00:46.1673775Z ^[[1m^[[92m   Compiling^[[0m hashbrown v0.17.0
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:00:46.2303374Z ^[[1m^[[92m   Compiling^[[0m typenum v1.20.0
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:00:46.5813991Z ^[[1m^[[92m   Compiling^[[0m shlex v1.3.0
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:00:46.6833097Z ^[[1m^[[92m   Compiling^[[0m zerofrom-derive v0.1.7
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:00:46.8263734Z ^[[1m^[[92m   Compiling^[[0m yoke-derive v0.8.2
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:00:47.0387884Z ^[[1m^[[92m   Compiling^[[0m zerovec-derive v0.11.3
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:00:47.0442482Z ^[[1m^[[92m   Compiling^[[0m displaydoc v0.2.5
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:00:47.3754549Z ^[[1m^[[92m   Compiling^[[0m smallvec v1.15.1
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:00:47.4568953Z ^[[1m^[[92m   Compiling^[[0m zerofrom v0.1.7
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:00:47.4689210Z ^[[1m^[[92m   Compiling^[[0m tokio-macros v2.7.0
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:00:47.5003911Z ^[[1m^[[92m   Compiling^[[0m hybrid-array v0.4.10
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:00:47.5038130Z ^[[1m^[[92m   Compiling^[[0m yoke v0.8.2
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:00:47.5984145Z ^[[1m^[[92m   Compiling^[[0m zerotrie v0.2.4
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:00:47.7124496Z ^[[1m^[[92m   Compiling^[[0m zerovec v0.11.6
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:00:47.7821922Z ^[[1m^[[92m   Compiling^[[0m slab v0.4.12
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:00:47.8110263Z ^[[1m^[[92m   Compiling^[[0m tokio v1.54.2
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:00:47.8375240Z ^[[1m^[[92m   Compiling^[[0m find-msvc-tools v0.1.9
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:00:47.8658856Z ^[[1m^[[92m   Compiling^[[0m either v1.15.0
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:00:47.9461909Z ^[[1m^[[92m   Compiling^[[0m cc v1.2.60
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:00:47.9953110Z ^[[1m^[[92m   Compiling^[[0m indexmap v2.14.0
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:00:48.1153490Z ^[[1m^[[92m   Compiling^[[0m tinystr v0.8.3
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:00:48.2118996Z ^[[1m^[[92m   Compiling^[[0m icu_locale_core v2.2.0
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:00:48.4463917Z ^[[1m^[[92m   Compiling^[[0m potential_utf v0.1.5
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:00:48.5073836Z ^[[1m^[[92m   Compiling^[[0m icu_collections v2.2.0
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:00:48.8541450Z ^[[1m^[[92m   Compiling^[[0m icu_provider v2.2.0
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:00:48.8610639Z ^[[1m^[[92m   Compiling^[[0m futures-channel v0.3.32
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:00:48.9833958Z ^[[1m^[[92m   Compiling^[[0m cmov v0.5.3
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:00:49.0436461Z ^[[1m^[[92m   Compiling^[[0m icu_properties v2.2.0
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:00:49.0463390Z ^[[1m^[[92m   Compiling^[[0m rand_core v0.10.1
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:00:49.0963481Z ^[[1m^[[92m   Compiling^[[0m thiserror v2.0.21
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:00:49.1129096Z ^[[1m^[[92m   Compiling^[[0m ctutils v0.4.5
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:00:49.2236800Z ^[[1m^[[92m   Compiling^[[0m crypto-common v0.2.1
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:00:49.2583779Z ^[[1m^[[92m   Compiling^[[0m block-buffer v0.12.0
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:00:49.3233849Z ^[[1m^[[92m   Compiling^[[0m futures-macro v0.3.32
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:00:49.7503344Z ^[[1m^[[92m   Compiling^[[0m thiserror-impl v2.0.21
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:00:50.0019788Z ^[[1m^[[92m   Compiling^[[0m getrandom v0.4.2
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:00:50.0215270Z ^[[1m^[[92m   Compiling^[[0m futures-util v0.3.32
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:00:50.0965250Z ^[[1m^[[92m   Compiling^[[0m tracing-attributes v0.1.31
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:00:50.5366192Z ^[[1m^[[92m   Compiling^[[0m tracing-core v0.1.36
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:00:50.8536588Z ^[[1m^[[92m   Compiling^[[0m cpufeatures v0.3.0
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:00:50.8778821Z ^[[1m^[[92m   Compiling^[[0m tracing v0.1.44
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:00:51.0174103Z ^[[1m^[[92m   Compiling^[[0m anyhow v1.0.103
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:00:51.1461007Z ^[[1m^[[92m   Compiling^[[0m http v1.4.0
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:00:51.4003668Z ^[[1m^[[92m   Compiling^[[0m tokio-util v0.7.18
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:00:51.9092974Z ^[[1m^[[92m   Compiling^[[0m parking_lot_core v0.9.12
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:00:51.9140510Z ^[[1m^[[92m   Compiling^[[0m regex-syntax v0.8.10
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:00:52.0198756Z ^[[1m^[[92m   Compiling^[[0m serde_json v1.0.157
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:00:52.0373581Z ^[[1m^[[92m   Compiling^[[0m chacha20 v0.10.2
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:00:52.1918833Z ^[[1m^[[92m   Compiling^[[0m icu_normalizer v2.2.0
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:00:52.6083671Z ^[[1m^[[92m   Compiling^[[0m num-traits v0.2.19
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:00:52.6705446Z ^[[1m^[[92m   Compiling^[[0m scopeguard v1.2.0
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:00:52.6995004Z ^[[1m^[[92m   Compiling^[[0m lock_api v0.4.14
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:00:52.8864025Z ^[[1m^[[92m   Compiling^[[0m idna_adapter v1.2.1
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:00:52.9297797Z ^[[1m^[[92m   Compiling^[[0m httparse v1.10.1
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:00:53.1329019Z ^[[1m^[[92m   Compiling^[[0m idna v1.1.0
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:00:53.1575019Z ^[[1m^[[92m   Compiling^[[0m http-body v1.0.1
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:00:53.2073843Z ^[[1m^[[92m   Compiling^[[0m form_urlencoded v1.2.3
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:00:53.2733550Z ^[[1m^[[92m   Compiling^[[0m aho-corasick v1.1.5
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:00:53.5873569Z ^[[1m^[[92m   Compiling^[[0m fnv v1.0.7
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:00:53.6187750Z ^[[1m^[[92m   Compiling^[[0m eyre v0.6.12
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:00:53.6893453Z ^[[1m^[[92m   Compiling^[[0m tinyvec_macros v0.1.1
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:00:53.7141016Z ^[[1m^[[92m   Compiling^[[0m const-oid v0.10.2
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:00:53.7333898Z ^[[1m^[[92m   Compiling^[[0m bitflags v2.11.1
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:00:53.8200003Z ^[[1m^[[92m   Compiling^[[0m winnow v1.0.2
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:00:53.8493466Z ^[[1m^[[92m   Compiling^[[0m digest v0.11.2
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:00:53.9797657Z ^[[1m^[[92m   Compiling^[[0m regex-automata v0.4.14
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:00:54.0600603Z ^[[1m^[[92m   Compiling^[[0m toml_parser v1.1.2+spec-1.1.0
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:00:54.0834052Z ^[[1m^[[92m   Compiling^[[0m tinyvec v1.11.0
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:00:54.3263738Z ^[[1m^[[92m   Compiling^[[0m url v2.5.9
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:00:54.8324076Z ^[[1m^[[92m   Compiling^[[0m indenter v0.3.4
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:00:54.8713679Z ^[[1m^[[92m   Compiling^[[0m tower-service v0.3.3
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:00:54.8977572Z ^[[1m^[[92m   Compiling^[[0m toml_writer v1.1.1+spec-1.1.0
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:00:54.9923519Z ^[[1m^[[92m   Compiling^[[0m anstyle v1.0.14
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:00:55.1011567Z ^[[1m^[[92m   Compiling^[[0m winnow v0.7.15
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:00:55.4623360Z ^[[1m^[[92m   Compiling^[[0m regex v1.12.3
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:00:55.6182530Z ^[[1m^[[92m   Compiling^[[0m unicode-normalization v0.1.25
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:00:55.7693712Z ^[[1m^[[92m   Compiling^[[0m rand v0.10.1
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:00:55.9024144Z ^[[1m^[[92m   Compiling^[[0m ring v0.17.14
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:00:56.1418046Z ^[[1m^[[92m   Compiling^[[0m unicode-properties v0.1.4
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:00:56.2374129Z ^[[1m^[[92m   Compiling^[[0m glob v0.3.3
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:00:56.2503647Z ^[[1m^[[92m   Compiling^[[0m zerocopy v0.8.48
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:00:56.3048132Z ^[[1m^[[92m   Compiling^[[0m unicode-bidi v0.3.18
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:00:56.4074260Z ^[[1m^[[92m   Compiling^[[0m try-lock v0.2.5
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:00:56.4323547Z ^[[1m^[[92m   Compiling^[[0m atomic-waker v1.1.2
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:00:56.4417225Z ^[[1m^[[92m   Compiling^[[0m want v0.3.1
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:00:56.4703885Z ^[[1m^[[92m   Compiling^[[0m h2 v0.4.16
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:00:56.5028828Z ^[[1m^[[92m   Compiling^[[0m clang-sys v1.8.1
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:00:56.6538286Z ^[[1m^[[92m   Compiling^[[0m stringprep v0.1.5
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:00:56.8493578Z ^[[1m^[[92m   Compiling^[[0m zerocopy-derive v0.8.48
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:00:56.9600747Z ^[[1m^[[92m   Compiling^[[0m async-trait v0.1.89
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:00:57.4329175Z ^[[1m^[[92m   Compiling^[[0m zeroize v1.8.2
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:00:57.5001607Z ^[[1m^[[92m   Compiling^[[0m base64 v0.22.1
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:00:57.6113706Z ^[[1m^[[92m   Compiling^[[0m owo-colors v4.3.0
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:00:57.6918253Z ^[[1m^[[92m   Compiling^[[0m is_ci v1.2.0
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:00:57.7163769Z ^[[1m^[[92m   Compiling^[[0m httpdate v1.0.3
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:00:57.7472541Z ^[[1m^[[92m   Compiling^[[0m rustc-hash v2.1.2
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:00:57.7781585Z ^[[1m^[[92m   Compiling^[[0m supports-color v3.0.2
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:00:57.8401766Z ^[[1m^[[92m   Compiling^[[0m rustls-pki-types v1.14.0
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:00:58.1577190Z ^[[1m^[[92m   Compiling^[[0m tokio-stream v0.1.18
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:00:58.8315929Z ^[[1m^[[92m   Compiling^[[0m toml_datetime v0.7.5+spec-1.1.0
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:00:59.0133932Z ^[[1m^[[92m   Compiling^[[0m serde_spanned v1.1.1
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:00:59.0617949Z ^[[1m^[[92m   Compiling^[[0m hyper v1.9.0
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:01:00.0121638Z ^[[1m^[[92m   Compiling^[[0m getrandom v0.2.17
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:01:00.0731698Z ^[[1m^[[92m   Compiling^[[0m minimal-lexical v0.2.1
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:01:00.1852477Z ^[[1m^[[92m   Compiling^[[0m foldhash v0.1.5
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:01:00.2398527Z ^[[1m^[[92m   Compiling^[[0m crossbeam-utils v0.8.21
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:01:00.2985816Z ^[[1m^[[92m   Compiling^[[0m untrusted v0.9.0
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:01:00.3209160Z ^[[1m^[[92m   Compiling^[[0m hashbrown v0.15.5
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:01:00.3388872Z ^[[1m^[[92m   Compiling^[[0m nom v7.1.3
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:01:00.3735460Z ^[[1m^[[92m   Compiling^[[0m hyper-util v0.1.20
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:01:00.6016602Z ^[[1m^[[92m   Compiling^[[0m toml v0.9.12+spec-1.1.0
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:01:01.4548135Z ^[[1m^[[92m   Compiling^[[0m hmac v0.13.0
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:01:01.5097578Z ^[[1m^[[92m   Compiling^[[0m sha2 v0.11.3
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:01:01.5648106Z ^[[1m^[[92m   Compiling^[[0m http-body-util v0.1.3
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:01:01.8128149Z ^[[1m^[[92m   Compiling^[[0m pathsearch v0.2.0
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:01:01.9368361Z ^[[1m^[[92m   Compiling^[[0m libloading v0.8.9
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:01:01.9444842Z ^[[1m^[[92m   Compiling^[[0m rustls v0.23.46
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:01:01.9729042Z ^[[1m^[[92m   Compiling^[[0m bindgen v0.72.1
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:01:01.9914007Z ^[[1m^[[92m   Compiling^[[0m rustix v1.1.6
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:01:02.0120512Z ^[[1m^[[92m   Compiling^[[0m fixedbitset v0.5.7
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:01:02.0454342Z ^[[1m^[[92m   Compiling^[[0m unicode-width v0.2.2
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:01:02.0970878Z ^[[1m^[[92m   Compiling^[[0m sync_wrapper v1.0.2
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:01:02.1185242Z ^[[1m^[[92m   Compiling^[[0m tower-layer v0.3.3
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:01:02.1698984Z ^[[1m^[[92m   Compiling^[[0m same-file v1.0.6
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:01:02.1734030Z ^[[1m^[[92m   Compiling^[[0m annotate-snippets v0.11.5
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:01:02.2116210Z ^[[1m^[[92m   Compiling^[[0m walkdir v2.5.0
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:01:02.4054516Z ^[[1m^[[92m   Compiling^[[0m parking_lot v0.12.5
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:01:02.6058309Z ^[[1m^[[92m   Compiling^[[0m cexpr v0.6.0
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:01:02.9725407Z ^[[1m^[[92m   Compiling^[[0m cargo_toml v0.22.3
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:01:03.3884043Z ^[[1m^[[92m   Compiling^[[0m md-5 v0.11.0
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:01:03.5589270Z ^[[1m^[[92m   Compiling^[[0m itertools v0.14.0
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:01:04.1429080Z ^[[1m^[[92m   Compiling^[[0m itertools v0.13.0
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:01:04.7348430Z ^[[1m^[[92m   Compiling^[[0m linux-raw-sys v0.12.1
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:01:04.9486983Z ^[[1m^[[92m   Compiling^[[0m hex v0.4.3
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:01:05.0589479Z ^[[1m^[[92m   Compiling^[[0m getrandom v0.3.4
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:01:05.1650235Z ^[[1m^[[92m   Compiling^[[0m mime v0.3.17
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:01:05.3090908Z ^[[1m^[[92m   Compiling^[[0m unicode-segmentation v1.13.2
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:01:05.4093807Z ^[[1m^[[92m   Compiling^[[0m allocator-api2 v0.2.21
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:01:05.5258109Z ^[[1m^[[92m   Compiling^[[0m byteorder v1.5.0
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:01:05.6001845Z ^[[1m^[[92m   Compiling^[[0m subtle v2.6.1
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:01:05.6323195Z ^[[1m^[[92m   Compiling^[[0m hashbrown v0.16.1
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:01:05.6649370Z ^[[1m^[[92m   Compiling^[[0m convert_case v0.8.0
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:01:05.8967064Z ^[[1m^[[92m   Compiling^[[0m axum-core v0.5.6
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:01:06.7454080Z ^[[1m^[[92m   Compiling^[[0m prost-derive v0.14.3
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:01:07.2967179Z ^[[1m^[[92m   Compiling^[[0m pgrx-pg-config v0.18.0
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:01:08.0953827Z ^[[1m^[[92m   Compiling^[[0m rustls-webpki v0.103.16
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:01:08.3894544Z ^[[1m^[[92m   Compiling^[[0m tower v0.5.3
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:01:08.4299764Z ^[[1m^[[92m   Compiling^[[0m pin-project-internal v1.1.11
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:01:09.0734156Z ^[[1m^[[92m   Compiling^[[0m syn_verus v2.0.96 (https://github.com/verus-lang/verus?rev=2e59154#2e591548)
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:01:09.1753983Z ^[[1m^[[92m   Compiling^[[0m crc-catalog v2.4.0
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:01:09.1843606Z ^[[1m^[[92m   Compiling^[[0m heck v0.5.0
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:01:09.2066306Z ^[[1m^[[92m   Compiling^[[0m unescape v0.1.0
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:01:09.2702910Z ^[[1m^[[92m   Compiling^[[0m matchit v0.8.4
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:01:09.2803829Z ^[[1m^[[92m   Compiling^[[0m parking v2.2.1
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:01:09.3473472Z ^[[1m^[[92m   Compiling^[[0m event-listener v5.4.2
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:01:09.4893819Z ^[[1m^[[92m   Compiling^[[0m axum v0.8.9
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:01:09.5126534Z ^[[1m^[[92m   Compiling^[[0m crc v3.4.0
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:01:09.6327675Z ^[[1m^[[92m   Compiling^[[0m pin-project v1.1.11
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:01:09.6533632Z ^[[1m^[[92m   Compiling^[[0m pgrx-bindgen v0.18.0
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:01:10.1619648Z ^[[1m^[[92m   Compiling^[[0m prost v0.14.3
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:01:10.4073816Z ^[[1m^[[92m   Compiling^[[0m hashlink v0.11.0
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:01:10.4313634Z ^[[1m^[[92m   Compiling^[[0m petgraph v0.8.3
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:01:10.5833933Z ^[[1m^[[92m   Compiling^[[0m hyper-timeout v0.5.2
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:01:10.6794017Z ^[[1m^[[92m   Compiling^[[0m num-integer v0.1.46
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:01:11.0383989Z ^[[1m^[[92m   Compiling^[[0m cee-scape v0.2.0
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:01:11.1923970Z ^[[1m^[[92m   Compiling^[[0m whoami v2.1.1
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:01:11.4673632Z ^[[1m^[[92m   Compiling^[[0m siphasher v1.0.2
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:01:11.5663939Z ^[[1m^[[92m   Compiling^[[0m radium v0.7.0
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:01:11.6589966Z ^[[1m^[[92m   Compiling^[[0m strsim v0.11.1
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:01:11.8311830Z ^[[1m^[[92m   Compiling^[[0m fallible-iterator v0.2.0
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:01:11.9680692Z ^[[1m^[[92m   Compiling^[[0m base64 v0.23.1
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:01:11.9824860Z ^[[1m^[[92m   Compiling^[[0m ident_case v1.0.1
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:01:12.0173838Z ^[[1m^[[92m   Compiling^[[0m darling_core v0.23.0
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:01:12.0638086Z ^[[1m^[[92m   Compiling^[[0m pgrx-sql-entity-graph v0.18.0
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:01:12.2488989Z ^[[1m^[[92m   Compiling^[[0m postgres-protocol v0.6.13
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:01:12.6423743Z ^[[1m^[[92m   Compiling^[[0m tonic v0.14.5
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:01:13.9284767Z ^[[1m^[[92m   Compiling^[[0m phf_shared v0.13.1
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:01:14.2703777Z ^[[1m^[[92m   Compiling^[[0m rand_core v0.9.5
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:01:14.3775156Z ^[[1m^[[92m   Compiling^[[0m pgrx-pg-sys v0.18.0 (/home/runner/work/pg-trickle/pg-trickle/vendor/pgrx-pg-sys)
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:01:16.8264015Z ^[[1m^[[92m   Compiling^[[0m ppv-lite86 v0.2.21
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:01:17.0378391Z ^[[1m^[[92m   Compiling^[[0m ureq-proto v0.6.0
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:01:17.4753454Z ^[[1m^[[92m   Compiling^[[0m indexmap v1.9.3
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:01:18.0596200Z ^[[1m^[[92m   Compiling^[[0m bollard-buildkit-proto v0.7.0
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:01:18.1500811Z ^[[1m^[[92m   Compiling^[[0m prettyplease_verus v0.2.29 (https://github.com/verus-lang/verus?rev=2e59154#2e591548)
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:01:18.2183551Z ^[[1m^[[92m   Compiling^[[0m tap v1.0.1
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:01:18.2604765Z ^[[1m^[[92m   Compiling^[[0m portable-atomic v1.13.1
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:01:18.4670655Z ^[[1m^[[92m   Compiling^[[0m powerfmt v0.2.0
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:01:18.5688079Z ^[[1m^[[92m   Compiling^[[0m utf8-zero v0.8.1
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:01:18.6441281Z ^[[1m^[[92m   Compiling^[[0m crossbeam-epoch v0.9.20
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:01:18.7433967Z ^[[1m^[[92m   Compiling^[[0m ureq v3.3.0
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:01:19.0393540Z ^[[1m^[[92m   Compiling^[[0m deranged v0.5.8
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:01:19.8893833Z ^[[1m^[[92m   Compiling^[[0m wyz v0.5.1
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:01:21.6503974Z ^[[1m^[[92m   Compiling^[[0m rand_chacha v0.9.0
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:01:21.8693890Z ^[[1m^[[92m   Compiling^[[0m pgrx-macros v0.18.0
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:01:22.3474266Z ^[[1m^[[92m   Compiling^[[0m crossbeam-queue v0.3.12
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:01:22.4044980Z ^[[1m^[[92m   Compiling^[[0m futures-intrusive v0.5.0
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:01:22.7156810Z ^[[1m^[[92m   Compiling^[[0m phf v0.13.1
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:01:22.7819996Z ^[[1m^[[92m   Compiling^[[0m tonic-prost v0.14.5
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:01:22.8379699Z ^[[1m^[[92m   Compiling^[[0m darling_macro v0.23.0
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:01:23.0155241Z ^[[1m^[[92m   Compiling^[[0m postgres-types v0.2.15
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:01:23.0863968Z ^[[1m^[[92m   Compiling^[[0m num-bigint v0.4.6
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:01:23.2362022Z ^[[1m^[[92m   Compiling^[[0m prost-types v0.14.3
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:01:24.1213192Z ^[[1m^[[92m   Compiling^[[0m enum-map-derive v0.17.0
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:01:24.2975971Z ^[[1m^[[92m   Compiling^[[0m structmeta-derive v0.3.0
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:01:24.3209064Z ^[[1m^[[92m   Compiling^[[0m time-core v0.1.8
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:01:24.3807629Z ^[[1m^[[92m   Compiling^[[0m num-conv v0.2.1
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:01:24.4434350Z ^[[1m^[[92m   Compiling^[[0m funty v2.0.0
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:01:24.5163701Z ^[[1m^[[92m   Compiling^[[0m clap_lex v1.1.0
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:01:24.6248065Z ^[[1m^[[92m   Compiling^[[0m half v1.8.3
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:01:24.7701126Z ^[[1m^[[92m   Compiling^[[0m unicode-xid v0.2.6
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:01:24.8010269Z ^[[1m^[[92m   Compiling^[[0m dotenvy v0.15.7
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:01:24.8088135Z ^[[1m^[[92m   Compiling^[[0m hashbrown v0.12.3
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:01:24.8829344Z ^[[1m^[[92m   Compiling^[[0m thiserror v1.0.69
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:01:24.9865503Z ^[[1m^[[92m   Compiling^[[0m camino v1.2.2
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:01:25.0081493Z ^[[1m^[[92m   Compiling^[[0m synstructure v0.13.0 (https://github.com/mystor/synstructure.git?rev=1079497eb2bea252433dac53afe41291d8779641#1079497e)
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:01:25.1114049Z ^[[1m^[[92m   Compiling^[[0m structmeta v0.3.0
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:01:25.1918539Z ^[[1m^[[92m   Compiling^[[0m serde_cbor v0.11.2
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:01:25.3199837Z ^[[1m^[[92m   Compiling^[[0m bitvec v1.0.1
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:01:25.3280470Z ^[[1m^[[92m   Compiling^[[0m clap_builder v4.6.0
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:01:25.6211848Z ^[[1m^[[92m   Compiling^[[0m sqlx-core v0.9.1
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:01:26.7386600Z ^[[1m^[[92m   Compiling^[[0m time v0.3.47
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:01:27.5855707Z ^[[1m^[[92m   Compiling^[[0m enum-map v2.7.3
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:01:27.6593522Z ^[[1m^[[92m   Compiling^[[0m hkdf v0.13.0
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:01:28.1224077Z ^[[1m^[[92m   Compiling^[[0m num-rational v0.4.2
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:01:28.3693822Z ^[[1m^[[92m   Compiling^[[0m tokio-postgres v0.7.19
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:01:28.4963750Z ^[[1m^[[92m   Compiling^[[0m atoi v2.0.0
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:01:28.5434122Z ^[[1m^[[92m   Compiling^[[0m darling v0.23.0
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:01:28.5713534Z ^[[1m^[[92m   Compiling^[[0m rand v0.9.4
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:01:30.1014088Z ^[[1m^[[92m   Compiling^[[0m tokio-rustls v0.26.4
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:01:30.1573862Z ^[[1m^[[92m   Compiling^[[0m num-iter v0.1.45
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:01:30.1993625Z ^[[1m^[[92m   Compiling^[[0m clap_derive v4.6.1
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:01:30.3173690Z ^[[1m^[[92m   Compiling^[[0m num-complex v0.4.6
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:01:30.6123995Z ^[[1m^[[92m   Compiling^[[0m uuid v1.23.1
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:01:30.8259193Z ^[[1m^[[92m   Compiling^[[0m async-stream-impl v0.3.6
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:01:30.9711324Z ^[[1m^[[92m   Compiling^[[0m thiserror-impl v1.0.69
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:01:31.0644163Z ^[[1m^[[92m   Compiling^[[0m serde_repr v0.1.20
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:01:31.5053845Z ^[[1m^[[92m   Compiling^[[0m fastrand v2.4.1
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:01:31.5895814Z ^[[1m^[[92m   Compiling^[[0m jiff-core v1.1.1
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:01:31.6299154Z ^[[1m^[[92m   Compiling^[[0m seahash v4.1.0
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:01:31.6609174Z ^[[1m^[[92m   Compiling^[[0m vstd v0.1.0 (https://github.com/verus-lang/verus?rev=2e59154#2e591548)
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:01:31.7073793Z ^[[1m^[[92m   Compiling^[[0m ryu v1.0.23
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:01:31.7273669Z ^[[1m^[[92m   Compiling^[[0m openssl-probe v0.2.1
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:01:31.7893816Z ^[[1m^[[92m   Compiling^[[0m rayon-core v1.13.0
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:01:31.8050756Z ^[[1m^[[92m   Compiling^[[0m serde_urlencoded v0.7.1
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:01:31.8486727Z ^[[1m^[[92m   Compiling^[[0m rustls-native-certs v0.8.3
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:01:31.9763811Z ^[[1m^[[92m   Compiling^[[0m tempfile v3.27.0
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:01:32.0367912Z ^[[1m^[[92m   Compiling^[[0m sqlx-postgres v0.9.1
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:01:32.2503651Z ^[[1m^[[92m   Compiling^[[0m jiff v1.1.1
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:01:33.6793610Z ^[[1m^[[92m   Compiling^[[0m clap v4.6.1
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:01:33.7084016Z ^[[1m^[[92m   Compiling^[[0m bollard-stubs v1.52.1-rc.29.1.3
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:01:35.1053802Z ^[[1m^[[92m   Compiling^[[0m async-stream v0.3.6
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:01:35.1828187Z ^[[1m^[[92m   Compiling^[[0m num v0.4.3
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:01:35.2314097Z ^[[1m^[[92m   Compiling^[[0m hyper-rustls v0.27.9
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:01:35.3853637Z ^[[1m^[[92m   Compiling^[[0m crossbeam-deque v0.8.6
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:01:35.4863763Z ^[[1m^[[92m   Compiling^[[0m postgres v0.19.15
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:01:36.3943991Z ^[[1m^[[92m   Compiling^[[0m builtin_macros v0.1.0 (https://github.com/verus-lang/verus?rev=2e59154#2e591548)
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:01:37.1844060Z ^[[1m^[[92m   Compiling^[[0m serde_with_macros v3.18.0
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:01:37.7744257Z ^[[1m^[[92m   Compiling^[[0m state_machines_macros v0.1.0 (https://github.com/verus-lang/verus?rev=2e59154#2e591548)
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:01:38.6014289Z ^[[1m^[[33mwarning^[[0m: pgrx-pg-sys@0.18.0: In file included from /usr/include/postgresql/18/server/access/htup_details.h:21,
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:01:38.6023809Z ^[[1m^[[33mwarning^[[0m: pgrx-pg-sys@0.18.0:                  from /usr/include/postgresql/18/server/executor/tuptable.h:18,
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:01:38.6073713Z ^[[1m^[[33mwarning^[[0m: pgrx-pg-sys@0.18.0:                  from /usr/include/postgresql/18/server/access/tupconvert.h:20,
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:01:38.6083276Z ^[[1m^[[33mwarning^[[0m: pgrx-pg-sys@0.18.0:                  from /usr/include/postgresql/18/server/nodes/execnodes.h:32,
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:01:38.6123357Z ^[[1m^[[33mwarning^[[0m: pgrx-pg-sys@0.18.0:                  from /usr/include/postgresql/18/server/executor/execdesc.h:18,
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:01:38.6124455Z ^[[1m^[[33mwarning^[[0m: pgrx-pg-sys@0.18.0:                  from /usr/include/postgresql/18/server/executor/executor.h:17,
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:01:38.6163391Z ^[[1m^[[33mwarning^[[0m: pgrx-pg-sys@0.18.0:                  from /usr/include/postgresql/18/server/funcapi.h:21,
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:01:38.6193418Z ^[[1m^[[33mwarning^[[0m: pgrx-pg-sys@0.18.0:                  from /home/runner/work/pg-trickle/pg-trickle/vendor/pgrx-pg-sys/include/pg18.h:14,
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:01:38.6223532Z ^[[1m^[[33mwarning^[[0m: pgrx-pg-sys@0.18.0:                  from /home/runner/work/pg-trickle/pg-trickle/target/debug/build/pgrx-pg-sys/583c353b1ae7d0db/out/pgrx-cshim-static-pg18.c:1,
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:01:38.6225238Z ^[[1m^[[33mwarning^[[0m: pgrx-pg-sys@0.18.0:                  from /home/runner/work/pg-trickle/pg-trickle/target/debug/build/pgrx-pg-sys/583c353b1ae7d0db/out/pgrx-cshim.c:15:
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:01:38.6253409Z ^[[1m^[[33mwarning^[[0m: pgrx-pg-sys@0.18.0: /usr/include/postgresql/18/server/storage/bufpage.h: In function 'PageValidateSpecialPointer':
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:01:38.6254596Z ^[[1m^[[33mwarning^[[0m: pgrx-pg-sys@0.18.0: /usr/include/postgresql/18/server/storage/bufpage.h:329:44: warning: unused parameter 'page' [-Wunused-parameter]
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:01:38.6255548Z ^[[1m^[[33mwarning^[[0m: pgrx-pg-sys@0.18.0:   329 | PageValidateSpecialPointer(const PageData *page)
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:01:38.6256281Z ^[[1m^[[33mwarning^[[0m: pgrx-pg-sys@0.18.0:       |                            ~~~~~~~~~~~~~~~~^~~~
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:01:38.6257076Z ^[[1m^[[33mwarning^[[0m: pgrx-pg-sys@0.18.0: In file included from /usr/include/postgresql/18/server/nodes/execnodes.h:35:
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:01:38.6258044Z ^[[1m^[[33mwarning^[[0m: pgrx-pg-sys@0.18.0: /usr/include/postgresql/18/server/lib/ilist.h: In function 'dlist_next_node':
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:01:38.6259023Z ^[[1m^[[33mwarning^[[0m: pgrx-pg-sys@0.18.0: /usr/include/postgresql/18/server/lib/ilist.h:537:29: warning: unused parameter 'head' [-Wunused-parameter]
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:01:38.6259980Z ^[[1m^[[33mwarning^[[0m: pgrx-pg-sys@0.18.0:   537 | dlist_next_node(dlist_head *head, dlist_node *node)
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:01:38.6260575Z ^[[1m^[[33mwarning^[[0m: pgrx-pg-sys@0.18.0:       |                 ~~~~~~~~~~~~^~~~
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:01:38.6261285Z ^[[1m^[[33mwarning^[[0m: pgrx-pg-sys@0.18.0: /usr/include/postgresql/18/server/lib/ilist.h: In function 'dlist_prev_node':
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:01:38.6262486Z ^[[1m^[[33mwarning^[[0m: pgrx-pg-sys@0.18.0: /usr/include/postgresql/18/server/lib/ilist.h:547:29: warning: unused parameter 'head' [-Wunused-parameter]
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:01:38.6263350Z ^[[1m^[[33mwarning^[[0m: pgrx-pg-sys@0.18.0:   547 | dlist_prev_node(dlist_head *head, dlist_node *node)
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:01:38.6264067Z ^[[1m^[[33mwarning^[[0m: pgrx-pg-sys@0.18.0:       |                 ~~~~~~~~~~~~^~~~
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:01:38.6264769Z ^[[1m^[[33mwarning^[[0m: pgrx-pg-sys@0.18.0: /usr/include/postgresql/18/server/lib/ilist.h: In function 'slist_next_node':
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:01:38.6265816Z ^[[1m^[[33mwarning^[[0m: pgrx-pg-sys@0.18.0: /usr/include/postgresql/18/server/lib/ilist.h:1054:29: warning: unused parameter 'head' [-Wunused-parameter]
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:01:38.6266816Z ^[[1m^[[33mwarning^[[0m: pgrx-pg-sys@0.18.0:  1054 | slist_next_node(slist_head *head, slist_node *node)
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:01:38.6267487Z ^[[1m^[[33mwarning^[[0m: pgrx-pg-sys@0.18.0:       |                 ~~~~~~~~~~~~^~~~
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:01:38.6268331Z ^[[1m^[[33mwarning^[[0m: pgrx-pg-sys@0.18.0: In file included from /usr/include/postgresql/18/server/storage/read_stream.h:17,
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:01:38.6269272Z ^[[1m^[[33mwarning^[[0m: pgrx-pg-sys@0.18.0:                  from /usr/include/postgresql/18/server/access/tableam.h:24,
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:01:38.6270660Z ^[[1m^[[33mwarning^[[0m: pgrx-pg-sys@0.18.0:                  from /usr/include/postgresql/18/server/access/heapam.h:23,
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:01:38.6271642Z ^[[1m^[[33mwarning^[[0m: pgrx-pg-sys@0.18.0:                  from /home/runner/work/pg-trickle/pg-trickle/vendor/pgrx-pg-sys/include/pg18.h:25:
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:01:38.6272822Z ^[[1m^[[33mwarning^[[0m: pgrx-pg-sys@0.18.0: /usr/include/postgresql/18/server/storage/bufmgr.h: In function 'BufferGetPageSize':
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:01:38.6273832Z ^[[1m^[[33mwarning^[[0m: pgrx-pg-sys@0.18.0: /usr/include/postgresql/18/server/storage/bufmgr.h:406:26: warning: unused parameter 'buffer' [-Wunused-parameter]
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:01:38.6283087Z ^[[1m^[[33mwarning^[[0m: pgrx-pg-sys@0.18.0:   406 | BufferGetPageSize(Buffer buffer)
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:01:38.6313049Z ^[[1m^[[33mwarning^[[0m: pgrx-pg-sys@0.18.0:       |                   ~~~~~~~^~~~~~
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:01:38.9983752Z ^[[1m^[[92m   Compiling^[[0m parse-display-derive v0.9.1
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:01:40.2103802Z ^[[1m^[[92m   Compiling^[[0m xattr v1.6.1
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:01:40.3793823Z ^[[1m^[[92m   Compiling^[[0m hyperlocal v0.9.1
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:01:40.8103925Z ^[[1m^[[92m   Compiling^[[0m half v2.7.1
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:01:40.8673623Z ^[[1m^[[92m   Compiling^[[0m futures-executor v0.3.32
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:01:40.9696424Z ^[[1m^[[92m   Compiling^[[0m cargo-platform v0.1.9
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:01:41.0063510Z ^[[1m^[[92m   Compiling^[[0m semver v1.0.28
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:01:41.1162103Z ^[[1m^[[92m   Compiling^[[0m filetime v0.2.27
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:01:41.1963793Z ^[[1m^[[92m   Compiling^[[0m pg_trickle v0.111.0 (/home/runner/work/pg-trickle/pg-trickle)
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:01:41.2043166Z ^[[1m^[[92m   Compiling^[[0m ciborium-io v0.2.2
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:01:41.2253817Z ^[[1m^[[92m   Compiling^[[0m builtin v0.1.0 (https://github.com/verus-lang/verus?rev=2e59154#2e591548)
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:01:41.2647502Z ^[[1m^[[92m   Compiling^[[0m base64 v0.21.7
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:01:41.2942661Z ^[[1m^[[92m   Compiling^[[0m home v0.5.12
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:01:41.3367893Z ^[[1m^[[92m   Compiling^[[0m plotters-backend v0.3.7
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:01:41.4463919Z ^[[1m^[[92m   Compiling^[[0m plotters-svg v0.3.7
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:01:41.4804255Z ^[[1m^[[92m   Compiling^[[0m docker_credential v1.3.2
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:01:41.5560790Z ^[[1m^[[92m   Compiling^[[0m bollard v0.20.2
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:01:41.8674200Z ^[[1m^[[92m   Compiling^[[0m ciborium-ll v0.2.2
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:01:41.9633648Z ^[[1m^[[92m   Compiling^[[0m astral-tokio-tar v0.6.2
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:01:42.6030391Z ^[[1m^[[92m   Compiling^[[0m cargo_metadata v0.18.1
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:01:43.1224009Z ^[[1m^[[92m   Compiling^[[0m futures v0.3.32
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:01:43.6733930Z ^[[1m^[[92m   Compiling^[[0m parse-display v0.9.1
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:01:43.8424086Z ^[[1m^[[92m   Compiling^[[0m serde_with v3.18.0
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:01:45.1043678Z ^[[1m^[[92m   Compiling^[[0m pgrx v0.18.0
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:01:46.0413660Z ^[[1m^[[92m   Compiling^[[0m sqlx-macros-core v0.9.1
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:01:46.1556791Z ^[[1m^[[92m   Compiling^[[0m croner v5.0.2
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:01:47.2800171Z ^[[1m^[[92m   Compiling^[[0m ferroid v2.0.0
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:01:48.2805464Z ^[[1m^[[92m   Compiling^[[0m itertools v0.10.5
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:01:48.5933730Z ^[[1m^[[92m   Compiling^[[0m lru v0.19.2
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:01:48.6893853Z ^[[1m^[[92m   Compiling^[[0m wait-timeout v0.2.1
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:01:48.8486286Z ^[[1m^[[92m   Compiling^[[0m etcetera v0.11.0
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:01:49.0005565Z ^[[1m^[[92m   Compiling^[[0m quick-error v1.2.3
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:01:49.0373859Z ^[[1m^[[92m   Compiling^[[0m xxhash-rust v0.8.21
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:01:49.1171738Z ^[[1m^[[92m   Compiling^[[0m bit-vec v0.10.2
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:01:49.1873707Z ^[[1m^[[92m   Compiling^[[0m cast v0.3.0
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:01:49.2513824Z ^[[1m^[[92m   Compiling^[[0m bit-set v0.11.1
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:01:49.2633642Z ^[[1m^[[92m   Compiling^[[0m criterion-plot v0.5.0
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:01:49.3327677Z ^[[1m^[[92m   Compiling^[[0m rusty-fork v0.3.1
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:01:49.5571555Z ^[[1m^[[92m   Compiling^[[0m testcontainers v0.27.3
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:01:50.4093441Z ^[[1m^[[92m   Compiling^[[0m sqlx-macros v0.9.1
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:01:51.0153645Z ^[[1m^[[92m   Compiling^[[0m rayon v1.12.0
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:01:52.2110762Z ^[[1m^[[92m   Compiling^[[0m clap-cargo v0.14.1
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:01:52.4843930Z ^[[1m^[[92m   Compiling^[[0m ciborium v0.2.2
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:01:52.5963399Z ^[[1m^[[92m   Compiling^[[0m plotters v0.3.7
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:01:52.8994119Z ^[[1m^[[92m   Compiling^[[0m tinytemplate v1.2.1
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:01:53.2194195Z ^[[1m^[[92m   Compiling^[[0m rand_xorshift v0.5.0
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:01:53.2752546Z ^[[1m^[[92m   Compiling^[[0m is-terminal v0.4.17
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:01:53.3070375Z ^[[1m^[[92m   Compiling^[[0m sysinfo v0.34.2
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:01:53.3944015Z ^[[1m^[[92m   Compiling^[[0m oorandom v11.1.5
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:01:53.4419674Z ^[[1m^[[92m   Compiling^[[0m core_detect v1.0.0
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:01:53.4994268Z ^[[1m^[[92m   Compiling^[[0m anes v0.1.6
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:01:53.6134002Z ^[[1m^[[92m   Compiling^[[0m unarray v0.1.4
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:01:53.6533860Z ^[[1m^[[92m   Compiling^[[0m proptest v1.12.0
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:01:54.6292854Z ^[[1m^[[92m   Compiling^[[0m pgrx-tests v0.18.0
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:01:55.7244089Z ^[[1m^[[92m   Compiling^[[0m criterion v0.5.1
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:01:56.3893959Z ^[[1m^[[92m   Compiling^[[0m sqlx v0.9.1
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:01:56.5668109Z ^[[1m^[[92m   Compiling^[[0m testcontainers-modules v0.15.0
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:01:56.6684124Z ^[[1m^[[92m   Compiling^[[0m regex-lite v0.1.9
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:02:25.1831784Z ^[[1m^[[92m    Finished^[[0m `test` profile [unoptimized + debuginfo] target(s) in 1m 43s
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:02:25.2183876Z ────────────
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:02:25.2184519Z ^[[32;1m Nextest run^[[0m ID ^[[1m0b40ddf8-0bbd-40fd-bacd-71fde18beadf^[[0m with nextest profile: ^[[1mci^[[0m
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:02:25.2184979Z ^[[32;1m    Starting^[[0m ^[[1m47^[[0m tests across ^[[1m1^[[0m binary
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:02:25.2246944Z ^[[32;1m        PASS^[[0m [   0.005s] ( 1/47) ^[[35;1mpg_trickle::e2e_upgrade_tests^[[0m ^[[36me2e::oracle::tests^[[0m^[[36m::^[[0m^[[34;1mschema_oracle_rejects_type_differences_by_default^[[0m
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:02:25.2248507Z ^[[32;1m        PASS^[[0m [   0.005s] ( 2/47) ^[[35;1mpg_trickle::e2e_upgrade_tests^[[0m ^[[36me2e::oracle::tests^[[0m^[[36m::^[[0m^[[34;1mschema_oracle_checks_names_typmods_and_collations^[[0m
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:02:25.2249766Z ^[[32;1m        PASS^[[0m [   0.005s] ( 3/47) ^[[35;1mpg_trickle::e2e_upgrade_tests^[[0m ^[[36me2e::oracle::tests^[[0m^[[36m::^[[0m^[[34;1madmission_classification_requires_structured_unsupported_reason^[[0m
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:02:30.7584178Z ^[[32;1m        PASS^[[0m [   5.534s] ( 4/47) ^[[35;1mpg_trickle::e2e_upgrade_tests^[[0m ^[[34;1mtest_upgrade_catalog_indexes_present^[[0m
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:02:30.7879712Z ^[[32;1m        PASS^[[0m [   5.563s] ( 5/47) ^[[35;1mpg_trickle::e2e_upgrade_tests^[[0m ^[[34;1mtest_upgrade_chain_event_triggers_present^[[0m
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:02:30.9210027Z ^[[32;1m        PASS^[[0m [   5.697s] ( 6/47) ^[[35;1mpg_trickle::e2e_upgrade_tests^[[0m ^[[34;1mtest_upgrade_catalog_schema_stability^[[0m
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:02:33.1077068Z ^[[32;1m        PASS^[[0m [   2.186s] ( 7/47) ^[[35;1mpg_trickle::e2e_upgrade_tests^[[0m ^[[34;1mtest_upgrade_chain_new_functions_exist^[[0m
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:02:33.2365756Z ^[[32;1m        PASS^[[0m [   2.478s] ( 8/47) ^[[35;1mpg_trickle::e2e_upgrade_tests^[[0m ^[[34;1mtest_upgrade_chain_function_parity_with_fresh_install^[[0m
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:02:33.5473834Z ^[[32;1m        PASS^[[0m [   2.759s] ( 9/47) ^[[35;1mpg_trickle::e2e_upgrade_tests^[[0m ^[[34;1mtest_upgrade_chain_immediate_nested_join_union_all_issue_1762^[[0m
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:02:35.3334943Z ^[[32;1m        PASS^[[0m [   2.096s] (10/47) ^[[35;1mpg_trickle::e2e_upgrade_tests^[[0m ^[[34;1mtest_upgrade_chain_version_consistency^[[0m
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:02:35.4365565Z ^[[32;1m        PASS^[[0m [   2.329s] (11/47) ^[[35;1mpg_trickle::e2e_upgrade_tests^[[0m ^[[34;1mtest_upgrade_chain_stream_tables_survive^[[0m
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:02:35.6709944Z ^[[32;1m        PASS^[[0m [   2.123s] (12/47) ^[[35;1mpg_trickle::e2e_upgrade_tests^[[0m ^[[34;1mtest_upgrade_chain_views_queryable^[[0m
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:02:37.2595518Z ^[[32;1m        PASS^[[0m [   1.926s] (13/47) ^[[35;1mpg_trickle::e2e_upgrade_tests^[[0m ^[[34;1mtest_upgrade_dependencies_schema_stability^[[0m
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:02:37.7786920Z ^[[32;1m        PASS^[[0m [   2.108s] (14/47) ^[[35;1mpg_trickle::e2e_upgrade_tests^[[0m ^[[34;1mtest_upgrade_drop_recreate_roundtrip^[[0m
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:02:39.0443611Z ^[[32;1m        PASS^[[0m [  13.825s] (15/47) ^[[35;1mpg_trickle::e2e_upgrade_tests^[[0m ^[[34;1mtest_upgrade_ann_epoch_handles_old_catalog_and_rollback^[[0m
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:02:39.5981667Z ^[[32;1m        PASS^[[0m [   1.819s] (16/47) ^[[35;1mpg_trickle::e2e_upgrade_tests^[[0m ^[[34;1mtest_upgrade_event_triggers_installed^[[0m
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:02:40.9448617Z ^[[32;1m        PASS^[[0m [   1.901s] (17/47) ^[[35;1mpg_trickle::e2e_upgrade_tests^[[0m ^[[34;1mtest_upgrade_extension_version_consistency^[[0m
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:02:41.0134886Z ^[[32;1m        PASS^[[0m [   5.577s] (18/47) ^[[35;1mpg_trickle::e2e_upgrade_tests^[[0m ^[[34;1mtest_upgrade_distance_subscriptions_preserves_legacy_rows^[[0m
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:02:42.0672896Z ^[[32;1m        PASS^[[0m [   4.807s] (19/47) ^[[35;1mpg_trickle::e2e_upgrade_tests^[[0m ^[[34;1mtest_upgrade_embedding_helpers_from_01083^[[0m
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:02:42.0723896Z ^[[32;1m        PASS^[[0m [   0.005s] (20/47) ^[[35;1mpg_trickle::e2e_upgrade_tests^[[0m ^[[34;1mtest_upgrade_partition_retention_on_existing_stream^[[0m
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:02:42.7089729Z ^[[32;1m        PASS^[[0m [   3.110s] (21/47) ^[[35;1mpg_trickle::e2e_upgrade_tests^[[0m ^[[34;1mtest_upgrade_major_version_active_stream_table_with_pending_deltas^[[0m
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:02:43.0165538Z ^[[32;1m        PASS^[[0m [   2.071s] (22/47) ^[[35;1mpg_trickle::e2e_upgrade_tests^[[0m ^[[34;1mtest_upgrade_migration_era_catalog_tables_and_config_dump_policy_present^[[0m
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:02:43.0232715Z ^[[32;1m        PASS^[[0m [   0.006s] (23/47) ^[[35;1mpg_trickle::e2e_upgrade_tests^[[0m ^[[34;1mtest_upgrade_quick_health_reports_broken_immediate_cascades^[[0m
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:02:43.0928896Z ^[[32;1m        PASS^[[0m [   2.079s] (24/47) ^[[35;1mpg_trickle::e2e_upgrade_tests^[[0m ^[[34;1mtest_upgrade_monitoring_views_present^[[0m
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:02:43.0991109Z ^[[32;1m        PASS^[[0m [   0.006s] (25/47) ^[[35;1mpg_trickle::e2e_upgrade_tests^[[0m ^[[34;1mtest_upgrade_rebuild_cdc_triggers_immediate_without_buffer_succeeds^[[0m
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:02:44.1454407Z ^[[32;1m        PASS^[[0m [   2.072s] (26/47) ^[[35;1mpg_trickle::e2e_upgrade_tests^[[0m ^[[34;1mtest_upgrade_preflight_reports_stable_statuses^[[0m
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:02:46.1626268Z ^[[32;1m        PASS^[[0m [   2.017s] (27/47) ^[[35;1mpg_trickle::e2e_upgrade_tests^[[0m ^[[34;1mtest_upgrade_refresh_history_fk_cascade^[[0m
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:02:46.3055675Z ^[[32;1m        PASS^[[0m [   3.282s] (28/47) ^[[35;1mpg_trickle::e2e_upgrade_tests^[[0m ^[[34;1mtest_upgrade_quiesce_preserves_pending_deltas^[[0m
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:02:46.3114510Z ^[[32;1m        PASS^[[0m [   0.005s] (29/47) ^[[35;1mpg_trickle::e2e_upgrade_tests^[[0m ^[[34;1mtest_upgrade_scheduler_failure_marker_from_01084^[[0m
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:02:46.3544953Z ^[[32;1m        PASS^[[0m [   3.255s] (30/47) ^[[35;1mpg_trickle::e2e_upgrade_tests^[[0m ^[[34;1mtest_upgrade_rebuild_row_id_indexes_migration_and_safety^[[0m
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:02:48.2809021Z ^[[32;1m        PASS^[[0m [   1.926s] (31/47) ^[[35;1mpg_trickle::e2e_upgrade_tests^[[0m ^[[34;1mtest_upgrade_schema_version_table_present^[[0m
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:02:48.5596720Z ^[[32;1m        PASS^[[0m [   2.248s] (32/47) ^[[35;1mpg_trickle::e2e_upgrade_tests^[[0m ^[[34;1mtest_upgrade_schema_additions_from_sql^[[0m
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:02:48.6813652Z ^[[32;1m        PASS^[[0m [   5.972s] (33/47) ^[[35;1mpg_trickle::e2e_upgrade_tests^[[0m ^[[34;1mtest_upgrade_preserves_existing_vector_expression_index^[[0m
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:02:50.3979090Z ^[[32;1m        PASS^[[0m [   2.115s] (34/47) ^[[35;1mpg_trickle::e2e_upgrade_tests^[[0m ^[[34;1mtest_upgrade_v019_catalog_indexes_present^[[0m
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:02:50.5852105Z ^[[32;1m        PASS^[[0m [   2.025s] (35/47) ^[[35;1mpg_trickle::e2e_upgrade_tests^[[0m ^[[34;1mtest_upgrade_v078_catalog_additions^[[0m
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:02:50.5925318Z ^[[32;1m        PASS^[[0m [   0.007s] (36/47) ^[[35;1mpg_trickle::e2e_upgrade_tests^[[0m ^[[34;1mtest_upgrade_v08713_backfills_outbox_provenance^[[0m
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:02:50.5973819Z ^[[32;1m        PASS^[[0m [   0.005s] (37/47) ^[[35;1mpg_trickle::e2e_upgrade_tests^[[0m ^[[34;1mtest_upgrade_v0877_backfills_defining_search_path^[[0m
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:02:50.6044646Z ^[[32;1m        PASS^[[0m [   0.007s] (38/47) ^[[35;1mpg_trickle::e2e_upgrade_tests^[[0m ^[[34;1mtest_upgrade_v0877_missing_storage_aborts_before_catalog_mutation^[[0m
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:02:50.6108602Z ^[[32;1m        PASS^[[0m [   0.006s] (39/47) ^[[35;1mpg_trickle::e2e_upgrade_tests^[[0m ^[[34;1mtest_upgrade_v088_window_catalog_rows_remain_valid^[[0m
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:02:50.6161959Z ^[[32;1m        PASS^[[0m [   0.005s] (40/47) ^[[35;1mpg_trickle::e2e_upgrade_tests^[[0m ^[[34;1mtest_upgrade_v090_catalog_additions^[[0m
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:02:50.6246270Z ^[[32;1m        PASS^[[0m [   0.008s] (41/47) ^[[35;1mpg_trickle::e2e_upgrade_tests^[[0m ^[[34;1mtest_upgrade_v1082_rebuilds_bpchar_identity_before_differential^[[0m
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:02:50.8750515Z ^[[32;1m        PASS^[[0m [   2.194s] (42/47) ^[[35;1mpg_trickle::e2e_upgrade_tests^[[0m ^[[34;1mtest_upgrade_v079_new_functions^[[0m
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:02:52.5860780Z ^[[32;1m        PASS^[[0m [   2.190s] (43/47) ^[[35;1mpg_trickle::e2e_upgrade_tests^[[0m ^[[34;1mtest_upgrade_v080_metrics_summary_columns^[[0m
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:02:52.8930939Z ^[[32;1m        PASS^[[0m [   6.731s] (44/47) ^[[35;1mpg_trickle::e2e_upgrade_tests^[[0m ^[[34;1mtest_upgrade_replaces_legacy_covering_indexes_from_01083_and_01090^[[0m
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:02:53.1400749Z ^[[32;1m        PASS^[[0m [   2.515s] (45/47) ^[[35;1mpg_trickle::e2e_upgrade_tests^[[0m ^[[34;1mtest_upgrade_v1083_preserves_intersect_private_state_for_differential^[[0m
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:02:54.4480454Z ^[[32;1m        PASS^[[0m [   1.862s] (46/47) ^[[35;1mpg_trickle::e2e_upgrade_tests^[[0m ^[[34;1mtest_upgrade_v109_catalog_parity_and_dependent_views^[[0m
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:02:56.2593937Z ^[[31;1m        FAIL^[[0m [   5.383s] (47/47) ^[[35;1mpg_trickle::e2e_upgrade_tests^[[0m ^[[34;1mtest_upgrade_v1083_rowwise_keyless_join_reconciles_legacy_baseline^[[0m
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:02:56.2594957Z ^[[31;1m ^[[0m ^[[31;1mstdout^[[0m ^[[31;1m───^[[0m
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:02:56.2595203Z 
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:02:56.2595323Z     running 1 test
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:02:56.2595676Z     fc1baa3aa227faa2f36ab05ad006ae738a057ba1fd7626e550cfb0f57aa8d07f
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:02:56.2596172Z     fc1baa3aa227faa2f36ab05ad006ae738a057ba1fd7626e550cfb0f57aa8d07f
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:02:56.2596685Z     fc1baa3aa227faa2f36ab05ad006ae738a057ba1fd7626e550cfb0f57aa8d07f
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:02:56.2597151Z     fc1baa3aa227faa2f36ab05ad006ae738a057ba1fd7626e550cfb0f57aa8d07f
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:02:56.2597600Z     test test_upgrade_v1083_rowwise_keyless_join_reconciles_legacy_baseline ... FAILED
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:02:56.2597855Z 
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:02:56.2597935Z     failures:
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:02:56.2598044Z 
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:02:56.2598120Z     failures:
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:02:56.2598364Z         test_upgrade_v1083_rowwise_keyless_join_reconciles_legacy_baseline
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:02:56.2598583Z 
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:02:56.2598795Z     test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 46 filtered out; finished in 5.38s
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:02:56.2599166Z     ^[[0m
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:02:56.2599382Z ^[[31;1m ^[[0m ^[[31;1mstderr^[[0m ^[[31;1m───^[[0m
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:02:56.2599767Z     E2E connect attempt 1/30: error communicating with database: Connection reset by peer (os error 104)
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:02:56.2600264Z     E2E connect attempt 1/30: error communicating with database: Connection reset by peer (os error 104)
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:02:56.2600551Z 
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:02:56.2600913Z     ^[[0m^[[31;1mthread 'test_upgrade_v1083_rowwise_keyless_join_reconciles_legacy_baseline' (21558) panicked at tests/e2e/mod.rs:1643:33:^[[0m
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:02:56.2601688Z     ^[[31;1mSQL failed: error returned from database: PGT_EXT_FULL_POLICY: public.upgrade_rowwise_st, manual refresh requires a whole-query FULL refresh at line 48^[[0m
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:02:56.2602806Z     SQL: SELECT * FROM pgtrickle.refresh_graph_strict(ARRAY['public.upgrade_rowwise_st'::regclass], (SELECT graph_digest FROM pgtrickle.graph_contract(ARRAY['public.upgrade_rowwise_st'::regclass])), 'ERROR')
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:02:56.2603578Z     note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace^[[0m
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:02:56.2603824Z 
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:02:56.2603970Z ^[[31;1m  Cancelling^[[0m due to ^[[31;1mtest failure^[[0m
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:02:56.2604243Z ────────────
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:02:56.2604685Z ^[[31;1m     Summary^[[0m [  31.041s] ^[[1m47^[[0m tests run: ^[[1m46^[[0m ^[[32;1mpassed^[[0m, ^[[1m1^[[0m ^[[31;1mfailed^[[0m, ^[[1m0^[[0m ^[[33;1mskipped^[[0m
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:02:56.2605662Z ^[[31;1m        FAIL^[[0m [   5.383s] (47/47) ^[[35;1mpg_trickle::e2e_upgrade_tests^[[0m ^[[34;1mtest_upgrade_v1083_rowwise_keyless_join_reconciles_legacy_baseline^[[0m
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:02:56.2625012Z ^[[31;1merror^[[0m: test run failed
+Upgrade E2E (0.108.3 → 0.111.0)	Run upgrade E2E tests	2026-12-29T07:02:56.2649644Z ##[error]Process completed with exit code 100.

@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuites name="nextest-run" tests="1" skipped="0" failures="0" errors="0" uuid="f7c811e4-ac45-4e8c-8c98-3fc8cad05360" timestamp="2026-12-29T10:28:55.491+01:00" time="6.266">
+    <testsuite name="pg_trickle::e2e_view_tests" tests="1" skipped="0" errors="0" failures="0">
+        <testcase name="test_view_reinitialize_uses_persisted_search_path" classname="pg_trickle::e2e_view_tests" timestamp="2026-12-29T10:28:55.492+01:00" time="6.265"/>
+    </testsuite>
+</testsuites>

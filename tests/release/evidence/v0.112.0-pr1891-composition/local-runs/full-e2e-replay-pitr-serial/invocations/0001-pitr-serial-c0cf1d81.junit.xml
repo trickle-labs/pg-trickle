@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuites name="nextest-run" tests="1" skipped="0" failures="0" errors="0" uuid="0fcc7434-15bd-492f-9912-bf68feccf38e" timestamp="2026-12-29T08:25:39.275+01:00" time="5.810">
+    <testsuite name="pg_trickle::e2e_wal_receipt_recovery_tests" tests="1" skipped="0" errors="0" failures="0">
+        <testcase name="test_trigger_pitr_shared_consumers_resume_at_named_cut" classname="pg_trickle::e2e_wal_receipt_recovery_tests" timestamp="2026-12-29T08:25:39.275+01:00" time="5.809"/>
+    </testsuite>
+</testsuites>

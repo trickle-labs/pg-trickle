@@ -1,0 +1,485 @@
+{
+  "actions": {
+    "DIFFERENTIAL": 60,
+    "FULL": 6
+  },
+  "initial_full": 6,
+  "samples": [
+    {
+      "affected": 10,
+      "changed": 19,
+      "day": "2024-03-01",
+      "groups": 105,
+      "rows": 4111,
+      "timings": {
+        "arithmetic": {
+          "ms": 43.801917,
+          "native_ms": 0.695,
+          "planning_ms": 0.191,
+          "strategy": "merge"
+        },
+        "bins": {
+          "ms": 43.258916,
+          "native_ms": 5.951,
+          "planning_ms": 0.179,
+          "strategy": "merge"
+        },
+        "bookends": {
+          "ms": 43.725834,
+          "native_ms": 5.926,
+          "planning_ms": 0.175,
+          "strategy": "merge"
+        },
+        "control": {
+          "ms": 39.512791,
+          "native_ms": 1.048,
+          "planning_ms": 0.153,
+          "strategy": "merge"
+        },
+        "extrema": {
+          "ms": 42.733,
+          "native_ms": 0.77,
+          "planning_ms": 0.203,
+          "strategy": "merge"
+        },
+        "regional_smoke": {
+          "ms": 60.110958,
+          "native_ms": 1.232,
+          "planning_ms": 0.151,
+          "strategy": "merge"
+        }
+      }
+    },
+    {
+      "affected": 10,
+      "changed": 19,
+      "day": "2024-02-29",
+      "groups": 114,
+      "rows": 4126,
+      "timings": {
+        "arithmetic": {
+          "ms": 42.708125,
+          "native_ms": 0.713,
+          "planning_ms": 0.155,
+          "strategy": "merge"
+        },
+        "bins": {
+          "ms": 46.629375,
+          "native_ms": 5.938,
+          "planning_ms": 0.207,
+          "strategy": "merge"
+        },
+        "bookends": {
+          "ms": 43.299791,
+          "native_ms": 6.665,
+          "planning_ms": 0.212,
+          "strategy": "merge"
+        },
+        "control": {
+          "ms": 40.964375,
+          "native_ms": 1.11,
+          "planning_ms": 0.212,
+          "strategy": "merge"
+        },
+        "extrema": {
+          "ms": 41.766583000000004,
+          "native_ms": 0.733,
+          "planning_ms": 0.137,
+          "strategy": "merge"
+        },
+        "regional_smoke": {
+          "ms": 56.273041000000006,
+          "native_ms": 1.263,
+          "planning_ms": 0.202,
+          "strategy": "merge"
+        }
+      }
+    },
+    {
+      "affected": 10,
+      "changed": 19,
+      "day": "2024-03-01",
+      "groups": 115,
+      "rows": 4141,
+      "timings": {
+        "arithmetic": {
+          "ms": 42.590958,
+          "native_ms": 0.717,
+          "planning_ms": 0.175,
+          "strategy": "merge"
+        },
+        "bins": {
+          "ms": 47.226583000000005,
+          "native_ms": 5.922,
+          "planning_ms": 0.193,
+          "strategy": "merge"
+        },
+        "bookends": {
+          "ms": 43.48625,
+          "native_ms": 5.952,
+          "planning_ms": 0.192,
+          "strategy": "merge"
+        },
+        "control": {
+          "ms": 38.784417000000005,
+          "native_ms": 1.249,
+          "planning_ms": 0.215,
+          "strategy": "merge"
+        },
+        "extrema": {
+          "ms": 42.912916,
+          "native_ms": 0.76,
+          "planning_ms": 0.211,
+          "strategy": "merge"
+        },
+        "regional_smoke": {
+          "ms": 58.983208000000005,
+          "native_ms": 1.429,
+          "planning_ms": 0.215,
+          "strategy": "merge"
+        }
+      }
+    },
+    {
+      "affected": 10,
+      "changed": 19,
+      "day": "2024-02-29",
+      "groups": 116,
+      "rows": 4156,
+      "timings": {
+        "arithmetic": {
+          "ms": 37.542333,
+          "native_ms": 0.716,
+          "planning_ms": 0.188,
+          "strategy": "merge"
+        },
+        "bins": {
+          "ms": 41.312625,
+          "native_ms": 5.294,
+          "planning_ms": 0.181,
+          "strategy": "merge"
+        },
+        "bookends": {
+          "ms": 41.487833,
+          "native_ms": 6.187,
+          "planning_ms": 0.171,
+          "strategy": "merge"
+        },
+        "control": {
+          "ms": 38.27175,
+          "native_ms": 1.037,
+          "planning_ms": 0.17,
+          "strategy": "merge"
+        },
+        "extrema": {
+          "ms": 39.820041,
+          "native_ms": 0.75,
+          "planning_ms": 0.177,
+          "strategy": "merge"
+        },
+        "regional_smoke": {
+          "ms": 54.589417000000005,
+          "native_ms": 1.256,
+          "planning_ms": 0.177,
+          "strategy": "merge"
+        }
+      }
+    },
+    {
+      "affected": 10,
+      "changed": 19,
+      "day": "2024-03-01",
+      "groups": 117,
+      "rows": 4171,
+      "timings": {
+        "arithmetic": {
+          "ms": 38.243667,
+          "native_ms": 0.68,
+          "planning_ms": 0.164,
+          "strategy": "merge"
+        },
+        "bins": {
+          "ms": 41.05375,
+          "native_ms": 5.254,
+          "planning_ms": 0.21,
+          "strategy": "merge"
+        },
+        "bookends": {
+          "ms": 42.348499999999994,
+          "native_ms": 5.523,
+          "planning_ms": 0.212,
+          "strategy": "merge"
+        },
+        "control": {
+          "ms": 41.665958,
+          "native_ms": 1.065,
+          "planning_ms": 0.175,
+          "strategy": "merge"
+        },
+        "extrema": {
+          "ms": 41.779792,
+          "native_ms": 0.753,
+          "planning_ms": 0.182,
+          "strategy": "merge"
+        },
+        "regional_smoke": {
+          "ms": 77.771416,
+          "native_ms": 1.263,
+          "planning_ms": 0.19,
+          "strategy": "merge"
+        }
+      }
+    },
+    {
+      "affected": 10,
+      "changed": 19,
+      "day": "2024-02-29",
+      "groups": 118,
+      "rows": 4186,
+      "timings": {
+        "arithmetic": {
+          "ms": 38.759042,
+          "native_ms": 0.694,
+          "planning_ms": 0.156,
+          "strategy": "merge"
+        },
+        "bins": {
+          "ms": 41.415041,
+          "native_ms": 6.142,
+          "planning_ms": 0.202,
+          "strategy": "merge"
+        },
+        "bookends": {
+          "ms": 40.637625,
+          "native_ms": 5.674,
+          "planning_ms": 0.2,
+          "strategy": "merge"
+        },
+        "control": {
+          "ms": 37.963083000000005,
+          "native_ms": 1.024,
+          "planning_ms": 0.179,
+          "strategy": "merge"
+        },
+        "extrema": {
+          "ms": 41.971041,
+          "native_ms": 0.766,
+          "planning_ms": 0.143,
+          "strategy": "merge"
+        },
+        "regional_smoke": {
+          "ms": 53.994166,
+          "native_ms": 1.277,
+          "planning_ms": 0.223,
+          "strategy": "merge"
+        }
+      }
+    },
+    {
+      "affected": 10,
+      "changed": 19,
+      "day": "2024-03-01",
+      "groups": 119,
+      "rows": 4201,
+      "timings": {
+        "arithmetic": {
+          "ms": 37.823292,
+          "native_ms": 0.687,
+          "planning_ms": 0.183,
+          "strategy": "merge"
+        },
+        "bins": {
+          "ms": 41.400041,
+          "native_ms": 5.818,
+          "planning_ms": 0.193,
+          "strategy": "merge"
+        },
+        "bookends": {
+          "ms": 43.284541000000004,
+          "native_ms": 5.971,
+          "planning_ms": 0.302,
+          "strategy": "merge"
+        },
+        "control": {
+          "ms": 39.218708,
+          "native_ms": 1.043,
+          "planning_ms": 0.17,
+          "strategy": "merge"
+        },
+        "extrema": {
+          "ms": 40.791084,
+          "native_ms": 0.976,
+          "planning_ms": 0.161,
+          "strategy": "merge"
+        },
+        "regional_smoke": {
+          "ms": 55.504791999999995,
+          "native_ms": 1.263,
+          "planning_ms": 0.19,
+          "strategy": "merge"
+        }
+      }
+    },
+    {
+      "affected": 10,
+      "changed": 19,
+      "day": "2024-02-29",
+      "groups": 120,
+      "rows": 4216,
+      "timings": {
+        "arithmetic": {
+          "ms": 37.662708,
+          "native_ms": 0.712,
+          "planning_ms": 0.157,
+          "strategy": "merge"
+        },
+        "bins": {
+          "ms": 46.953458000000005,
+          "native_ms": 6.082,
+          "planning_ms": 0.182,
+          "strategy": "merge"
+        },
+        "bookends": {
+          "ms": 40.826708,
+          "native_ms": 5.848,
+          "planning_ms": 0.183,
+          "strategy": "merge"
+        },
+        "control": {
+          "ms": 37.994583,
+          "native_ms": 1.041,
+          "planning_ms": 0.171,
+          "strategy": "merge"
+        },
+        "extrema": {
+          "ms": 40.567709,
+          "native_ms": 0.735,
+          "planning_ms": 0.156,
+          "strategy": "merge"
+        },
+        "regional_smoke": {
+          "ms": 53.918583,
+          "native_ms": 1.258,
+          "planning_ms": 0.185,
+          "strategy": "merge"
+        }
+      }
+    },
+    {
+      "affected": 10,
+      "changed": 19,
+      "day": "2024-03-01",
+      "groups": 120,
+      "rows": 4231,
+      "timings": {
+        "arithmetic": {
+          "ms": 44.888875,
+          "native_ms": 0.772,
+          "planning_ms": 0.21,
+          "strategy": "merge"
+        },
+        "bins": {
+          "ms": 41.8055,
+          "native_ms": 6.013,
+          "planning_ms": 0.197,
+          "strategy": "merge"
+        },
+        "bookends": {
+          "ms": 42.233042,
+          "native_ms": 6.193,
+          "planning_ms": 0.207,
+          "strategy": "merge"
+        },
+        "control": {
+          "ms": 41.991082999999996,
+          "native_ms": 1.091,
+          "planning_ms": 0.189,
+          "strategy": "merge"
+        },
+        "extrema": {
+          "ms": 41.532084,
+          "native_ms": 0.828,
+          "planning_ms": 0.21,
+          "strategy": "merge"
+        },
+        "regional_smoke": {
+          "ms": 56.835875,
+          "native_ms": 1.231,
+          "planning_ms": 0.185,
+          "strategy": "merge"
+        }
+      }
+    },
+    {
+      "affected": 10,
+      "changed": 19,
+      "day": "2024-02-29",
+      "groups": 120,
+      "rows": 4246,
+      "timings": {
+        "arithmetic": {
+          "ms": 41.419042000000005,
+          "native_ms": 0.787,
+          "planning_ms": 0.17,
+          "strategy": "merge"
+        },
+        "bins": {
+          "ms": 42.645375,
+          "native_ms": 5.644,
+          "planning_ms": 0.206,
+          "strategy": "merge"
+        },
+        "bookends": {
+          "ms": 43.564667,
+          "native_ms": 5.646,
+          "planning_ms": 0.224,
+          "strategy": "merge"
+        },
+        "control": {
+          "ms": 37.756499999999996,
+          "native_ms": 1.104,
+          "planning_ms": 0.225,
+          "strategy": "merge"
+        },
+        "extrema": {
+          "ms": 44.001332999999995,
+          "native_ms": 0.759,
+          "planning_ms": 0.179,
+          "strategy": "merge"
+        },
+        "regional_smoke": {
+          "ms": 55.848792,
+          "native_ms": 1.272,
+          "planning_ms": 0.166,
+          "strategy": "merge"
+        }
+      }
+    }
+  ],
+  "summary": {
+    "arithmetic": {
+      "median_ms": 40.089042000000006,
+      "p95_ms": 44.888875
+    },
+    "bins": {
+      "median_ms": 42.2254375,
+      "p95_ms": 47.226583000000005
+    },
+    "bookends": {
+      "median_ms": 42.816520499999996,
+      "p95_ms": 43.725834
+    },
+    "control": {
+      "median_ms": 39.001562500000006,
+      "p95_ms": 41.991082999999996
+    },
+    "extrema": {
+      "median_ms": 41.773187500000006,
+      "p95_ms": 44.001332999999995
+    },
+    "regional_smoke": {
+      "median_ms": 56.060916500000005,
+      "p95_ms": 77.771416
+    }
+  }
+}

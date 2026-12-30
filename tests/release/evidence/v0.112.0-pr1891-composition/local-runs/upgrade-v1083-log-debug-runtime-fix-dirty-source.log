@@ -1,0 +1,130 @@
+warning: pgrx-pg-sys@0.18.0: In file included from /private/tmp/pg-trickle3-pr1891/target/debug/build/pgrx-pg-sys/2e08ef2c0f164459/out/pgrx-cshim.c:15:
+warning: pgrx-pg-sys@0.18.0: In file included from /private/tmp/pg-trickle3-pr1891/target/debug/build/pgrx-pg-sys/2e08ef2c0f164459/out/pgrx-cshim-static-pg18.c:1:
+warning: pgrx-pg-sys@0.18.0: In file included from /private/tmp/pg-trickle3-pr1891/vendor/pgrx-pg-sys/include/pg18.h:14:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/funcapi.h:21:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/executor/executor.h:17:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/executor/execdesc.h:18:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/nodes/execnodes.h:32:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/access/tupconvert.h:20:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/executor/tuptable.h:18:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/access/htup_details.h:21:
+warning: pgrx-pg-sys@0.18.0: /opt/homebrew/include/postgresql@18/server/storage/bufpage.h:329:44: warning: unused parameter 'page' [-Wunused-parameter]
+warning: pgrx-pg-sys@0.18.0:   329 | PageValidateSpecialPointer(const PageData *page)
+warning: pgrx-pg-sys@0.18.0:       |                                            ^
+warning: pgrx-pg-sys@0.18.0: In file included from /private/tmp/pg-trickle3-pr1891/target/debug/build/pgrx-pg-sys/2e08ef2c0f164459/out/pgrx-cshim.c:15:
+warning: pgrx-pg-sys@0.18.0: In file included from /private/tmp/pg-trickle3-pr1891/target/debug/build/pgrx-pg-sys/2e08ef2c0f164459/out/pgrx-cshim-static-pg18.c:1:
+warning: pgrx-pg-sys@0.18.0: In file included from /private/tmp/pg-trickle3-pr1891/vendor/pgrx-pg-sys/include/pg18.h:14:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/funcapi.h:21:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/executor/executor.h:17:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/executor/execdesc.h:18:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/nodes/execnodes.h:35:
+warning: pgrx-pg-sys@0.18.0: /opt/homebrew/include/postgresql@18/server/lib/ilist.h:537:29: warning: unused parameter 'head' [-Wunused-parameter]
+warning: pgrx-pg-sys@0.18.0:   537 | dlist_next_node(dlist_head *head, dlist_node *node)
+warning: pgrx-pg-sys@0.18.0:       |                             ^
+warning: pgrx-pg-sys@0.18.0: /opt/homebrew/include/postgresql@18/server/lib/ilist.h:547:29: warning: unused parameter 'head' [-Wunused-parameter]
+warning: pgrx-pg-sys@0.18.0:   547 | dlist_prev_node(dlist_head *head, dlist_node *node)
+warning: pgrx-pg-sys@0.18.0:       |                             ^
+warning: pgrx-pg-sys@0.18.0: /opt/homebrew/include/postgresql@18/server/lib/ilist.h:1054:29: warning: unused parameter 'head' [-Wunused-parameter]
+warning: pgrx-pg-sys@0.18.0:  1054 | slist_next_node(slist_head *head, slist_node *node)
+warning: pgrx-pg-sys@0.18.0:       |                             ^
+warning: pgrx-pg-sys@0.18.0: In file included from /private/tmp/pg-trickle3-pr1891/target/debug/build/pgrx-pg-sys/2e08ef2c0f164459/out/pgrx-cshim.c:15:
+warning: pgrx-pg-sys@0.18.0: In file included from /private/tmp/pg-trickle3-pr1891/target/debug/build/pgrx-pg-sys/2e08ef2c0f164459/out/pgrx-cshim-static-pg18.c:1:
+warning: pgrx-pg-sys@0.18.0: In file included from /private/tmp/pg-trickle3-pr1891/vendor/pgrx-pg-sys/include/pg18.h:25:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/access/heapam.h:23:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/access/tableam.h:24:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/storage/read_stream.h:17:
+warning: pgrx-pg-sys@0.18.0: /opt/homebrew/include/postgresql@18/server/storage/bufmgr.h:406:26: warning: unused parameter 'buffer' [-Wunused-parameter]
+warning: pgrx-pg-sys@0.18.0:   406 | BufferGetPageSize(Buffer buffer)
+warning: pgrx-pg-sys@0.18.0:       |                          ^
+warning: pgrx-pg-sys@0.18.0: 5 warnings generated.
+   Compiling pg_trickle v0.111.0 (/private/tmp/pg-trickle3-pr1891)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 2.11s
+────────────
+ Nextest run ID a8f49470-8a77-4132-bdc3-01112143122f with nextest profile: ci
+    Starting 1 test across 1 binary (46 tests skipped)
+        FAIL [   8.716s] (1/1) pg_trickle::e2e_upgrade_tests test_upgrade_v1083_rowwise_keyless_join_reconciles_legacy_baseline
+  stdout ───
+
+    running 1 test
+    e8200fbf9e149ccbb9410cf02f2af81539a93e9277eb2348af748cae630431f3
+    e8200fbf9e149ccbb9410cf02f2af81539a93e9277eb2348af748cae630431f3
+    e8200fbf9e149ccbb9410cf02f2af81539a93e9277eb2348af748cae630431f3
+    e8200fbf9e149ccbb9410cf02f2af81539a93e9277eb2348af748cae630431f3
+    test test_upgrade_v1083_rowwise_keyless_join_reconciles_legacy_baseline ... FAILED
+
+    failures:
+
+    failures:
+        test_upgrade_v1083_rowwise_keyless_join_reconciles_legacy_baseline
+
+    test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 46 filtered out; finished in 8.70s
+
+  stderr ───
+    E2E connect attempt 1/30: error communicating with database: Connection reset by peer (os error 54)
+    E2E connect attempt 1/30: error communicating with database: Connection reset by peer (os error 54)
+
+    thread 'test_upgrade_v1083_rowwise_keyless_join_reconciles_legacy_baseline' (31994388) panicked at tests/e2e_upgrade_tests.rs:1515:9:
+    ordinary maintenance after recovery must remain differential: error returned from database: PGT_EXT_FULL_POLICY: public.upgrade_rowwise_st, differential strategy fallback requires a whole-query FULL refresh at line 48; state=(false, "DIFFERENTIAL", "FULL", 9, "TRIGGER"); history={"refresh_id":2,"pgt_id":1,"data_timestamp":"2026-12-29T08:18:32.964727+00:00","start_time":"2026-12-29T08:18:33.108586+00:00","end_time":"2026-12-29T08:18:33.162206+00:00","action":"REINITIALIZE","rows_inserted":3,"rows_updated":0,"rows_deleted":0,"delta_row_count":3,"merge_strategy_used":"FULL","was_full_fallback":false,"refresh_reason":"SCHEMA_CHANGED","refresh_reason_detail":"A rebuild was requested because the stored stream-table definition changed.","error_message":null,"status":"COMPLETED","initiated_by":"EXTERNAL_GRAPH","freshness_deadline":null,"tick_watermark_lsn":"0/221F0E0","fixpoint_iteration":null,"error_code":null,"error_sqlstate":null,"retryable":null,"duration_ms":53.62,"source_commit_at":"2026-12-29T08:18:32.863107+00:00","visibility_xid":"796","visible_at":null,"commit_to_visible_ms":null,"plan_identity":3303100291720225943,"contract_generation":9}
+    PostgreSQL logs:
+    The files belonging to this database system will be owned by user "postgres".
+    This user must also own the server process.
+
+    The database cluster will be initialized with locale "en_US.utf8".
+    The default database encoding has accordingly been set to "UTF8".
+    The default text search configuration will be set to "english".
+
+    Data page checksums are enabled.
+
+    fixing permissions on existing directory /var/lib/postgresql/18/docker ... ok
+    creating subdirectories ... ok
+    selecting dynamic shared memory implementation ... posix
+    selecting default "max_connections" ... 100
+    selecting default "shared_buffers" ... 128MB
+    selecting default time zone ... Etc/UTC
+    creating configuration files ... ok
+    running bootstrap script ... ok
+    performing post-bootstrap initialization ... ok
+    syncing data to disk ... ok
+
+
+    Success. You can now start the database server using:
+
+        pg_ctl -D /var/lib/postgresql/18/docker -l logfile start
+
+    waiting for server to start....2026-12-29 08:18:26.667 UTC [37] LOG:  pg_trickle: initialized (shared_preload_libraries)
+    2026-12-29 08:18:26.691 UTC [37] LOG:  starting PostgreSQL 18.7 (Debian 18.7-1.pgdg12+2) on x86_64-pc-linux-gnu, compiled by gcc (Debian 12.2.0-14+deb12u1) 12.2.0, 64-bit
+    2026-12-29 08:18:26.692 UTC [37] LOG:  listening on Unix socket "/var/run/postgresql/.s.PGSQL.5432"
+    2026-12-29 08:18:26.702 UTC [43] LOG:  database system was shut down at 2026-12-29 08:18:26 UTC
+    2026-12-29 08:18:26.715 UTC [37] LOG:  database system is ready to accept connections
+     done
+    server started
+    CREATE DATABASE
+
+
+    /usr/local/bin/docker-entrypoint.sh: ignoring /docker-entrypoint-initdb.d/*
+
+    2026-12-29 08:18:27.258 UTC [37] LOG:  received fast shutdown request
+    waiting for server to shut down....2026-12-29 08:18:27.260 UTC [37] LOG:  aborting any active transactions
+    2026-12-29 08:18:27.267 UTC [37] LOG:  background worker "logical replication launcher" (PID 47) exited with exit code 1
+    2026-12-29 08:18:27.267 UTC [41] LOG:  shutting down
+    2026-12-29 08:18:27.269 UTC [41] LOG:  checkpoint starting: shutdown immediate
+    2026-12-29 08:18:27.312 UTC [41] LOG:  checkpoint complete: wrote 950 buffers (5.8%), wrote 4 SLRU buffers; 0 WAL file(s) added, 0 removed, 0 recycled; write=0.016 s, sync=0.020 s, total=0.043 s; sync files=304, longest=0.009 s, average=0.001 s; distance=4410 kB, estimate=4410 kB; lsn=0/1C899A8, redo lsn=0/1C899A8
+    2026-12-29 08:18:27.331 UTC [37] LOG:  database system is shut down
+     done
+    server stopped
+
+    PostgreSQL init process complete; ready for start up.
+
+
+    PostgreSQL Database directory appears to contain a database; Skipping initialization
+
+
+    PostgreSQL Database directory appears to contain a database; Skipping initialization
+
+
+    note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+────────────
+     Summary [   8.718s] 1 test run: 0 passed, 1 failed, 46 skipped
+        FAIL [   8.716s] (1/1) pg_trickle::e2e_upgrade_tests test_upgrade_v1083_rowwise_keyless_join_reconciles_legacy_baseline
+error: test run failed

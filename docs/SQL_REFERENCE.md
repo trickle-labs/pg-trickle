@@ -6176,11 +6176,13 @@ ORDER BY total_refreshes DESC;
 
 Export a stream table's configuration as reproducible PostgreSQL SQL. Returns
 an executable SQL script containing an idempotent `DO` block that calls
-`pgtrickle.drop_stream_table(...)` if the stream table exists, followed by
-`SELECT pgtrickle.create_stream_table(...)` with the full defining query
-(including TopK `ORDER BY … LIMIT …` clauses) and all configured options, plus
-any `SELECT pgtrickle.alter_stream_table(...)` calls for post-creation
-settings (tier, fuse mode, etc.).
+`pgtrickle.drop_stream_table(...)` if the stream table exists, followed by a
+scoped `DO` block that applies the persisted defining `search_path` while it
+calls `pgtrickle.create_stream_table(...)` with the full defining query
+(including TopK `ORDER BY … LIMIT …` clauses) and configured options. The
+scoped block restores the caller's `search_path`. Any
+`pgtrickle.alter_stream_table(...)` calls for post-creation settings (tier,
+fuse mode, etc.) follow it.
 
 **Parameters:**
 
