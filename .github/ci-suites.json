@@ -7616,6 +7616,18 @@
       "observed_light_s": null,
       "observed_full_s": null
     },
+    "e2e_dag_bench_tests::bench_upstream_union_widths": {
+      "allocation": "scheduled_only",
+      "features": "pg18",
+      "harness": "e2e-nightly",
+      "risk_surface": "Heavyweight fuzzing, TPC-H/benchmark scale, chaos, or long-running metamorphic checks",
+      "assertion": "Extended corpus/metamorphic/scale SLA and convergence oracle",
+      "isolation": "scheduled",
+      "dual_reason": null,
+      "cfg_note": "#[ignore]",
+      "observed_light_s": null,
+      "observed_full_s": null
+    },
     "e2e_dag_bench_tests::bench_latency_linear_5_calc": {
       "allocation": "scheduled_only",
       "features": "pg18",
@@ -8095,6 +8107,18 @@
       "cfg_note": null,
       "observed_light_s": 2.128,
       "observed_full_s": 6.221
+    },
+    "e2e_dag_topology_tests::test_mixed_stream_union_retains_changes_for_lagging_sibling": {
+      "allocation": "dual",
+      "features": "light-e2e (packaged ext) + pg18 (full container)",
+      "harness": "stock PG 18.6 packaged extension + custom E2E container",
+      "risk_surface": "extension runtime / regression witness",
+      "assertion": "Both unpreloaded packaged extension AND preloaded full runtime behavior match",
+      "isolation": "parallel",
+      "dual_reason": "Verifies DAG topological ordering and diamond propagation under both light-e2e and full-e2e.",
+      "cfg_note": null,
+      "observed_light_s": null,
+      "observed_full_s": null
     },
     "e2e_dag_topology_tests::test_multi_source_diamond": {
       "allocation": "dual",
