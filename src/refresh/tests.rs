@@ -683,8 +683,7 @@ fn test_lsn_binding_rejects_partial_windows_and_unknown_sources() {
 
 #[test]
 fn test_pruned_window_keeps_other_bounds_for_same_source() {
-    let predicate =
-        "c.lsn > '__PGS_PREV_LSN_1__'::pg_lsn AND c.lsn <= '__PGS_NEW_LSN_1__'::pg_lsn";
+    let predicate = "c.lsn > '__PGS_PREV_LSN_1__'::pg_lsn AND c.lsn <= '__PGS_NEW_LSN_1__'::pg_lsn";
     let template =
         format!("{predicate} OR {predicate} OR '__PGS_PREV_LSN_1__' = '__PGS_NEW_LSN_1__'");
     let prev = make_frontier(&[(1, "0/A")]);
