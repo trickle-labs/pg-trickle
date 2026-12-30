@@ -927,6 +927,21 @@ async fn test_wal_receipt_commit_order_preserves_late_old_lsn_transaction() {
     )
     .await;
     wait_for_exact(&fixture.db.pool, &fixture.stream, &fixture.journal).await;
+    // Final row parity alone would also pass if we replayed these independent
+    // inserts in LSN order. Check the actual inversion in durable receipt order.
+    let order: Vec<(bool, bool)> = sqlx::query_as(
+        "SELECT data LIKE '%early-new-lsn%', \
+                coalesce(lsn < lag(lsn) OVER (ORDER BY receipt_id), false) \
+         FROM pgtrickle.pgt_wal_receipts \
+         WHERE source_relid = $1 AND source_change AND status = 'ACKNOWLEDGED' \
+           AND (data LIKE '%early-new-lsn%' OR data LIKE '%late-old-lsn%') \
+         ORDER BY receipt_id",
+    )
+    .bind(fixture.oid)
+    .fetch_all(&fixture.db.pool)
+    .await
+    .unwrap();
+    assert_eq!(order, [(true, false), (false, true)]);
     // Receipt acknowledgement may precede completion of the asynchronous
     // TRIGGER-to-WAL handoff. Verify eventual WAL mode rather than sampling
     // the transient state at the exact moment the data converges.
@@ -962,7 +977,8 @@ async fn test_wal_receipt_small_limits_preserve_complete_transactions() {
         let mut tx = fixture.db.pool.begin().await.unwrap();
         for table in [&fixture.source, &fixture.journal] {
             sqlx::query(AssertSqlSafe(format!(
-                "INSERT INTO public.{table} SELECT id, $3 FROM generate_series($1::int, $2::int) id"
+                "INSERT INTO public.{table} SELECT id, $3 \
+                 FROM generate_series($1::int, $2::int) id ORDER BY id"
             )))
             .bind(2 + cycle as i32 * 52)
             .bind(53 + cycle as i32 * 52)
@@ -990,17 +1006,29 @@ async fn test_wal_receipt_small_limits_preserve_complete_transactions() {
                 String::from_utf8_lossy(&logs.stderr)
             );
         }
-        let (messages, pending, commits): (i64, i64, i64) = sqlx::query_as(
-            "SELECT count(*), count(*) FILTER (WHERE status <> 'ACKNOWLEDGED'), \
-             count(*) FILTER (WHERE data LIKE 'COMMIT %') \
-             FROM pgtrickle.pgt_wal_receipts WHERE source_relid = $1 AND source_xid::text = $2",
+        let receipts: Vec<(String, String)> = sqlx::query_as(
+            "SELECT status, data FROM pgtrickle.pgt_wal_receipts \
+             WHERE source_relid = $1 AND source_xid::text = $2 ORDER BY receipt_id",
         )
         .bind(fixture.oid)
-        .bind(xid)
-        .fetch_one(&fixture.db.pool)
+        .bind(&xid)
+        .fetch_all(&fixture.db.pool)
         .await
         .unwrap();
-        assert_eq!((messages, pending, commits), (106, 0, 1), "limit={limit}");
+        let mut expected = vec![format!("BEGIN {xid}")];
+        for table in [&fixture.source, &fixture.journal] {
+            for id in 2 + cycle * 52..=53 + cycle * 52 {
+                expected.push(format!(
+                    "table public.{table}: INSERT: id[integer]:{id} value[text]:'{token}'"
+                ));
+            }
+        }
+        expected.push(format!("COMMIT {xid}"));
+        assert_eq!(receipts.len(), expected.len(), "limit={limit}");
+        for (pos, ((status, data), message)) in receipts.iter().zip(&expected).enumerate() {
+            assert_eq!(status, "ACKNOWLEDGED", "limit={limit}, position={pos}");
+            assert_eq!(data, message, "limit={limit}, position={pos}");
+        }
         let reinitialized: bool = fixture.db.query_scalar(&format!(
             "SELECT EXISTS(SELECT 1 FROM pgtrickle.pgt_refresh_history \
              WHERE refresh_id > {before} AND (action IN ('FULL', 'REINITIALIZE') OR was_full_fallback))"
