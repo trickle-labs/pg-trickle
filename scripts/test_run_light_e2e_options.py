@@ -8,7 +8,14 @@ import unittest
 
 @unittest.skipUnless(os.name == "posix", "light-E2E runner requires bash")
 class LightE2eRunnerOptionsTests(unittest.TestCase):
-    def run_runner(self, arguments, machine_format=False, disable_nextest=False):
+    def run_runner(
+        self,
+        arguments,
+        machine_format=False,
+        disable_nextest=False,
+        cargo_exit_code=0,
+        expected_exit_code=0,
+    ):
         root = Path(__file__).resolve().parents[1]
         with tempfile.TemporaryDirectory() as tmp:
             directory = Path(tmp)
@@ -26,7 +33,8 @@ class LightE2eRunnerOptionsTests(unittest.TestCase):
                 "#!/usr/bin/env python3\n"
                 "import json, os, sys\n"
                 "with open(os.environ['ARG_CAPTURE'], 'w', encoding='utf-8') as f:\n"
-                "    json.dump(sys.argv[1:], f)\n",
+                "    json.dump(sys.argv[1:], f)\n"
+                "sys.exit(int(os.environ.get('CARGO_EXIT_CODE', '0')))\n",
                 encoding="utf-8",
             )
             cargo.chmod(0o755)
@@ -56,6 +64,7 @@ class LightE2eRunnerOptionsTests(unittest.TestCase):
                 PGT_EXTENSION_DIR=str(package),
                 PGT_LIGHT_E2E_RUN_ID="light-runner-options-test",
                 PGT_DISABLE_NEXTEST="1" if disable_nextest else "0",
+                CARGO_EXIT_CODE=str(cargo_exit_code),
             )
             if machine_format:
                 environment["PGT_RELEASE_MACHINE_FORMAT"] = "1"
@@ -71,7 +80,7 @@ class LightE2eRunnerOptionsTests(unittest.TestCase):
                 capture_output=True,
                 check=False,
             )
-            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertEqual(result.returncode, expected_exit_code, result.stdout + result.stderr)
             return json.loads(capture.read_text(encoding="utf-8"))
 
     def test_empty_optional_capture_args_reach_nextest(self):
@@ -108,6 +117,22 @@ class LightE2eRunnerOptionsTests(unittest.TestCase):
         self.assertIn("--", args)
         self.assertIn("--ignored", args)
         self.assertIn("--nocapture", args)
+
+    def test_runner_preserves_cargo_failure_status_for_all_argument_paths(self):
+        arguments = ["--test", "e2e_smoke_tests", "--no-capture", "--ignored"]
+        for name, machine_format, disable_nextest in (
+            ("nextest", False, False),
+            ("machine format", True, False),
+            ("cargo fallback", False, True),
+        ):
+            with self.subTest(path=name):
+                self.run_runner(
+                    arguments,
+                    machine_format=machine_format,
+                    disable_nextest=disable_nextest,
+                    cargo_exit_code=7,
+                    expected_exit_code=7,
+                )
 
 
 if __name__ == "__main__":
