@@ -788,6 +788,43 @@ fn apply_ivm_owner_delta(
     result
 }
 
+/// Resolve the table and key together on the common path. Recheck the live
+/// catalog on each statement so DDL cannot leave an obsolete key in the cache.
+fn ivm_visibility_predicate(source_oid: pg_sys::Oid) -> Result<(String, String), PgTrickleError> {
+    let (table, key) = Spi::get_two_with_args::<String, String>(
+        "SELECT pg_catalog.format('%I.%I', ns.nspname, r.relname), a.attname::text \
+         FROM pg_catalog.pg_constraint c \
+         JOIN pg_catalog.pg_class r ON r.oid = c.conrelid \
+         JOIN pg_catalog.pg_namespace ns ON ns.oid = r.relnamespace \
+         JOIN pg_catalog.pg_attribute a ON a.attrelid = r.oid AND a.attnum = c.conkey[1] \
+         JOIN pg_catalog.pg_index i ON i.indexrelid = c.conindid \
+         WHERE c.conrelid = $1 AND c.contype = 'p' AND c.convalidated AND NOT c.condeferrable \
+           AND pg_catalog.cardinality(c.conkey) = 1 AND r.relkind = 'r' AND NOT r.relispartition \
+           AND a.atttypid = 'pg_catalog.int4'::regtype AND NOT a.attisdropped \
+           AND i.indisprimary AND i.indisvalid AND i.indimmediate \
+           AND NOT EXISTS (SELECT 1 FROM pgtrickle.pgt_stream_tables WHERE pgt_relid = $1)",
+        &[source_oid.into()],
+    )
+    .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
+    if let (Some(table), Some(key)) = (table, key) {
+        return Ok((table, build_ivm_visibility_predicate(&[key], true)));
+    }
+
+    let (table, columns) = crate::refresh::source_visibility_key(source_oid)?;
+    Ok((table, build_ivm_visibility_predicate(&columns, false)))
+}
+
+fn build_ivm_visibility_predicate(columns: &[String], int4_pk: bool) -> String {
+    let source = crate::refresh::codegen::build_content_hash_expr("s.", columns);
+    let transition = crate::refresh::codegen::build_content_hash_expr("n.", columns);
+    // Give the planner an indexable equality while retaining the exact identity check.
+    if let (true, [key]) = (int4_pk, columns) {
+        let column = quote_identifier(key);
+        return format!("s.{column} OPERATOR(pg_catalog.=) n.{column} AND {source} = {transition}");
+    }
+    format!("{source} = {transition}")
+}
+
 fn prepare_ivm_owner_transition_tables(
     st: &crate::catalog::StreamTableMeta,
     source_oid: u32,
@@ -811,17 +848,14 @@ fn prepare_ivm_owner_transition_tables(
     }
 
     if has_new {
-        let (source_table, hash_columns) =
-            crate::refresh::source_visibility_key(pg_sys::Oid::from(source_oid))?;
-        let source_hash = crate::refresh::codegen::build_content_hash_expr("s.", &hash_columns);
-        let transition_hash = crate::refresh::codegen::build_content_hash_expr("n.", &hash_columns);
+        let (source_table, predicate) = ivm_visibility_predicate(pg_sys::Oid::from(source_oid))?;
         let new_table = format!(
             "pg_temp.{}",
             quote_identifier(&format!("__pgt_newtable_{source_oid}"))
         );
         let filter_sql = format!(
             "DELETE FROM {new_table} n WHERE NOT EXISTS (\
-               SELECT 1 FROM {source_table} s WHERE {source_hash} = {transition_hash}\
+               SELECT 1 FROM {source_table} s WHERE {predicate}\
              )"
         );
         crate::refresh::with_stream_owner(st, || {
@@ -1766,6 +1800,19 @@ fn build_column_lists(user_columns: &[String]) -> (String, String, String) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_ivm_visibility_keeps_identity_as_residual_only_on_proven_key() {
+        let columns = [r#"Mixed"Key"#.to_string()];
+        let fallback = build_ivm_visibility_predicate(&columns, false);
+        assert_eq!(fallback.matches("encode_row_id_v3").count(), 2);
+        assert!(!fallback.contains("OPERATOR"));
+        let indexed = build_ivm_visibility_predicate(&columns, true);
+        assert_eq!(
+            indexed,
+            format!(r#"s."Mixed""Key" OPERATOR(pg_catalog.=) n."Mixed""Key" AND {fallback}"#)
+        );
+    }
 
     // ── hash_str tests ──────────────────────────────────────────────
 
