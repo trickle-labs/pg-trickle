@@ -161,7 +161,8 @@ impl IvmActions {
             return Ok(Self::Both);
         }
         let lock = format!("LOCK TABLE {target} IN ROW EXCLUSIVE MODE");
-        Spi::run(&lock).map_err(|e| PgTrickleError::SpiError(format!("Locking IVM target: {e}")))?;
+        Spi::run(&lock)
+            .map_err(|e| PgTrickleError::SpiError(format!("Locking IVM target: {e}")))?;
         // tgtype masks: ROW = 1, INSERT | DELETE | UPDATE = 4 | 8 | 16.
         // INSERT ON CONFLICT can fire UPDATE statement triggers too.
         let unobservable = Spi::get_one_with_args::<bool>(
@@ -771,10 +772,11 @@ fn apply_ivm_owner_delta(
 
     let result = crate::refresh::with_stream_owner(st, || {
         let stage_sql = format!("INSERT INTO {delta_table_quoted} {delta_sql}");
-        let staged = Spi::connect_mut(|client| {
-            client.update(&stage_sql, None, &[]).map(|rows| rows.len())
-        })
-        .map_err(|e| PgTrickleError::SpiError(format!("Failed to materialize IVM delta: {e}")))?;
+        let staged =
+            Spi::connect_mut(|client| client.update(&stage_sql, None, &[]).map(|rows| rows.len()))
+                .map_err(|e| {
+                    PgTrickleError::SpiError(format!("Failed to materialize IVM delta: {e}"))
+                })?;
         let delta_count = i64::try_from(staged)
             .map_err(|_| PgTrickleError::InternalError("IVM delta count exceeds i64".into()))?;
 
