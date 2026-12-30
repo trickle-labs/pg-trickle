@@ -628,6 +628,10 @@ CREATE INDEX IF NOT EXISTS idx_hist_start_time
 CREATE INDEX IF NOT EXISTS idx_hist_pgt_stats_window
     ON pgtrickle.pgt_refresh_history (pgt_id, start_time, status, action);
 
+-- Choose the latest eligible row before evaluating its proof.
+CREATE INDEX IF NOT EXISTS idx_hist_latest_baseline
+    ON pgtrickle.pgt_refresh_history (pgt_id, refresh_id DESC)
+    WHERE status = 'COMPLETED' AND action <> 'NO_DATA';
 -- v0.73.0 PERF-001: Incremental summary table for refresh-history metrics.
 CREATE TABLE IF NOT EXISTS pgtrickle.pgt_refresh_summary (
     pgt_id BIGINT PRIMARY KEY
