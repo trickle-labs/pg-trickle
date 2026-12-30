@@ -2608,3 +2608,42 @@ async fn test_ivm_issue_1762_custom_equality_operator_and_search_path() {
         "{cache_err}"
     );
 }
+
+#[tokio::test]
+async fn test_ivm_filtered_actions_preserve_statement_triggers() {
+    let db = E2eDb::new().await.with_extension().await;
+    db.execute("CREATE TABLE action_src (id int PRIMARY KEY, v int)")
+        .await;
+    let query = "SELECT id, v FROM action_src WHERE v > 0";
+    create_immediate_st(&db, "action_st", query).await;
+    for sql in [
+        "INSERT INTO action_src VALUES (1, 0)",
+        "INSERT INTO action_src VALUES (2, 1)",
+        "INSERT INTO action_src VALUES (2, 3) ON CONFLICT (id) DO UPDATE SET v = excluded.v",
+        "INSERT INTO action_src SELECT i, i FROM generate_series(3, 10002) i",
+        "DELETE FROM action_src WHERE id > 2",
+    ] {
+        db.execute(sql).await;
+        db.assert_st_matches_query("action_st", query).await;
+    }
+
+    // Both zero-row statements must still be observable after adding a trigger.
+    db.execute("CREATE TABLE action_log (op text)").await;
+    db.execute(
+        "CREATE FUNCTION log_action() RETURNS trigger LANGUAGE plpgsql AS $$ \
+         BEGIN INSERT INTO public.action_log VALUES (TG_OP); RETURN NULL; END $$",
+    )
+    .await;
+    db.execute(
+        "CREATE TRIGGER observe_actions AFTER INSERT OR DELETE ON action_st \
+         FOR EACH STATEMENT EXECUTE FUNCTION log_action()",
+    )
+    .await;
+    db.execute("INSERT INTO action_src VALUES (3, 1)").await;
+    db.execute("DELETE FROM action_src WHERE id = 3").await;
+    let events: String = db
+        .query_scalar("SELECT string_agg(op, ',' ORDER BY op) FROM action_log")
+        .await;
+    assert_eq!(events, "DELETE,DELETE,INSERT,INSERT");
+    db.assert_st_matches_query("action_st", query).await;
+}
