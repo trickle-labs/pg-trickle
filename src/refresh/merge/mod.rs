@@ -4328,6 +4328,7 @@ fn execute_differential_refresh_inner(
     // row verification fails. Apply it in a subtransaction, so the protected
     // FULL rebuild, and any error on the way there, starts from the target and
     // subscriptions as they were before this delta.
+    let mut vector_stats = None;
     let exact_apply = exact_signed_multiset_join.then(crate::scheduler::SubTransaction::begin);
     let (
         (merge_count, strategy_label),
@@ -4392,18 +4393,22 @@ fn execute_differential_refresh_inner(
                 stats.groups_emitted,
                 stats.bytes_copied,
             );
+            vector_stats = Some(stats);
+            let repair = stats.rescan_groups_requested.is_some();
             pgrx::info!(
-                "[PGS_VECTOR_AGG] rows={} pages={} groups={} rescans={} bytes={} max_page_bytes={} read_ms={:.3} reduce_ms={:.3} rescan_ms={:.3} apply_ms={:.3}",
+                "[PGS_VECTOR_AGG] rows={} pages={} groups={} rescans={} bytes={} max_page_bytes={} read_ms={:.3} reduce_ms={:.3} rescan_ms={} apply_ms={:.3} rescan_selected={} finalize_ms={:.3}",
                 stats.rows_read,
                 stats.pages_completed,
                 stats.groups_emitted,
-                stats.groups_rescanned,
+                stats.rescan_groups_requested.unwrap_or(0),
                 stats.bytes_copied,
                 stats.largest_page_bytes,
                 stats.read_time.as_secs_f64() * 1000.0,
                 stats.reduce_time.as_secs_f64() * 1000.0,
-                stats.rescan_time.as_secs_f64() * 1000.0,
+                if repair { "unavailable" } else { "0.000" },
                 stats.apply_time.as_secs_f64() * 1000.0,
+                repair,
+                stats.finalize_time.as_secs_f64() * 1000.0,
             );
             (
                 usize::try_from(stats.applied_rows).map_err(|_| {
@@ -5373,6 +5378,20 @@ fn execute_differential_refresh_inner(
             serde_json::json!(st.contract_generation),
         );
         fields.insert("merge_strategy".into(), serde_json::json!(strategy_label));
+        if let Some(stats) = vector_stats {
+            let repair = stats.rescan_groups_requested.is_some();
+            fields.insert(
+                "vector_agg".into(),
+                serde_json::json!({
+                    "rescan_selected": repair,
+                    "rescan_groups_requested": stats.rescan_groups_requested.unwrap_or(0),
+                    "rescan_rows_read": (!repair).then_some(0),
+                    "rescan_ms": (!repair).then_some(0.0),
+                    "finalize_ms": stats.finalize_time.as_secs_f64() * 1000.0,
+                    "apply_ms": stats.apply_time.as_secs_f64() * 1000.0,
+                }),
+            );
+        }
         if let Some(rebase) = centroid_rebase {
             fields.insert("centroid_rebase".into(), rebase);
         }

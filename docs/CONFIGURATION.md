@@ -1386,7 +1386,22 @@ When enabled, stream tables whose aggregates are all algebraically invertible
 MERGE statement. This avoids the MERGE hash-join cost, which dominates for
 aggregate queries with high group cardinality.
 
-**Not eligible:**
+For the separate `vector_agg` strategy, the `vector_agg` object in refresh
+history's `refresh_reason_detail` reports whether the MIN/MAX repair SQL
+ran (`rescan_selected`). Its `rescan_groups_requested` field, logged as
+`rescans` in `PGS_VECTOR_AGG`, counts distinct affected groups after
+consolidation. A group that disappears still counts. A scalar repair counts
+once. These counts do not measure physical reads.
+
+The repair shares the finalization statement. Its isolated `rescan_ms` and
+`rescan_rows_read` are unknown (JSON null) when selected and zero otherwise.
+The log uses `rescan_ms=unavailable` for unknown time. `finalize_ms` includes
+the repair, one count over the shared group input and a count of constant
+markers returned by the delta insert. Only one summary row crosses SPI.
+`apply_ms` covers target DML, excluding planner preparation and cleanup.
+Insert-only windows keep the ordinary insert without the counts.
+
+**Not eligible for the algebraic explicit DML path:**
 - Queries with SEMI_ALGEBRAIC aggregates (MIN, MAX) — these may require
   group-rescan on extremum deletion
 - Queries with GROUP_RESCAN aggregates (STRING_AGG, ARRAY_AGG, JSON_AGG, etc.)
