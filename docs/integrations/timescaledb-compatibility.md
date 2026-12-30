@@ -964,13 +964,14 @@ image IDs, container IDs and qualification JSON are retained as workflow
 artifacts and summarized in the [B1 foundations evidence
 record](../../tests/release/evidence/v0.112.0-stageb1-foundations-803bb1f/README.md).
 
-The B1.0–B1.2 status remains **partial**. The six feature-hook runs repeat one
-cutoff/lock fixture. Required B1-specific attachment/reattachment,
-split/merge, compression, autonomous-policy and capture-function action
-interleavings, all three execution windows, shared-CDC ownership/cleanup,
-injected-failure, savepoint and downstream matrices remain incomplete. No
-independent foundational review has been completed. Keep PR #1889 draft and
-all public hypertable retention capabilities disabled.
+The B1.0–B1.2 paragraph above records the earlier B1.2a checkpoint: its six
+feature-hook runs repeated one cutoff/lock fixture, and its B1.2 transactional
+cases were incomplete. That status is superseded for the fixed B1.2 inventory
+by the B1.2b evidence below. Broader attachment/reattachment, split/merge,
+compression, autonomous-policy and capture-function interleavings remain
+B1.1a work, alongside B1.0, B1.3–B1.6. The narrow B1.2 review below does not
+claim a complete foundational review. Keep PR #1889 draft and all public
+hypertable retention capabilities disabled.
 
 Independent review found a false-qualification case where partial source
 removal left a complete but still-expired logical range. The current proof
@@ -1025,6 +1026,64 @@ was still running its broad E2E job at the last check. These runs establish
 general compatibility only; they do not replace the outstanding Stage B1
 retention-specific lock, consumer, failure, persistence, privilege or
 performance witnesses.
+
+### B1.2b transactional safety qualification (2026-12-30)
+
+The fixed 35-case B1.2 inventory is executed and fully passed on the final
+reconciled test source: PostgreSQL 18.7 with TimescaleDB 2.31.2, 2.32.1 and
+2.32.3 on AMD64 and ARM64. Each cell runs one installed-extension test and
+asserts all 35 logical witnesses, for 210/210 case/configuration outcomes.
+The inner counts are T1 5/5, T2 7/7, T3 10/10, T4 8/8 and T5 5/5. The raw
+outputs, per-fault retry ledger and package/image identities are in the
+[B1.2b evidence record](../../tests/release/evidence/v0.112.0-b1.2b/RESULTS.md).
+
+Reconciliation started from the previous Stage B1 base at
+`2e377eebfa3f510d3ffde0b08761b8f6b8f101f1` and examined current main
+`a4825352c394928c1aaf1d0569b1655a1988ebd0`. It preserves PR #1891's merged
+aggregate, refresh, CDC, recovery, upgrade-order and CI-suite changes at
+`f437d76dc7d88d138dc7aa374224337092db7961`, and the status/documentation
+corrections from #1926 at `6c35629b5b12483951c35813137dd472082f9b5c`. The
+merged ANN upgrade witness #1893 is present as main commit `2a69b644`; PR #1890
+remains open and its topology work is separate. No B1.2 production behavior
+correction was needed. The test-only trace records actual protected recovery
+dispositions, frontiers, baselines, logical CDC ownership, rollback snapshots,
+committed retries and later maintenance.
+
+The canonical O2 mapping is A=`trim_fast` (advanced), B=`trim_slow` (lagging);
+the test asserts IDs and frontier ordering before protected reconciliation.
+T2 covers reverse creation order, lagging-first recovery, the two-consumer
+March 2/March 3 `ExpiredRangeRemains` counterexample, and independent slow
+maintenance around A's aborted transaction. All ten failpoints now have a
+separate rollback observation, a new-transaction retry that commits, an
+independently observed durable snapshot, and a committed subsequent maintenance
+sequence. Ordinary FULL recovery in the cutoff counterexample still retains
+the expired contribution, fails the independent cutoff oracle, and leaves the
+retention baseline unpromoted.
+
+The relevant PR 3C regressions passed on both architectures: lifecycle rollups
+survive restart and the merged MIN/MAX/HAVING visible-group rescan correction
+passes. B1.2 continues to use the canonical strategy helper, accepting valid
+APPEND_ONLY differential execution and checking effective mode, actual
+strategy and protected recovery separately. General PR 3C's 254/254 matrix and
+47/47 upgrade cases remain revision-bound prerequisite evidence; they are not
+counted toward the 210 retention-specific B1.2 outcomes.
+
+Selected native PostgreSQL 18.7 controls cover shared CDC/frontier ownership,
+the 54-case retention/downstream regression selection and the 14-case refresh
+atomicity selection on both architectures. The normal package built without
+`e2e-unsafe-test-hooks` contains none of the test-only SQL functions. This is
+development-package qualification (`0.111.0`), not frozen v0.112.0 release
+package qualification.
+
+The 35-case B1.2 witness inventory is fully passed, but the milestone remains
+**Partial** until the repository's required zero-warning lint gate has a
+passing run or a repository-prescribed disposition: local `just lint` exits 0
+with five unused-parameter warnings from installed PostgreSQL 18 headers. The
+read-only independent test review found no blocking findings; it is not a
+formal GitHub approval. PR #1889 remains draft. Public hypertable TRIM,
+RETAIN, incremental TRIM, historical reconstruction, automatic delete-with-
+source and managed source removal remain disabled. B1.1a is the next Stage B1
+handoff; B1.0a and B1.3–B1.6 remain open.
 
 ### Stage B2 activation gate
 
