@@ -1,6 +1,7 @@
 //! Bounded SPI execution for MT-8 aggregate plans.
 
 use std::collections::HashMap;
+use std::collections::hash_map::Entry;
 use std::time::Duration;
 
 #[cfg(not(test))]
@@ -197,29 +198,38 @@ pub fn reduce_page(
     page: &VectorPage,
 ) -> Result<Vec<ReducedGroup>, PgTrickleError> {
     validate_page(plan, page)?;
-    let mut indexes = HashMap::<Vec<Option<ScalarValue>>, usize>::new();
+    // Use inline keys for the common one-column case. Wider keys borrow a
+    // reusable buffer for lookup and only need ownership on a miss.
+    let mut single = HashMap::<Option<ScalarValue>, usize>::new();
+    let mut composite = HashMap::<Vec<Option<ScalarValue>>, usize>::new();
+    let mut scratch = Vec::new();
     let mut groups = Vec::<ReducedGroup>::new();
 
     for row in 0..page.actions.len() {
-        let key = page
-            .group_columns
-            .iter()
-            .map(|column| column.value(row))
-            .collect::<Vec<_>>();
-        let group_index = match indexes.get(&key) {
-            Some(index) => *index,
-            None => {
-                let index = groups.len();
-                groups.push(ReducedGroup {
-                    key: key.clone(),
-                    inserted_rows: 0,
-                    deleted_rows: 0,
-                    transitions: plan.aggregates.iter().map(empty_transition).collect(),
-                });
-                indexes.insert(key, index);
-                index
+        let next = groups.len();
+        let group_index = match page.group_columns.as_slice() {
+            [] => 0,
+            [column] => *single.entry(column.value(row)).or_insert(next),
+            columns => {
+                scratch.clear();
+                scratch.extend(columns.iter().map(|column| column.value(row)));
+                match composite.get(scratch.as_slice()) {
+                    Some(&index) => index,
+                    None => {
+                        composite.insert(scratch.clone(), next);
+                        next
+                    }
+                }
             }
         };
+        if group_index == next {
+            groups.push(ReducedGroup {
+                key: Vec::new(),
+                inserted_rows: 0,
+                deleted_rows: 0,
+                transitions: plan.aggregates.iter().map(empty_transition).collect(),
+            });
+        }
         let group = &mut groups[group_index];
         let inserted = page.actions[row] == 1;
         let row_counter = if inserted {
@@ -236,7 +246,47 @@ pub fn reduce_page(
             accumulate(&mut group.transitions[index], aggregate, value, inserted)?;
         }
     }
+
+    // Move each key into its output slot once. Never use hash iteration
+    // order to drive cross-page combines or decide when to flush.
+    for (key, index) in single {
+        groups[index].key = vec![key];
+    }
+    for (key, index) in composite {
+        groups[index].key = key;
+    }
     Ok(groups)
+}
+
+type GroupMap = HashMap<Vec<Option<ScalarValue>>, ReducedGroup>;
+
+/// Keep the page reduction boundary and first-seen order. In particular,
+/// a hit at capacity must combine without flushing or reserving another slot.
+fn accumulate_group(
+    plan: &VectorAggregatePlan,
+    accumulated: &mut GroupMap,
+    group_limit: usize,
+    mut group: ReducedGroup,
+    flush: impl FnOnce(&mut GroupMap) -> Result<u64, PgTrickleError>,
+) -> Result<u64, PgTrickleError> {
+    let key = std::mem::take(&mut group.key);
+    if accumulated.len() >= group_limit {
+        if let Some(existing) = accumulated.get_mut(&key) {
+            combine_group(plan, existing, &group)?;
+            return Ok(0);
+        }
+        let emitted = flush(accumulated)?;
+        accumulated.insert(key, group);
+        return Ok(emitted);
+    }
+
+    match accumulated.entry(key) {
+        Entry::Occupied(mut entry) => combine_group(plan, entry.get_mut(), &group)?,
+        Entry::Vacant(entry) => {
+            entry.insert(group);
+        }
+    }
+    Ok(0)
 }
 
 fn combine_group(
@@ -562,7 +612,7 @@ pub fn execute_vectorized_aggregate(
     .map_err(|error| PgTrickleError::SpiError(format!("vector cursor open: {error}")))?;
 
     let mut stats = VectorAggregateStats::default();
-    let mut accumulated = HashMap::<Vec<Option<ScalarValue>>, ReducedGroup>::new();
+    let mut accumulated = GroupMap::new();
     let group_limit = aggregate_group_limit(plan, execution.page_byte_limit);
     loop {
         let read_started = Instant::now();
@@ -576,19 +626,11 @@ pub fn execute_vectorized_aggregate(
 
         let reduce_started = Instant::now();
         let groups = reduce_page(plan, &page)?;
-        for mut group in groups {
-            let key = std::mem::take(&mut group.key);
-            if !accumulated.contains_key(&key) && accumulated.len() >= group_limit {
-                stats.groups_emitted = checked_stat_add(
-                    stats.groups_emitted,
-                    flush_groups(plan, execution.accumulator_relation, &mut accumulated)?,
-                )?;
-            }
-            if let Some(existing) = accumulated.get_mut(&key) {
-                combine_group(plan, existing, &group)?;
-            } else {
-                accumulated.insert(key, group);
-            }
+        for group in groups {
+            let emitted = accumulate_group(plan, &mut accumulated, group_limit, group, |groups| {
+                flush_groups(plan, execution.accumulator_relation, groups)
+            })?;
+            stats.groups_emitted = checked_stat_add(stats.groups_emitted, emitted)?;
         }
         stats.reduce_time += reduce_started.elapsed();
 
@@ -645,7 +687,7 @@ pub fn execute_vectorized_aggregate(
 fn flush_groups(
     plan: &VectorAggregatePlan,
     relation_name: &str,
-    groups: &mut HashMap<Vec<Option<ScalarValue>>, ReducedGroup>,
+    groups: &mut GroupMap,
 ) -> Result<u64, PgTrickleError> {
     let emitted = groups.len() as u64;
     let mut rows = Vec::with_capacity(groups.len());
@@ -1503,6 +1545,95 @@ mod tests {
                 deleted_nonnull: 1
             }
         );
+    }
+
+    #[test]
+    fn repeated_nullable_keys_preserve_first_seen_order() {
+        let mut plan = plan();
+        plan.group_keys[0].nullable = true;
+        let mut page = VectorPage {
+            actions: vec![1, -1, 1, 1, -1],
+            group_columns: vec![OwnedColumn::Int4(
+                vec![0, 7, 0, 0, 7],
+                vec![true, false, false, true, false],
+            )],
+            aggregate_columns: vec![None, Some(OwnedColumn::Int4(vec![1; 5], vec![false; 5]))],
+        };
+        let groups = reduce_page(&plan, &page).unwrap();
+        let seven = Some(ScalarValue::Int4(7));
+        let zero = Some(ScalarValue::Int4(0));
+        assert_eq!(groups.len(), 3);
+        assert_eq!(groups[0].key, [None]);
+        assert_eq!(groups[1].key, [seven]);
+        assert_eq!(groups[2].key, [zero]);
+        assert_eq!(groups[0].inserted_rows, 2);
+        assert_eq!(groups[1].deleted_rows, 2);
+
+        let mut second = plan.group_keys[0].clone();
+        second.name = "region".into();
+        plan.group_keys.push(second);
+        page.group_columns.push(OwnedColumn::Int4(
+            vec![7, 0, 7, 7, 0],
+            vec![false, true, false, false, false],
+        ));
+        let groups = reduce_page(&plan, &page).unwrap();
+        assert_eq!(groups.len(), 4);
+        assert_eq!(groups[0].key, [None, seven]);
+        assert_eq!(groups[0].inserted_rows, 2);
+        assert_eq!(groups[1].key, [seven, None]);
+        assert_eq!(groups[2].key, [zero, seven]);
+        assert_eq!(groups[3].key, [seven, zero]);
+
+        plan.group_keys.clear();
+        page.group_columns.clear();
+        let global = reduce_page(&plan, &page).unwrap();
+        assert_eq!(global.len(), 1);
+        assert!(global[0].key.is_empty());
+        assert_eq!((global[0].inserted_rows, global[0].deleted_rows), (3, 2));
+    }
+
+    #[test]
+    fn cross_page_hits_combine_at_capacity_before_the_next_miss_flushes() {
+        let plan = plan();
+        let mut map = GroupMap::new();
+        let group = |key, action| {
+            let page = VectorPage {
+                actions: vec![action],
+                group_columns: vec![OwnedColumn::Int4(vec![key], vec![false])],
+                aggregate_columns: vec![None, Some(OwnedColumn::Int4(vec![5], vec![false]))],
+            };
+            reduce_page(&plan, &page).unwrap().remove(0)
+        };
+        for (key, action) in [(1, 1), (2, 1), (1, -1)] {
+            let emitted = accumulate_group(&plan, &mut map, 2, group(key, action), |_| {
+                panic!("unexpected flush")
+            })
+            .unwrap();
+            assert_eq!(emitted, 0);
+        }
+        let first = vec![Some(ScalarValue::Int4(1))];
+        assert_eq!(
+            (map[&first].inserted_rows, map[&first].deleted_rows),
+            (1, 1)
+        );
+        let emitted = accumulate_group(&plan, &mut map, 2, group(3, 1), |groups| {
+            assert_eq!(groups.len(), 2);
+            groups.clear();
+            Ok(2)
+        })
+        .unwrap();
+        assert_eq!(emitted, 2);
+        assert_eq!(map.len(), 1);
+        let third = vec![Some(ScalarValue::Int4(3))];
+        assert!(map.contains_key(&third));
+
+        let existing = map.values_mut().next().unwrap();
+        existing.inserted_rows = i64::MAX;
+        let result = accumulate_group(&plan, &mut map, 2, group(3, 1), |_| unreachable!());
+        assert!(matches!(
+            result,
+            Err(PgTrickleError::VectorAggregateOverflow { .. })
+        ));
     }
 
     #[test]
