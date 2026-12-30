@@ -4736,7 +4736,7 @@ fn is_valid_lsn(lsn: &str) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
+mod unit_tests {
     use super::*;
 
     #[test]
@@ -5646,7 +5646,7 @@ mod tests {
 
 #[cfg(feature = "pg_test")]
 #[pgrx::pg_schema]
-mod pg_tests {
+mod tests {
     use super::*;
     use crate::catalog::{StDependency, StreamTableMeta};
 
@@ -5705,6 +5705,10 @@ mod pg_tests {
                     "CREATE TABLE {legacy_buffer} (LIKE {tracked_buffer} INCLUDING ALL)"
                 ))
                 .expect("create legacy OID-named change buffer");
+                Spi::run(&format!(
+                    "INSERT INTO {legacy_buffer} SELECT * FROM {tracked_buffer}"
+                ))
+                .expect("copy CDC rows into legacy buffer");
                 legacy_buffer
             })
             .collect::<Vec<_>>();
@@ -5716,6 +5720,17 @@ mod pg_tests {
             &[pgt_id.into()],
         )
         .expect("save source tracking rows");
+        for source_oid in &source_oids {
+            Spi::run_with_args(
+                "UPDATE pgtrickle.pgt_change_buffers SET buffer_key = $1 \
+                 WHERE source_kind = 'BASE' AND source_id = $2",
+                &[
+                    format!("changes_{}", source_oid.to_u32()).into(),
+                    (source_oid.to_u32() as i64).into(),
+                ],
+            )
+            .expect("model legacy OID-based buffer registry");
+        }
         Spi::run_with_args(
             "DELETE FROM pgtrickle.pgt_change_tracking \
              WHERE source_relid IN (SELECT source_relid FROM pgtrickle.pgt_dependencies \
@@ -5723,6 +5738,55 @@ mod pg_tests {
             &[pgt_id.into()],
         )
         .expect("model legacy sources without tracking rows");
+        let tracking_absent = Spi::get_one_with_args::<bool>(
+            "SELECT NOT EXISTS(SELECT 1 FROM pgtrickle.pgt_change_tracking \
+             WHERE source_relid IN (SELECT source_relid FROM pgtrickle.pgt_dependencies \
+                                   WHERE pgt_id = $1))",
+            &[pgt_id.into()],
+        )
+        .expect("inspect legacy tracking state")
+        .expect("tracking state exists");
+        assert!(tracking_absent, "legacy tracking rows must remain absent");
+
+        // Legacy installs used OID-named buffers and trigger functions.
+        for source_oid in &source_oids {
+            crate::cdc::rebuild::rebuild_cdc_trigger(*source_oid, &change_schema)
+                .expect("rebuild legacy OID-named capture");
+            let stable_name = Spi::get_one_with_args::<String>(
+                "SELECT source_stable_name FROM pg_temp.cdc_reinit_frontier_tracking \
+                 WHERE source_relid = $1",
+                &[(*source_oid).into()],
+            )
+            .expect("read prior stable CDC name")
+            .expect("prior stable CDC name exists");
+            let source_table = resolve_relation_name(*source_oid)
+                .expect("resolve legacy source")
+                .expect("legacy source exists");
+            Spi::run(&format!(
+                "DROP TRIGGER IF EXISTS {} ON {source_table}",
+                crate::api::helpers::quote_identifier(&format!(
+                    "pg_trickle_cdc_truncate_{stable_name}"
+                ))
+            ))
+            .expect("drop stable-name TRUNCATE trigger");
+            let truncate_function = crate::api::helpers::quote_identifier(&format!(
+                "pg_trickle_cdc_truncate_fn_{}",
+                source_oid.to_u32()
+            ));
+            Spi::run(&format!(
+                "CREATE TRIGGER pg_trickle_cdc_truncate_{} \
+                 AFTER TRUNCATE ON {source_table} FOR EACH STATEMENT \
+                 EXECUTE FUNCTION {}.{truncate_function}()",
+                source_oid.to_u32(),
+                crate::api::helpers::quote_identifier(&change_schema)
+            ))
+            .expect("create legacy OID-named TRUNCATE trigger");
+            assert!(
+                source_capture_triggers_healthy(*source_oid)
+                    .expect("inspect legacy OID-named capture"),
+                "legacy OID-named CDC triggers must be healthy"
+            );
+        }
 
         // Model a graph cut already fixed at 0/1, then emit recovery's T row
         // in that same transaction before the protected FULL refresh runs.
@@ -5784,12 +5848,6 @@ mod pg_tests {
                 source_oid.to_u32()
             );
         }
-
-        Spi::run(
-            "INSERT INTO pgtrickle.pgt_change_tracking \
-             SELECT * FROM pg_temp.cdc_reinit_frontier_tracking",
-        )
-        .expect("restore source tracking rows");
 
         let exact_sql = "WITH expected AS (\
                 SELECT id, value FROM public.cdc_reinit_frontier_left \
