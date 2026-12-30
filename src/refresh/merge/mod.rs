@@ -604,11 +604,15 @@ fn live_sources_at_refresh_cut(
         .collect::<Vec<_>>();
     crate::cdc::lock_source_relations(&oids)?;
     let schema = crate::config::pg_trickle_change_buffer_schema();
+    let upstream_ids = st.upstream_ids(dependencies)?;
     for dep in producers {
         let (buffer, key) = if dep.source_type == "STREAM_TABLE" {
-            let id = StreamTableMeta::pgt_id_for_relid(dep.source_relid).ok_or_else(|| {
-                PgTrickleError::InternalError("missing upstream stream table".into())
-            })?;
+            let id = upstream_ids
+                .get(&dep.source_relid.to_u32())
+                .copied()
+                .ok_or_else(|| {
+                    PgTrickleError::InternalError("missing upstream stream table".into())
+                })?;
             (
                 crate::sql_builder::qualified(&schema, &format!("changes_pgt_{id}")),
                 crate::version::FrontierSourceKey::StreamTable(id),
@@ -890,6 +894,7 @@ fn parse_and_enforce_distinct_aggregate_bounds(
     prev_frontier: &Frontier,
     new_frontier: &Frontier,
     dependencies: &[StDependency],
+    upstream_ids: &std::collections::HashMap<u32, i64>,
 ) -> Result<
     (
         dvm::ParseResult,
@@ -908,11 +913,12 @@ fn parse_and_enforce_distinct_aggregate_bounds(
         return Ok((result, None));
     }
 
-    let mut stage = crate::refresh::delta_stage::DeltaStage::prepare(
+    let mut stage = crate::refresh::delta_stage::DeltaStage::prepare_with_ids(
         st,
         dependencies,
         prev_frontier,
         new_frontier,
+        upstream_ids,
     )?;
     let required_oids: std::collections::HashSet<u32> =
         checks.iter().map(|check| check.source_oid).collect();
@@ -1571,11 +1577,12 @@ fn execute_differential_refresh_inner(
 
     // C-1c: ST buffer cleanup — delete consumed rows from upstream ST
     // change buffers (changes_pgt_{id}) using frontier thresholds.
-    let st_source_pgt_ids: Vec<i64> = StDependency::get_for_st(st.pgt_id)
-        .unwrap_or_default()
+    let upstream_ids = st.upstream_ids(&dependencies)?;
+    // Retain catalog order for cleanup and frontier checks, independent of hash order.
+    let st_source_pgt_ids: Vec<i64> = dependencies
         .iter()
         .filter(|dep| dep.source_type == "STREAM_TABLE")
-        .filter_map(|dep| crate::catalog::StreamTableMeta::pgt_id_for_relid(dep.source_relid))
+        .filter_map(|dep| upstream_ids.get(&dep.source_relid.to_u32()).copied())
         .collect();
     // Graph V1 members publish at one shared bound.  A downstream member may
     // still carry a frontier from the previous pass while an upstream member
@@ -1825,6 +1832,7 @@ fn execute_differential_refresh_inner(
         prev_frontier,
         new_frontier,
         &dependencies,
+        &upstream_ids,
     )?;
     if has_legacy_group_identity(st, &effective_defining_query, &parsed_query.tree)? {
         return source_boundary_fallback(
@@ -2795,11 +2803,12 @@ fn execute_differential_refresh_inner(
     let staging_start = Instant::now();
     let mut delta_stage = match early_stage {
         Some(stage) => stage,
-        None => crate::refresh::delta_stage::DeltaStage::prepare(
+        None => crate::refresh::delta_stage::DeltaStage::prepare_with_ids(
             st,
             &dependencies,
             prev_frontier,
             new_frontier,
+            &upstream_ids,
         )?,
     };
     let t_staging = staging_start.elapsed();
@@ -3229,15 +3238,14 @@ fn execute_differential_refresh_inner(
     // For ST-on-ST dependencies, the delta template references the
     // upstream ST's pgt_relid (the storage table OID).  These must be
     // included in the validation set alongside TABLE/FT/MV OIDs.
-    let all_dep_oids: Vec<u32> = StDependency::get_for_st(st.pgt_id)
-        .unwrap_or_default()
+    let all_dep_oids: std::collections::HashSet<u32> = StDependency::get_for_st(st.pgt_id)?
         .into_iter()
         .map(|dep| dep.source_relid.to_u32())
         .collect();
     let delta_oids = &resolved.source_oids;
     let missing_in_delta: Vec<&u32> = delta_oids
         .iter()
-        .filter(|oid| !all_dep_oids.contains(oid))
+        .filter(|oid| !all_dep_oids.contains(*oid))
         .collect();
     if !missing_in_delta.is_empty() {
         return Err(PgTrickleError::InternalError(format!(
@@ -3283,7 +3291,7 @@ fn execute_differential_refresh_inner(
         }
         let missing_in_sql: Vec<&u32> = sql_oids
             .iter()
-            .filter(|oid| !all_dep_oids.contains(oid))
+            .filter(|oid| !all_dep_oids.contains(*oid))
             .collect();
         if !missing_in_sql.is_empty() {
             // Dump first 500 chars of merge SQL for diagnosis

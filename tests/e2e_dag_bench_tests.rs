@@ -1768,3 +1768,69 @@ async fn bench_throughput_mixed() {
     let results = measure_throughput(&db, &topo, "mixed", THROUGHPUT_DELTA_SIZES).await;
     report_results(&results);
 }
+
+async fn check_upstream_union(width: usize, rounds: usize) {
+    let db = E2eDb::new().await.with_extension().await;
+    db.execute("CREATE TABLE fan_src (id int PRIMARY KEY, v int NOT NULL)")
+        .await;
+    db.execute("CREATE TABLE fan_local (id int PRIMARY KEY, v int NOT NULL)")
+        .await;
+    db.execute("INSERT INTO fan_src VALUES (1, 0)").await;
+    db.execute("INSERT INTO fan_local VALUES (1, 0)").await;
+    let setup = Instant::now();
+    let mut branches = vec!["SELECT id, v FROM fan_local".to_string()];
+    for i in 0..width {
+        db.create_st(
+            &format!("fan_{i}"),
+            &format!("SELECT id, v + {i} AS v FROM fan_src"),
+            "24h",
+            "DIFFERENTIAL",
+        )
+        .await;
+        branches.push(format!("SELECT id, v FROM fan_{i}"));
+    }
+    let query = branches.join(" UNION ALL ");
+    for name in ["fan_live", "fan_lag"] {
+        db.create_st(name, &query, "24h", "DIFFERENTIAL").await;
+    }
+    let setup_ms = setup.elapsed().as_millis();
+    let mut changed = Vec::new();
+    let mut idle = Vec::new();
+    for _ in 0..rounds {
+        db.execute("UPDATE fan_src SET v = v + 1").await;
+        db.execute("UPDATE fan_local SET v = v + 1").await;
+        for i in 0..width {
+            db.refresh_st(&format!("fan_{i}")).await;
+        }
+        let start = Instant::now();
+        db.refresh_st("fan_live").await;
+        changed.push(start.elapsed().as_micros());
+        db.assert_st_matches_query("fan_live", &query).await;
+        let start = Instant::now();
+        db.refresh_st("fan_live").await;
+        idle.push(start.elapsed().as_micros());
+        db.assert_st_matches_query("fan_live", &query).await;
+    }
+    db.refresh_st("fan_lag").await;
+    db.assert_st_matches_query("fan_lag", &query).await;
+    changed.sort_unstable();
+    idle.sort_unstable();
+    let p95 = (rounds * 95).div_ceil(100) - 1;
+    eprintln!(
+        "width={width} setup_ms={setup_ms} changed_p95_us={} idle_p95_us={}",
+        changed[p95], idle[p95]
+    );
+}
+
+#[tokio::test]
+async fn mixed_stream_union_retains_changes_for_lagging_sibling() {
+    check_upstream_union(2, 2).await;
+}
+
+#[tokio::test]
+#[ignore]
+async fn bench_upstream_union_widths() {
+    for width in [1, 8, 32, 64] {
+        check_upstream_union(width, 20).await;
+    }
+}

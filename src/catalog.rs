@@ -906,6 +906,64 @@ impl StreamTableMeta {
         .unwrap_or(None)
     }
 
+    /// Classify a complete set of storage OIDs in one snapshot. An absent row
+    /// can mean a base relation, but a failed lookup must never mean that.
+    pub(crate) fn pgt_ids_for_relids(
+        relids: &[u32],
+    ) -> Result<std::collections::HashMap<u32, i64>, PgTrickleError> {
+        let mut result = std::collections::HashMap::new();
+        if relids.is_empty() {
+            return Ok(result);
+        }
+        let ids = relids.iter().copied().map(i64::from).collect::<Vec<_>>();
+        Spi::connect(|client| {
+            let table = client
+                .select(
+                    "SELECT pgt_relid, pgt_id FROM pgtrickle.pgt_stream_tables \
+                     WHERE pgt_relid = ANY($1::oid[])",
+                    None,
+                    &[ids.into()],
+                )
+                .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
+            for row in table {
+                let map_spi = |e: pgrx::spi::SpiError| PgTrickleError::SpiError(e.to_string());
+                let oid = row.get::<pg_sys::Oid>(1).map_err(map_spi)?;
+                let id = row.get::<i64>(2).map_err(map_spi)?;
+                let (Some(oid), Some(id)) = (oid, id) else {
+                    return Err(PgTrickleError::InternalError(
+                        "NULL stream identity in pgt_stream_tables".into(),
+                    ));
+                };
+                result.insert(oid.to_u32(), id);
+            }
+            Ok(result)
+        })
+    }
+
+    /// A registered stream edge must resolve even on a no-change refresh.
+    pub(crate) fn upstream_ids(
+        &self,
+        dependencies: &[StDependency],
+    ) -> Result<std::collections::HashMap<u32, i64>, PgTrickleError> {
+        let oids = dependencies
+            .iter()
+            .filter(|dep| dep.source_type == "STREAM_TABLE")
+            .map(|dep| dep.source_relid.to_u32())
+            .collect::<Vec<_>>();
+        let ids = Self::pgt_ids_for_relids(&oids)?;
+        for oid in oids {
+            if !ids.contains_key(&oid) {
+                return Err(PgTrickleError::CdcStateInvalid {
+                    pgt_id: self.pgt_id,
+                    source_name: format!("OID {oid}"),
+                    buffer: "stream-table dependency".to_string(),
+                    reason: "upstream stream table metadata is missing".to_string(),
+                });
+            }
+        }
+        Ok(ids)
+    }
+
     /// Find pgt_ids of stream tables whose `functions_used` array contains
     /// the given function name (case-insensitive match via `@>`).
     /// Used by DDL hooks to detect which STs are affected when a function
