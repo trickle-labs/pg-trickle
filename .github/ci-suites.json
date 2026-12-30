@@ -26551,6 +26551,18 @@
       "observed_light_s": 0.855,
       "observed_full_s": null
     },
+    "e2e_smoke_tests::test_container_start_error_preserves_first_failure": {
+      "allocation": "light_only",
+      "features": "light-e2e",
+      "harness": "stock PG 18.6 with packaged extension",
+      "risk_surface": "Container startup diagnostics shared by full and light E2E",
+      "assertion": "Preserve the daemon error and distinguish port publication, missing images and other failures",
+      "isolation": "parallel",
+      "dual_reason": null,
+      "cfg_note": null,
+      "observed_light_s": null,
+      "observed_full_s": null
+    },
     "e2e_smoke_tests::test_container_starts_with_extension_image": {
       "allocation": "light_only",
       "features": "light-e2e",
