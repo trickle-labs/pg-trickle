@@ -478,10 +478,10 @@ async fn test_embedding_publication_uses_current_binding_once() {
         .await;
     db.execute(
         "CREATE OR REPLACE FUNCTION tide.outbox_publish(p_name text, p_payload jsonb, p_headers jsonb)
-         RETURNS void LANGUAGE plpgsql AS $
+         RETURNS void LANGUAGE plpgsql AS $$
          BEGIN
              INSERT INTO public.tide_publish_log VALUES (p_payload, p_headers);
-         END; $"
+         END; $$"
     ).await;
     db.execute("SELECT pgtrickle.attach_embedding_outbox('ob_vec_st', 'val')")
         .await;

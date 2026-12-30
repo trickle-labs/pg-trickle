@@ -113,19 +113,27 @@ fn load_private_binding(
     pgt_id: i64,
     for_publication: bool,
 ) -> Result<Option<OutboxBinding>, PgTrickleError> {
-    const LOOKUP: &str = "SELECT oc.tide_outbox_name, oc.pg_tide_extension_oid, \
+    macro_rules! lookup {
+        () => {
+            "SELECT oc.tide_outbox_name, oc.pg_tide_extension_oid, \
                         oc.pg_tide_version, oc.tide_outbox_created_at, oc.embedding_vector_column \
                  FROM pgtrickle.pgt_outbox_config oc \
                  JOIN pgtrickle.pgt_stream_tables st \
                    ON oc.stream_table_oid = st.pgt_relid \
-                 WHERE st.pgt_id = $1";
+                 WHERE st.pgt_id = $1"
+        };
+    }
     Spi::connect_mut(|client| {
         // Serialize detach and changes to the embedding hint with publication.
         // Eligibility checks and attach probes must remain read-only.
         let rows = if for_publication {
-            client.update(&format!("{LOOKUP} FOR SHARE OF oc"), None, &[pgt_id.into()])
+            client.update(
+                concat!(lookup!(), " FOR SHARE OF oc"),
+                None,
+                &[pgt_id.into()],
+            )
         } else {
-            client.select(LOOKUP, None, &[pgt_id.into()])
+            client.select(lookup!(), None, &[pgt_id.into()])
         }
         .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
         if rows.is_empty() {
