@@ -3426,11 +3426,7 @@ fn execute_differential_refresh_inner(
 
     let nestloop_rescan = !work_mem_cap_exceeded
         && with_stream_owner(st, || {
-            delta_plan_repeats_source_scans(
-                &bound_delta,
-                total_change_count,
-                bounded_source_rows,
-            )
+            delta_plan_repeats_source_scans(&bound_delta, total_change_count, bounded_source_rows)
         })?;
     if nestloop_rescan {
         Spi::run("SET LOCAL enable_nestloop = off")
@@ -3454,10 +3450,7 @@ fn execute_differential_refresh_inner(
     let max_estimate = crate::config::pg_trickle_max_delta_estimate_rows();
     let delta_estimate = if max_estimate > 0 {
         with_stream_owner(st, || {
-            Ok(estimate_delta_output_rows(
-                &merge_sql,
-                max_estimate,
-            ))
+            Ok(estimate_delta_output_rows(&merge_sql, max_estimate))
         })?
     } else {
         None
@@ -3628,12 +3621,8 @@ fn execute_differential_refresh_inner(
             // and must use the probe-guarded NOT EXISTS path instead of
             // `ON CONFLICT (__pgt_row_id)`.
             let has_unique_row_id_index = !st.has_keyless_source && st.st_partition_key.is_none();
-            let insert_sql = build_append_only_insert_sql(
-                schema,
-                name,
-                &merge_sql,
-                has_unique_row_id_index,
-            );
+            let insert_sql =
+                build_append_only_insert_sql(schema, name, &merge_sql, has_unique_row_id_index);
 
             // A-3a: If user_triggers = 'off' and the ST has user triggers,
             // suppress them around the INSERT (same as the normal MERGE path).
@@ -4261,11 +4250,7 @@ fn execute_differential_refresh_inner(
         None
     };
     if use_pipeline {
-        crate::refresh::pipeline::prepare_merge_pipeline(
-            st,
-            st.pgt_id,
-            &trigger_using_sql,
-        )?;
+        crate::refresh::pipeline::prepare_merge_pipeline(st, st.pgt_id, &trigger_using_sql)?;
     }
 
     // PREPARE is forbidden while a temporary owner role is active inside a
