@@ -1108,7 +1108,10 @@ fn test_build_is_distinct_clause_retains_every_column_at_any_width() {
         } else {
             1 + (width - 1).div_ceil(8)
         };
-        assert_eq!(sql.matches("pg_catalog.record_image_ne(").count(), comparisons);
+        assert_eq!(
+            sql.matches("pg_catalog.record_image_ne(").count(),
+            comparisons
+        );
         assert_eq!(sql.matches("ELSE TRUE END").count(), comparisons);
         assert_eq!(sql.matches("pg_catalog.pg_typeof(").count(), 2 * width);
         for col in &cols {
