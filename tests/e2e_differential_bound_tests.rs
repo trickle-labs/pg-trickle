@@ -2931,7 +2931,6 @@ async fn check_sparse_pipeline(batch_size: usize) {
         "SET LOCAL pg_trickle.merge_join_strategy = 'auto'",
         "SET LOCAL pg_trickle.planner_aggressive = on",
         "SET LOCAL pg_trickle.analyze_before_delta = on",
-        &format!("SET LOCAL pg_trickle.pipeline_batch_size = {batch_size}"),
         "SET LOCAL pg_trickle.merge_seqscan_threshold = 0.01",
         "SET LOCAL enable_nestloop = on",
         "SET LOCAL enable_seqscan = on",
@@ -2941,6 +2940,11 @@ async fn check_sparse_pipeline(batch_size: usize) {
             .await
             .expect("configure production plan witness");
     }
+    sqlx::query("SELECT set_config('pg_trickle.pipeline_batch_size', $1, true)")
+        .bind(batch_size.to_string())
+        .execute(&mut *tx)
+        .await
+        .expect("configure pipeline batch size");
     sqlx::query("SELECT pgtrickle.refresh_stream_table('plan1486_st')")
         .execute(&mut *tx)
         .await
