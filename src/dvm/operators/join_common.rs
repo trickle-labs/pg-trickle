@@ -2610,7 +2610,10 @@ pub(super) fn membership_key_filters(
         else {
             return None;
         };
-        let source = match (has_source_alias(left, alias), has_source_alias(right, alias)) {
+        let source = match (
+            has_source_alias(left, alias),
+            has_source_alias(right, alias),
+        ) {
             (true, false) => left,
             (false, true) => right,
             _ => return None,
