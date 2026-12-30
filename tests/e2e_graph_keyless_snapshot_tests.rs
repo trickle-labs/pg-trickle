@@ -327,9 +327,29 @@ async fn test_graph_rowwise_join_reconciles_stale_contract_baseline() {
     for (label, stale, expected) in [
         ("warm", false, "explicit_dml_reconciled"),
         ("current", false, "explicit_dml_exact_join"),
+        ("after_idle", false, "explicit_dml_exact_join"),
+        ("after_many_idle", false, "explicit_dml_exact_join"),
         ("stale", true, "explicit_dml_reconciled"),
         ("restored", false, "explicit_dml_exact_join"),
     ] {
+        let idle_passes = match label {
+            "after_idle" => 1,
+            "after_many_idle" => 50,
+            _ => 0,
+        };
+        for _ in 0..idle_passes {
+            reference_clients::refresh_graph_without_full(&db.pool, root, &digest).await;
+            let proof: String = db
+                .query_scalar(
+                    "SELECT h.action || '/' || h.merge_strategy_used
+                     FROM pgtrickle.pgt_refresh_history h
+                     JOIN pgtrickle.pgt_stream_tables s USING (pgt_id)
+                     WHERE s.pgt_name = 'baseline_join' AND h.status = 'COMPLETED'
+                     ORDER BY h.refresh_id DESC LIMIT 1",
+                )
+                .await;
+            assert_eq!(proof, "DIFFERENTIAL/graph_join_verified");
+        }
         if stale {
             db.execute("UPDATE pgtrickle.pgt_refresh_history SET contract_generation = contract_generation - 1 WHERE refresh_id = (SELECT max(h.refresh_id) FROM pgtrickle.pgt_refresh_history h JOIN pgtrickle.pgt_stream_tables s USING (pgt_id) WHERE s.pgt_name = 'baseline_join' AND h.status = 'COMPLETED')").await;
         }
