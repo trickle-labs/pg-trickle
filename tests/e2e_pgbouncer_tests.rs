@@ -16,7 +16,7 @@ mod e2e;
 use sqlx::PgPool;
 use sqlx::postgres::PgPoolOptions;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use testcontainers::core::{IntoContainerPort, WaitFor, wait::LogWaitStrategy};
+use testcontainers::core::{IntoContainerPort, WaitFor};
 use testcontainers::runners::AsyncRunner;
 use testcontainers::{ContainerAsync, GenericImage, ImageExt};
 
@@ -102,10 +102,7 @@ impl PgBouncerTestDb {
         // ── Start PostgreSQL with the pg_trickle extension ─────────────
         let pg_image = GenericImage::new(img_name, img_tag)
             .with_exposed_port(5432_u16.tcp())
-            .with_wait_for(WaitFor::log(
-                LogWaitStrategy::stdout_or_stderr("database system is ready to accept connections")
-                    .with_times(2),
-            ))
+            .with_wait_for(e2e::postgres_ready_wait())
             .with_env_var("POSTGRES_PASSWORD", "postgres")
             .with_env_var("POSTGRES_DB", "postgres")
             .with_network(&network.name)

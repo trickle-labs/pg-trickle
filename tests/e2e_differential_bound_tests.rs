@@ -15,7 +15,7 @@ use sqlx::{
     AssertSqlSafe, Connection, PgPool, Postgres, pool::PoolConnection, postgres::PgPoolOptions,
 };
 use std::time::{Duration, Instant};
-use testcontainers::{ImageExt, runners::AsyncRunner};
+use testcontainers::{GenericImage, ImageExt, core::IntoContainerPort, runners::AsyncRunner};
 
 const INPUT_BOUNDARY: i32 = 1;
 
@@ -38,8 +38,11 @@ async fn test_issue_1761_native_error_fields_survive_preloaded_hooks() {
     db.execute("DROP TABLE error_preload_only").await;
     let db = db.with_extension().await;
     let version: String = db.query_scalar("SHOW server_version").await;
-    let control = testcontainers_modules::postgres::Postgres::default()
-        .with_tag(version.split_whitespace().next().unwrap())
+    let control = GenericImage::new("postgres", version.split_whitespace().next().unwrap())
+        .with_exposed_port(5432_u16.tcp())
+        .with_wait_for(e2e::postgres_ready_wait())
+        .with_env_var("POSTGRES_PASSWORD", "postgres")
+        .with_env_var("POSTGRES_DB", "postgres")
         .start()
         .await
         .expect("start PostgreSQL control");

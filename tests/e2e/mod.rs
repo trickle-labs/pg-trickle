@@ -57,10 +57,13 @@ use testcontainers::{
 const IMAGE_NAME: &str = "pg_trickle_e2e";
 #[cfg(not(feature = "light-e2e"))]
 const IMAGE_TAG: &str = "latest";
-const POSTGRES_READY_LOG: &str = "database system is ready to accept connections";
+const POSTGRES_INIT_COMPLETE_LOG: &str = "PostgreSQL init process complete; ready for start up.";
 
+// The ordinary ready log can come from the temporary initdb postmaster.
 pub(crate) fn postgres_ready_wait() -> WaitFor {
-    WaitFor::log(LogWaitStrategy::stdout_or_stderr(POSTGRES_READY_LOG).with_times(2))
+    WaitFor::log(LogWaitStrategy::stdout_or_stderr(
+        POSTGRES_INIT_COMPLETE_LOG,
+    ))
 }
 
 #[cfg(not(feature = "light-e2e"))]
@@ -689,10 +692,7 @@ async fn shared_container() -> &'static SharedContainer {
             let (img_name, img_tag) = e2e_image();
             assert_docker_image_exists(&img_name, &img_tag).await;
             let run_id = std::env::var("PGT_E2E_RUN_ID").ok();
-            // The official PostgreSQL entrypoint briefly starts a private
-            // bootstrap server whose log has the ordinary ready message. The
-            // ASan image is leak-checked at runtime, so wait for its final
-            // TCP listener instead of racing that temporary server shutdown.
+            // ASan is leak-checked at runtime, so wait for its final TCP listener.
             let ready = if img_name.contains("_asan") {
                 WaitFor::message_on_stderr("listening on IPv4 address \"0.0.0.0\"")
             } else {
