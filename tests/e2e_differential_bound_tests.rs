@@ -2887,19 +2887,25 @@ async fn test_issue_1486_forced_diff_counts_the_complete_window() {
 #[tokio::test]
 async fn test_issue_1486_pipeline_apply_uses_indexed_target_probes() {
     let db = E2eDb::new_dedicated_instance().await.with_extension().await;
-    db.execute("CREATE TABLE plan1486_src (id int PRIMARY KEY, v int)")
+    db.execute("CREATE TABLE plan1486_src (id int PRIMARY KEY, v int, payload text)")
         .await;
-    db.execute("INSERT INTO plan1486_src SELECT g, g FROM generate_series(1, 100000) g")
+    db.execute("INSERT INTO plan1486_src SELECT g, g, NULL FROM generate_series(1, 100000) g")
         .await;
     db.execute("ANALYZE plan1486_src").await;
-    let query = "SELECT id, v FROM plan1486_src";
+    let query = "SELECT id, v, payload FROM plan1486_src";
     db.create_st("plan1486_st", query, "1h", "DIFFERENTIAL")
         .await;
     db.execute("SELECT pgtrickle.pause_scheduler(ARRAY['public.plan1486_st'])")
         .await;
     db.execute("ANALYZE plan1486_st").await;
-    db.execute("UPDATE plan1486_src SET v = -v WHERE id <= 600")
-        .await;
+    // Cross both the slot group and fetch boundaries with a partial tail.
+    // Alternate NULL and wide values so stale slot contents are observable.
+    db.execute(
+        "UPDATE plan1486_src SET v = -v,
+                payload = CASE WHEN id % 3 <> 0 THEN repeat(md5(id::text), 128) END
+          WHERE id <= 601",
+    )
+    .await;
 
     let mut tx = db.pool.begin().await.expect("begin inspected refresh");
     for statement in [
