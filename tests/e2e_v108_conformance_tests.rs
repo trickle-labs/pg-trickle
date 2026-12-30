@@ -888,6 +888,14 @@ async fn test_v108_short_payload_aborts_publication_and_allows_retry() {
     .execute(&mut *tx)
     .await
     .unwrap();
+    // The production DDL guard deliberately rejects triggers on managed buffers.
+    // In this isolated test database, suspend only its ddl_command_end tracker
+    // for fault injection, and restore it before exercising publication.
+    // Both changes are transactional and the failing refresh rolls them back.
+    sqlx::query("ALTER EVENT TRIGGER pg_trickle_ddl_tracker DISABLE")
+        .execute(&mut *tx)
+        .await
+        .unwrap();
     sqlx::query(sqlx::AssertSqlSafe(format!(
         "CREATE TRIGGER skip_payload BEFORE INSERT ON {} \
          FOR EACH ROW EXECUTE FUNCTION public.v108_skip_payload()",
@@ -896,6 +904,10 @@ async fn test_v108_short_payload_aborts_publication_and_allows_retry() {
     .execute(&mut *tx)
     .await
     .unwrap();
+    sqlx::query("ALTER EVENT TRIGGER pg_trickle_ddl_tracker ENABLE")
+        .execute(&mut *tx)
+        .await
+        .unwrap();
     let error = sqlx::query(
         "SELECT graph_refresh_id FROM pgtrickle.refresh_graph_strict(\
              ARRAY[$1::regclass], $2::bytea, 'ERROR')",
