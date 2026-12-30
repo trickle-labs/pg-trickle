@@ -1,0 +1,104 @@
+warning: pgrx-pg-sys@0.18.0: In file included from /private/tmp/pg-trickle-pr1889/target/debug/build/pgrx-pg-sys/2e08ef2c0f164459/out/pgrx-cshim.c:15:
+warning: pgrx-pg-sys@0.18.0: In file included from /private/tmp/pg-trickle-pr1889/target/debug/build/pgrx-pg-sys/2e08ef2c0f164459/out/pgrx-cshim-static-pg18.c:1:
+warning: pgrx-pg-sys@0.18.0: In file included from /private/tmp/pg-trickle-pr1889/vendor/pgrx-pg-sys/include/pg18.h:14:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/funcapi.h:21:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/executor/executor.h:17:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/executor/execdesc.h:18:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/nodes/execnodes.h:32:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/access/tupconvert.h:20:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/executor/tuptable.h:18:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/access/htup_details.h:21:
+warning: pgrx-pg-sys@0.18.0: /opt/homebrew/include/postgresql@18/server/storage/bufpage.h:329:44: warning: unused parameter 'page' [-Wunused-parameter]
+warning: pgrx-pg-sys@0.18.0:   329 | PageValidateSpecialPointer(const PageData *page)
+warning: pgrx-pg-sys@0.18.0:       |                                            ^
+warning: pgrx-pg-sys@0.18.0: In file included from /private/tmp/pg-trickle-pr1889/target/debug/build/pgrx-pg-sys/2e08ef2c0f164459/out/pgrx-cshim.c:15:
+warning: pgrx-pg-sys@0.18.0: In file included from /private/tmp/pg-trickle-pr1889/target/debug/build/pgrx-pg-sys/2e08ef2c0f164459/out/pgrx-cshim-static-pg18.c:1:
+warning: pgrx-pg-sys@0.18.0: In file included from /private/tmp/pg-trickle-pr1889/vendor/pgrx-pg-sys/include/pg18.h:14:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/funcapi.h:21:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/executor/executor.h:17:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/executor/execdesc.h:18:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/nodes/execnodes.h:35:
+warning: pgrx-pg-sys@0.18.0: /opt/homebrew/include/postgresql@18/server/lib/ilist.h:537:29: warning: unused parameter 'head' [-Wunused-parameter]
+warning: pgrx-pg-sys@0.18.0:   537 | dlist_next_node(dlist_head *head, dlist_node *node)
+warning: pgrx-pg-sys@0.18.0:       |                             ^
+warning: pgrx-pg-sys@0.18.0: /opt/homebrew/include/postgresql@18/server/lib/ilist.h:547:29: warning: unused parameter 'head' [-Wunused-parameter]
+warning: pgrx-pg-sys@0.18.0:   547 | dlist_prev_node(dlist_head *head, dlist_node *node)
+warning: pgrx-pg-sys@0.18.0:       |                             ^
+warning: pgrx-pg-sys@0.18.0: /opt/homebrew/include/postgresql@18/server/lib/ilist.h:1054:29: warning: unused parameter 'head' [-Wunused-parameter]
+warning: pgrx-pg-sys@0.18.0:  1054 | slist_next_node(slist_head *head, slist_node *node)
+warning: pgrx-pg-sys@0.18.0:       |                             ^
+warning: pgrx-pg-sys@0.18.0: In file included from /private/tmp/pg-trickle-pr1889/target/debug/build/pgrx-pg-sys/2e08ef2c0f164459/out/pgrx-cshim.c:15:
+warning: pgrx-pg-sys@0.18.0: In file included from /private/tmp/pg-trickle-pr1889/target/debug/build/pgrx-pg-sys/2e08ef2c0f164459/out/pgrx-cshim-static-pg18.c:1:
+warning: pgrx-pg-sys@0.18.0: In file included from /private/tmp/pg-trickle-pr1889/vendor/pgrx-pg-sys/include/pg18.h:25:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/access/heapam.h:23:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/access/tableam.h:24:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/storage/read_stream.h:17:
+warning: pgrx-pg-sys@0.18.0: /opt/homebrew/include/postgresql@18/server/storage/bufmgr.h:406:26: warning: unused parameter 'buffer' [-Wunused-parameter]
+warning: pgrx-pg-sys@0.18.0:   406 | BufferGetPageSize(Buffer buffer)
+warning: pgrx-pg-sys@0.18.0:       |                          ^
+warning: pgrx-pg-sys@0.18.0: 5 warnings generated.
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 1.02s
+     Running tests/e2e_partition_tests.rs (target/debug/build/pg_trickle/8fb4b4f954eca244/out/e2e_partition_tests-8fb4b4f954eca244)
+
+running 54 tests
+test test_retention_1498_original_scale_benchmark ... RETENTION_1498_BENCHMARK rows=50000 drop_seconds=1.100777 ordinary_refresh_seconds=1.029548
+RETENTION_1498_BENCHMARK rows=100000 drop_seconds=1.865219 ordinary_refresh_seconds=1.929308
+ok
+test test_retention_aligned_day_key_allows_other_time_bucket_constant_and_max ... ok
+test test_retention_automatic_detach_multiple_streams_and_savepoint_retry ... ok
+test test_retention_automatic_multi_drop_preserves_policies_and_downstream ... ok
+test test_retention_candidates_use_actual_postgresql_query_trees ... ok
+test test_retention_capture_multiset_preserves_duplicate_deltas ... ok
+test test_retention_captures_direct_partition_writes ... ok
+test test_retention_catchup_applies_keyless_inserts_updates_and_deletes ... ok
+test test_retention_catchup_updates_filtered_downstream ... ok
+test test_retention_catchup_uses_set_oriented_delta_generation ... ok
+test test_retention_concurrent_detach_as_source_owner ... ok
+test test_retention_concurrent_detach_captures_pending_child_writes ... ok
+test test_retention_concurrent_detach_preserves_retained_history ... ok
+test test_retention_concurrent_nested_range_with_both_policies ... ok
+test test_retention_concurrent_retain_recovers_pending_after_restart ... E2E connect attempt 1/30: error communicating with database: Connection reset by peer (os error 54)
+ok
+test test_retention_concurrent_retain_retries_failed_second_phase ... ok
+test test_retention_concurrent_retain_waits_for_live_writer ... ok
+test test_retention_configuration_serializes_with_concurrent_detach ... ok
+test test_retention_create_omitted_cutoff_uses_source_driven_trim ... ok
+test test_retention_cut_and_multisource_full_refresh_do_not_replay ... ok
+test test_retention_downstream_capture_preserves_null_groups ... ok
+test test_retention_drop_resolves_non_superuser_search_path ... ok
+test test_retention_eligibility_diagnostics_report_construct_and_contract_hint ... ok
+test test_retention_enable_drains_direct_partition_writer_without_replay ... ok
+test test_retention_hourly_tutorial_policies ... ok
+test test_retention_layout_validates_actual_partition_catalog ... ok
+test test_retention_nested_aligned_range_leaves ... ok
+test test_retention_nested_partition_subtree_and_leaf_safety ... ok
+test test_retention_nested_unaligned_shared_group_fails_closed ... ok
+test test_retention_off_restores_source_capture_mode ... ok
+test test_retention_partitioned_output_with_different_key_keeps_all_groups ... ok
+test test_retention_prepare_drains_writer_before_choosing_cdc_cut ... E2E connect attempt 1/30: error communicating with database: Connection reset by peer (os error 54)
+ok
+test test_retention_preserves_nonfinite_numeric_aggregates ... ok
+test test_retention_public_api_validates_alignment_cutoff_index_and_owner ... ok
+test test_retention_rejects_array_group_identity ... ok
+test test_retention_rejects_inexact_floating_sum ... ok
+test test_retention_rejects_non_durable_partition_trees ... ok
+test test_retention_rejects_nondeterministic_group_collations ... ok
+test test_retention_rejects_stream_owner_subject_to_rls ... ok
+test test_retention_reordered_aliased_group_keys ... ok
+test test_retention_scheduled_refresh_preserves_sealed_history ... ok
+test test_retention_scoped_capture_preserves_duplicate_occurrences ... ok
+test test_retention_scoped_dml_distinguishes_partition_ctids ... ok
+test test_retention_scoped_dml_preserves_duplicate_multiplicity ... ok
+test test_retention_trim_accepts_keyless_nonunique_identity_index ... ok
+test test_retention_trim_detach_preserves_live_groups_and_downstream ... ok
+test test_retention_trim_keyless_partitioned_storage_maintains_changes ... ok
+test test_retention_trim_partial_partition_uses_safe_reinitialization ... ok
+test test_retention_trim_partitioned_stream_storage ... ok
+test test_retention_trim_requires_unique_index_for_keyed_stream ... ok
+test test_retention_trim_updates_immediate_downstream ... ok
+test test_retention_trim_utc_hour_bounds_before_postgres_epoch ... ok
+test test_retention_truncate_cannot_delete_sealed_history ... ok
+test test_retention_utc_hour_fall_back_keeps_distinct_buckets ... ok
+
+test result: ok. 54 passed; 0 failed; 0 ignored; 0 measured; 80 filtered out; finished in 335.62s
+
