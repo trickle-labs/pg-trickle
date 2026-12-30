@@ -1581,7 +1581,8 @@ impl MergeSpill {
 
     #[cfg(test)]
     fn counter() -> i64 {
-        panic!("backend counter access in a standalone unit test")
+        // No backend is attached, so no valid reading is available.
+        -1
     }
 
     fn start(enabled: bool) -> Self {
@@ -1608,7 +1609,16 @@ fn test_merge_spill_counts_only_this_execution() {
     assert_eq!(MergeSpill(Some(150)).delta(|| 150), 0);
     assert_eq!(MergeSpill(Some(150)).delta(|| 10), -1);
     assert_eq!(MergeSpill(Some(-1)).delta(|| i64::MAX), -1);
-    assert_eq!(MergeSpill::start(false).finish(), -1);
+    assert_eq!(MergeSpill::start(true).finish(), -1);
+    let disabled = MergeSpill::start(false);
+    assert!(disabled.0.is_none());
+    let mut sampled = false;
+    let blocks = disabled.delta(|| {
+        sampled = true;
+        0
+    });
+    assert_eq!(blocks, -1);
+    assert!(!sampled);
 }
 
 thread_local! {
