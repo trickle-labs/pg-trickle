@@ -4484,6 +4484,18 @@
       "observed_light_s": 1.76,
       "observed_full_s": 10.159
     },
+    "e2e_cdc_tests::test_cdc_merge_source_all_actions_captured_and_refreshed_differentially": {
+      "allocation": "dual",
+      "features": "light-e2e (packaged ext) + pg18 (full container)",
+      "harness": "stock PG 18.6 packaged extension + custom E2E container",
+      "risk_surface": "CDC statement triggers / differential refresh",
+      "assertion": "One source-table MERGE captures UPDATE, INSERT and DELETE images, then converges incrementally to the exact source multiset",
+      "isolation": "parallel",
+      "dual_reason": "Verifies multi-action MERGE statement capture and differential convergence on both unpreloaded packaged PostgreSQL and the preloaded full E2E runtime.",
+      "cfg_note": null,
+      "observed_light_s": null,
+      "observed_full_s": null
+    },
     "e2e_cdc_tests::test_trigger_captures_insert": {
       "allocation": "dual",
       "features": "light-e2e (packaged ext) + pg18 (full container)",

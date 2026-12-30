@@ -558,6 +558,76 @@ async fn test_trigger_captures_delete() {
 }
 
 #[tokio::test]
+async fn test_cdc_merge_source_all_actions_captured_and_refreshed_differentially() {
+    let db = E2eDb::new().await.with_extension().await;
+
+    db.execute("CREATE TABLE cdc_merge_src (id INT PRIMARY KEY, val TEXT NOT NULL)")
+        .await;
+    db.execute("INSERT INTO cdc_merge_src VALUES (1, 'old'), (2, 'to_delete')")
+        .await;
+
+    let query = "SELECT id, val FROM cdc_merge_src";
+    db.create_st("cdc_merge_st", query, "1h", "DIFFERENTIAL")
+        .await;
+    db.refresh_st("cdc_merge_st").await;
+
+    let buffer = db
+        .change_buffer_table(db.table_oid("cdc_merge_src").await as i64)
+        .await;
+    db.execute(
+        "MERGE INTO cdc_merge_src AS target \
+         USING (VALUES (1, 'updated'), (3, 'inserted')) AS incoming(id, val) \
+         ON target.id = incoming.id \
+         WHEN MATCHED THEN UPDATE SET val = incoming.val \
+         WHEN NOT MATCHED BY TARGET THEN INSERT (id, val) VALUES (incoming.id, incoming.val) \
+         WHEN NOT MATCHED BY SOURCE THEN DELETE",
+    )
+    .await;
+
+    let (deleted, inserted): (i64, i64) = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        "SELECT count(*) FILTER (WHERE action = 'D'), \
+                count(*) FILTER (WHERE action = 'I') \
+         FROM {buffer} WHERE action <> 'S'"
+    )))
+    .fetch_one(&db.pool)
+    .await
+    .expect("read CDC images from multi-action MERGE");
+    assert_eq!(
+        (deleted, inserted),
+        (2, 2),
+        "MERGE UPDATE emits a delete/insert pair alongside its INSERT and DELETE actions"
+    );
+
+    db.try_execute_with_config(
+        &[
+            "SET pg_trickle.refresh_strategy = 'differential'",
+            "SET pg_trickle.differential_max_change_ratio = 0",
+        ],
+        "SELECT pgtrickle.refresh_stream_table('cdc_merge_st')",
+    )
+    .await
+    .expect("refresh stream table after multi-action MERGE");
+
+    let (action, status, strategy, was_full_fallback): (String, String, String, bool) =
+        sqlx::query_as(
+            "SELECT h.action, h.status, COALESCE(h.merge_strategy_used, ''), h.was_full_fallback \
+             FROM pgtrickle.pgt_refresh_history h \
+             JOIN pgtrickle.pgt_stream_tables st USING (pgt_id) \
+             WHERE st.pgt_name = 'cdc_merge_st' \
+             ORDER BY h.refresh_id DESC LIMIT 1",
+        )
+        .fetch_one(&db.pool)
+        .await
+        .expect("read differential MERGE refresh history");
+    assert_eq!(action, "DIFFERENTIAL");
+    assert_eq!(status, "COMPLETED");
+    assert_eq!(strategy, "merge");
+    assert!(!was_full_fallback);
+    db.assert_st_matches_query("public.cdc_merge_st", query)
+        .await;
+}
+
+#[tokio::test]
 async fn test_trigger_captures_bulk_insert() {
     let db = E2eDb::new().await.with_extension().await;
 
