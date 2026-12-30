@@ -1101,6 +1101,18 @@ fn apply_topk_micro_refresh(st: &crate::catalog::StreamTableMeta) -> Result<(), 
                 PgTrickleError::SpiError(format!("TopK micro-refresh materialize failed: {e}"))
             })?;
 
+        if st.has_keyless_source {
+            let merge = crate::refresh::merge::insert::topk_merge_sql(
+                &st_qualified,
+                &format!("SELECT * FROM {new_topk}"),
+                &columns,
+                true,
+            );
+            return Spi::run(&merge).map_err(|e| {
+                PgTrickleError::SpiError(format!("TopK micro-refresh MERGE failed: {e}"))
+            });
+        }
+
         // DELETE rows that left the top-K.
         let delete_sql = format!(
             "DELETE FROM {st_qualified} AS t \
@@ -1126,65 +1138,23 @@ fn apply_topk_micro_refresh(st: &crate::catalog::StreamTableMeta) -> Result<(), 
             .collect::<Vec<_>>()
             .join(", ");
         // INSERT new rows that entered the top-K (or update changed rows).
-        if st.has_keyless_source {
-            let update_set = columns
-                .iter()
-                .map(|c| {
-                    let q = format!("\"{}\"", c.replace('"', "\"\""));
-                    format!("{q} = n.{q}")
-                })
-                .collect::<Vec<_>>()
-                .join(", ");
-            let distinct = columns
-                .iter()
-                .map(|c| {
-                    let q = format!("\"{}\"", c.replace('"', "\"\""));
-                    format!("t.{q} IS DISTINCT FROM n.{q}")
-                })
-                .collect::<Vec<_>>()
-                .join(" OR ");
-            let row_id_match =
-                crate::refresh::codegen::build_row_id_match("t.__pgt_row_id", "n.__pgt_row_id");
-            let update_sql = format!(
-                "UPDATE {st_qualified} AS t SET {update_set} \
-                 FROM {new_topk} AS n \
-                 WHERE {row_id_match} AND ({distinct})"
-            );
-            Spi::run(&update_sql).map_err(|e| {
-                PgTrickleError::SpiError(format!("TopK micro-refresh UPDATE failed: {e}"))
-            })?;
-
-            let insert_sql = format!(
-                "INSERT INTO {st_qualified} (__pgt_row_id, {col_list}) \
-                 SELECT n.__pgt_row_id, {n_col_list} \
-                 FROM {new_topk} AS n \
-                 WHERE NOT EXISTS (\
-                     SELECT 1 FROM {st_qualified} AS t \
-                     WHERE {row_id_match} \
-                 )"
-            );
-            Spi::run(&insert_sql).map_err(|e| {
-                PgTrickleError::SpiError(format!("TopK micro-refresh INSERT failed: {e}"))
-            })?;
-        } else {
-            let update_set = columns
-                .iter()
-                .map(|c| {
-                    let q = format!("\"{}\"", c.replace('"', "\"\""));
-                    format!("{q} = EXCLUDED.{q}")
-                })
-                .collect::<Vec<_>>()
-                .join(", ");
-            let insert_sql = format!(
-                "INSERT INTO {st_qualified} (__pgt_row_id, {col_list}) \
-                 SELECT n.__pgt_row_id, {n_col_list} \
-                 FROM {new_topk} n \
-                 ON CONFLICT (__pgt_row_id) DO UPDATE SET {update_set}"
-            );
-            Spi::run(&insert_sql).map_err(|e| {
-                PgTrickleError::SpiError(format!("TopK micro-refresh INSERT failed: {e}"))
-            })?;
-        }
+        let update_set = columns
+            .iter()
+            .map(|c| {
+                let q = format!("\"{}\"", c.replace('"', "\"\""));
+                format!("{q} = EXCLUDED.{q}")
+            })
+            .collect::<Vec<_>>()
+            .join(", ");
+        let insert_sql = format!(
+            "INSERT INTO {st_qualified} (__pgt_row_id, {col_list}) \
+             SELECT n.__pgt_row_id, {n_col_list} \
+             FROM {new_topk} n \
+             ON CONFLICT (__pgt_row_id) DO UPDATE SET {update_set}"
+        );
+        Spi::run(&insert_sql).map_err(|e| {
+            PgTrickleError::SpiError(format!("TopK micro-refresh INSERT failed: {e}"))
+        })?;
 
         Ok(())
     });

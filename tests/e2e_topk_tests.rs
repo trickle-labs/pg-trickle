@@ -74,6 +74,108 @@ async fn test_topk_create_differential_mode() {
     db.assert_st_matches_query("topk_diff", query).await;
 
     assert_eq!(db.count("public.topk_diff").await, 2);
+    check_topk_bag(&db, false).await;
+}
+
+/// A duplicate enters, leaves, then changes representation at the cutoff.
+async fn check_topk_bag(db: &E2eDb, immediate: bool) {
+    db.execute("CREATE TABLE bag_scores (score numeric)").await;
+    db.execute("INSERT INTO bag_scores VALUES (30), (20)").await;
+    let query = if immediate {
+        "SELECT score FROM bag_scores ORDER BY score DESC LIMIT 2"
+    } else {
+        db.execute("INSERT INTO bag_scores VALUES (90)").await;
+        "SELECT score FROM bag_scores ORDER BY score DESC LIMIT 2 OFFSET 1"
+    };
+    if immediate {
+        create_immediate_st(db, "bag_top", query).await;
+    } else {
+        db.create_st("bag_top", query, "24h", "DIFFERENTIAL").await;
+    }
+    let id: i64 = db
+        .query_scalar(
+            "SELECT pgt_id FROM pgtrickle.pgt_stream_tables \
+             WHERE pgt_name = 'bag_top' AND has_keyless_source AND topk_limit = 2",
+        )
+        .await;
+    db.create_st(
+        "bag_child",
+        "SELECT score FROM bag_top",
+        "24h",
+        "DIFFERENTIAL",
+    )
+    .await;
+    let buffer = format!("pgtrickle_changes.changes_pgt_{id}");
+    for (change, expected, identities) in [
+        ("INSERT INTO bag_scores VALUES (30)", "D:20,I:30", 1),
+        (
+            "DELETE FROM bag_scores WHERE ctid = \
+             (SELECT ctid FROM bag_scores WHERE score = 30 LIMIT 1)",
+            "D:30,I:20",
+            2,
+        ),
+        (
+            "UPDATE bag_scores SET score = 30.00 WHERE score = 30",
+            "D:30,I:30.00",
+            2,
+        ),
+    ] {
+        let cursor: i64 = db
+            .query_scalar(&format!("SELECT COALESCE(max(change_id), 0) FROM {buffer}"))
+            .await;
+        db.execute(change).await;
+        if !immediate {
+            db.refresh_st("bag_top").await;
+            if !change.starts_with("UPDATE") {
+                let counted: bool = db
+                    .query_scalar(&format!(
+                        "SELECT merge_strategy_used = 'TOP_K' AND rows_inserted = 1 \
+                         AND rows_deleted = 1 FROM pgtrickle.pgt_refresh_history \
+                         WHERE pgt_id = {id} AND status = 'COMPLETED' \
+                         ORDER BY refresh_id DESC LIMIT 1"
+                    ))
+                    .await;
+                assert!(counted, "{change}");
+            }
+        }
+        let events: String = db
+            .query_scalar(&format!(
+                "SELECT COALESCE(string_agg(action::text || ':' || score::text, ',' ORDER BY action), '') \
+                 FROM {buffer} WHERE change_id > {cursor} AND action IN ('D', 'I')"
+            ))
+            .await;
+        assert_eq!(events, expected, "{change}");
+        let ids: i64 = db
+            .query_scalar("SELECT count(DISTINCT __pgt_row_id) FROM bag_top")
+            .await;
+        assert_eq!(ids, identities);
+        assert_eq!(db.count("public.bag_top").await, 2);
+        db.assert_st_matches_query("bag_top", query).await;
+        db.refresh_st("bag_child").await;
+        db.assert_st_matches_query("bag_child", query).await;
+    }
+
+    let insert = "INSERT INTO bag_scores VALUES (30.00)";
+    if !immediate {
+        db.execute(insert).await;
+    }
+    let mut tx = db.pool.begin().await.unwrap();
+    if immediate {
+        sqlx::query(insert).execute(&mut *tx).await.unwrap();
+    } else {
+        sqlx::query("SELECT pgtrickle.refresh_stream_table('bag_top')")
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+    }
+    let copies: i64 = sqlx::query_scalar("SELECT count(*) FROM bag_top WHERE score = 30")
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+    assert_eq!(copies, 2);
+    tx.rollback().await.unwrap();
+    let prior = "SELECT 30.00 AS score UNION ALL SELECT 20::numeric";
+    db.assert_st_matches_query("bag_top", prior).await;
 }
 
 #[tokio::test]
@@ -1099,6 +1201,7 @@ async fn test_topk_immediate_basic_creation() {
         )
         .await;
     assert_eq!(topk_limit, 3);
+    check_topk_bag(&db, true).await;
 }
 
 #[tokio::test]
