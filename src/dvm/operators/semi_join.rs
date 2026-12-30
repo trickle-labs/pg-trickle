@@ -616,9 +616,9 @@ mod tests {
 
         assert!(sql.contains(r#"WHERE ("c"."id") IN (SELECT "dl"."cust_id" FROM"#));
         assert!(sql.contains(r#"UNION ALL SELECT "dr"."id" FROM"#));
-        assert!(
-            sql.contains(r#"__left_current WHERE ("__left_current"."cust_id") IN (SELECT "dr"."id" FROM"#)
-        );
+        assert!(sql.contains(
+            r#"__left_current WHERE ("__left_current"."cust_id") IN (SELECT "dr"."id" FROM"#
+        ));
     }
 
     #[test]
