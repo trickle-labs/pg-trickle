@@ -120,6 +120,7 @@
       "test_spoofed_hypertable_metadata_does_not_block_ordinary_heap_wal_cdc"
     ],
     "e2e_ivm_tests": [
+      "test_full_snapshot_orders_duplicate_changes_for_deferred_chain",
       "test_ivm_alter_differential_to_immediate",
       "test_ivm_alter_full_to_immediate",
       "test_ivm_alter_immediate_to_differential",
@@ -9844,6 +9845,18 @@
       "assertion": "Nested and overlapping committed histories reduce to the exact source and child.",
       "isolation": "parallel",
       "dual_reason": null,
+      "cfg_note": null,
+      "observed_light_s": null,
+      "observed_full_s": null
+    },
+    "e2e_ivm_tests::test_full_snapshot_orders_duplicate_changes_for_deferred_chain": {
+      "allocation": "dual",
+      "features": "light-e2e (packaged ext) + pg18 (full container)",
+      "harness": "stock PG 18.6 packaged extension + custom E2E container",
+      "risk_surface": "FULL snapshot / downstream CDC",
+      "assertion": "Preserves duplicate event ordering and downstream exact results",
+      "isolation": "parallel",
+      "dual_reason": "Exercise FULL snapshot / downstream CDC in both packaged and full installed-extension harnesses.",
       "cfg_note": null,
       "observed_light_s": null,
       "observed_full_s": null
