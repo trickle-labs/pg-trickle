@@ -3031,12 +3031,11 @@ async fn test_upgrade_chain_function_parity_with_fresh_install() {
     let upgraded_index = if to_version == CURRENT_PG_TRICKLE_VERSION {
         let mut tx = db.pool.begin().await.unwrap();
         if to_version == "0.111.0" {
-            let migration = std::fs::read_to_string(concat!(
+            let migration = include_str!(concat!(
                 env!("CARGO_MANIFEST_DIR"),
                 "/sql/deferred/pg_trickle--0.111.0--0.112.0.sql"
-            ))
-            .expect("read deferred FULL history migration");
-            sqlx::raw_sql(&migration).execute(&mut *tx).await.unwrap();
+            ));
+            sqlx::raw_sql(migration).execute(&mut *tx).await.unwrap();
         }
         let definition: String = sqlx::query_scalar(full_index_sql)
             .fetch_one(&mut *tx)
