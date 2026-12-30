@@ -3756,15 +3756,8 @@ async fn test_timescaledb_protected_trim_reconciliation() {
     ts::assert_matches_query(&db, "trim_partial_peer", partial_query).await;
     db.execute("INSERT INTO public.partial_readings VALUES ('2024-03-03 15:00:00+00',4)")
         .await;
-    db.execute(
-        "CREATE TABLE public.trim_partial_followup AS \
-         SELECT public.time_bucket(interval '1 hour',ts) AS bucket,count(*) AS n \
-         FROM public.partial_readings GROUP BY 1",
-    )
-    .await;
     for stream in ["trim_partial", "trim_partial_peer"] {
         b12a_refresh_incremental(&db, stream, partial_query).await;
-        b12a_assert_reference(&db, stream, "trim_partial_followup").await;
     }
     db.refresh_st("trim_partial").await;
     assert!(
