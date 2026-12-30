@@ -4440,53 +4440,39 @@ fn execute_differential_refresh_inner(
             // nosemgrep: rust.spi.run.dynamic-format — the temp-table name and generated delta query come from the extension's validated DVM plan.
             Spi::run(&format!("INSERT INTO {delta_table} {delta_select}"))
                 .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
-            crate::setop_state::apply_intersect_delta(st)?;
-            // nosemgrep: rust.spi.run.dynamic-format -- delta_table is a numeric-ID-derived temp table name.
-            Spi::run(&format!(
-                "DELETE FROM {delta_table} WHERE __pgt_action NOT IN ('I', 'D')"
-            ))
-            .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
-            // nosemgrep: rust.spi.run.dynamic-format -- delta_table is a numeric-ID-derived temp table name.
-            Spi::run(&format!(
-                "ALTER TABLE {delta_table} DROP COLUMN __pgt_count_l, \
-                 DROP COLUMN __pgt_count_r"
-            ))
-            .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
-
-            let quoted_table = format!(
-                "\"{}\".\"{}\"",
-                schema.replace('"', "\"\""),
-                name.replace('"', "\"\""),
-            );
-            // The private state has produced a complete public delta.
-            // Count and analyze it before the separate target MERGE.
-            let delta_rows =
-                    // nosemgrep: rust.spi.query.dynamic-format — delta_table is a generated temp relation name.
-                    Spi::get_one::<i64>(&format!("SELECT count(*) FROM {delta_table}"))
-                        .map_err(|e| PgTrickleError::SpiError(e.to_string()))?
-                        .ok_or_else(|| {
-                            PgTrickleError::InternalError("missing INTERSECT delta count".into())
-                        })?;
-            let delta_rows = usize::try_from(delta_rows).map_err(|_| {
-                PgTrickleError::InternalError("invalid INTERSECT delta count".into())
-            })?;
-            apply_planner.prepare(st, &delta_table, delta_rows)?;
+            let delta_rows = crate::setop_state::apply_intersect_delta(st)?;
             materialized_delta_rows = Some(delta_rows);
-            let public_delta =
-                format!("(SELECT * FROM {delta_table} WHERE __pgt_action IN ('I', 'D'))");
-            let merge_sql = build_merge_sql(
-                &quoted_table,
-                &public_delta,
-                &crate::refresh::get_st_user_columns(st),
-                st.st_partition_key.is_some(),
+            let quoted_table = format!(
+                "{}.{}",
+                crate::sql_builder::ident(schema),
+                crate::sql_builder::ident(name),
             );
-            let applied = Spi::connect_mut(|client| {
-                let result = client
-                    .update(&merge_sql, None, &[])
-                    .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
-                Ok::<usize, PgTrickleError>(result.len())
-            })?;
-            (applied, "intersect_private_state")
+            if delta_rows == 0 && crate::setop_state::can_skip_empty_merge(st, &quoted_table)? {
+                // Continue normal differential finalization, including frontier publication.
+                (0, "intersect_private_only")
+            } else {
+                // Keep the private stage intact. Only public images and columns reach MERGE.
+                apply_planner.prepare(st, &delta_table, delta_rows)?;
+                let user_cols = crate::refresh::get_st_user_columns(st);
+                let columns = format_col_list(&user_cols);
+                let public_delta = format!(
+                    "(SELECT __pgt_row_id, __pgt_action, {columns} FROM {delta_table} \
+                      WHERE __pgt_action IN ('I', 'D'))"
+                );
+                let merge_sql = build_merge_sql(
+                    &quoted_table,
+                    &public_delta,
+                    &user_cols,
+                    st.st_partition_key.is_some(),
+                );
+                let applied = Spi::connect_mut(|client| {
+                    let result = client
+                        .update(&merge_sql, None, &[])
+                        .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
+                    Ok::<usize, PgTrickleError>(result.len())
+                })?;
+                (applied, "intersect_private_state")
+            }
         } else if use_pipeline {
             let (count, stats) = crate::refresh::pipeline::execute_merge_pipeline(
                 st.pgt_id,
