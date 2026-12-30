@@ -16915,6 +16915,18 @@
       "observed_light_s": null,
       "observed_full_s": 5.1
     },
+    "e2e_outbox_tests::test_embedding_publication_uses_current_binding_once": {
+      "allocation": "full_only",
+      "features": "pg18",
+      "harness": "custom E2E container (shared_preload_libraries + logical WAL + bgworker)",
+      "risk_surface": "extension runtime / regression witness",
+      "assertion": "One embedding event with matching payload and headers",
+      "isolation": "parallel",
+      "dual_reason": null,
+      "cfg_note": null,
+      "observed_light_s": null,
+      "observed_full_s": null
+    },
     "e2e_outbox_tests::test_outbox_detach_if_exists_removes_stale_tide_binding": {
       "allocation": "full_only",
       "features": "pg18",
@@ -16962,6 +16974,18 @@
       "cfg_note": null,
       "observed_light_s": null,
       "observed_full_s": 10.083
+    },
+    "e2e_outbox_tests::test_publication_pins_binding_until_rollback": {
+      "allocation": "full_only",
+      "features": "pg18",
+      "harness": "custom E2E container (shared_preload_libraries + logical WAL + bgworker)",
+      "risk_surface": "extension runtime / regression witness",
+      "assertion": "Concurrent binding lock, atomic rollback and detach",
+      "isolation": "parallel",
+      "dual_reason": null,
+      "cfg_note": null,
+      "observed_light_s": null,
+      "observed_full_s": null
     },
     "e2e_output_delta_qualification_disabled_tests::test_output_delta_qualification_is_disabled_for_on_demand_load": {
       "allocation": "full_only",

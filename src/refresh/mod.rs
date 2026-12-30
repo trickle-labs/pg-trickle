@@ -1278,55 +1278,20 @@ pub fn finalize_success(
         return Err(PgTrickleError::TestAtomicityFailpoint(message));
     }
     if rows_changed > 0 {
-        let outbox_attached =
-            crate::api::outbox::get_outbox_table_name(st.pgt_id).map_err(|e| {
-                PgTrickleError::RefreshFinalizationFailed {
-                    pgt_id: st.pgt_id,
-                    stage: "outbox binding".to_string(),
-                    reason: e.to_string(),
-                }
-            })?;
-        if outbox_attached.is_some() {
-            let vector_column = crate::api::outbox::get_embedding_vector_column(st.pgt_id)
-                .map_err(|e| PgTrickleError::RefreshFinalizationFailed {
-                    pgt_id: st.pgt_id,
-                    stage: "embedding outbox binding".to_string(),
-                    reason: e.to_string(),
-                })?;
-            if let Some(vector_column) = vector_column {
-                crate::api::outbox::write_embedding_outbox_row(
-                    st.pgt_id,
-                    None,
-                    execution.rows_inserted,
-                    execution.rows_updated,
-                    execution.rows_deleted,
-                    schema,
-                    table_name,
-                    &vector_column,
-                )
-                .map_err(|e| PgTrickleError::RefreshFinalizationFailed {
-                    pgt_id: st.pgt_id,
-                    stage: "embedding outbox".to_string(),
-                    reason: e.to_string(),
-                })?;
-            } else {
-                crate::api::outbox::write_outbox_row(
-                    st.pgt_id,
-                    None,
-                    execution.rows_inserted,
-                    execution.rows_updated,
-                    execution.rows_deleted,
-                    0,
-                    schema,
-                    table_name,
-                )
-                .map_err(|e| PgTrickleError::RefreshFinalizationFailed {
-                    pgt_id: st.pgt_id,
-                    stage: "outbox".to_string(),
-                    reason: e.to_string(),
-                })?;
-            }
-        }
+        crate::api::outbox::write_outbox_row(
+            st.pgt_id,
+            None,
+            execution.rows_inserted,
+            execution.rows_updated,
+            execution.rows_deleted,
+            schema,
+            table_name,
+        )
+        .map_err(|e| PgTrickleError::RefreshFinalizationFailed {
+            pgt_id: st.pgt_id,
+            stage: "outbox".to_string(),
+            reason: e.to_string(),
+        })?;
     }
 
     if matches!(
