@@ -2877,10 +2877,11 @@ fn execute_differential_refresh_inner(
 
     let was_cache_hit = cached.is_some();
 
-    /// Resolved SQL pair: MERGE template, plus D-2 prepared-statement materials
-    /// and user-trigger DML.
-    struct ResolvedSql {
-        merge_sql: String,
+    // Keep the wrappers unbound until bounded reconstruction has finished.
+    struct RefreshTemplates {
+        merge_template: std::sync::Arc<str>,
+        using_template: std::sync::Arc<str>,
+        delta_template: std::sync::Arc<str>,
         /// Source OIDs (needed for D-2 EXECUTE parameter building).
         source_oids: Vec<u32>,
         /// Source OIDs whose bounded historical stage (`__pgt_bound_*`) is
@@ -2897,48 +2898,19 @@ fn execute_differential_refresh_inner(
         trigger_update_sql: String,
         /// INSERT template for user-trigger path (no LSN placeholders).
         trigger_insert_sql: String,
-        /// USING clause with resolved LSN values (for materializing delta
-        /// into a temp table in the user-trigger path).
-        trigger_using_sql: String,
-        /// A1-2: Resolved delta SQL (LSN placeholders replaced with actual
-        /// LSN values). Used to compute partition key range for A1-3 predicate
-        /// injection on partitioned stream tables.
-        resolved_delta_sql: String,
         /// B-1: Whether all aggregates are algebraically invertible.
         is_all_algebraic: bool,
         /// Whether the delta is deduplicated (at most one row per __pgt_row_id).
         is_deduplicated: bool,
     }
 
-    let mut resolved = if let Some(entry) = cached {
+    let resolved = if let Some(entry) = cached {
         // ── Cache hit: resolve LSN placeholders ──────────────────────
         pgrx::debug1!("[pg_trickle] cache HIT for pgt_id={}", st.pgt_id);
-        // Substitute __PGS_PREV/NEW_LSN_{oid}__ tokens with actual values.
-        // Each execution gets a fresh plan with accurate LSN selectivity
-        // estimates, avoiding the PREPARE/EXECUTE custom-plan penalty.
-        let merge_sql = resolve_lsn_placeholders(
-            &entry.merge_sql_template,
-            &entry.source_oids,
-            prev_frontier,
-            new_frontier,
-            &zero_change_oids,
-        )?;
-        let trigger_using_sql = resolve_lsn_placeholders(
-            &entry.trigger_using_template,
-            &entry.source_oids,
-            prev_frontier,
-            new_frontier,
-            &zero_change_oids,
-        )?;
-        let resolved_delta_sql = resolve_lsn_placeholders(
-            &entry.delta_sql_template,
-            &entry.source_oids,
-            prev_frontier,
-            new_frontier,
-            &zero_change_oids,
-        )?;
-        ResolvedSql {
-            merge_sql,
+        RefreshTemplates {
+            merge_template: entry.merge_sql_template,
+            using_template: entry.trigger_using_template,
+            delta_template: entry.delta_sql_template,
             source_oids: entry.source_oids.clone(),
             required_bounded_sources: entry.required_bounded_sources.clone(),
             delta_cache_path: "merge_l1_hit",
@@ -2946,8 +2918,6 @@ fn execute_differential_refresh_inner(
             trigger_delete_sql: entry.trigger_delete_template.as_ref().to_owned(),
             trigger_update_sql: entry.trigger_update_template.as_ref().to_owned(),
             trigger_insert_sql: entry.trigger_insert_template.as_ref().to_owned(),
-            trigger_using_sql,
-            resolved_delta_sql,
             is_all_algebraic: entry.is_all_algebraic,
             is_deduplicated: entry.is_deduplicated,
         }
@@ -3128,7 +3098,10 @@ fn execute_differential_refresh_inner(
             )
         };
 
-        // Store templates in the cache for subsequent refreshes.
+        // Share the raw templates with the cache, never the bound SQL.
+        let merge_template: std::sync::Arc<str> = merge_template.into();
+        let using_template: std::sync::Arc<str> = template_using.into();
+        let delta_template: std::sync::Arc<str> = delta_sql_template.into();
         if !concrete_delta {
             // P-8: Resize LRU cache if needed, then put() (automatically evicts LRU at capacity).
             maybe_evict_lru_cache_entry();
@@ -3141,8 +3114,7 @@ fn execute_differential_refresh_inner(
                             &source_oids,
                         ),
                         planning_version: crate::dvm::planner::TEMPLATE_FORMAT_VERSION,
-                        // PERF-3: convert to Arc<str> for O(1) cache-hit clones.
-                        merge_sql_template: merge_template.clone().into(),
+                        merge_sql_template: merge_template.clone(),
                         source_oids: source_oids.clone(),
                         required_bounded_sources: delta_result.required_bounded_sources.clone(),
                         cleanup_sql_template: cleanup_template.into(),
@@ -3150,8 +3122,8 @@ fn execute_differential_refresh_inner(
                         trigger_delete_template: trigger_delete_template.clone().into(),
                         trigger_update_template: trigger_update_template.clone().into(),
                         trigger_insert_template: trigger_insert_template.clone().into(),
-                        trigger_using_template: template_using.clone().into(),
-                        delta_sql_template: delta_sql_template.clone().into(),
+                        trigger_using_template: using_template.clone(),
+                        delta_sql_template: delta_template.clone(),
                         is_all_algebraic: delta_result.is_all_algebraic,
                         is_deduplicated: delta_result.is_deduplicated,
                     },
@@ -3159,44 +3131,29 @@ fn execute_differential_refresh_inner(
             });
         }
 
-        // Resolve LSN placeholders for this execution.
-        let merge_sql = resolve_lsn_placeholders(
-            &merge_template,
-            &source_oids,
-            prev_frontier,
-            new_frontier,
-            &zero_change_oids,
-        )?;
-        let trigger_using_sql = resolve_lsn_placeholders(
-            &template_using,
-            &source_oids,
-            prev_frontier,
-            new_frontier,
-            &zero_change_oids,
-        )?;
-        let resolved_delta_sql = resolve_lsn_placeholders(
-            &delta_sql_template,
-            &source_oids,
-            prev_frontier,
-            new_frontier,
-            &zero_change_oids,
-        )?;
-        ResolvedSql {
-            merge_sql,
-            source_oids: source_oids.clone(),
+        RefreshTemplates {
+            merge_template,
+            using_template,
+            delta_template,
+            source_oids,
             required_bounded_sources: delta_result.required_bounded_sources,
             delta_cache_path: delta_result.cache_path.as_str(),
             parameterized_merge_sql,
             trigger_delete_sql: trigger_delete_template,
             trigger_update_sql: trigger_update_template,
             trigger_insert_sql: trigger_insert_template,
-            trigger_using_sql,
-            resolved_delta_sql,
             is_all_algebraic: delta_result.is_all_algebraic,
             is_deduplicated: delta_result.is_deduplicated,
         }
     };
 
+    let mut bound_delta = resolve_lsn_placeholders(
+        &resolved.delta_template,
+        &resolved.source_oids,
+        prev_frontier,
+        new_frontier,
+        &zero_change_oids,
+    )?;
     let t1 = Instant::now();
 
     // ── Diagnostic: detect OID mismatch between catalog and delta ────
@@ -3239,7 +3196,7 @@ fn execute_differential_refresh_inner(
     // stable hash name, not an OID.
     {
         let mut sql_oids: Vec<u32> = Vec::new();
-        let merge_sql_ref = &resolved.merge_sql;
+        let merge_sql_ref = &resolved.merge_template;
         let mut search_from = 0usize;
         while let Some(pos) = merge_sql_ref[search_from..].find("changes_") {
             let start = search_from + pos + 8; // skip "changes_"
@@ -3265,7 +3222,7 @@ fn execute_differential_refresh_inner(
             .collect();
         if !missing_in_sql.is_empty() {
             // Dump first 500 chars of merge SQL for diagnosis
-            let sql_prefix: String = resolved.merge_sql.chars().take(500).collect();
+            let sql_prefix: String = merge_sql_ref.chars().take(500).collect();
             return Err(PgTrickleError::InternalError(format!(
                 "OID MISMATCH (SQL text): merge SQL references changes_* \
                  for OIDs {missing_in_sql:?} not in catalog deps \
@@ -3285,7 +3242,7 @@ fn execute_differential_refresh_inner(
             schema,
             name,
             st.pgt_id,
-            resolved.resolved_delta_sql,
+            bound_delta,
         );
     }
 
@@ -3297,14 +3254,18 @@ fn execute_differential_refresh_inner(
     if !resolved.required_bounded_sources.is_empty()
         && !crate::refresh::current_graph_sources_locked()
     {
-        let old_delta = resolved.resolved_delta_sql.clone();
-        let new_delta = delta_stage.rewrite_bounded_sql(&old_delta)?;
-        resolved.trigger_using_sql = resolved
-            .trigger_using_sql
-            .replacen(&old_delta, &new_delta, 1);
-        resolved.merge_sql = resolved.merge_sql.replacen(&old_delta, &new_delta, 1);
-        resolved.resolved_delta_sql = new_delta;
+        bound_delta = delta_stage.rewrite_bounded_sql(&bound_delta)?;
     }
+    let mut merge_sql = wrap_bound_delta(
+        &resolved.merge_template,
+        &resolved.delta_template,
+        &bound_delta,
+    )?;
+    let mut trigger_using_sql = wrap_bound_delta(
+        &resolved.using_template,
+        &resolved.delta_template,
+        &bound_delta,
+    )?;
     let mut t_bounded_stage = bounded_stage_start.elapsed();
 
     // ── PERF-5: Analyze the relations actually used by delta execution ──
@@ -3443,11 +3404,7 @@ fn execute_differential_refresh_inner(
 
     let nestloop_rescan = !work_mem_cap_exceeded
         && with_stream_owner(st, || {
-            delta_plan_repeats_source_scans(
-                &resolved.resolved_delta_sql,
-                total_change_count,
-                bounded_source_rows,
-            )
+            delta_plan_repeats_source_scans(&bound_delta, total_change_count, bounded_source_rows)
         })?;
     if nestloop_rescan {
         Spi::run("SET LOCAL enable_nestloop = off")
@@ -3463,7 +3420,7 @@ fn execute_differential_refresh_inner(
     // delta or pollute the recorded refresh duration with extra query work.
     if std::env::var("PGS_PROFILE_DELTA").as_deref() == Ok("1") {
         with_stream_owner(st, || {
-            capture_delta_explain(schema, name, &resolved.resolved_delta_sql);
+            capture_delta_explain(schema, name, &bound_delta);
             Ok(())
         })?;
     }
@@ -3471,10 +3428,7 @@ fn execute_differential_refresh_inner(
     let max_estimate = crate::config::pg_trickle_max_delta_estimate_rows();
     let delta_estimate = if max_estimate > 0 {
         with_stream_owner(st, || {
-            Ok(estimate_delta_output_rows(
-                &resolved.merge_sql,
-                max_estimate,
-            ))
+            Ok(estimate_delta_output_rows(&merge_sql, max_estimate))
         })?
     } else {
         None
@@ -3601,7 +3555,7 @@ fn execute_differential_refresh_inner(
         && !has_downstream_st_consumers_checked(st.pgt_id)?
         && !bounded_distance_snapshot
     {
-        let non_monotonic = has_non_monotonic_cte(&resolved.merge_sql);
+        let non_monotonic = has_non_monotonic_cte(&merge_sql);
         let keep_append_only_hint =
             crate::refresh::classify_case_in_list_aggregate_drift(&st.defining_query);
         // Non-deduplicated deltas (joins, aggregates) must NOT use the
@@ -3645,12 +3599,8 @@ fn execute_differential_refresh_inner(
             // and must use the probe-guarded NOT EXISTS path instead of
             // `ON CONFLICT (__pgt_row_id)`.
             let has_unique_row_id_index = !st.has_keyless_source && st.st_partition_key.is_none();
-            let insert_sql = build_append_only_insert_sql(
-                schema,
-                name,
-                &resolved.merge_sql,
-                has_unique_row_id_index,
-            );
+            let insert_sql =
+                build_append_only_insert_sql(schema, name, &merge_sql, has_unique_row_id_index);
 
             // A-3a: If user_triggers = 'off' and the ST has user triggers,
             // suppress them around the INSERT (same as the normal MERGE path).
@@ -4043,8 +3993,7 @@ fn execute_differential_refresh_inner(
         && parsed_query.tree.nonnull_aux_columns().is_empty()
         && !parsed_query.tree.needs_dual_count()
         && !parsed_query.tree.needs_union_dedup_count()
-        && (resolved.trigger_using_sql.len() >= 32 * 1024
-            || (reconciled_baseline && !exact_rowwise_join))
+        && (trigger_using_sql.len() >= 32 * 1024 || (reconciled_baseline && !exact_rowwise_join))
         && dependencies
             .iter()
             .all(|dep| dep.source_type == "STREAM_TABLE")
@@ -4065,7 +4014,7 @@ fn execute_differential_refresh_inner(
         None
     };
     if let Some(delta) = &reconciliation_delta {
-        resolved.trigger_using_sql = format!("({})", delta.sql);
+        trigger_using_sql = format!("({})", delta.sql);
     }
     let uses_reconciliation_delta = reconciliation_delta.is_some();
     // The non-deduplicated pointwise path already normalizes net I/D multiplicities.
@@ -4088,15 +4037,15 @@ fn execute_differential_refresh_inner(
     // pruning until both old and new target locations can be proved.
     // Retention's explicit DML still uses its independently proved group key.
     let hash_merge_result: Option<(usize, &str)> = if let Some(ref pk) = st.st_partition_key {
-        resolved.merge_sql = resolved.merge_sql.replace("__PGT_PART_PRED__", "");
+        merge_sql = merge_sql.replace("__PGT_PART_PRED__", "");
         if crate::api::parse_partition_method(pk) == crate::api::PartitionMethod::Hash
             && !use_explicit_dml
         {
             let spill = MergeSpill::start(measure_spill);
             let count = with_stream_owner(st, || {
                 execute_hash_partitioned_merge(
-                    &resolved.merge_sql,
-                    &resolved.resolved_delta_sql,
+                    &merge_sql,
+                    &bound_delta,
                     schema,
                     name,
                     st.pgt_relid,
@@ -4171,7 +4120,7 @@ fn execute_differential_refresh_inner(
         || use_explicit_dml
         || use_vector_agg;
     let delta_table_basename = format!("__pgt_delta_{}", st.pgt_id);
-    let delta_select = format!("SELECT * FROM {} AS d", resolved.trigger_using_sql);
+    let delta_select = format!("SELECT * FROM {trigger_using_sql} AS d");
     let delta_schema_select = reconciliation_delta.as_ref().map(|delta| {
         format!(
             "SELECT __pgt_row_id, ''::pg_catalog.text AS __pgt_action, {columns}, \
@@ -4183,7 +4132,7 @@ fn execute_differential_refresh_inner(
         )
     });
     let delta_table = if materializes_delta {
-        // resolved.trigger_using_sql is definition-derived: parse/analyze it
+        // trigger_using_sql is definition-derived: parse/analyze it
         // under the owner's identity and stored search_path, not this
         // privileged caller's.
         crate::refresh::with_stream_owner(st, || {
@@ -4284,11 +4233,7 @@ fn execute_differential_refresh_inner(
         None
     };
     if use_pipeline {
-        crate::refresh::pipeline::prepare_merge_pipeline(
-            st,
-            st.pgt_id,
-            &resolved.trigger_using_sql,
-        )?;
+        crate::refresh::pipeline::prepare_merge_pipeline(st, st.pgt_id, &trigger_using_sql)?;
     }
 
     // PREPARE is forbidden while a temporary owner role is active inside a
@@ -4481,8 +4426,8 @@ fn execute_differential_refresh_inner(
             let spill = MergeSpill::start(measure_spill);
             let (count, stats) = crate::refresh::pipeline::execute_merge_pipeline(
                 st.pgt_id,
-                &resolved.trigger_using_sql,
-                &resolved.merge_sql,
+                &trigger_using_sql,
+                &merge_sql,
                 crate::config::pg_trickle_pipeline_batch_size(),
                 crate::config::pg_trickle_memory_budget().delta_pipeline_bytes,
                 |relation, rows| apply_planner.prepare(st, relation, rows),
@@ -4893,8 +4838,8 @@ fn execute_differential_refresh_inner(
             apply_planner.prepare(st, &delta_table, delta_rows)?;
             materialized_delta_rows = Some(delta_rows);
             let merge_sql = crate::refresh::pipeline::replace_merge_source(
-                &resolved.merge_sql,
-                &resolved.trigger_using_sql,
+                &merge_sql,
+                &trigger_using_sql,
                 &delta_table,
             )?;
             let spill = MergeSpill::start(measure_spill);
@@ -4929,7 +4874,7 @@ fn execute_differential_refresh_inner(
             let spill = MergeSpill::start(measure_spill);
             let n = Spi::connect_mut(|client| {
                 let result = client
-                    .update(&resolved.merge_sql, None, &[])
+                    .update(&merge_sql, None, &[])
                     .map_err(|e| PgTrickleError::SpiError(format!("[MERGE] {}", e)))?;
                 Ok::<usize, PgTrickleError>(result.len())
             })?;

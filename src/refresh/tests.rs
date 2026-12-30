@@ -684,6 +684,99 @@ fn test_resolve_lsn_b3_1_partial_zero_change() {
     assert!(!result.contains("__PGS_"));
 }
 
+#[test]
+fn test_bind_mixed_frontiers_and_reuse_unbound_wrappers() {
+    let template = "SELECT '__PGS_PREV_LSN_1__', '__PGS_NEW_LSN_10__', '__PGS_NEW_LSN_1__', \
+                    '__PGS_PREV_LSN_10__', '__PGS_PREV_LSN_pgt_1__', '__PGS_NEW_LSN_pgt_1__', \
+                    '__PGS_NEW_LSN_1__'";
+    let using = format!("({template})");
+    let merge = format!("USING {using} AS d __PGT_PART_PRED__");
+    let mut prev = make_frontier(&[(1, "0/A"), (10, "0/B")]);
+    prev.set_stream_source(1, "0/C".into(), "ts".into());
+    for end in ["0/D", "0/E"] {
+        let mut next = make_frontier(&[(1, end), (10, "0/F")]);
+        next.set_stream_source(1, "0/10".into(), "ts".into());
+        let sql = resolve_lsn_placeholders_test(template, &[1, 10, 100], &prev, &next);
+        let expected = format!("SELECT '0/A', '0/F', '{end}', '0/B', '0/C', '0/10', '{end}'");
+        assert_eq!(sql, expected);
+        assert_eq!(
+            wrap_bound_delta(&using, template, &sql).unwrap(),
+            format!("({expected})")
+        );
+        assert_eq!(
+            wrap_bound_delta(&merge, template, &sql).unwrap(),
+            format!("USING ({expected}) AS d __PGT_PART_PRED__")
+        );
+    }
+}
+
+#[test]
+fn test_bind_rejects_incomplete_windows_and_unknown_sources() {
+    let f = Frontier::new();
+    for template in [
+        "__PGS_PREV_LSN_1__",
+        "__PGS_NEW_LSN_1__",
+        "__PGS_PREV_LSN_pgt_1__",
+        "__PGS_NEW_LSN_pgt_1__",
+        "__PGS_PREV_LSN_10__ __PGS_NEW_LSN_10__",
+        "__PGS_PREV_LSN_1__ __PGS_NEW_LSN_pgt_1__",
+    ] {
+        assert!(matches!(
+            resolve_lsn_placeholders(template, &[1], &f, &f, &Default::default()),
+            Err(PgTrickleError::UnresolvedPlaceholder { .. })
+        ));
+    }
+    assert!(wrap_bound_delta("SELECT 1", "SELECT 2", "SELECT 3").is_err());
+    assert!(wrap_bound_delta("(__PGS_BAD__ delta)", "delta", "SELECT 1").is_err());
+}
+
+#[test]
+fn test_bind_pruned_and_ordinary_references_to_same_source() {
+    let range = "c.lsn > '__PGS_PREV_LSN_1__'::pg_lsn AND c.lsn <= '__PGS_NEW_LSN_1__'::pg_lsn";
+    let template = format!("{range} OR {range} OR lsn > '__PGS_PREV_LSN_1__'");
+    let f = make_frontier(&[(1, "0/A")]);
+    let sql = resolve_lsn_placeholders(&template, &[1], &f, &f, &[1].into()).unwrap();
+    assert_eq!(sql.matches("FALSE").count(), 2);
+    assert!(sql.ends_with("lsn > '0/A'"));
+    assert!(!sql.contains("__PGS_"));
+}
+
+#[test]
+fn test_bind_union_widths_against_literal_sql() {
+    for width in [1, 8, 32, 128] {
+        let ids: Vec<u32> = (1..=width).collect();
+        let mut prev = Frontier::new();
+        let mut next = Frontier::new();
+        let mut branches = Vec::new();
+        for &id in &ids {
+            prev.set_base_source(id, format!("0/{id:X}"), "ts".into());
+            next.set_base_source(id, format!("1/{id:X}"), "ts".into());
+            branches.push(format!(
+                "SELECT {id} WHERE c.lsn > '__PGS_PREV_LSN_{id}__'::pg_lsn \
+                 AND c.lsn <= '__PGS_NEW_LSN_{id}__'::pg_lsn"
+            ));
+        }
+        let template = branches.join(" UNION ALL ");
+        for active in [1, width] {
+            let zero = ids.iter().copied().filter(|id| *id > active).collect();
+            let sql = resolve_lsn_placeholders(&template, &ids, &prev, &next, &zero).unwrap();
+            let mut expected = Vec::new();
+            for &id in &ids {
+                if id <= active {
+                    expected.push(format!(
+                        "SELECT {id} WHERE c.lsn > '0/{id:X}'::pg_lsn AND c.lsn <= '1/{id:X}'::pg_lsn"
+                    ));
+                } else {
+                    expected.push(format!(
+                        "SELECT {id} WHERE FALSE /* B3-1: zero-change source pruned */"
+                    ));
+                }
+            }
+            assert_eq!(sql, expected.join(" UNION ALL "));
+        }
+    }
+}
+
 // ── CachedMergeTemplate tests ──────────────────────────────────────
 
 #[test]
