@@ -773,7 +773,7 @@ fn apply_ivm_owner_delta(
     let result = crate::refresh::with_stream_owner(st, || {
         let stage_sql = format!("INSERT INTO {delta_table_quoted} {delta_sql}");
         let staged =
-            Spi::connect_mut(|client| client.update(&stage_sql, None, &[]).map(|rows| rows.len()))
+            Spi::connect_mut(|client| client.update(&stage_sql, None, &[]).map(|rows| rows.len())) // nosemgrep: rust.spi.query.dynamic-format — quoted pg_temp identifier and DVM-generated delta SQL, as in the original staging call.
                 .map_err(|e| {
                     PgTrickleError::SpiError(format!("Failed to materialize IVM delta: {e}"))
                 })?;
