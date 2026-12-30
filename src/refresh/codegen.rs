@@ -1580,9 +1580,9 @@ pub(crate) fn resolve_lsn_placeholders(
                 new: new_frontier.get_base_lsn(oid),
                 saw_prev: false,
                 saw_new: false,
-                prune_tail: zero_change_oids.contains(&oid).then(|| {
-                    format!("'::pg_lsn AND c.lsn <= '__PGS_NEW_LSN_{oid}__'::pg_lsn")
-                }),
+                prune_tail: zero_change_oids
+                    .contains(&oid)
+                    .then(|| format!("'::pg_lsn AND c.lsn <= '__PGS_NEW_LSN_{oid}__'::pg_lsn")),
             },
         );
     }
