@@ -802,13 +802,16 @@ pub fn poll_wal_changes(
     // If a prior bounded peek persisted only an open transaction prefix, extend
     // this peek enough to get past that prefix and reach its COMMIT.
     let configured_limit = crate::config::pg_trickle_wal_max_changes_per_poll();
+    // An outer aggregate would scan every receipt before evaluating CASE.
+    // Only run the count subquery when the newest message is not a COMMIT.
     let pending_prefix_count = Spi::get_one_with_args::<i64>(
-        "SELECT CASE WHEN (SELECT data FROM pgtrickle.pgt_wal_receipts \
-                          WHERE source_relid = $1 AND slot_name = $2 AND status = 'RECEIVED' \
-                          ORDER BY receipt_id DESC LIMIT 1) LIKE 'COMMIT %' \
-                    THEN 0 ELSE count(*) END \
-           FROM pgtrickle.pgt_wal_receipts \
-          WHERE source_relid = $1 AND slot_name = $2 AND status = 'RECEIVED'",
+        "SELECT CASE WHEN (SELECT data NOT LIKE 'COMMIT %' \
+                             FROM pgtrickle.pgt_wal_receipts \
+                            WHERE source_relid = $1 AND slot_name = $2 AND status = 'RECEIVED' \
+                            ORDER BY receipt_id DESC LIMIT 1) \
+                     THEN (SELECT count(*) FROM pgtrickle.pgt_wal_receipts \
+                            WHERE source_relid = $1 AND slot_name = $2 AND status = 'RECEIVED') \
+                     ELSE 0 END",
         &[source_oid.into(), slot_name.into()],
     )
     .map_err(|e| PgTrickleError::SpiError(e.to_string()))?
