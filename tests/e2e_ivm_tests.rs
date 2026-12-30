@@ -2630,7 +2630,8 @@ async fn test_ivm_visibility_quoted_int_key_and_composite_fallback() {
         .await;
     let query = "SELECT a, b FROM vis_pair";
     create_immediate_st(&db, "vis_pair_st", query).await;
-    db.execute("INSERT INTO vis_pair VALUES (1, 2), (1, 3)").await;
+    db.execute("INSERT INTO vis_pair VALUES (1, 2), (1, 3)")
+        .await;
     db.execute("UPDATE vis_pair SET b = 4 WHERE b = 3").await;
     db.assert_st_matches_query("vis_pair_st", query).await;
 }
