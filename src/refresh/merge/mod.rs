@@ -2932,32 +2932,20 @@ fn execute_differential_refresh_inner(
         is_deduplicated: bool,
     }
 
+    let bind = |template: &str, oids: &[u32]| {
+        resolve_lsn_placeholders(template, oids, prev_frontier, new_frontier, &zero_change_oids)
+    };
     let mut resolved = if let Some(entry) = cached {
         // ── Cache hit: resolve LSN placeholders ──────────────────────
         pgrx::debug1!("[pg_trickle] cache HIT for pgt_id={}", st.pgt_id);
         // Substitute __PGS_PREV/NEW_LSN_{oid}__ tokens with actual values.
         // Each execution gets a fresh plan with accurate LSN selectivity
         // estimates, avoiding the PREPARE/EXECUTE custom-plan penalty.
-        let merge_sql = resolve_lsn_placeholders(
+        let (merge_sql, trigger_using_sql, resolved_delta_sql) = bind_merge_templates(
             &entry.merge_sql_template,
-            &entry.source_oids,
-            prev_frontier,
-            new_frontier,
-            &zero_change_oids,
-        )?;
-        let trigger_using_sql = resolve_lsn_placeholders(
             &entry.trigger_using_template,
-            &entry.source_oids,
-            prev_frontier,
-            new_frontier,
-            &zero_change_oids,
-        )?;
-        let resolved_delta_sql = resolve_lsn_placeholders(
             &entry.delta_sql_template,
-            &entry.source_oids,
-            prev_frontier,
-            new_frontier,
-            &zero_change_oids,
+            |sql| bind(sql, &entry.source_oids),
         )?;
         ResolvedSql {
             merge_sql,
@@ -3182,26 +3170,11 @@ fn execute_differential_refresh_inner(
         }
 
         // Resolve LSN placeholders for this execution.
-        let merge_sql = resolve_lsn_placeholders(
+        let (merge_sql, trigger_using_sql, resolved_delta_sql) = bind_merge_templates(
             &merge_template,
-            &source_oids,
-            prev_frontier,
-            new_frontier,
-            &zero_change_oids,
-        )?;
-        let trigger_using_sql = resolve_lsn_placeholders(
             &template_using,
-            &source_oids,
-            prev_frontier,
-            new_frontier,
-            &zero_change_oids,
-        )?;
-        let resolved_delta_sql = resolve_lsn_placeholders(
             &delta_sql_template,
-            &source_oids,
-            prev_frontier,
-            new_frontier,
-            &zero_change_oids,
+            |sql| bind(sql, &source_oids),
         )?;
         ResolvedSql {
             merge_sql,
