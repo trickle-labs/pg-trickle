@@ -2,6 +2,106 @@
 #[allow(unused_imports)]
 use super::*;
 
+fn topk_ordinal(image: &str) -> String {
+    format!(
+        "pg_catalog.row_number() OVER (PARTITION BY __pgt_row_id \
+         ORDER BY ROW({image}) USING OPERATOR(pg_catalog.*<))"
+    )
+}
+
+/// Match each incoming winner to at most one existing tuple. Complete row IDs
+/// are not unique on keyless storage. Order equal IDs by their observable
+/// images so a rescan in a different physical order need not rewrite them.
+pub(crate) fn topk_merge_sql(
+    quoted_table: &str,
+    source_sql: &str,
+    columns: &[String],
+    keyless: bool,
+) -> String {
+    let col_list: Vec<String> = columns
+        .iter()
+        .map(|c| format!("\"{}\"", c.replace('"', "\"\"")))
+        .collect();
+
+    let update_set: Vec<String> = col_list
+        .iter()
+        .map(|c| format!("{c} = __pgt_topk_src.{c}"))
+        .collect();
+
+    let insert_cols: String = std::iter::once("__pgt_row_id".to_string())
+        .chain(col_list.iter().cloned())
+        .collect::<Vec<_>>()
+        .join(", ");
+
+    let insert_vals: String = std::iter::once("__pgt_topk_src.__pgt_row_id".to_string())
+        .chain(col_list.iter().map(|c| format!("__pgt_topk_src.{c}")))
+        .collect::<Vec<_>>()
+        .join(", ");
+
+    // Build an IS DISTINCT FROM check for change detection in WHEN MATCHED.
+    let is_distinct_check = if col_list.is_empty() {
+        "TRUE".to_string()
+    } else {
+        col_list
+            .iter()
+            .map(|c| {
+                observable_change_sql(
+                    &format!("{quoted_table}.{c}"),
+                    &format!("__pgt_topk_src.{c}"),
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(" OR ")
+    };
+
+    let (source, predicate) = if keyless {
+        let vacant = |prefix: &str| {
+            let mut name = prefix.to_string();
+            while columns.contains(&name) {
+                name.push('_');
+            }
+            name
+        };
+        let occurrence = vacant("__pgt_topk_occ");
+        let rel = vacant("__pgt_topk_rel");
+        let tid = vacant("__pgt_topk_tid");
+        let image = col_list.join(", ");
+        let ordinal = topk_ordinal(&image);
+        // Physical locators are valid only within this statement. Include
+        // tableoid because different partitions can have identical ctids.
+        let source = format!(
+            "SELECT incoming.*, stored.{rel}, stored.{tid} \
+             FROM (SELECT q.*, {ordinal} AS {occurrence} FROM ({source_sql}) q) incoming \
+             LEFT JOIN (SELECT __pgt_row_id, tableoid AS {rel}, ctid AS {tid}, \
+                               {ordinal} AS {occurrence} FROM {quoted_table}) stored \
+             USING (__pgt_row_id, {occurrence})"
+        );
+        let predicate = format!(
+            "{quoted_table}.tableoid = __pgt_topk_src.{rel} \
+             AND {quoted_table}.ctid = __pgt_topk_src.{tid} \
+             AND {quoted_table}.__pgt_row_id = __pgt_topk_src.__pgt_row_id"
+        );
+        (source, predicate)
+    } else {
+        let predicate = format!(
+            "pgtrickle.row_probe_v1({quoted_table}.__pgt_row_id) = pgtrickle.row_probe_v1(__pgt_topk_src.__pgt_row_id) \
+             AND {quoted_table}.__pgt_row_id = __pgt_topk_src.__pgt_row_id"
+        );
+        (source_sql.to_string(), predicate)
+    };
+    format!(
+        "MERGE INTO {quoted_table} \
+         USING ({source}) AS __pgt_topk_src ON {predicate} \
+         WHEN MATCHED AND ({is_distinct_check}) THEN \
+           UPDATE SET {update_set} \
+         WHEN NOT MATCHED THEN \
+           INSERT ({insert_cols}) VALUES ({insert_vals}) \
+         WHEN NOT MATCHED BY SOURCE THEN \
+           DELETE",
+        update_set = update_set.join(", "),
+    )
+}
+
 pub fn execute_topk_refresh(st: &StreamTableMeta) -> Result<(i64, i64), PgTrickleError> {
     crate::api::prepare_distance_snapshot(st);
     // G12-ERM-1: Record the effective mode for this execution path.
@@ -50,9 +150,7 @@ pub fn execute_topk_refresh(st: &StreamTableMeta) -> Result<(i64, i64), PgTrickl
         schema.replace('"', "\"\""),
         name.replace('"', "\"\""),
     );
-    // Accounting and downstream capture must compare against the same winners.
-    // Create the shared diff's scratch table with bookkeeping privileges, then
-    // copy every occurrence under the stream owner's identity before MERGE.
+    // The downstream occurrence diff must see the same populated snapshot.
     let pre_table_basename = format!("__pgt_pre_{}", st.pgt_id);
     let pre_select = format!("SELECT * FROM {quoted_table}");
     let pre_table = crate::refresh::prepare_owner_temp_table(st, &pre_table_basename, &pre_select)?;
@@ -87,56 +185,7 @@ pub fn execute_topk_refresh(st: &StreamTableMeta) -> Result<(i64, i64), PgTrickl
         crate::dvm::get_defining_query_columns(&st.defining_query)
     })?;
 
-    // Build the MERGE statement.
-    let col_list: Vec<String> = columns
-        .iter()
-        .map(|c| format!("\"{}\"", c.replace('"', "\"\"")))
-        .collect();
-
-    let update_set: Vec<String> = col_list
-        .iter()
-        .map(|c| format!("{c} = __pgt_topk_src.{c}"))
-        .collect();
-
-    let insert_cols: String = std::iter::once("__pgt_row_id".to_string())
-        .chain(col_list.iter().cloned())
-        .collect::<Vec<_>>()
-        .join(", ");
-
-    let insert_vals: String = std::iter::once("__pgt_topk_src.__pgt_row_id".to_string())
-        .chain(col_list.iter().map(|c| format!("__pgt_topk_src.{c}")))
-        .collect::<Vec<_>>()
-        .join(", ");
-
-    // Build an IS DISTINCT FROM check for change detection in WHEN MATCHED.
-    let is_distinct_check = if col_list.is_empty() {
-        "TRUE".to_string()
-    } else {
-        col_list
-            .iter()
-            .map(|c| {
-                observable_change_sql(
-                    &format!("{quoted_table}.{c}"),
-                    &format!("__pgt_topk_src.{c}"),
-                )
-            })
-            .collect::<Vec<_>>()
-            .join(" OR ")
-    };
-
-    let merge_sql = format!(
-        "MERGE INTO {quoted_table} \
-         USING ({source_sql}) AS __pgt_topk_src \
-         ON pgtrickle.row_probe_v1({quoted_table}.__pgt_row_id) = pgtrickle.row_probe_v1(__pgt_topk_src.__pgt_row_id) \
-            AND {quoted_table}.__pgt_row_id = __pgt_topk_src.__pgt_row_id \
-         WHEN MATCHED AND ({is_distinct_check}) THEN \
-           UPDATE SET {update_set} \
-         WHEN NOT MATCHED THEN \
-           INSERT ({insert_cols}) VALUES ({insert_vals}) \
-         WHEN NOT MATCHED BY SOURCE THEN \
-           DELETE",
-        update_set = update_set.join(", "),
-    );
+    let merge_sql = topk_merge_sql(&quoted_table, &source_sql, &columns, st.has_keyless_source);
 
     with_stream_owner(st, || {
         Spi::connect_mut(|client| {
@@ -147,18 +196,42 @@ pub fn execute_topk_refresh(st: &StreamTableMeta) -> Result<(i64, i64), PgTrickl
         })
     })?;
 
+    let col_list = columns
+        .iter()
+        .map(|c| format!("\"{}\"", c.replace('"', "\"\"")))
+        .collect::<Vec<_>>();
     let changed_columns = col_list
         .iter()
         .map(|col| observable_change_sql(&format!("t.{col}"), &format!("p.{col}")))
         .collect::<Vec<_>>()
         .join(" OR ");
+    // Count net changes after triggers. Joining on identity alone makes
+    // m old and n new duplicates look like m*n matches.
+    let accounting_join = if st.has_keyless_source {
+        let mut occurrence = "__pgt_topk_occ".to_string();
+        while columns.contains(&occurrence) {
+            occurrence.push('_');
+        }
+        let image = col_list.join(", ");
+        let ordinal = topk_ordinal(&image);
+        let numbered = |table: &str| {
+            format!("(SELECT __pgt_row_id, {image}, {ordinal} AS {occurrence} FROM {table})")
+        };
+        format!(
+            "{} t FULL JOIN {} p USING (__pgt_row_id, {occurrence})",
+            numbered(&quoted_table),
+            numbered(&pre_table),
+        )
+    } else {
+        format!("{quoted_table} t FULL JOIN {pre_table} p USING (__pgt_row_id)")
+    };
     let counts_sql = format!(
         "SELECT count(*) FILTER (WHERE p.__pgt_row_id IS NULL)::bigint, \
                 count(*) FILTER (WHERE t.__pgt_row_id IS NULL)::bigint, \
                 count(*) FILTER (WHERE t.__pgt_row_id IS NOT NULL \
                                   AND p.__pgt_row_id IS NOT NULL \
                                   AND ({changed_columns}))::bigint \
-         FROM {quoted_table} t FULL JOIN {pre_table} p USING (__pgt_row_id)"
+         FROM {accounting_join}"
     );
     let (rows_inserted, rows_deleted, rows_updated) = with_stream_owner(st, || {
         Spi::connect(|client| {
