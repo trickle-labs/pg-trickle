@@ -283,6 +283,13 @@ remain enforced.
 The following notes describe unpublished work in `sql/deferred/`. These
 versions are unavailable for installation or upgrade in the current package.
 
+## Join baseline history index (deferred for 0.112.0)
+
+Pause refreshes while upgrading. Building `idx_hist_pgt_latest_change`
+scans refresh history and blocks writes to that table until commit.
+Budget disk and WAL for one index entry per completed refresh other than
+`NO_DATA`. Pruned history still requires a new baseline.
+
 ## 0.110.1 to 0.110.2
 
 Install the v0.110.2 library and extension migration files, then run:
