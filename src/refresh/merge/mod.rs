@@ -22,6 +22,7 @@ pub mod columns;
 pub mod conflict;
 pub mod delete;
 pub mod insert;
+mod saturation;
 pub mod update;
 
 // Re-export sub-module items into merge namespace so callers don't need
@@ -1255,6 +1256,7 @@ fn execute_differential_refresh_inner(
     new_frontier: &Frontier,
     tuning: &crate::catalog::RefreshRuntimeTuning,
 ) -> Result<(i64, i64), PgTrickleError> {
+    set_last_temp_blks_written(-1);
     crate::dvm::retention::ensure_retention_capture(st.pgt_id)?;
     crate::refresh::clear_last_cost_evidence();
     crate::refresh::set_last_ann_churn_operations(None);
@@ -2402,74 +2404,50 @@ fn execute_differential_refresh_inner(
         return result;
     }
 
-    // ── D-2: Aggregate saturation check ─────────────────────────────
-    // For aggregate stream tables (GROUP BY queries), if the number of
-    // changes exceeds the number of groups (= rows in the materialized
-    // stream table), all groups are likely affected.  In that case FULL
-    // refresh is cheaper than MERGE because it avoids per-row IS DISTINCT
-    // FROM checks.  This catches the common "few groups, many changes"
-    // pattern that falls below the global ratio threshold.
-    //
-    // Skip when:
-    // - `skip_ratio_check` is true (user explicitly forces DIFFERENTIAL
-    //   via the `pg_trickle.refresh_strategy` GUC)
-    // - group count is very small (< 10): the comparison is unreliable
-    //   because a handful of INSERTs for new groups easily triggers the
-    //   threshold without actually saturating existing groups
+    // D-2: AUTO may prefer FULL when changes meet or exceed the group
+    // count. Ignore tiny groups where a few inserts can trip the heuristic.
     if !skip_ratio_check
-        && total_change_count > 0
-        && effective_defining_query
-            .to_ascii_uppercase()
-            .contains("GROUP BY")
-    {
-        // Try pg_class.reltuples first (cheap); fall back to COUNT(*) if
-        // the stream table has never been analyzed (reltuples = -1 or 0).
-        let st_group_count: i64 = Spi::get_one::<i64>(&format!(
-            "SELECT CASE WHEN reltuples >= 1 THEN reltuples::bigint \
-                    ELSE (SELECT COUNT(*) FROM \"{}\".\"{}\" ) END \
-             FROM pg_class WHERE oid = {}::oid",
-            schema.replace('"', "\"\""),
-            name.replace('"', "\"\""),
+        && let Some(sql) = saturation::probe_sql(
+            total_change_count,
+            &effective_defining_query,
+            schema,
+            name,
             st.pgt_relid.to_u32(),
-        ))
-        .unwrap_or(Some(0))
-        .unwrap_or(0);
-
-        if st_group_count >= 10 && total_change_count >= st_group_count {
-            pgrx::warning!(
-                "[pg_trickle] Falling back to FULL refresh for {}.{}: aggregate saturation \
-                 — {} changes >= {} groups.\n\
-                 When the number of source changes meets or exceeds the number of aggregate \
-                 groups, FULL recomputation is faster than per-group differential MERGE. \n\
-                 Suggestion: if this happens regularly, the workload may suit FULL refresh \
-                 mode. Otherwise, refresh more frequently to keep the per-cycle change count \
-                 below the group count.",
-                schema,
-                name,
-                total_change_count,
-                st_group_count,
-            );
-            let reason = crate::refresh::FullRefreshReason::new(
-                crate::refresh::FullRefreshReasonCode::AggregateSaturation,
-                format!(
-                    "{} changes affected at least {} aggregate groups.",
-                    total_change_count, st_group_count
-                ),
-            );
-            crate::refresh::set_pending_elective_full_reason(Some(reason.clone()));
-            StreamTableMeta::set_refresh_reason(st.pgt_id, &reason)?;
-            let t_full_start = Instant::now();
-            let result = execute_full_refresh(st);
-            let full_ms = t_full_start.elapsed().as_secs_f64() * 1000.0;
-            if let Err(e) = StreamTableMeta::update_adaptive_threshold(
-                st.pgt_id,
-                st.auto_threshold,
-                Some(full_ms),
-            ) {
-                pgrx::debug1!("[pg_trickle] Failed to update last_full_ms: {}", e);
-            }
-            return result;
+        )
+        && let Ok(Some(st_group_count)) = Spi::get_one::<i64>(&sql)
+        && (saturation::MIN_GROUPS..=total_change_count).contains(&st_group_count)
+    {
+        pgrx::warning!(
+            "[pg_trickle] Falling back to FULL refresh for {}.{}: aggregate saturation \
+             — {} changes >= {} groups.\n\
+             When the number of source changes meets or exceeds the number of aggregate \
+             groups, FULL recomputation is faster than per-group differential MERGE. \n\
+             Suggestion: if this happens regularly, the workload may suit FULL refresh \
+             mode. Otherwise, refresh more frequently to keep the per-cycle change count \
+             below the group count.",
+            schema,
+            name,
+            total_change_count,
+            st_group_count,
+        );
+        let reason = crate::refresh::FullRefreshReason::new(
+            crate::refresh::FullRefreshReasonCode::AggregateSaturation,
+            format!(
+                "{} changes affected at least {} aggregate groups.",
+                total_change_count, st_group_count
+            ),
+        );
+        crate::refresh::set_pending_elective_full_reason(Some(reason.clone()));
+        StreamTableMeta::set_refresh_reason(st.pgt_id, &reason)?;
+        let t_full_start = Instant::now();
+        let result = execute_full_refresh(st);
+        let full_ms = t_full_start.elapsed().as_secs_f64() * 1000.0;
+        if let Err(e) =
+            StreamTableMeta::update_adaptive_threshold(st.pgt_id, st.auto_threshold, Some(full_ms))
+        {
+            pgrx::debug1!("[pg_trickle] Failed to update last_full_ms: {}", e);
         }
+        return result;
     }
 
     // Per-leaf snapshot strategy is not a second interpretation of the
@@ -4099,6 +4077,9 @@ fn execute_differential_refresh_inner(
         && crate::config::pg_trickle_diff_output_format() == crate::config::DiffOutputFormat::Split;
     drop(parsed_query);
 
+    let measure_spill = crate::config::pg_trickle_spill_threshold_blocks() > 0;
+    let mut temp_blks_written = -1;
+
     // A delta's partition keys are not a proof of where the old target
     // identity resides (NULL/default partitions and partition-key moves).
     // Never infer an empty delta from NULL extrema, or restrict target
@@ -4111,6 +4092,7 @@ fn execute_differential_refresh_inner(
         if crate::api::parse_partition_method(pk) == crate::api::PartitionMethod::Hash
             && !use_explicit_dml
         {
+            let spill = MergeSpill::start(measure_spill);
             let count = with_stream_owner(st, || {
                 execute_hash_partitioned_merge(
                     &resolved.merge_sql,
@@ -4122,6 +4104,7 @@ fn execute_differential_refresh_inner(
                     st.pgt_id,
                 )
             })?;
+            temp_blks_written = spill.finish();
             Some((count, "hash_merge"))
         } else {
             None
@@ -4480,14 +4463,17 @@ fn execute_differential_refresh_inner(
                 &crate::refresh::get_st_user_columns(st),
                 st.st_partition_key.is_some(),
             );
+            let spill = MergeSpill::start(measure_spill);
             let applied = Spi::connect_mut(|client| {
                 let result = client
                     .update(&merge_sql, None, &[])
                     .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
                 Ok::<usize, PgTrickleError>(result.len())
             })?;
+            temp_blks_written = spill.finish();
             (applied, "intersect_private_state")
         } else if use_pipeline {
+            let spill = MergeSpill::start(measure_spill);
             let (count, stats) = crate::refresh::pipeline::execute_merge_pipeline(
                 st.pgt_id,
                 &resolved.trigger_using_sql,
@@ -4496,6 +4482,10 @@ fn execute_differential_refresh_inner(
                 crate::config::pg_trickle_memory_budget().delta_pipeline_bytes,
                 |relation, rows| apply_planner.prepare(st, relation, rows),
             )?;
+            // An empty first fetch can perform staging work without a MERGE.
+            if stats.batches_completed > 0 {
+                temp_blks_written = spill.finish();
+            }
             pgrx::debug1!(
                 "[pg_trickle] v0.87 pipeline {}.{} reason={} batches={} rows={} bytes={}",
                 schema,
@@ -4902,12 +4892,14 @@ fn execute_differential_refresh_inner(
                 &resolved.trigger_using_sql,
                 &delta_table,
             )?;
+            let spill = MergeSpill::start(measure_spill);
             let count = Spi::connect_mut(|client| {
                 let result = client
                     .update(&merge_sql, None, &[])
                     .map_err(|e| PgTrickleError::SpiError(format!("[MATERIALIZED-MERGE] {e}")))?;
                 Ok::<usize, PgTrickleError>(result.len())
             })?;
+            temp_blks_written = spill.finish();
             (count, "merge")
         } else if use_prepared {
             // ── D-2: MERGE via prepared statement ────────────────────────
@@ -4918,21 +4910,25 @@ fn execute_differential_refresh_inner(
             let params = build_execute_params(&resolved.source_oids, prev_frontier, new_frontier);
             let execute_sql = format!("EXECUTE {stmt_name}({params})");
 
+            let spill = MergeSpill::start(measure_spill);
             let n = Spi::connect_mut(|client| {
                 let result = client
                     .update(&execute_sql, None, &[])
                     .map_err(|e| PgTrickleError::SpiError(format!("[MERGE-PREPARED] {}", e)))?;
                 Ok::<usize, PgTrickleError>(result.len())
             })?;
+            temp_blks_written = spill.finish();
             (n, "merge_prepared")
         } else {
             // ── MERGE path (default for small deltas) ───────────────────
+            let spill = MergeSpill::start(measure_spill);
             let n = Spi::connect_mut(|client| {
                 let result = client
                     .update(&resolved.merge_sql, None, &[])
                     .map_err(|e| PgTrickleError::SpiError(format!("[MERGE] {}", e)))?;
                 Ok::<usize, PgTrickleError>(result.len())
             })?;
+            temp_blks_written = spill.finish();
             (n, "merge")
         };
         Ok((
@@ -5131,20 +5127,6 @@ fn execute_differential_refresh_inner(
     }
 
     let t3 = Instant::now();
-
-    // PH-E2: Query pg_stat_statements for temp file spill metrics.
-    // Store in thread-local for the scheduler to read after this function returns.
-    let spill_threshold = crate::config::pg_trickle_spill_threshold_blocks();
-    let temp_blks_written = if spill_threshold > 0 {
-        let temp_blks = crate::monitor::query_temp_file_usage(name)
-            .map(|(_read, written)| written)
-            .unwrap_or(0);
-        set_last_temp_blks_written(temp_blks);
-        temp_blks
-    } else {
-        set_last_temp_blks_written(-1);
-        -1
-    };
 
     // Determine cache path and hint tier for profiling
     let cache_path = if was_cache_hit {
@@ -5530,6 +5512,8 @@ fn execute_differential_refresh_inner(
     if let Some((_, accumulator, ..)) = &vector_runtime {
         super::forget_scratch_cache_entries(accumulator);
     }
+    // Publish only after all fallible post-apply work has succeeded.
+    set_last_temp_blks_written(temp_blks_written);
     Ok((effective_count, 0))
 }
 
@@ -5708,6 +5692,17 @@ fn build_exact_invariant_sql(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_aggregate_saturation_probe_limits() {
+        let probe = |changes| saturation::probe_sql(changes, "group by g", "a.b", "s\"t", 42);
+        for changes in [0, 1, 9] {
+            assert!(probe(changes).is_none());
+        }
+        assert!(saturation::probe_sql(10, "SELECT 1", "a", "b", 42).is_none());
+        assert!(probe(10).unwrap().contains(r#"FROM "a.b"."s""t" LIMIT 11"#));
+        assert!(probe(i64::MAX).unwrap().contains("LIMIT ALL"));
+    }
 
     #[test]
     fn test_independent_union_all_changes_use_combined_denominator() {
