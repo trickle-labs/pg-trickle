@@ -30775,6 +30775,18 @@
       "observed_light_s": null,
       "observed_full_s": 10.31
     },
+    "e2e_v108_conformance_tests::test_v108_short_payload_aborts_publication_and_allows_retry": {
+      "allocation": "full_only",
+      "features": "pg18",
+      "harness": "custom E2E container (shared_preload_libraries + logical WAL + bgworker)",
+      "risk_surface": "Delta V1 publication atomicity",
+      "assertion": "A suppressed payload write aborts publication without advancing the head and the retry succeeds",
+      "isolation": "parallel",
+      "dual_reason": null,
+      "cfg_note": null,
+      "observed_light_s": null,
+      "observed_full_s": null
+    },
     "e2e_v108_conformance_tests::test_v108_snapshot_restore_reinitializes_downstream_and_invalidates_consumer": {
       "allocation": "full_only",
       "features": "pg18",
