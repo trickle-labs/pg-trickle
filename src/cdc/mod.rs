@@ -79,6 +79,7 @@ pub(crate) fn with_internal_trigger_ddl<T>(
 
 // ── A45-7: Submodules extracted from this file ────────────────────────────
 
+mod frontier_sql;
 pub(crate) mod rebuild;
 /// Trigger rebuild and WAL availability helpers.
 pub(crate) mod window;
@@ -4281,29 +4282,15 @@ pub fn get_slot_positions_at_bound(
                     reason: "polling baseline frontier was NULL".to_string(),
                 })?
             }
+            None if full_baseline => protected_full_baseline_position(*oid, safe_bound)?,
             None => {
-                // Protected FULL/REINITIALIZE snapshots hold source SHARE
-                // locks. A discontinuity marker written by this transaction
-                // during topology recovery is part of that protected baseline
-                // even when it is above the graph's earlier shared tick cut.
-                // Other buffer rows ahead of the cut must never extend it:
-                // centroid state binding needs to see those unsafe rows.
-                // DIFFERENTIAL instead uses its immutable, holdback-aware
-                // visibility bound and caps the visible buffer high-water mark.
                 let change_schema = crate::config::pg_trickle_change_buffer_schema();
                 let buffer = buffer_qualified_name_for_oid(&change_schema, *oid);
-                // nosemgrep: rust.spi.get_one_with_args.dynamic-format — buffer is a quoted catalog-derived identifier; safe_bound is a parameter.
+                // Keep the plain MAX eligible for an index endpoint plan even
+                // when PostgreSQL cannot fold parameters in a generic plan.
                 Spi::get_one_with_args::<String>(
-                    &format!(
-                        "SELECT (CASE WHEN $2::boolean \
-                                  THEN GREATEST(\
-                                      $1::pg_lsn, \
-                                      COALESCE(MAX(lsn) FILTER (WHERE action = 'T' AND (lsn <= $1::pg_lsn OR source_xid = pg_current_xact_id()::xid)), $1::pg_lsn)) \
-                                ELSE COALESCE(LEAST(MAX(lsn), $1::pg_lsn), $1::pg_lsn) \
-                                END)::text \
-                         FROM {buffer} WHERE lsn > '0/0'::pg_lsn"
-                    ),
-                    &[safe_bound.into(), full_baseline.into()],
+                    &frontier_sql::differential(&buffer),
+                    &[safe_bound.into()],
                 )
                 .map_err(|e| PgTrickleError::SafeFrontierUnavailable {
                     context: format!("trigger source OID {}", oid.to_u32()),
@@ -4326,26 +4313,15 @@ fn protected_full_baseline_position(
 ) -> Result<String, PgTrickleError> {
     let change_schema = crate::config::pg_trickle_change_buffer_schema();
     let buffer = buffer_qualified_name_for_oid(&change_schema, source_oid);
-    // nosemgrep: rust.spi.get_one_with_args.dynamic-format — buffer is a quoted internal relation name derived from the source OID; safe_bound remains bound.
-    Spi::get_one_with_args::<String>(
-        &format!(
-            "SELECT GREATEST($1::pg_catalog.pg_lsn, \
-                    COALESCE(MAX(lsn) FILTER (WHERE action = 'T' \
-                               AND (lsn <= $1::pg_catalog.pg_lsn \
-                                    OR source_xid = pg_catalog.pg_current_xact_id()::xid)), \
-                             $1::pg_catalog.pg_lsn))::text \
-             FROM {buffer} WHERE lsn > '0/0'::pg_catalog.pg_lsn"
-        ),
-        &[safe_bound.into()],
-    )
-    .map_err(|e| PgTrickleError::SafeFrontierUnavailable {
-        context: format!("protected source OID {}", source_oid.to_u32()),
-        reason: format!("capture discontinuity frontier lookup failed: {e}"),
-    })?
-    .ok_or_else(|| PgTrickleError::SafeFrontierUnavailable {
-        context: format!("protected source OID {}", source_oid.to_u32()),
-        reason: "capture discontinuity frontier was NULL".to_string(),
-    })
+    Spi::get_one_with_args::<String>(&frontier_sql::protected(&buffer), &[safe_bound.into()])
+        .map_err(|e| PgTrickleError::SafeFrontierUnavailable {
+            context: format!("protected source OID {}", source_oid.to_u32()),
+            reason: format!("capture discontinuity frontier lookup failed: {e}"),
+        })?
+        .ok_or_else(|| PgTrickleError::SafeFrontierUnavailable {
+            context: format!("protected source OID {}", source_oid.to_u32()),
+            reason: "capture discontinuity frontier was NULL".to_string(),
+        })
 }
 
 fn confirmed_wal_position(source_oid: pg_sys::Oid, lsn: &str) -> Result<String, PgTrickleError> {
