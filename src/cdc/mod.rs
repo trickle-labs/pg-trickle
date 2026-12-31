@@ -5793,6 +5793,28 @@ mod tests {
         // Model a graph cut already fixed at 0/1, then emit recovery's T row
         // in that same transaction before the protected FULL refresh runs.
         let stale_bound = "0/1";
+        for (source_oid, buffer) in source_oids.iter().zip(&legacy_buffers) {
+            // nosemgrep: rust.spi.run.dynamic-format — buffer is quoted by sql_builder::qualified from the CDC schema and numeric source OID.
+            Spi::run(&format!("DELETE FROM {buffer} WHERE action <> 'S'"))
+                .expect("retain only the valid legacy buffer sentinel");
+            // nosemgrep: rust.spi.get_one.dynamic-format — buffer is quoted by sql_builder::qualified from the CDC schema and numeric source OID.
+            let sentinel_count =
+                Spi::get_one::<i64>(&format!("SELECT count(*) FROM {buffer} WHERE action = 'S'"))
+                    .expect("count legacy buffer sentinels")
+                    .expect("sentinel count exists");
+            assert_eq!(sentinel_count, 1, "source {source_oid} has its sentinel");
+        }
+        let sentinel_only_positions = get_slot_positions_at_bound(&source_oids, stale_bound, true)
+            .expect("sentinel-only legacy buffers preserve the safe bound");
+        for source_oid in &source_oids {
+            assert_eq!(
+                sentinel_only_positions
+                    .get(&source_oid.to_u32())
+                    .map(String::as_str),
+                Some(stale_bound),
+                "sentinel-only buffer for source {source_oid} does not advance its frontier"
+            );
+        }
         let unrelated_xid = if source_xid == "1" { "2" } else { "1" };
         let mut barriers = Vec::with_capacity(source_oids.len());
         for (source_oid, buffer) in source_oids.iter().zip(&legacy_buffers) {
