@@ -4297,9 +4297,21 @@
       "features": "light-e2e (packaged ext) + pg18 (full container)",
       "harness": "stock PG 18.6 packaged extension + custom E2E container",
       "risk_surface": "CDC continuity / protected recovery",
-      "assertion": "A replaced capture function cannot certify NO_DATA; protected FULL recovery restores exact results and later DIFFERENTIAL capture",
+      "assertion": "A replaced capture function with tracking metadata triggers protected recovery and restores exact results",
       "isolation": "parallel",
-      "dual_reason": "Verifies capture-function integrity and recovery on both unpreloaded packaged PostgreSQL and the preloaded full E2E runtime.",
+      "dual_reason": "Preserves the original tracked-row fixture that demonstrated capture-function integrity and recovery on packaged and preloaded PostgreSQL.",
+      "cfg_note": null,
+      "observed_light_s": 0.744,
+      "observed_full_s": 2.917
+    },
+    "e2e_cdc_tests::test_cdc_legacy_capture_recovery_commits_frontiers_and_resumes_differential": {
+      "allocation": "dual",
+      "features": "light-e2e (packaged ext) + pg18 (full container)",
+      "harness": "stock PG 18.6 packaged extension + custom E2E container",
+      "risk_surface": "CDC continuity / protected recovery",
+      "assertion": "Committed legacy OID-buffer recovery covers its above-cut same-transaction barrier, preserves the exact marker for its peer, and resumes DIFFERENTIAL capture",
+      "isolation": "parallel",
+      "dual_reason": "Verifies durable per-consumer recovery frontiers, exact shared-marker retention, and subsequent CDC maintenance on packaged and preloaded PostgreSQL.",
       "cfg_note": null,
       "observed_light_s": 0.744,
       "observed_full_s": 2.917

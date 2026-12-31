@@ -5792,6 +5792,7 @@ mod tests {
         // Model a graph cut already fixed at 0/1, then emit recovery's T row
         // in that same transaction before the protected FULL refresh runs.
         let stale_bound = "0/1";
+        let unrelated_xid = if source_xid == "1" { "2" } else { "1" };
         let mut barriers = Vec::with_capacity(source_oids.len());
         for (source_oid, buffer) in source_oids.iter().zip(&legacy_buffers) {
             mark_source_capture_discontinuity(*source_oid).expect("append capture barrier");
@@ -5807,7 +5808,66 @@ mod tests {
                 crate::lsn::Lsn::parse(&barrier_lsn).expect("valid barrier LSN")
                     > crate::lsn::Lsn::parse(stale_bound).expect("valid stale LSN")
             );
-            barriers.push((*source_oid, barrier_lsn));
+            // Keep a later, unrelated T marker and ordinary captured row in
+            // the legacy buffer. Neither may extend the protected baseline.
+            // nosemgrep: rust.spi.run_with_args.dynamic-format — buffer is quoted from the CDC schema and numeric source OID; values are bound.
+            Spi::run_with_args(
+                &format!(
+                    "INSERT INTO {buffer} (lsn, action, __pgt_row_id, source_xid) \
+                     VALUES ($1::pg_lsn + 10000::bigint, 'T', \
+                             pgtrickle.encode_row_id_v3('SYNTHETIC', ROW($2::int8)), $3::xid)"
+                ),
+                &[
+                    barrier_lsn.as_str().into(),
+                    (source_oid.to_u32() as i64).into(),
+                    unrelated_xid.into(),
+                ],
+            )
+            .expect("append unrelated transaction barrier above safe bound");
+            // nosemgrep: rust.spi.run_with_args.dynamic-format — buffer is quoted from the CDC schema and numeric source OID; values are bound.
+            Spi::run_with_args(
+                &format!(
+                    "INSERT INTO {buffer} \
+                         (lsn, action, __pgt_row_id, source_xid, id, value) \
+                     VALUES ($1::pg_lsn + 20000::bigint, 'I', \
+                             pgtrickle.encode_row_id_v3('SYNTHETIC', ROW($2::int8)), $3::xid, \
+                             99, 'unrelated-buffer-row')"
+                ),
+                &[
+                    barrier_lsn.as_str().into(),
+                    (source_oid.to_u32() as i64).into(),
+                    unrelated_xid.into(),
+                ],
+            )
+            .expect("append ordinary captured row above safe bound");
+            let (unrelated_barrier_lsn, ordinary_change_lsn) = Spi::get_two_with_args::<
+                String,
+                String,
+            >(
+                &format!(
+                    "SELECT MAX(lsn) FILTER (WHERE action = 'T' AND source_xid = $1::xid)::text, \
+                            MAX(lsn) FILTER (WHERE action = 'I' AND id = 99)::text \
+                     FROM {buffer}"
+                ),
+                &[unrelated_xid.into()],
+            )
+            .expect("read independent above-bound buffer evidence");
+            let unrelated_barrier_lsn = unrelated_barrier_lsn.expect("unrelated marker exists");
+            let ordinary_change_lsn = ordinary_change_lsn.expect("ordinary CDC row exists");
+            assert!(
+                crate::lsn::Lsn::parse(&unrelated_barrier_lsn).expect("valid unrelated LSN")
+                    > crate::lsn::Lsn::parse(&barrier_lsn).expect("valid own marker LSN")
+            );
+            assert!(
+                crate::lsn::Lsn::parse(&ordinary_change_lsn).expect("valid DML LSN")
+                    > crate::lsn::Lsn::parse(&unrelated_barrier_lsn).expect("valid unrelated LSN")
+            );
+            barriers.push((
+                *source_oid,
+                barrier_lsn,
+                unrelated_barrier_lsn,
+                ordinary_change_lsn,
+            ));
         }
 
         StreamTableMeta::mark_for_reinitialize(pgt_id).expect("request protected reinitialization");
@@ -5827,27 +5887,44 @@ mod tests {
         );
         result.expect("protected reinitialization must complete");
 
-        for (source_oid, barrier_lsn) in &barriers {
-            let frontier_covers_barrier = Spi::get_one_with_args::<bool>(
+        for (source_oid, barrier_lsn, unrelated_barrier_lsn, ordinary_change_lsn) in &barriers {
+            let frontier_disposition = Spi::get_one_with_args::<bool>(
                 "SELECT h.action = 'REINITIALIZE' AND h.xmin::text = $1 \
-                        AND (s.frontier->'sources'->($2::oid::text)->>'lsn')::pg_lsn >= $3::pg_lsn \
+                        AND (s.frontier->'sources'->($2::oid::text)->>'lsn')::pg_lsn = $3::pg_lsn \
+                        AND (s.frontier->'sources'->($2::oid::text)->>'lsn')::pg_lsn < $4::pg_lsn \
+                        AND (s.frontier->'sources'->($2::oid::text)->>'lsn')::pg_lsn < $5::pg_lsn \
                  FROM pgtrickle.pgt_refresh_history h \
                  JOIN pgtrickle.pgt_stream_tables s USING (pgt_id) \
-                 WHERE s.pgt_id = $4 ORDER BY h.refresh_id DESC LIMIT 1",
+                 WHERE s.pgt_id = $6 ORDER BY h.refresh_id DESC LIMIT 1",
                 &[
                     source_xid.as_str().into(),
                     (*source_oid).into(),
                     barrier_lsn.as_str().into(),
+                    unrelated_barrier_lsn.as_str().into(),
+                    ordinary_change_lsn.as_str().into(),
                     pgt_id.into(),
                 ],
             )
-            .expect("verify protected frontier")
+            .expect("verify protected frontier discrimination")
             .expect("reinitialization history exists");
             assert!(
-                frontier_covers_barrier,
-                "protected frontier must cover its own transaction's capture barrier for OID {}",
+                frontier_disposition,
+                "protected frontier must include only its own marker, excluding later unrelated T and DML for OID {}",
                 source_oid.to_u32()
             );
+        }
+
+        for (source_oid, barrier_lsn, _, _) in &barriers {
+            let buffer = legacy_buffers
+                .iter()
+                .zip(&source_oids)
+                .find_map(|(buffer, oid)| (oid == source_oid).then_some(buffer))
+                .expect("legacy buffer exists for each source");
+            Spi::run_with_args(
+                &format!("DELETE FROM {buffer} WHERE source_xid = $1::xid AND lsn > $2::pg_lsn"),
+                &[unrelated_xid.into(), barrier_lsn.as_str().into()],
+            )
+            .expect("remove synthetic above-bound rows before ordinary maintenance");
         }
 
         let exact_sql = "WITH expected AS (\
