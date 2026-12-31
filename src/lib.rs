@@ -616,6 +616,11 @@ CREATE TABLE IF NOT EXISTS pgtrickle.pgt_refresh_history (
 );
 
 CREATE INDEX IF NOT EXISTS idx_hist_pgt_ts ON pgtrickle.pgt_refresh_history (pgt_id, data_timestamp);
+-- Both join baseline readers must inspect the newest qualifying refresh
+-- before checking its generation, strategy or plan identity (#1959).
+CREATE INDEX IF NOT EXISTS idx_hist_pgt_latest_change
+    ON pgtrickle.pgt_refresh_history (pgt_id, refresh_id DESC)
+    WHERE status = 'COMPLETED' AND action <> 'NO_DATA';
 -- PERF-1: Fast lookup by (pgt_id, start_time) for self-monitoring and scheduler_overhead queries.
 CREATE INDEX IF NOT EXISTS idx_hist_pgt_start ON pgtrickle.pgt_refresh_history (pgt_id, start_time);
 CREATE INDEX IF NOT EXISTS idx_hist_start_time

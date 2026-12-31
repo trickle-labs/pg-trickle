@@ -393,6 +393,74 @@ async fn test_row_id_v2_sql_entry_points_are_exact_and_bounded() {
         ]
     );
 
+    // Force wide values out of line and compare complete frames, including
+    // embedded zeros, non-ASCII bytes and a NULL distinct from empty text.
+    db.execute_seq(&[
+        "CREATE TABLE wide_identity (label text, payload bytea)",
+        "ALTER TABLE wide_identity ALTER COLUMN label SET STORAGE EXTERNAL",
+        "ALTER TABLE wide_identity ALTER COLUMN payload SET STORAGE EXTERNAL",
+        "INSERT INTO wide_identity VALUES (repeat('ø', 4096), decode(repeat('00ff41', 4096), 'hex'))",
+    ])
+    .await;
+    for version in [2, 3] {
+        let actual: Vec<u8> = db
+            .query_scalar(&format!(
+                "SELECT pgtrickle.encode_row_id_v{version}('SCAN_KEY', \
+                 ROW(label, payload, NULL::text, ''::text)) FROM wide_identity"
+            ))
+            .await;
+        let mut expected = vec![version, 1, 0, 0, 0, 4, 9, 1];
+        expected.extend_from_slice("ø".repeat(4096).as_bytes());
+        expected.extend_from_slice(&[0, 0, 12, 1]);
+        expected.extend_from_slice(&[0, 255, 255, 65].repeat(4096));
+        expected.extend_from_slice(&[0, 0, 9, 0, 9, 1, 0, 0, 255]);
+        assert_eq!(actual, expected);
+
+        let oversized = db
+            .try_execute(&format!(
+                "SELECT pgtrickle.encode_row_id_v{version}('SCAN_KEY', \
+                 ROW(decode(repeat('00', 524288), 'hex')))"
+            ))
+            .await
+            .expect_err("escaped bytea exceeds the complete frame limit");
+        assert!(oversized.to_string().contains("encoded identity exceeds"));
+    }
+
+    // Keyless CDC must distinguish rows even when their long prefixes match.
+    e2e::disable_scheduler(&db).await;
+    let query = "SELECT label, payload FROM public.wide_identity";
+    db.create_st("wide_stream", query, "24h", "DIFFERENTIAL")
+        .await;
+    let mut connection = db.pool.acquire().await.unwrap();
+    sqlx::query("SET pg_trickle.refresh_strategy = 'differential'")
+        .execute(&mut *connection)
+        .await
+        .unwrap();
+    sqlx::query("SET pg_trickle.differential_max_change_ratio = 0")
+        .execute(&mut *connection)
+        .await
+        .unwrap();
+    for mutation in [
+        "INSERT INTO wide_identity SELECT label, payload || decode('00', 'hex') FROM wide_identity",
+        "UPDATE wide_identity SET label = label || 'x' WHERE octet_length(payload) = 12288",
+        "DELETE FROM wide_identity WHERE octet_length(payload) = 12289",
+    ] {
+        db.execute(mutation).await;
+        sqlx::query("SELECT pgtrickle.refresh_stream_table('wide_stream')")
+            .execute(&mut *connection)
+            .await
+            .unwrap();
+        e2e::oracle::assert_st_query_exact(&db, "wide_stream", query, mutation).await;
+        let differential: bool = db
+            .query_scalar(
+                "SELECT action = 'DIFFERENTIAL' AND NOT coalesce(was_full_fallback, false) \
+                 FROM pgtrickle.pgt_refresh_history JOIN pgtrickle.pgt_stream_tables USING (pgt_id) \
+                 WHERE pgt_name = 'wide_stream' ORDER BY refresh_id DESC LIMIT 1",
+            )
+            .await;
+        assert!(differential, "{mutation}");
+    }
+
     let mdm_identity: Vec<u8> = db
         .query_scalar(
             "SELECT pgtrickle.encode_row_id_v2(\
