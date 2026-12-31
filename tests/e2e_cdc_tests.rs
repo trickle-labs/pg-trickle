@@ -272,6 +272,10 @@ async fn test_cdc_legacy_capture_recovery_commits_frontiers_and_resumes_differen
         "SELECT pgtrickle.set_orchestration_mode('public.cdc_replaced_st'::regclass, 'EXTERNAL')",
     )
     .await;
+    db.execute(
+        "SELECT pgtrickle.set_orchestration_mode('public.cdc_replaced_peer'::regclass, 'EXTERNAL')",
+    )
+    .await;
 
     let source_oid = db.table_oid("cdc_replaced_src").await as i64;
     let stable_buffer = db.change_buffer_table(source_oid).await;
@@ -469,6 +473,16 @@ async fn test_cdc_legacy_capture_recovery_commits_frontiers_and_resumes_differen
         peer_frontier_after, peer_frontier_before,
         "recovering one consumer must not advance its peer's frontier"
     );
+    let peer_needs_reinit: bool = db
+        .query_scalar(
+            "SELECT needs_reinit FROM pgtrickle.pgt_stream_tables \
+             WHERE pgt_name = 'cdc_replaced_peer'",
+        )
+        .await;
+    assert!(
+        peer_needs_reinit,
+        "recovering one consumer must leave the peer's recovery state unchanged"
+    );
     db.assert_st_matches_query(
         "public.cdc_replaced_st",
         "SELECT id, val FROM cdc_replaced_src",
@@ -488,7 +502,13 @@ async fn test_cdc_legacy_capture_recovery_commits_frontiers_and_resumes_differen
         "the first consumer's recovery must preserve its exact barrier for its peer"
     );
 
-    db.refresh_st("cdc_replaced_peer").await;
+    db.execute(
+        "SELECT * FROM pgtrickle.refresh_graph_strict(\
+             ARRAY['public.cdc_replaced_peer'::regclass], \
+             (SELECT graph_digest FROM pgtrickle.graph_contract(\
+                 ARRAY['public.cdc_replaced_peer'::regclass])), 'ALLOW')",
+    )
+    .await;
     let peer_action: String = db
         .query_scalar(
             "SELECT h.action || '|' || h.status FROM pgtrickle.pgt_refresh_history h \
@@ -535,7 +555,13 @@ async fn test_cdc_legacy_capture_recovery_commits_frontiers_and_resumes_differen
             )
             .await;
         } else {
-            db.refresh_st(st_name).await;
+            db.execute(
+                "SELECT * FROM pgtrickle.refresh_graph_strict(\
+                     ARRAY['public.cdc_replaced_peer'::regclass], \
+                     (SELECT graph_digest FROM pgtrickle.graph_contract(\
+                         ARRAY['public.cdc_replaced_peer'::regclass])), 'ALLOW')",
+            )
+            .await;
         }
         let action: String = db
             .query_scalar(&format!(
