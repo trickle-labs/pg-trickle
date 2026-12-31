@@ -4424,6 +4424,18 @@
       "observed_light_s": 1.014,
       "observed_full_s": 3.75
     },
+    "e2e_cdc_tests::test_overlapping_cleanup_preserves_lagging_consumer_and_sentinel": {
+      "allocation": "dual",
+      "features": "light-e2e (packaged ext) + pg18 (full container)",
+      "harness": "stock PG 18.6 packaged extension + custom E2E container",
+      "risk_surface": "CDC cleanup / lagging consumers",
+      "assertion": "Retains events until all consumers advance and preserves sentinel",
+      "isolation": "parallel",
+      "dual_reason": "Exercise CDC cleanup / lagging consumers in both packaged and full installed-extension harnesses.",
+      "cfg_note": null,
+      "observed_light_s": null,
+      "observed_full_s": null
+    },
     "e2e_cdc_tests::test_sec1_unprivileged_dml_captured_by_differential_cdc": {
       "allocation": "dual",
       "features": "light-e2e (packaged ext) + pg18 (full container)",

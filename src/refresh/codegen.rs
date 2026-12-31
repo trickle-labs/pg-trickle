@@ -232,69 +232,63 @@ pub fn clear_fallback_leaf_oids() {
     FALLBACK_LEAF_OIDS.with(|m| m.borrow_mut().clear());
 }
 
-/// Execute any pending cleanups from previous refresh cycles.
-///
-/// Called at the start of `execute_differential_refresh` to drain the
-/// deferred cleanup queue.  Errors are logged but not propagated since
-/// stale change-buffer rows are harmless due to LSN range predicates.
-///
-/// **Multi-ST safety:** When multiple stream tables depend on the same
-/// source table, each ST may have a different frontier.  We compute the
-/// minimum frontier LSN across all dependent STs for each source OID.
-/// Only change buffer entries at or below this minimum are safe to delete,
-/// because all consumers have already advanced past them.
-///
-/// **Robustness:** Each change buffer table is checked for existence via
-/// `pg_class` before any DML is attempted.  When a stream table is dropped
-/// and its change buffer tables are removed, stale pending-cleanup entries
-/// referencing those tables are silently skipped.
-pub(crate) fn drain_pending_cleanups() {
-    let pending: Vec<PendingCleanup> =
-        PENDING_CLEANUP.with(|q| std::mem::take(&mut *q.borrow_mut()));
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CleanupScope {
+    Deferred,
+    Frontier,
+    Both,
+}
 
-    if pending.is_empty() {
-        return;
-    }
-
-    // Deduplicate source OIDs and collect a consistent change schema.
-    let mut all_oids = std::collections::HashSet::new();
-    let mut change_schema = String::new();
-    for job in &pending {
-        if change_schema.is_empty() {
-            change_schema.clone_from(&job.change_schema);
+impl CleanupScope {
+    fn source_types(self) -> &'static [&'static str] {
+        match self {
+            Self::Deferred => &["TABLE"],
+            Self::Frontier | Self::Both => &["TABLE", "FOREIGN_TABLE", "MATVIEW"],
         }
+    }
+}
+
+/// Order by retention lock key first. A catalog request covers the queued
+/// TABLE consumers too, but only for the same physical buffer.
+fn cleanup_work<'a>(
+    pending: &'a [PendingCleanup],
+    change_schema: &'a str,
+    source_oids: &[u32],
+) -> std::collections::BTreeMap<(u32, &'a str), CleanupScope> {
+    let mut work = std::collections::BTreeMap::new();
+    for job in pending {
         for &oid in &job.source_oids {
-            all_oids.insert(oid);
+            work.insert((oid, job.change_schema.as_str()), CleanupScope::Deferred);
         }
     }
+    for &oid in source_oids {
+        work.entry((oid, change_schema))
+            .and_modify(|scope| {
+                if *scope == CleanupScope::Deferred {
+                    *scope = CleanupScope::Both;
+                }
+            })
+            .or_insert(CleanupScope::Frontier);
+    }
+    work
+}
 
-    for oid in all_oids {
-        // CITUS-4: Compute stable buffer name for this source OID.
-        let buf_name = crate::cdc::buffer_base_name_for_oid(pg_sys::Oid::from(oid));
-        // Check that the change buffer table still exists before
-        // attempting any DML.
-        // PERF-2: Accept both 'r' (regular) and 'p' (partitioned) relkinds.
-        let table_exists = Spi::get_one::<bool>(&format!(
-            "SELECT EXISTS(\
-               SELECT 1 FROM pg_class c \
-               JOIN pg_namespace n ON n.oid = c.relnamespace \
-               WHERE n.nspname = '{schema}' \
-                 AND c.relname = '{buf_name}' \
-                 AND c.relkind IN ('r', 'p')\
-             )",
-            schema = change_schema,
-        ))
-        .unwrap_or(Some(false))
-        .unwrap_or(false);
+/// Drain the backend queue and include catalog sources even on a fresh backend.
+pub(crate) fn drain_pending_cleanups(change_schema: &str, source_oids: &[u32]) {
+    let pending = PENDING_CLEANUP.with(|q| std::mem::take(&mut *q.borrow_mut()));
+    run_buffer_cleanup(&pending, change_schema, source_oids);
+}
 
-        if !table_exists {
-            pgrx::debug1!(
-                "[pg_trickle] Deferred cleanup: skipping {} (table dropped)",
-                buf_name,
-            );
-            continue;
-        }
+/// Standalone frontier checks must not drain another refresh's queue.
+pub(crate) fn cleanup_change_buffers_by_frontier(change_schema: &str, source_oids: &[u32]) {
+    run_buffer_cleanup(&[], change_schema, source_oids);
+}
 
+/// Use a bounded DELETE even when all visible rows are consumed. An uncommitted
+/// writer can be invisible to an emptiness check and commit while TRUNCATE waits
+/// for its lock, losing an unconsumed change. DELETE also preserves the sentinel.
+fn run_buffer_cleanup(pending: &[PendingCleanup], change_schema: &str, source_oids: &[u32]) {
+    for ((oid, change_schema), scope) in cleanup_work(pending, change_schema, source_oids) {
         // D-1 / #1519 I-4: Unified per-source retention lock around min-frontier + shadow-pin computation + DML.
         let lock_acquired = crate::refresh::shadow_lifecycle::acquire_retention_xact_lock(
             pg_sys::Oid::from(oid),
@@ -310,155 +304,6 @@ pub(crate) fn drain_pending_cleanups() {
             continue;
         }
 
-        let safe_lsn = match crate::refresh::shadow_lifecycle::compute_locked_source_safe_gc_lsn(
-            oid,
-            crate::version::FrontierSourceKey::BaseRelation(oid),
-            &["TABLE"],
-            false,
-        )
-        .ok()
-        .flatten()
-        {
-            Some(lsn) if lsn != "0/0" => lsn,
-            _ => {
-                pgrx::debug1!(
-                    "[pg_trickle] Deferred cleanup: no safe threshold for {}, skipping",
-                    buf_name,
-                );
-                continue;
-            }
-        };
-
-        // Task 3.3: Partitioned buffer cleanup via DETACH + DROP.
-        if crate::cdc::is_buffer_partitioned(&change_schema, oid) {
-            match crate::cdc::detach_consumed_partitions(&change_schema, oid, &safe_lsn) {
-                Ok(n) if n > 0 => {
-                    pgrx::debug1!(
-                        "[pg_trickle] Deferred cleanup: detached {} partition(s) from {}",
-                        n,
-                        buf_name,
-                    );
-                }
-                Err(e) => {
-                    pgrx::debug1!(
-                        "[pg_trickle] Deferred cleanup partition detach failed: {}",
-                        e,
-                    );
-                }
-                _ => {}
-            }
-            // DEFAULT and partially consumed partitions still contain rows
-            // eligible for bounded cleanup. Preserve the sentinel below.
-        }
-
-        // NS-3: record a failed cleanup attempt; warn after 3 consecutive failures.
-        let record_cleanup_failure = |oid: u32, operation: &str, msg: &str| {
-            CLEANUP_FAILURE_COUNTS.with(|m| {
-                let mut m = m.borrow_mut();
-                let count = m.entry(oid).or_insert(0);
-                *count += 1;
-                if *count >= 3 {
-                    pgrx::warning!(
-                        "[pg_trickle] Deferred cleanup {} failed {} consecutive times for \
-                         {}: {}",
-                        operation,
-                        count,
-                        buf_name,
-                        msg
-                    );
-                    // Emit NOTIFY alert on 3rd and every subsequent 10th failure
-                    if *count == 3 || *count % 10 == 0 {
-                        let _ = crate::monitor::emit_alert(
-                            crate::monitor::AlertEvent::CleanupFailure,
-                            "",
-                            &buf_name,
-                            serde_json::json!({
-                                "source_oid": oid,
-                                "consecutive_failures": *count,
-                                "operation": operation,
-                                "error": msg,
-                            }),
-                            false,
-                        );
-                    }
-                } else {
-                    pgrx::debug1!(
-                        "[pg_trickle] Deferred cleanup {} failed (attempt {}): {}",
-                        operation,
-                        count,
-                        msg
-                    );
-                }
-            });
-
-            let backlog_rows = Spi::get_one::<i64>(&format!(
-                "SELECT count(*)::bigint FROM \"{schema}\".{buf_name}",
-                schema = change_schema,
-            ))
-            .unwrap_or(Some(0))
-            .unwrap_or(0);
-            upsert_cleanup_status(oid, &buf_name, operation, msg, backlog_rows);
-        };
-
-        let delete_sql = format!(
-            "DELETE FROM \"{schema}\".{buf_name} \
-             WHERE action IN ('I', 'D', 'T') \
-               AND lsn <= '{safe_lsn}'::pg_lsn",
-            schema = change_schema,
-        );
-        match Spi::run(&delete_sql) {
-            Ok(()) => {
-                CLEANUP_FAILURE_COUNTS.with(|m| {
-                    m.borrow_mut().remove(&oid);
-                });
-                clear_cleanup_status(oid);
-            }
-            Err(e) => record_cleanup_failure(oid, "DELETE", &e.to_string()),
-        }
-    }
-}
-
-/// Frontier-based cleanup: delete stale change buffer rows using the persisted
-/// frontier in `pgt_stream_tables` rather than thread-local state.
-///
-/// Use a bounded DELETE even when all visible rows are consumed. An uncommitted
-/// writer can be invisible to an emptiness check and commit while TRUNCATE waits
-/// for its lock, losing an unconsumed change. DELETE also preserves the sentinel.
-///
-/// This complements `drain_pending_cleanups` by handling the case where the
-/// deferred cleanup was queued on a different PostgreSQL backend process
-/// (e.g., when a connection pool dispatches successive refresh calls to
-/// different backends).
-///
-/// For each source OID, computes the minimum frontier LSN across ALL stream
-/// tables that depend on it, then deletes change buffer entries at or below
-/// that threshold.  This is safe because all consumers have already advanced
-/// past those entries.
-pub(crate) fn cleanup_change_buffers_by_frontier(change_schema: &str, source_oids: &[u32]) {
-    if source_oids.is_empty() {
-        return;
-    }
-
-    let mut sorted_oids: Vec<u32> = source_oids.to_vec();
-    sorted_oids.sort_unstable();
-    sorted_oids.dedup();
-
-    let locked_oids: Vec<u32> = sorted_oids
-        .into_iter()
-        .filter(|&oid| {
-            crate::refresh::shadow_lifecycle::acquire_retention_xact_lock(
-                pg_sys::Oid::from(oid),
-                false,
-            )
-            .unwrap_or(false)
-        })
-        .collect();
-
-    if locked_oids.is_empty() {
-        return;
-    }
-
-    for oid in locked_oids {
         // CITUS-4: Compute stable buffer name.
         let buf_name = crate::cdc::buffer_base_name_for_oid(pg_sys::Oid::from(oid));
 
@@ -483,7 +328,7 @@ pub(crate) fn cleanup_change_buffers_by_frontier(change_schema: &str, source_oid
         let safe_lsn = match crate::refresh::shadow_lifecycle::compute_locked_source_safe_gc_lsn(
             oid,
             crate::version::FrontierSourceKey::BaseRelation(oid),
-            &["TABLE", "FOREIGN_TABLE", "MATVIEW"],
+            scope.source_types(),
             false,
         )
         .ok()
@@ -493,51 +338,88 @@ pub(crate) fn cleanup_change_buffers_by_frontier(change_schema: &str, source_oid
             _ => continue,
         };
 
-        // Quick check: are there any entries to clean up?
-        let has_stale = Spi::get_one::<bool>(&format!(
-            "SELECT EXISTS(\
-               SELECT 1 FROM \"{schema}\".{buf_name} \
-               WHERE action IN ('I', 'D', 'T') AND lsn <= '{safe_lsn}'::pg_lsn \
-               LIMIT 1\
-             )",
-            schema = change_schema,
-        ))
-        .unwrap_or(Some(false))
-        .unwrap_or(false);
+        // Deferred jobs must still attempt partition detach and settle prior
+        // failures even if there are no visible rows left to delete.
+        if scope == CleanupScope::Frontier {
+            let has_stale = Spi::get_one::<bool>(&format!(
+                "SELECT EXISTS(\
+                   SELECT 1 FROM \"{schema}\".{buf_name} \
+                   WHERE action IN ('I', 'D', 'T') AND lsn <= '{safe_lsn}'::pg_lsn \
+                   LIMIT 1\
+                 )",
+                schema = change_schema,
+            ))
+            .unwrap_or(Some(false))
+            .unwrap_or(false);
 
-        if !has_stale {
-            continue;
+            if !has_stale {
+                continue;
+            }
         }
 
+        // NS-3: record a failed cleanup attempt; warn after 3 consecutive failures.
+        let record_cleanup_failure = |oid: u32, operation: &str, msg: &str| {
+            CLEANUP_FAILURE_COUNTS.with(|m| {
+                let mut m = m.borrow_mut();
+                let count = m.entry(oid).or_insert(0);
+                *count += 1;
+                if *count >= 3 {
+                    pgrx::warning!(
+                        "[pg_trickle] Buffer cleanup {} failed {} consecutive times for \
+                         {}: {}",
+                        operation,
+                        count,
+                        buf_name,
+                        msg
+                    );
+                    // Emit NOTIFY alert on 3rd and every subsequent 10th failure
+                    if *count == 3 || *count % 10 == 0 {
+                        let _ = crate::monitor::emit_alert(
+                            crate::monitor::AlertEvent::CleanupFailure,
+                            "",
+                            &buf_name,
+                            serde_json::json!({
+                                "source_oid": oid,
+                                "consecutive_failures": *count,
+                                "operation": operation,
+                                "error": msg,
+                            }),
+                            false,
+                        );
+                    }
+                } else {
+                    pgrx::debug1!(
+                        "[pg_trickle] Buffer cleanup {} failed (attempt {}): {}",
+                        operation,
+                        count,
+                        msg
+                    );
+                }
+            });
+
+            let backlog_rows = Spi::get_one::<i64>(&format!(
+                "SELECT count(*)::bigint FROM \"{schema}\".{buf_name}",
+                schema = change_schema,
+            ))
+            .unwrap_or(Some(0))
+            .unwrap_or(0);
+            upsert_cleanup_status(oid, &buf_name, operation, msg, backlog_rows);
+        };
+
+        let mut detach_failed = false;
         // Task 3.3: Partitioned buffer cleanup via DETACH + DROP.
         if crate::cdc::is_buffer_partitioned(change_schema, oid) {
             match crate::cdc::detach_consumed_partitions(change_schema, oid, &safe_lsn) {
                 Ok(n) if n > 0 => {
                     pgrx::debug1!(
-                        "[pg_trickle] Frontier cleanup: detached {} partition(s) from {}",
+                        "[pg_trickle] Buffer cleanup: detached {} partition(s) from {}",
                         n,
                         buf_name,
                     );
-                    clear_cleanup_status(oid);
                 }
                 Err(e) => {
-                    pgrx::debug1!(
-                        "[pg_trickle] Frontier cleanup partition detach failed: {}",
-                        e,
-                    );
-                    let backlog_rows = Spi::get_one::<i64>(&format!(
-                        "SELECT count(*)::bigint FROM \"{schema}\".{buf_name}",
-                        schema = change_schema,
-                    ))
-                    .unwrap_or(Some(0))
-                    .unwrap_or(0);
-                    upsert_cleanup_status(
-                        oid,
-                        &buf_name,
-                        "DETACH_PARTITIONS",
-                        &e.to_string(),
-                        backlog_rows,
-                    );
+                    detach_failed = true;
+                    record_cleanup_failure(oid, "DETACH_PARTITIONS", &e.to_string());
                 }
                 _ => {}
             }
@@ -551,17 +433,18 @@ pub(crate) fn cleanup_change_buffers_by_frontier(change_schema: &str, source_oid
                AND lsn <= '{safe_lsn}'::pg_lsn",
             schema = change_schema,
         );
-        if let Err(e) = Spi::run(&delete_sql) {
-            pgrx::debug1!("[pg_trickle] Frontier-based cleanup DELETE failed: {}", e);
-            let backlog_rows = Spi::get_one::<i64>(&format!(
-                "SELECT count(*)::bigint FROM \"{schema}\".{buf_name}",
-                schema = change_schema,
-            ))
-            .unwrap_or(Some(0))
-            .unwrap_or(0);
-            upsert_cleanup_status(oid, &buf_name, "DELETE", &e.to_string(), backlog_rows);
-        } else {
-            clear_cleanup_status(oid);
+        match Spi::run(&delete_sql) {
+            Ok(()) if !detach_failed => {
+                CLEANUP_FAILURE_COUNTS.with(|m| {
+                    m.borrow_mut().remove(&oid);
+                });
+                clear_cleanup_status(oid);
+            }
+            Ok(()) => {}
+            Err(e) if !detach_failed => record_cleanup_failure(oid, "DELETE", &e.to_string()),
+            Err(e) => {
+                pgrx::debug1!("[pg_trickle] DELETE after failed detach: {}", e);
+            }
         }
     }
 }
@@ -2752,6 +2635,36 @@ pub fn prewarm_merge_cache(st: &StreamTableMeta) {
 mod tests {
     use super::*;
     use crate::version::Frontier;
+
+    #[test]
+    fn cleanup_combines_only_matching_buffers_in_lock_order() {
+        use CleanupScope::{Both, Deferred, Frontier};
+
+        let pending = [
+            PendingCleanup {
+                change_schema: "a".into(),
+                source_oids: vec![9, 3, 3],
+            },
+            PendingCleanup {
+                change_schema: "b".into(),
+                source_oids: vec![3],
+            },
+        ];
+        let work = cleanup_work(&pending, "a", &[7, 3, 7, 3]);
+        assert_eq!(
+            work.into_iter().collect::<Vec<_>>(),
+            vec![
+                ((3, "a"), Both),
+                ((3, "b"), Deferred),
+                ((7, "a"), Frontier),
+                ((9, "a"), Deferred),
+            ]
+        );
+        assert_eq!(Both.source_types(), Frontier.source_types());
+        assert_eq!(Deferred.source_types(), &["TABLE"]);
+        assert_eq!(cleanup_work(&[], "a", &[3])[&(3, "a")], Frontier);
+        assert_eq!(cleanup_work(&pending, "a", &[]).len(), 3);
+    }
 
     #[test]
     fn test_plan_rescans_relation_flags_only_repeated_full_scans() {
