@@ -5920,6 +5920,7 @@ mod tests {
                 .zip(&source_oids)
                 .find_map(|(buffer, oid)| (oid == source_oid).then_some(buffer))
                 .expect("legacy buffer exists for each source");
+            // nosemgrep: rust.spi.run_with_args.dynamic-format — legacy buffer is quoted by sql_builder::qualified from the CDC schema and numeric source OID; both values are bound.
             Spi::run_with_args(
                 &format!("DELETE FROM {buffer} WHERE source_xid = $1::xid AND lsn > $2::pg_lsn"),
                 &[unrelated_xid.into(), barrier_lsn.as_str().into()],
