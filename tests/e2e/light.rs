@@ -39,7 +39,7 @@ use std::sync::{
 };
 use testcontainers::{
     ContainerAsync, GenericImage, ImageExt,
-    core::{ExecCommand, IntoContainerPort, Mount, WaitFor},
+    core::{ExecCommand, IntoContainerPort, Mount},
     runners::AsyncRunner,
 };
 
@@ -206,11 +206,7 @@ async fn create_extension_template(admin_connection_string: &str, port: u16) -> 
     // CREATE EXTENSION also creates cluster-wide predefined roles.  The
     // light-E2E shards share one PostgreSQL instance, so serialize template
     // installation across test-binary processes.
-    let lock_pool = PgPoolOptions::new()
-        .max_connections(1)
-        .connect(admin_connection_string)
-        .await
-        .unwrap_or_else(|e| panic!("Failed to connect for template lock: {e}"));
+    let lock_pool = E2eDb::connect_with_retry(admin_connection_string, 15).await;
     let mut template_lock = lock_pool
         .acquire()
         .await
@@ -230,11 +226,8 @@ async fn create_extension_template(admin_connection_string: &str, port: u16) -> 
 
     create_database(admin_connection_string, template_name).await;
 
-    let template_pool = PgPoolOptions::new()
-        .max_connections(1)
-        .connect(&connection_string(port, template_name))
-        .await
-        .unwrap_or_else(|e| panic!("Failed to connect to template DB for extension init: {e}"));
+    let template_pool =
+        E2eDb::connect_with_retry(&connection_string(port, template_name), 15).await;
 
     sqlx::query("CREATE EXTENSION pg_trickle CASCADE")
         .execute(&template_pool)
@@ -287,9 +280,7 @@ async fn shared_container() -> &'static SharedContainer {
 
             let mut image = GenericImage::new("postgres", "18.6")
                 .with_exposed_port(5432_u16.tcp())
-                .with_wait_for(WaitFor::message_on_stderr(
-                    "database system is ready to accept connections",
-                ))
+                .with_wait_for(super::postgres_ready_wait())
                 .with_env_var("POSTGRES_PASSWORD", "postgres")
                 .with_env_var("POSTGRES_DB", "postgres")
                 .with_cmd(["postgres", "-c", "track_commit_timestamp=on"])
@@ -326,6 +317,7 @@ async fn shared_container() -> &'static SharedContainer {
                 .get_host_port_ipv4(5432)
                 .await
                 .expect("Failed to get mapped port");
+            super::wait_for_postgres_host_port(port).await;
             let admin_connection_string = connection_string(port, "postgres");
 
             // Pre-seed a template database with the extension installed once.
