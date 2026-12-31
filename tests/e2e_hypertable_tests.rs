@@ -641,11 +641,7 @@ async fn start_timescaledb_container(
     sqlx::PgPool,
 ) {
     use sqlx::postgres::PgPoolOptions;
-    use testcontainers::{
-        GenericImage, ImageExt,
-        core::{IntoContainerPort, WaitFor},
-        runners::AsyncRunner,
-    };
+    use testcontainers::{GenericImage, ImageExt, core::IntoContainerPort, runners::AsyncRunner};
 
     let (img_name, img_tag, copy_pkg) = match std::env::var("PGS_E2E_IMAGE") {
         Ok(val) if !val.is_empty() => {
@@ -688,9 +684,7 @@ async fn start_timescaledb_container(
 
     let mut image = GenericImage::new(img_name, img_tag)
         .with_exposed_port(5432_u16.tcp())
-        .with_wait_for(WaitFor::message_on_stderr(
-            "database system is ready to accept connections",
-        ))
+        .with_wait_for(e2e::postgres_ready_wait())
         .with_env_var("POSTGRES_PASSWORD", "postgres")
         .with_env_var("POSTGRES_DB", "postgres")
         .with_cmd(cmd);
@@ -717,6 +711,7 @@ async fn start_timescaledb_container(
     }
     .expect("start TimescaleDB E2E container");
     let port = container.get_host_port_ipv4(5432).await.unwrap();
+    e2e::wait_for_postgres_host_port(port).await;
     let cs = format!("postgres://postgres:postgres@127.0.0.1:{port}/postgres");
     let mut pool = None;
     for attempt in 0..30 {
@@ -725,7 +720,8 @@ async fn start_timescaledb_container(
                 pool = Some(p);
                 break;
             }
-            Err(_) if attempt < 29 => {
+            Err(e) if attempt < 29 => {
+                eprintln!("TimescaleDB E2E connect attempt {}/30: {e}", attempt + 1);
                 tokio::time::sleep(std::time::Duration::from_millis(250)).await;
             }
             Err(e) => panic!("connect to TimescaleDB container: {e}"),

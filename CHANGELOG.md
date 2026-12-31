@@ -167,17 +167,25 @@ follows [Semantic Versioning](https://semver.org/) (see
 
 ### Changed
 
+- **Avoid counting every group during small AUTO refreshes.** With fewer than ten changes, pg_trickle skips the group count. When statistics are missing for larger batches, it stops counting as soon as it finds more groups than changes.
+
 - **Keep TimescaleDB refreshes current through chunk changes.** For stream tables over hypertables (tables split into time-based chunks), pg_trickle checks that new chunk rows were captured before marking a refresh complete. Healthy chunk rollover stays incremental; populated attachment, removal, or uncertain capture triggers a protected rebuild from current source data. Broader compression lifecycle, conversion, and restore coverage remains under qualification.
 
 - **Filter NULLs in TimescaleDB histograms.** A NULL reading can change bins when the scan order changes. Stream definitions now require `histogram(v, 0, 100, 4) FILTER (WHERE v IS NOT NULL)` or the same filter with your column and bounds. Review and rebuild affected definitions before trusting stored counts. See the [time-series SQL checks](docs/integrations/timescaledb-compatibility.md#time-series-sql-qualification-1665).
 
 ### Fixed
 
+- **Preserve duplicate TopK winners.** Keyless rankings now add and remove individual copies when equal values cross the cutoff. Refresh counts and downstream consumers see the same changes.
+
 - **Keep outer join counts accurate when both tables change.** A refresh could double-count or drop rows when a key gained its first match or lost its last match while another row with that key arrived. Grouped queries now distinguish keys with the same name and aggregate aliases that reuse a key name. Compare existing results with the original query and [reinitialize](docs/SQL_REFERENCE.md#pgtricklereinitialize_stream_table) affected streams only if the source still contains the required history.
 
 - **See when a differential refresh rebuilt the whole table.** The refresh message now reports a full fallback when the engine switches to a full refresh internally.
 
+- **Avoid unnecessary full refreshes after one disk spill.** With spill detection enabled, the inline scheduler now counts temporary blocks written during each MERGE. Earlier spills no longer count toward later clean refreshes ([#1942](https://github.com/trickle-labs/pg-trickle/issues/1942)).
+
 - **Restore health checks for dashboards.** `pgtrickle.health_summary()` now reports the oldest refresh age in seconds and returns NULL when no table has refreshed. This also fixes a missing-column error in the bundled Prometheus query.
+
+- **See which refreshes recheck MIN and MAX.** Vector refresh profiles now count groups requested for rechecking after deletions and separate finalization from target writes. Log readers should accept `rescan_ms=unavailable` when the check shares a SQL statement ([#1967](https://github.com/trickle-labs/pg-trickle/issues/1967)).
 
 - **Preserve numeric scale when deleting duplicate rows.** An IMMEDIATE stream over a table without a key could remove `1.0` when the source deleted `1.00`. The stream now removes the matching representation and reports that same change to downstream consumers.
 

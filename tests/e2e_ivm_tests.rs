@@ -2704,3 +2704,30 @@ async fn test_ivm_issue_1762_custom_equality_operator_and_search_path() {
         "{cache_err}"
     );
 }
+
+#[tokio::test]
+async fn test_ivm_visibility_quoted_int_key_and_composite_fallback() {
+    let db = E2eDb::new().await.with_extension().await;
+    db.execute(r#"CREATE TABLE vis_src ("Key" int PRIMARY KEY, v int)"#)
+        .await;
+    let query = r#"SELECT "Key" AS id, v FROM vis_src"#;
+    create_immediate_st(&db, "vis_st", query).await;
+    for sql in [
+        "INSERT INTO vis_src SELECT i, i FROM generate_series(1, 10000) i",
+        r#"UPDATE vis_src SET v = -1 WHERE "Key" = 7"#,
+        r#"UPDATE vis_src SET "Key" = 10001 WHERE "Key" = 7"#,
+        r#"DELETE FROM vis_src WHERE "Key" = 10001"#,
+    ] {
+        db.execute(sql).await;
+        db.assert_st_matches_query("vis_st", query).await;
+    }
+
+    db.execute("CREATE TABLE vis_pair (a int, b int, PRIMARY KEY (a, b))")
+        .await;
+    let query = "SELECT a, b FROM vis_pair";
+    create_immediate_st(&db, "vis_pair_st", query).await;
+    db.execute("INSERT INTO vis_pair VALUES (1, 2), (1, 3)")
+        .await;
+    db.execute("UPDATE vis_pair SET b = 4 WHERE b = 3").await;
+    db.assert_st_matches_query("vis_pair_st", query).await;
+}
