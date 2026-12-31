@@ -5797,7 +5797,7 @@ mod tests {
             // nosemgrep: rust.spi.run.dynamic-format — buffer is quoted by sql_builder::qualified from the CDC schema and numeric source OID.
             Spi::run(&format!("DELETE FROM {buffer} WHERE action <> 'S'"))
                 .expect("retain only the valid legacy buffer sentinel");
-            // nosemgrep: rust.spi.get_one.dynamic-format — buffer is quoted by sql_builder::qualified from the CDC schema and numeric source OID.
+            // nosemgrep: rust.spi.query.dynamic-format — buffer is quoted by sql_builder::qualified from the CDC schema and numeric source OID.
             let sentinel_count =
                 Spi::get_one::<i64>(&format!("SELECT count(*) FROM {buffer} WHERE action = 'S'"))
                     .expect("count legacy buffer sentinels")
