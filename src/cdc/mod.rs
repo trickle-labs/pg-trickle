@@ -5797,13 +5797,11 @@ mod tests {
             // nosemgrep: rust.spi.run.dynamic-format — buffer is quoted by sql_builder::qualified from the CDC schema and numeric source OID.
             Spi::run(&format!("DELETE FROM {buffer} WHERE action <> 'S'"))
                 .expect("retain only the valid legacy buffer sentinel");
-            let sentinel_count = Spi::get_one::<i64>(&format!(
-                // nosemgrep: rust.spi.query.dynamic-format — buffer is quoted by sql_builder::qualified from the CDC schema and numeric source OID.
-                "SELECT count(*) FROM {buffer} WHERE action = 'S'"
-            ))
-            .expect("count legacy buffer sentinels")
-            .expect("sentinel count exists");
-            assert_eq!(sentinel_count, 1, "source {source_oid} has its sentinel");
+            // nosemgrep: rust.spi.query.dynamic-format — buffer is quoted by sql_builder::qualified from the CDC schema and numeric source OID.
+            let count = Spi::get_one::<i64>(&format!("SELECT count(*) FROM {buffer}"))
+                .expect("count sentinel-only legacy buffer")
+                .expect("buffer row count exists");
+            assert_eq!(count, 1, "source {source_oid} has its sentinel");
         }
         let sentinel_only_positions = get_slot_positions_at_bound(&source_oids, stale_bound, true)
             .expect("sentinel-only legacy buffers preserve the safe bound");
