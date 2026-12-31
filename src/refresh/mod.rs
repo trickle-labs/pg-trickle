@@ -1299,55 +1299,20 @@ pub fn finalize_success(
         return Err(PgTrickleError::TestAtomicityFailpoint(message));
     }
     if rows_changed > 0 {
-        let outbox_attached =
-            crate::api::outbox::get_outbox_table_name(st.pgt_id).map_err(|e| {
-                PgTrickleError::RefreshFinalizationFailed {
-                    pgt_id: st.pgt_id,
-                    stage: "outbox binding".to_string(),
-                    reason: e.to_string(),
-                }
-            })?;
-        if outbox_attached.is_some() {
-            let vector_column = crate::api::outbox::get_embedding_vector_column(st.pgt_id)
-                .map_err(|e| PgTrickleError::RefreshFinalizationFailed {
-                    pgt_id: st.pgt_id,
-                    stage: "embedding outbox binding".to_string(),
-                    reason: e.to_string(),
-                })?;
-            if let Some(vector_column) = vector_column {
-                crate::api::outbox::write_embedding_outbox_row(
-                    st.pgt_id,
-                    None,
-                    execution.rows_inserted,
-                    execution.rows_updated,
-                    execution.rows_deleted,
-                    schema,
-                    table_name,
-                    &vector_column,
-                )
-                .map_err(|e| PgTrickleError::RefreshFinalizationFailed {
-                    pgt_id: st.pgt_id,
-                    stage: "embedding outbox".to_string(),
-                    reason: e.to_string(),
-                })?;
-            } else {
-                crate::api::outbox::write_outbox_row(
-                    st.pgt_id,
-                    None,
-                    execution.rows_inserted,
-                    execution.rows_updated,
-                    execution.rows_deleted,
-                    0,
-                    schema,
-                    table_name,
-                )
-                .map_err(|e| PgTrickleError::RefreshFinalizationFailed {
-                    pgt_id: st.pgt_id,
-                    stage: "outbox".to_string(),
-                    reason: e.to_string(),
-                })?;
-            }
-        }
+        crate::api::outbox::write_outbox_row(
+            st.pgt_id,
+            None,
+            execution.rows_inserted,
+            execution.rows_updated,
+            execution.rows_deleted,
+            schema,
+            table_name,
+        )
+        .map_err(|e| PgTrickleError::RefreshFinalizationFailed {
+            pgt_id: st.pgt_id,
+            stage: "outbox".to_string(),
+            reason: e.to_string(),
+        })?;
     }
 
     if matches!(
@@ -1586,9 +1551,65 @@ pub fn take_last_rows_updated() -> i64 {
 
 // ── PH-E2: Last-refresh spill tracking ──────────────────────────────────
 
+/// Sample only the executing backend. Reading the counter is independent of
+/// query text, statistics resets and other sessions executing the same plan.
+struct MergeSpill(Option<i64>);
+
+impl MergeSpill {
+    // A standalone unit-test binary cannot resolve backend data symbols,
+    // even if no test calls the function. The extension and pg_test package
+    // run inside PostgreSQL and always use the real counter.
+    #[cfg(not(test))]
+    fn counter() -> i64 {
+        // SAFETY: PostgreSQL owns this backend-local counter. Copy the scalar
+        // on the backend thread, without retaining a reference across SPI.
+        unsafe { pgrx::pg_sys::pgBufferUsage.temp_blks_written }
+    }
+
+    #[cfg(test)]
+    fn counter() -> i64 {
+        // No backend is attached, so no valid reading is available.
+        -1
+    }
+
+    fn start(enabled: bool) -> Self {
+        Self(enabled.then(Self::counter))
+    }
+
+    fn finish(self) -> i64 {
+        self.delta(Self::counter)
+    }
+
+    fn delta(self, read: impl FnOnce() -> i64) -> i64 {
+        let Some(before) = self.0 else { return -1 };
+        let after = read();
+        if before < 0 || after < before {
+            return -1;
+        }
+        after - before
+    }
+}
+
+#[test]
+fn test_merge_spill_counts_only_this_execution() {
+    assert_eq!(MergeSpill(Some(0)).delta(|| 150), 150);
+    assert_eq!(MergeSpill(Some(150)).delta(|| 150), 0);
+    assert_eq!(MergeSpill(Some(150)).delta(|| 10), -1);
+    assert_eq!(MergeSpill(Some(-1)).delta(|| i64::MAX), -1);
+    assert_eq!(MergeSpill::start(true).finish(), -1);
+    let disabled = MergeSpill::start(false);
+    assert!(disabled.0.is_none());
+    let mut sampled = false;
+    let blocks = disabled.delta(|| {
+        sampled = true;
+        0
+    });
+    assert_eq!(blocks, -1);
+    assert!(!sampled);
+}
+
 thread_local! {
-    /// Temp blocks written during the most recent MERGE execution.
-    /// Set after each differential refresh by querying pg_stat_statements.
+    /// Temp blocks written during the most recent successful MERGE execution.
     /// Read by the scheduler to track per-ST spill history.
     static LAST_TEMP_BLKS_WRITTEN: Cell<i64> = const { Cell::new(-1) };
 }
@@ -1701,8 +1722,7 @@ pub(crate) fn with_skip_elective_full_fallback<T>(f: impl FnOnce() -> T) -> T {
 }
 
 /// Take the temp blocks written by the most recent differential refresh.
-/// Returns -1 if not available (pg_stat_statements not installed, or not
-/// a differential refresh).
+/// Returns -1 for disabled detection, unmeasured paths or an invalid sample.
 pub fn take_last_temp_blks_written() -> i64 {
     LAST_TEMP_BLKS_WRITTEN.with(|c| {
         let v = c.get();
@@ -1717,6 +1737,24 @@ mod tests {
     use super::*;
     use crate::catalog::StreamTableMeta;
     use pgrx::prelude::*;
+
+    #[pg_test]
+    fn test_merge_spill_is_local_to_the_measured_work() {
+        Spi::run("SET LOCAL work_mem = '64kB'").expect("set small sort budget");
+        let sample = MergeSpill::start(true);
+        let rows = Spi::get_one::<i64>(
+            "SELECT count(*) FROM (SELECT i FROM generate_series(1, 50000) i ORDER BY i DESC) s",
+        )
+        .expect("sort rows");
+        assert_eq!(rows, Some(50000));
+        assert!(sample.finish() > 0);
+        for _ in 0..2 {
+            let clean = MergeSpill::start(true);
+            Spi::run("SELECT 1").expect("clean statement");
+            assert_eq!(clean.finish(), 0);
+        }
+        assert_eq!(MergeSpill::start(false).finish(), -1);
+    }
 
     #[pg_test]
     fn test_execute_differential_refresh_success() {
