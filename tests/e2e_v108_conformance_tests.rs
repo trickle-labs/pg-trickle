@@ -900,6 +900,74 @@ async fn test_v108_exact_batch_acknowledgement_rolls_back() {
 }
 
 #[tokio::test]
+async fn test_v108_short_payload_aborts_publication_and_allows_retry() {
+    let (db, consumer, graph) = active_consumer("v108_short").await;
+    let root = "public.v108_short_stream";
+    let before = reference_clients::validate_consumer(&db.pool, &consumer.consumer_id).await;
+    db.execute("INSERT INTO v108_short_source VALUES (2, repeat('x', 8192))")
+        .await;
+
+    // Suppress one real write after capture verification. Rolling back removes
+    // the trigger, leaving the committed source change available for retry.
+    let mut tx = db.pool.begin().await.unwrap();
+    sqlx::query(
+        "CREATE FUNCTION public.v108_skip_payload() RETURNS trigger LANGUAGE plpgsql \
+         AS $$ BEGIN RETURN NULL; END $$",
+    )
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    // The production DDL guard deliberately rejects triggers on managed buffers.
+    // In this isolated test database, suspend only its ddl_command_end tracker
+    // for fault injection, and restore it before exercising publication.
+    // Both changes are transactional and the failing refresh rolls them back.
+    sqlx::query("ALTER EVENT TRIGGER pg_trickle_ddl_tracker DISABLE")
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        "CREATE TRIGGER skip_payload BEFORE INSERT ON {} \
+         FOR EACH ROW EXECUTE FUNCTION public.v108_skip_payload()",
+        consumer.delta_relation
+    )))
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    sqlx::query("ALTER EVENT TRIGGER pg_trickle_ddl_tracker ENABLE")
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    let error = sqlx::query(
+        "SELECT graph_refresh_id FROM pgtrickle.refresh_graph_strict(\
+             ARRAY[$1::regclass], $2::bytea, 'ERROR')",
+    )
+    .bind(root)
+    .bind(&graph)
+    .fetch_one(&mut *tx)
+    .await
+    .expect_err("an incomplete payload must abort publication");
+    tx.rollback().await.unwrap();
+    assert!(
+        error.to_string().contains("payload count mismatch"),
+        "{error}"
+    );
+    let after = reference_clients::validate_consumer(&db.pool, &consumer.consumer_id).await;
+    assert_eq!(after.log_head, before.log_head);
+    assert_eq!(
+        reference_clients::read_payload(&db.pool, &consumer.delta_relation).await,
+        0
+    );
+
+    refresh_graph_without_full(&db.pool, root, &graph).await;
+    let batch = reference_clients::pending_batch(&db.pool, &consumer.consumer_id).await;
+    assert_eq!(batch.batch_token, before.log_head + 1);
+    assert_eq!(batch.mode, "EXACT");
+    assert_eq!(batch.row_count, 1);
+    db.assert_st_matches_query(root, "SELECT id, value FROM v108_short_source")
+        .await;
+}
+
+#[tokio::test]
 async fn test_v108_lagging_consumer_retains_exact_history_until_catch_up() {
     let (db, fast, graph) = active_consumer("v108_lagging").await;
     let root = "public.v108_lagging_stream";
@@ -937,8 +1005,18 @@ async fn test_v108_lagging_consumer_retains_exact_history_until_catch_up() {
         "APPLIED"
     );
 
-    let batches: Vec<(i64, String, i64)> = sqlx::query_as(
-        "SELECT batch_token, mode, row_count \
+    db.execute("DELETE FROM v108_lagging_source WHERE id = 2")
+        .await;
+    refresh_graph_without_full(&db.pool, root, &graph).await;
+    let third = reference_clients::pending_batch(&db.pool, &fast.consumer_id).await;
+    assert_eq!(third.batch_token, second.batch_token + 1);
+    assert_eq!(
+        reference_clients::ack(&db.pool, &fast.consumer_id, third.batch_token).await,
+        "APPLIED"
+    );
+
+    let batches: Vec<(i64, String, i64, i64, i64)> = sqlx::query_as(
+        "SELECT batch_token, mode, row_count, rows_inserted, rows_deleted \
          FROM pgtrickle.output_delta_batches($1::uuid, NULL) ORDER BY batch_token",
     )
     .bind(&slow.consumer_id)
@@ -948,8 +1026,9 @@ async fn test_v108_lagging_consumer_retains_exact_history_until_catch_up() {
     assert_eq!(
         batches,
         vec![
-            (first.batch_token, "EXACT".to_string(), 2),
-            (second.batch_token, "EXACT".to_string(), 1),
+            (first.batch_token, "EXACT".to_string(), 2, 1, 1),
+            (second.batch_token, "EXACT".to_string(), 1, 1, 0),
+            (third.batch_token, "EXACT".to_string(), 1, 0, 1),
         ]
     );
 
@@ -981,7 +1060,7 @@ async fn test_v108_lagging_consumer_retains_exact_history_until_catch_up() {
         .await;
 
     assert_eq!(
-        reference_clients::ack(&db.pool, &slow.consumer_id, second.batch_token).await,
+        reference_clients::ack(&db.pool, &slow.consumer_id, third.batch_token).await,
         "APPLIED"
     );
     let retained_batches: i64 = sqlx::query_scalar(
