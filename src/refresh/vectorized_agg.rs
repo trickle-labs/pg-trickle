@@ -514,13 +514,15 @@ pub struct VectorAggregateStats {
     pub rows_read: u64,
     pub pages_completed: u64,
     pub groups_emitted: u64,
-    pub groups_rescanned: u64,
+    /// Consolidated keys sent to the repair, including groups that disappeared.
+    /// None when the finalizer did not request a MIN/MAX rescan.
+    pub rescan_groups_requested: Option<u64>,
     pub bytes_copied: u64,
     pub largest_page_bytes: u64,
     pub applied_rows: u64,
     pub read_time: Duration,
     pub reduce_time: Duration,
-    pub rescan_time: Duration,
+    pub finalize_time: Duration,
     pub apply_time: Duration,
 }
 
@@ -597,14 +599,32 @@ pub fn execute_vectorized_aggregate(
             stats.groups_emitted,
             flush_groups(plan, execution.accumulator_relation, &mut accumulated)?,
         )?;
-        let apply_started = Instant::now();
+        let finalize_started = Instant::now();
+        let repair = needs_minmax_rescan(plan, execution.insert_only_minmax);
         let delta_rows = Spi::connect_mut(|client| {
-            client
+            let result = client
                 .update(execution.finalize_page_sql, None, &[])
-                .map(|result| result.len())
-                .map_err(|error| PgTrickleError::SpiError(format!("vector finalize: {error}")))
+                .map_err(|error| PgTrickleError::SpiError(format!("vector finalize: {error}")))?;
+            if !repair {
+                return Ok::<usize, PgTrickleError>(result.len());
+            }
+            // The repair statement returns one aggregate row even for a
+            // completely filtered delta. Never infer work from rows changed.
+            let row = result.first();
+            let count = |column| {
+                row.get::<i64>(column)
+                    .map_err(|error| PgTrickleError::SpiError(error.to_string()))?
+                    .ok_or_else(|| PgTrickleError::InternalError("missing vector count".into()))
+            };
+            stats.rescan_groups_requested = Some(u64::try_from(count(1)?).map_err(|_| {
+                PgTrickleError::InternalError("invalid vector repair count".into())
+            })?);
+            usize::try_from(count(2)?)
+                .map_err(|_| PgTrickleError::InternalError("invalid vector delta count".into()))
         })?;
+        stats.finalize_time = finalize_started.elapsed();
         prepare_apply(execution.delta_relation, delta_rows)?;
+        let apply_started = Instant::now();
         for sql in execution.apply_page_sql {
             let applied = Spi::connect_mut(|client| {
                 client
@@ -614,9 +634,9 @@ pub fn execute_vectorized_aggregate(
             })?;
             stats.applied_rows = checked_stat_add(stats.applied_rows, applied)?;
         }
+        stats.apply_time = apply_started.elapsed();
         truncate_relation(execution.accumulator_relation)?;
         truncate_relation(execution.delta_relation)?;
-        stats.apply_time += apply_started.elapsed();
     }
     Ok(stats)
 }
@@ -710,12 +730,6 @@ pub fn algebraic_finalize_sql(
     insert_only_minmax: bool,
     bounded_rescan_relation: Option<&str>,
 ) -> Result<String, PgTrickleError> {
-    let has_minmax = plan.aggregates.iter().any(|aggregate| {
-        matches!(
-            aggregate.function,
-            VectorAggregateFunction::Min | VectorAggregateFunction::Max
-        )
-    });
     if plan.output_projection.is_some() {
         return Err(PgTrickleError::InvalidArgument(
             "vector finalizer requires an unprojected plan".to_string(),
@@ -725,7 +739,7 @@ pub fn algebraic_finalize_sql(
     let accumulator = quote_qualified(accumulator_relation)?;
     let delta = quote_qualified(delta_relation)?;
     let consolidated = accumulator_consolidation_sql(plan, &accumulator);
-    let needs_minmax_rescan = has_minmax && !insert_only_minmax;
+    let needs_minmax_rescan = needs_minmax_rescan(plan, insert_only_minmax);
     let (rescan_cte, rescan_join) = if needs_minmax_rescan {
         // The merge may run after commits beyond this refresh's NEW LSN.
         // Only the frozen per-source relation represents the same frontier
@@ -887,12 +901,35 @@ pub fn algebraic_finalize_sql(
             .to_string(),
     );
     outputs.extend(final_values);
-    Ok(format!(
-        "INSERT INTO {delta} WITH d0 AS ({consolidated}), d AS (SELECT d0.*, {group_row_id} AS __pgt_group_row_id FROM d0){rescan_cte}, m AS (SELECT {} FROM d LEFT JOIN {target} st ON {join}{rescan_join}) SELECT {} FROM m WHERE m.__pgt_meta_action IN ('I', 'D') OR (m.__pgt_meta_action = 'U' AND ({}))",
-        merged.join(", "),
+    let ctes = format!(
+        "WITH d0 AS ({consolidated}), d AS (SELECT d0.*, {group_row_id} AS __pgt_group_row_id FROM d0){rescan_cte}, m AS (SELECT {} FROM d LEFT JOIN {target} st ON {join}{rescan_join})",
+        merged.join(", ")
+    );
+    let select = format!(
+        "SELECT {} FROM m WHERE m.__pgt_meta_action IN ('I', 'D') OR (m.__pgt_meta_action = 'U' AND ({}))",
         outputs.join(", "),
         changes.join(" OR ")
-    ))
+    );
+    if needs_minmax_rescan {
+        // Count the shared, consolidated input, not accumulator flushes or
+        // surviving source groups. Return only one row to SPI and preserve
+        // the actual insert count for the apply planner.
+        Ok(format!(
+            "{ctes}, written AS (INSERT INTO {delta} {select} RETURNING 1) SELECT (SELECT count(*) FROM d), count(*) FROM written"
+        ))
+    } else {
+        Ok(format!("INSERT INTO {delta} {ctes} {select}"))
+    }
+}
+
+fn needs_minmax_rescan(plan: &VectorAggregatePlan, insert_only: bool) -> bool {
+    !insert_only
+        && plan.aggregates.iter().any(|aggregate| {
+            matches!(
+                aggregate.function,
+                VectorAggregateFunction::Min | VectorAggregateFunction::Max
+            )
+        })
 }
 
 fn minmax_rescan_sql(plan: &VectorAggregatePlan, source: &str) -> (String, String) {
@@ -1623,6 +1660,20 @@ mod tests {
         assert!(sql.contains("AS __pgt_group_row_id, MIN(src.\"amount\") AS \"low\""));
         assert!(sql.contains("FROM \"public\".\"source\" src JOIN d ON"));
         assert!(sql.contains("r.__pgt_group_row_id = d.__pgt_group_row_id"));
+        assert_eq!(sql.matches("JOIN d ON").count(), 1);
+        assert!(sql.ends_with("SELECT (SELECT count(*) FROM d), count(*) FROM written"));
+
+        let insert = algebraic_finalize_sql(
+            &minmax,
+            "public.target",
+            "pg_temp.acc",
+            "pg_temp.delta",
+            true,
+            None,
+        )
+        .expect("insert-only MIN");
+        assert!(!insert.contains("FROM \"public\".\"source\""));
+        assert!(!insert.contains("RETURNING"));
 
         // Refreshes with a staged CDC frontier must rescan the bounded
         // relation even if the live table has a post-frontier DELETE/UPDATE.
