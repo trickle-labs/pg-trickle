@@ -1,0 +1,385 @@
+{
+  "schema": "pg-trickle-test-invocation-v1",
+  "invocation_id": "0001-pr1891-intersect-strategy-regression-0a2fa76f",
+  "seq": 1,
+  "label": "pr1891-intersect-strategy-regression",
+  "runner": "nextest",
+  "run_id": "full-e2e-intersect-strategy-20261229",
+  "run_attempt": "1",
+  "commit_sha": "6f96304c587dbd20993da9282a9b76004e01213f",
+  "job_name": "pr1891-intersect-strategy-regression",
+  "command": [
+    "cargo",
+    "nextest",
+    "run",
+    "--profile",
+    "ci",
+    "--test",
+    "e2e_set_operation_tests",
+    "--retries",
+    "0",
+    "--no-fail-fast"
+  ],
+  "exit_code": 0,
+  "status": "ok",
+  "error": null,
+  "expected_targets": [],
+  "expected_cases": [],
+  "missing_expected_cases": [],
+  "allow_zero_tests": false,
+  "attempt": 1,
+  "junit_file": "0001-pr1891-intersect-strategy-regression-0a2fa76f.junit.xml",
+  "junit_sha256": "e080a0b9f915dad1990bc9b8b3f6cb3150365dd0f347a0d804331446b61304f5",
+  "counts": {
+    "tests": 34,
+    "passed": 34,
+    "failed": 0,
+    "errors": 0,
+    "skipped": 0,
+    "flaky_reruns": 0
+  },
+  "observed_cases": [
+    {
+      "id": "e2e_set_operation_tests::e2e::oracle::tests::schema_oracle_checks_names_typmods_and_collations",
+      "classname": "pg_trickle::e2e_set_operation_tests",
+      "name": "e2e::oracle::tests::schema_oracle_checks_names_typmods_and_collations",
+      "status": "passed",
+      "time": 0.014,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_set_operation_tests::e2e::oracle::tests::admission_classification_requires_structured_unsupported_reason",
+      "classname": "pg_trickle::e2e_set_operation_tests",
+      "name": "e2e::oracle::tests::admission_classification_requires_structured_unsupported_reason",
+      "status": "passed",
+      "time": 0.014,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_set_operation_tests::e2e::oracle::tests::schema_oracle_rejects_type_differences_by_default",
+      "classname": "pg_trickle::e2e_set_operation_tests",
+      "name": "e2e::oracle::tests::schema_oracle_rejects_type_differences_by_default",
+      "status": "passed",
+      "time": 0.015,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_set_operation_tests::test_except_all_full",
+      "classname": "pg_trickle::e2e_set_operation_tests",
+      "name": "test_except_all_full",
+      "status": "passed",
+      "time": 6.222,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_set_operation_tests::test_except_basic_full",
+      "classname": "pg_trickle::e2e_set_operation_tests",
+      "name": "test_except_basic_full",
+      "status": "passed",
+      "time": 6.257,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_set_operation_tests::test_full_set_operation_legacy_index_excludes_variable_width_columns",
+      "classname": "pg_trickle::e2e_set_operation_tests",
+      "name": "test_full_set_operation_legacy_index_excludes_variable_width_columns",
+      "status": "passed",
+      "time": 6.281,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_set_operation_tests::test_intersect_admission_rejects_other_forms_and_auto_selects_only_bounded_shape",
+      "classname": "pg_trickle::e2e_set_operation_tests",
+      "name": "test_intersect_admission_rejects_other_forms_and_auto_selects_only_bounded_shape",
+      "status": "passed",
+      "time": 6.505,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_set_operation_tests::test_intersect_all_full",
+      "classname": "pg_trickle::e2e_set_operation_tests",
+      "name": "test_intersect_all_full",
+      "status": "passed",
+      "time": 6.12,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_set_operation_tests::test_intersect_basic_full",
+      "classname": "pg_trickle::e2e_set_operation_tests",
+      "name": "test_intersect_basic_full",
+      "status": "passed",
+      "time": 6.075,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_set_operation_tests::test_intersect_and_except_duplicate_right_branch_columns_auto_mode",
+      "classname": "pg_trickle::e2e_set_operation_tests",
+      "name": "test_intersect_and_except_duplicate_right_branch_columns_auto_mode",
+      "status": "passed",
+      "time": 6.245,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_set_operation_tests::test_intersect_differential_empty_invisible_rows_simultaneous_changes_and_noop",
+      "classname": "pg_trickle::e2e_set_operation_tests",
+      "name": "test_intersect_differential_empty_invisible_rows_simultaneous_changes_and_noop",
+      "status": "passed",
+      "time": 6.266,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_set_operation_tests::test_intersect_differential_missing_state_falls_back_to_full",
+      "classname": "pg_trickle::e2e_set_operation_tests",
+      "name": "test_intersect_differential_missing_state_falls_back_to_full",
+      "status": "passed",
+      "time": 5.814,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_set_operation_tests::test_intersect_differential_multicolumn_null_keys",
+      "classname": "pg_trickle::e2e_set_operation_tests",
+      "name": "test_intersect_differential_multicolumn_null_keys",
+      "status": "passed",
+      "time": 5.954,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_set_operation_tests::test_intersect_differential_public_failure_rolls_back_private_state",
+      "classname": "pg_trickle::e2e_set_operation_tests",
+      "name": "test_intersect_differential_public_failure_rolls_back_private_state",
+      "status": "passed",
+      "time": 5.712,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_set_operation_tests::test_intersect_differential_presence_transitions_and_private_counts",
+      "classname": "pg_trickle::e2e_set_operation_tests",
+      "name": "test_intersect_differential_presence_transitions_and_private_counts",
+      "status": "passed",
+      "time": 7.024,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_set_operation_tests::test_intersect_multi_column_full",
+      "classname": "pg_trickle::e2e_set_operation_tests",
+      "name": "test_intersect_multi_column_full",
+      "status": "passed",
+      "time": 5.497,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_set_operation_tests::test_intersect_differential_stale_state_binding_falls_back_and_rebuilds",
+      "classname": "pg_trickle::e2e_set_operation_tests",
+      "name": "test_intersect_differential_stale_state_binding_falls_back_and_rebuilds",
+      "status": "passed",
+      "time": 5.691,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_set_operation_tests::test_intersect_private_state_rebound_on_alter_query",
+      "classname": "pg_trickle::e2e_set_operation_tests",
+      "name": "test_intersect_private_state_rebound_on_alter_query",
+      "status": "passed",
+      "time": 6.019,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_set_operation_tests::test_noop_cast_preserves_key_row_id_in_window_aggregate_and_non_noop_casts",
+      "classname": "pg_trickle::e2e_set_operation_tests",
+      "name": "test_noop_cast_preserves_key_row_id_in_window_aggregate_and_non_noop_casts",
+      "status": "passed",
+      "time": 6.304,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_set_operation_tests::test_set_operation_with_nulls",
+      "classname": "pg_trickle::e2e_set_operation_tests",
+      "name": "test_set_operation_with_nulls",
+      "status": "passed",
+      "time": 5.691,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_set_operation_tests::test_set_ops_chain_full",
+      "classname": "pg_trickle::e2e_set_operation_tests",
+      "name": "test_set_ops_chain_full",
+      "status": "passed",
+      "time": 5.713,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_set_operation_tests::test_setop_private_state_built_for_all_forms",
+      "classname": "pg_trickle::e2e_set_operation_tests",
+      "name": "test_setop_private_state_built_for_all_forms",
+      "status": "passed",
+      "time": 5.999,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_set_operation_tests::test_setop_private_state_except_tracks_invisible_rows",
+      "classname": "pg_trickle::e2e_set_operation_tests",
+      "name": "test_setop_private_state_except_tracks_invisible_rows",
+      "status": "passed",
+      "time": 5.556,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_set_operation_tests::test_setop_private_state_intersect_counts_and_privacy",
+      "classname": "pg_trickle::e2e_set_operation_tests",
+      "name": "test_setop_private_state_intersect_counts_and_privacy",
+      "status": "passed",
+      "time": 5.635,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_set_operation_tests::test_union_all_differential_duplicate_columns_by_position",
+      "classname": "pg_trickle::e2e_set_operation_tests",
+      "name": "test_union_all_differential_duplicate_columns_by_position",
+      "status": "passed",
+      "time": 6.365,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_set_operation_tests::test_union_all_differential_uses_first_branch_column_names",
+      "classname": "pg_trickle::e2e_set_operation_tests",
+      "name": "test_union_all_differential_uses_first_branch_column_names",
+      "status": "passed",
+      "time": 5.59,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_set_operation_tests::test_union_all_full_reinit_diff_row_ids_match_for_view_scalar_agg_and_unnamed_expr",
+      "classname": "pg_trickle::e2e_set_operation_tests",
+      "name": "test_union_all_full_reinit_diff_row_ids_match_for_view_scalar_agg_and_unnamed_expr",
+      "status": "passed",
+      "time": 6.502,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_set_operation_tests::test_union_all_noop_cast_preserves_key_row_id_and_size",
+      "classname": "pg_trickle::e2e_set_operation_tests",
+      "name": "test_union_all_noop_cast_preserves_key_row_id_and_size",
+      "status": "passed",
+      "time": 6.578,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_set_operation_tests::test_union_all_numeric_typmod_cross_session_alter_column_type",
+      "classname": "pg_trickle::e2e_set_operation_tests",
+      "name": "test_union_all_numeric_typmod_cross_session_alter_column_type",
+      "status": "passed",
+      "time": 6.015,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_set_operation_tests::test_union_all_numeric_typmod_keyless_triggers_and_immediate",
+      "classname": "pg_trickle::e2e_set_operation_tests",
+      "name": "test_union_all_numeric_typmod_keyless_triggers_and_immediate",
+      "status": "passed",
+      "time": 6.261,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_set_operation_tests::test_union_all_numeric_typmod_repro_all_variants",
+      "classname": "pg_trickle::e2e_set_operation_tests",
+      "name": "test_union_all_numeric_typmod_repro_all_variants",
+      "status": "passed",
+      "time": 6.903,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_set_operation_tests::test_union_all_pk_hidden_behind_duplicate_alias_and_commented_with",
+      "classname": "pg_trickle::e2e_set_operation_tests",
+      "name": "test_union_all_pk_hidden_behind_duplicate_alias_and_commented_with",
+      "status": "passed",
+      "time": 6.001,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_set_operation_tests::test_union_all_select_star_filter_aliases_nested_wide_and_immediate",
+      "classname": "pg_trickle::e2e_set_operation_tests",
+      "name": "test_union_all_select_star_filter_aliases_nested_wide_and_immediate",
+      "status": "passed",
+      "time": 6.541,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_set_operation_tests::test_union_all_select_star_view_and_subquery_differential",
+      "classname": "pg_trickle::e2e_set_operation_tests",
+      "name": "test_union_all_select_star_view_and_subquery_differential",
+      "status": "passed",
+      "time": 6.638,
+      "attempts": [
+        "passed"
+      ]
+    }
+  ],
+  "started_at": "2026-12-29T05:18:03.687825+00:00",
+  "completed_at": "2026-12-29T05:19:16.812654+00:00"
+}

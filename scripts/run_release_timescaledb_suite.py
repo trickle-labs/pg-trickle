@@ -13,6 +13,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -33,6 +34,7 @@ try:
         configuration_for_version,
         configurations_for_tier,
         load_matrix,
+        lifecycle_capability_results,
         required_cases,
     )
 except ImportError:  # pragma: no cover - direct script invocation
@@ -51,11 +53,44 @@ except ImportError:  # pragma: no cover - direct script invocation
         configuration_for_version,
         configurations_for_tier,
         load_matrix,
+        lifecycle_capability_results,
         required_cases,
     )
 
 
 ROOT = Path(__file__).resolve().parents[1]
+TIMESCALEDB_PERFORMANCE_SMOKE_FIELDS = frozenset(
+    {
+        "postgres_version",
+        "source_rows",
+        "logical_chunks",
+        "ingest_throughput_rows_per_second",
+        "total_refresh_duration_ms",
+        "per_batch_refresh_duration_ms",
+        "ordinary_rollover_refresh_latency_median_ms",
+        "ordinary_rollover_refresh_latency_p95_ms",
+        "refresh_strategy_counts",
+        "full_refresh_count",
+        "maintenance_full_refresh_count",
+        "reinitialize_count",
+        "change_buffer_rows_initial",
+        "change_buffer_rows_peak",
+        "change_buffer_rows_final",
+        "metadata_observation_duration_ms",
+        "consumer_frontiers",
+        "source_frontier",
+        "consumer_refresh_cadence_batches",
+    }
+)
+
+
+def validate_timescaledb_performance_smoke(report: Any) -> None:
+    if not isinstance(report, dict):
+        raise ValueError("TimescaleDB performance smoke report is incomplete")
+    missing = TIMESCALEDB_PERFORMANCE_SMOKE_FIELDS - set(report)
+    if missing:
+        fields = ", ".join(sorted(missing))
+        raise ValueError(f"TimescaleDB performance smoke report is incomplete; missing: {fields}")
 
 
 def current_platform() -> str:
@@ -332,6 +367,54 @@ def _write_report(path: Path, report: dict[str, Any]) -> None:
         output.write(json.dumps(report, indent=2, sort_keys=True) + "\n")
 
 
+def stage_pg_trickle_upgrade_source(report_dir: Path, platform_name: str) -> tuple[Path, dict[str, str]]:
+    assets = {
+        "linux/amd64": (
+            "pg_trickle-0.110.0-pg18-linux-amd64.tar.gz",
+            "0fcd8bf532fa30d05d67a77f184b5da6be7a633b53f141f2599326ba09062a2f",
+        ),
+        "linux/arm64": (
+            "pg_trickle-0.110.0-pg18-linux-arm64.tar.gz",
+            "4f2aac90e52d4f786ef265b3c4da500c9d05b1ded0038d795738664d89da6141",
+        ),
+    }
+    try:
+        asset, expected_sha256 = assets[platform_name]
+    except KeyError as error:
+        raise ValueError(f"no verified v0.110.0 upgrade package for {platform_name}") from error
+
+    input_dir = report_dir / "upgrade-input"
+    if input_dir.exists():
+        raise FileExistsError(f"refusing to overwrite historical package evidence: {input_dir}")
+    input_dir.mkdir(parents=True)
+    archive_path = input_dir / asset
+    url = f"https://github.com/trickle-labs/pg-trickle/releases/download/v0.110.0/{asset}"
+    with urllib.request.urlopen(url, timeout=60) as response, archive_path.open("xb") as archive:
+        while chunk := response.read(1024 * 1024):
+            archive.write(chunk)
+    digest = hashlib.sha256(archive_path.read_bytes()).hexdigest()
+    if digest != expected_sha256:
+        raise ValueError(f"published v0.110.0 package digest mismatch: expected {expected_sha256}, got {digest}")
+
+    package_dir = input_dir / "package"
+    package_dir.mkdir()
+    subprocess.run(
+        ["tar", "xzf", str(archive_path), "-C", str(package_dir), "--strip-components=1"],
+        cwd=ROOT,
+        check=True,
+    )
+    library = package_dir / "lib/pg_trickle.so"
+    control = package_dir / "extension/pg_trickle.control"
+    if not library.is_file() or not control.is_file() or "default_version = '0.110.0'" not in control.read_text(encoding="utf-8"):
+        raise ValueError("verified v0.110.0 package does not contain its expected library and control file")
+    return package_dir, {
+        "version": "0.110.0",
+        "asset": asset,
+        "url": url,
+        "archive_sha256": digest,
+    }
+
+
 def run_configuration(
     *,
     matrix: dict[str, Any],
@@ -409,8 +492,14 @@ def run_configuration(
     env["PGT_RELEASE_ATTESTATION_PATH"] = str(report_dir / "installation.json")
     performance_path = report_dir / "performance-smoke.json"
     env["PGT_TIMESCALEDB_SMOKE_PATH"] = str(performance_path)
+    policy_evidence_path = report_dir / "autonomous-policy-evidence.json"
+    env["PGT_TIMESCALEDB_POLICY_EVIDENCE_PATH"] = str(policy_evidence_path)
     env["PGT_RELEASE_MIN_POSTMASTER_START_EPOCH"] = str(time.time())
     env["PGT_EXPECTED_POSTGRES_VERSION"] = config["postgres_version"]
+    historical_package = None
+    if "e2e_timescaledb_recovery_tests::test_timescaledb_pg_trickle_upgrade_from_v01100_preserves_pending_cdc" in expected_cases:
+        historical_dir, historical_package = stage_pg_trickle_upgrade_source(report_dir, platform_name)
+        env["PGS_UPGRADE_HISTORICAL_DIR"] = str(historical_dir)
     if config["kind"] == "timescaledb":
         env["TIMESCALEDB_EXPECTED_VERSION"] = config["timescaledb_version"]
     else:
@@ -446,6 +535,7 @@ def run_configuration(
     report_error: str | None = None
     test_counts: dict[str, int] = {"passed": 0, "failed": 0, "skipped": 0}
     performance_smoke: dict[str, Any] | None = None
+    autonomous_policy_evidence: dict[str, Any] | None = None
     try:
         if release_machine:
             attempts = machine_case_attempts(output, expected_cases)
@@ -492,16 +582,18 @@ def run_configuration(
             if not performance_path.is_file():
                 raise ValueError("missing TimescaleDB performance smoke report")
             performance_smoke = json.loads(performance_path.read_text(encoding="utf-8"))
-            required_metrics = {
-                "postgres_version", "source_rows", "logical_chunks", "ingest_throughput_rows_per_second",
-                "total_refresh_duration_ms", "per_batch_refresh_duration_ms", "refresh_latency_median_ms",
-                "refresh_latency_p95_ms", "refresh_strategy_counts", "full_refresh_count",
-                "maintenance_full_refresh_count", "reinitialize_count", "change_buffer_rows_initial",
-                "change_buffer_rows_peak", "change_buffer_rows_final", "metadata_observation_duration_ms",
-                "consumer_frontiers", "source_frontier", "consumer_refresh_cadence_batches",
-            }
-            if not isinstance(performance_smoke, dict) or not required_metrics <= set(performance_smoke):
-                raise ValueError("TimescaleDB performance smoke report is incomplete")
+            validate_timescaledb_performance_smoke(performance_smoke)
+        policy_case = (
+            "e2e_timescaledb_tests::"
+            "test_timescaledb_autonomous_retention_and_columnstore_policies_recover_consumers"
+        )
+        if config["kind"] == "timescaledb" and policy_case in expected_cases:
+            if not policy_evidence_path.is_file():
+                raise ValueError("missing autonomous TimescaleDB policy evidence")
+            policy_evidence = json.loads(policy_evidence_path.read_text(encoding="utf-8"))
+            if not isinstance(policy_evidence, dict):
+                raise ValueError("autonomous TimescaleDB policy evidence is malformed")
+            autonomous_policy_evidence = policy_evidence
     except (ValueError, OSError, KeyError, json.JSONDecodeError) as error:
         report_error = str(error)
 
@@ -517,6 +609,7 @@ def run_configuration(
         "test_source": test_source_identity(),
         "package_archive_sha256": package_sha256 or os.environ.get("PGT_RELEASE_ARTIFACT_SHA256"),
         "package_provenance": package_proof,
+        "historical_upgrade_source": historical_package,
         "installation_attestation_count": installation_count if report_error is None else 0,
         "image": base_proof,
         "runner": {
@@ -528,8 +621,15 @@ def run_configuration(
         "required_cases": expected_cases,
         "excluded_cases": [],
         "observed_cases": observed_cases,
+        "lifecycle_capabilities": lifecycle_capability_results(
+            matrix,
+            config,
+            observed_cases,
+            suite_passed=status == "passed",
+        ),
         "counts": test_counts,
         "performance_smoke": performance_smoke,
+        "autonomous_policy_evidence": autonomous_policy_evidence,
         "retry_count": 0,
         "status": status,
         "exit_code": return_code,
@@ -610,6 +710,12 @@ def main(argv: list[str] | None = None) -> int:
                     "command": [],
                     "required_cases": cases,
                     "observed_cases": [],
+                    "lifecycle_capabilities": lifecycle_capability_results(
+                        matrix,
+                        config,
+                        [],
+                        suite_passed=False,
+                    ),
                     "excluded_cases": [],
                     "counts": {"passed": 0, "failed": 0, "skipped": 0},
                     "performance_smoke": None,

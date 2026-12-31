@@ -1,0 +1,554 @@
+Full E2E run id: full-e2e-10969-1798523666
+[1m[92m   Compiling[0m proc-macro2 v1.0.106
+[1m[92m   Compiling[0m quote v1.0.45
+[1m[92m   Compiling[0m unicode-ident v1.0.24
+[1m[92m   Compiling[0m libc v0.2.191
+[1m[92m   Compiling[0m serde v1.0.230
+[1m[92m   Compiling[0m cfg-if v1.0.4
+[1m[92m   Compiling[0m serde_core v1.0.230
+[1m[92m   Compiling[0m memchr v2.8.0
+[1m[92m   Compiling[0m syn v2.0.117
+[1m[92m   Compiling[0m syn v3.0.5
+[1m[92m   Compiling[0m itoa v1.0.18
+[1m[92m   Compiling[0m once_cell v1.21.4
+[1m[92m   Compiling[0m bytes v1.11.1
+[1m[92m   Compiling[0m pin-project-lite v0.2.17
+[1m[92m   Compiling[0m futures-core v0.3.32
+[1m[92m   Compiling[0m stable_deref_trait v1.2.1
+[1m[92m   Compiling[0m equivalent v1.0.2
+[1m[92m   Compiling[0m socket2 v0.6.3
+[1m[92m   Compiling[0m mio v1.2.0
+[1m[92m   Compiling[0m serde_derive v1.0.230
+[1m[92m   Compiling[0m foldhash v0.2.0
+[1m[92m   Compiling[0m percent-encoding v2.3.2
+[1m[92m   Compiling[0m autocfg v1.5.0
+[1m[92m   Compiling[0m log v0.4.29
+[1m[92m   Compiling[0m litemap v0.8.2
+[1m[92m   Compiling[0m writeable v0.6.3
+[1m[92m   Compiling[0m synstructure v0.13.2
+[1m[92m   Compiling[0m utf8_iter v1.0.4
+[1m[92m   Compiling[0m zmij v1.0.21
+[1m[92m   Compiling[0m icu_normalizer_data v2.2.0
+[1m[92m   Compiling[0m errno v0.3.14
+[1m[92m   Compiling[0m icu_properties_data v2.2.0
+[1m[92m   Compiling[0m futures-io v0.3.32
+[1m[92m   Compiling[0m futures-task v0.3.32
+[1m[92m   Compiling[0m signal-hook-registry v1.4.8
+[1m[92m   Compiling[0m futures-sink v0.3.32
+[1m[92m   Compiling[0m hashbrown v0.17.0
+[1m[92m   Compiling[0m shlex v1.3.0
+[1m[92m   Compiling[0m typenum v1.20.0
+[1m[92m   Compiling[0m slab v0.4.12
+[1m[92m   Compiling[0m find-msvc-tools v0.1.9
+[1m[92m   Compiling[0m zerofrom-derive v0.1.7
+[1m[92m   Compiling[0m yoke-derive v0.8.2
+[1m[92m   Compiling[0m zerovec-derive v0.11.3
+[1m[92m   Compiling[0m displaydoc v0.2.5
+[1m[92m   Compiling[0m smallvec v1.15.1
+[1m[92m   Compiling[0m zerofrom v0.1.7
+[1m[92m   Compiling[0m tokio-macros v2.7.0
+[1m[92m   Compiling[0m yoke v0.8.2
+[1m[92m   Compiling[0m hybrid-array v0.4.10
+[1m[92m   Compiling[0m zerotrie v0.2.4
+[1m[92m   Compiling[0m either v1.15.0
+[1m[92m   Compiling[0m zerovec v0.11.6
+[1m[92m   Compiling[0m tokio v1.54.2
+[1m[92m   Compiling[0m cc v1.2.60
+[1m[92m   Compiling[0m indexmap v2.14.0
+[1m[92m   Compiling[0m tinystr v0.8.3
+[1m[92m   Compiling[0m icu_locale_core v2.2.0
+[1m[92m   Compiling[0m potential_utf v0.1.5
+[1m[92m   Compiling[0m icu_collections v2.2.0
+[1m[92m   Compiling[0m futures-channel v0.3.32
+[1m[92m   Compiling[0m icu_provider v2.2.0
+[1m[92m   Compiling[0m thiserror v2.0.21
+[1m[92m   Compiling[0m icu_properties v2.2.0
+[1m[92m   Compiling[0m cmov v0.5.3
+[1m[92m   Compiling[0m rand_core v0.10.1
+[1m[92m   Compiling[0m ctutils v0.4.5
+[1m[92m   Compiling[0m crypto-common v0.2.1
+[1m[92m   Compiling[0m block-buffer v0.12.0
+[1m[92m   Compiling[0m futures-macro v0.3.32
+[1m[92m   Compiling[0m thiserror-impl v2.0.21
+[1m[92m   Compiling[0m getrandom v0.4.2
+[1m[92m   Compiling[0m futures-util v0.3.32
+[1m[92m   Compiling[0m tracing-attributes v0.1.31
+[1m[92m   Compiling[0m tracing-core v0.1.36
+[1m[92m   Compiling[0m cpufeatures v0.3.0
+[1m[92m   Compiling[0m tracing v0.1.44
+[1m[92m   Compiling[0m anyhow v1.0.103
+[1m[92m   Compiling[0m tokio-util v0.7.18
+[1m[92m   Compiling[0m http v1.4.0
+[1m[92m   Compiling[0m parking_lot_core v0.9.12
+[1m[92m   Compiling[0m regex-syntax v0.8.10
+[1m[92m   Compiling[0m serde_json v1.0.157
+[1m[92m   Compiling[0m chacha20 v0.10.2
+[1m[92m   Compiling[0m icu_normalizer v2.2.0
+[1m[92m   Compiling[0m num-traits v0.2.19
+[1m[92m   Compiling[0m scopeguard v1.2.0
+[1m[92m   Compiling[0m lock_api v0.4.14
+[1m[92m   Compiling[0m idna_adapter v1.2.1
+[1m[92m   Compiling[0m httparse v1.10.1
+[1m[92m   Compiling[0m idna v1.1.0
+[1m[92m   Compiling[0m http-body v1.0.1
+[1m[92m   Compiling[0m form_urlencoded v1.2.3
+[1m[92m   Compiling[0m aho-corasick v1.1.5
+[1m[92m   Compiling[0m fnv v1.0.7
+[1m[92m   Compiling[0m winnow v1.0.2
+[1m[92m   Compiling[0m tinyvec_macros v0.1.1
+[1m[92m   Compiling[0m eyre v0.6.12
+[1m[92m   Compiling[0m bitflags v2.11.1
+[1m[92m   Compiling[0m const-oid v0.10.2
+[1m[92m   Compiling[0m toml_parser v1.1.2+spec-1.1.0
+[1m[92m   Compiling[0m tinyvec v1.11.0
+[1m[92m   Compiling[0m digest v0.11.2
+[1m[92m   Compiling[0m regex-automata v0.4.14
+[1m[92m   Compiling[0m url v2.5.9
+[1m[92m   Compiling[0m anstyle v1.0.14
+[1m[92m   Compiling[0m tower-service v0.3.3
+[1m[92m   Compiling[0m indenter v0.3.4
+[1m[92m   Compiling[0m toml_writer v1.1.1+spec-1.1.0
+[1m[92m   Compiling[0m winnow v0.7.15
+[1m[92m   Compiling[0m regex v1.12.3
+[1m[92m   Compiling[0m unicode-normalization v0.1.25
+[1m[92m   Compiling[0m rand v0.10.1
+[1m[92m   Compiling[0m ring v0.17.14
+[1m[92m   Compiling[0m try-lock v0.2.5
+[1m[92m   Compiling[0m unicode-properties v0.1.4
+[1m[92m   Compiling[0m atomic-waker v1.1.2
+[1m[92m   Compiling[0m unicode-bidi v0.3.18
+[1m[92m   Compiling[0m glob v0.3.3
+[1m[92m   Compiling[0m zerocopy v0.8.48
+[1m[92m   Compiling[0m clang-sys v1.8.1
+[1m[92m   Compiling[0m stringprep v0.1.5
+[1m[92m   Compiling[0m h2 v0.4.16
+[1m[92m   Compiling[0m want v0.3.1
+[1m[92m   Compiling[0m zerocopy-derive v0.8.48
+[1m[92m   Compiling[0m async-trait v0.1.89
+[1m[92m   Compiling[0m httpdate v1.0.3
+[1m[92m   Compiling[0m is_ci v1.2.0
+[1m[92m   Compiling[0m zeroize v1.8.2
+[1m[92m   Compiling[0m rustc-hash v2.1.2
+[1m[92m   Compiling[0m base64 v0.22.1
+[1m[92m   Compiling[0m owo-colors v4.3.0
+[1m[92m   Compiling[0m rustls-pki-types v1.14.0
+[1m[92m   Compiling[0m supports-color v3.0.2
+[1m[92m   Compiling[0m tokio-stream v0.1.18
+[1m[92m   Compiling[0m hyper v1.9.0
+[1m[92m   Compiling[0m serde_spanned v1.1.1
+[1m[92m   Compiling[0m toml_datetime v0.7.5+spec-1.1.0
+[1m[92m   Compiling[0m getrandom v0.2.17
+[1m[92m   Compiling[0m crossbeam-utils v0.8.21
+[1m[92m   Compiling[0m minimal-lexical v0.2.1
+[1m[92m   Compiling[0m untrusted v0.9.0
+[1m[92m   Compiling[0m foldhash v0.1.5
+[1m[92m   Compiling[0m nom v7.1.3
+[1m[92m   Compiling[0m hashbrown v0.15.5
+[1m[92m   Compiling[0m toml v0.9.12+spec-1.1.0
+[1m[92m   Compiling[0m hyper-util v0.1.20
+[1m[92m   Compiling[0m hmac v0.13.0
+[1m[92m   Compiling[0m sha2 v0.11.3
+[1m[92m   Compiling[0m http-body-util v0.1.3
+[1m[92m   Compiling[0m pathsearch v0.2.0
+[1m[92m   Compiling[0m libloading v0.8.9
+[1m[92m   Compiling[0m rustix v1.1.6
+[1m[92m   Compiling[0m bindgen v0.72.1
+[1m[92m   Compiling[0m sync_wrapper v1.0.2
+[1m[92m   Compiling[0m tower-layer v0.3.3
+[1m[92m   Compiling[0m fixedbitset v0.5.7
+[1m[92m   Compiling[0m unicode-width v0.2.2
+[1m[92m   Compiling[0m rustls v0.23.46
+[1m[92m   Compiling[0m same-file v1.0.6
+[1m[92m   Compiling[0m walkdir v2.5.0
+[1m[92m   Compiling[0m annotate-snippets v0.11.5
+[1m[92m   Compiling[0m parking_lot v0.12.5
+[1m[92m   Compiling[0m cexpr v0.6.0
+[1m[92m   Compiling[0m cargo_toml v0.22.3
+[1m[92m   Compiling[0m md-5 v0.11.0
+[1m[92m   Compiling[0m itertools v0.14.0
+[1m[92m   Compiling[0m itertools v0.13.0
+[1m[92m   Compiling[0m getrandom v0.3.4
+[1m[92m   Compiling[0m allocator-api2 v0.2.21
+[1m[92m   Compiling[0m subtle v2.6.1
+[1m[92m   Compiling[0m hex v0.4.3
+[1m[92m   Compiling[0m unicode-segmentation v1.13.2
+[1m[92m   Compiling[0m mime v0.3.17
+[1m[92m   Compiling[0m byteorder v1.5.0
+[1m[92m   Compiling[0m linux-raw-sys v0.12.1
+[1m[92m   Compiling[0m convert_case v0.8.0
+[1m[92m   Compiling[0m axum-core v0.5.6
+[1m[92m   Compiling[0m hashbrown v0.16.1
+[1m[92m   Compiling[0m prost-derive v0.14.3
+[1m[92m   Compiling[0m pgrx-pg-config v0.18.0
+[1m[92m   Compiling[0m tower v0.5.3
+[1m[92m   Compiling[0m pin-project-internal v1.1.11
+[1m[92m   Compiling[0m crc-catalog v2.4.0
+[1m[92m   Compiling[0m syn_verus v2.0.96 (https://github.com/verus-lang/verus?rev=2e59154#2e591548)
+[1m[92m   Compiling[0m matchit v0.8.4
+[1m[92m   Compiling[0m heck v0.5.0
+[1m[92m   Compiling[0m parking v2.2.1
+[1m[92m   Compiling[0m unescape v0.1.0
+[1m[92m   Compiling[0m event-listener v5.4.2
+[1m[92m   Compiling[0m axum v0.8.9
+[1m[92m   Compiling[0m pin-project v1.1.11
+[1m[92m   Compiling[0m crc v3.4.0
+[1m[92m   Compiling[0m pgrx-bindgen v0.18.0
+[1m[92m   Compiling[0m prost v0.14.3
+[1m[92m   Compiling[0m hashlink v0.11.0
+[1m[92m   Compiling[0m petgraph v0.8.3
+[1m[92m   Compiling[0m hyper-timeout v0.5.2
+[1m[92m   Compiling[0m num-integer v0.1.46
+[1m[92m   Compiling[0m cee-scape v0.2.0
+[1m[92m   Compiling[0m whoami v2.1.1
+[1m[92m   Compiling[0m radium v0.7.0
+[1m[92m   Compiling[0m ident_case v1.0.1
+[1m[92m   Compiling[0m siphasher v1.0.2
+[1m[92m   Compiling[0m base64 v0.23.1
+[1m[92m   Compiling[0m strsim v0.11.1
+[1m[92m   Compiling[0m fallible-iterator v0.2.0
+[1m[92m   Compiling[0m darling_core v0.23.0
+[1m[92m   Compiling[0m postgres-protocol v0.6.13
+[1m[92m   Compiling[0m pgrx-sql-entity-graph v0.18.0
+[1m[92m   Compiling[0m phf_shared v0.13.1
+[1m[92m   Compiling[0m tonic v0.14.5
+[1m[92m   Compiling[0m rand_core v0.9.5
+[1m[92m   Compiling[0m pgrx-pg-sys v0.18.0 (/home/runner/work/pg-trickle/pg-trickle/vendor/pgrx-pg-sys)
+[1m[92m   Compiling[0m rustls-webpki v0.103.16
+[1m[92m   Compiling[0m ppv-lite86 v0.2.21
+[1m[92m   Compiling[0m ureq-proto v0.6.0
+[1m[92m   Compiling[0m indexmap v1.9.3
+[1m[92m   Compiling[0m powerfmt v0.2.0
+[1m[92m   Compiling[0m utf8-zero v0.8.1
+[1m[92m   Compiling[0m prettyplease_verus v0.2.29 (https://github.com/verus-lang/verus?rev=2e59154#2e591548)
+[1m[92m   Compiling[0m tap v1.0.1
+[1m[92m   Compiling[0m bollard-buildkit-proto v0.7.0
+[1m[92m   Compiling[0m crossbeam-epoch v0.9.20
+[1m[92m   Compiling[0m portable-atomic v1.13.1
+[1m[92m   Compiling[0m wyz v0.5.1
+[1m[92m   Compiling[0m ureq v3.3.0
+[1m[92m   Compiling[0m deranged v0.5.8
+[1m[92m   Compiling[0m rand_chacha v0.9.0
+[1m[92m   Compiling[0m pgrx-macros v0.18.0
+[1m[92m   Compiling[0m crossbeam-queue v0.3.12
+[1m[92m   Compiling[0m futures-intrusive v0.5.0
+[1m[92m   Compiling[0m tonic-prost v0.14.5
+[1m[92m   Compiling[0m darling_macro v0.23.0
+[1m[92m   Compiling[0m phf v0.13.1
+[1m[92m   Compiling[0m postgres-types v0.2.15
+[1m[92m   Compiling[0m num-bigint v0.4.6
+[1m[92m   Compiling[0m prost-types v0.14.3
+[1m[92m   Compiling[0m structmeta-derive v0.3.0
+[1m[92m   Compiling[0m enum-map-derive v0.17.0
+[1m[92m   Compiling[0m num-conv v0.2.1
+[1m[92m   Compiling[0m clap_lex v1.1.0
+[1m[92m   Compiling[0m funty v2.0.0
+[1m[92m   Compiling[0m half v1.8.3
+[1m[92m   Compiling[0m unicode-xid v0.2.6
+[1m[92m   Compiling[0m hashbrown v0.12.3
+[1m[92m   Compiling[0m thiserror v1.0.69
+[1m[92m   Compiling[0m camino v1.2.2
+[1m[92m   Compiling[0m time-core v0.1.8
+[1m[92m   Compiling[0m dotenvy v0.15.7
+[1m[92m   Compiling[0m time v0.3.47
+[1m[92m   Compiling[0m bitvec v1.0.1
+[1m[92m   Compiling[0m sqlx-core v0.9.1
+[1m[92m   Compiling[0m serde_cbor v0.11.2
+[1m[92m   Compiling[0m synstructure v0.13.0 (https://github.com/mystor/synstructure.git?rev=1079497eb2bea252433dac53afe41291d8779641#1079497e)
+[1m[92m   Compiling[0m structmeta v0.3.0
+[1m[92m   Compiling[0m clap_builder v4.6.0
+[1m[92m   Compiling[0m enum-map v2.7.3
+[1m[92m   Compiling[0m hkdf v0.13.0
+[1m[92m   Compiling[0m num-rational v0.4.2
+[1m[92m   Compiling[0m tokio-postgres v0.7.19
+[1m[92m   Compiling[0m atoi v2.0.0
+[1m[92m   Compiling[0m darling v0.23.0
+[1m[92m   Compiling[0m rand v0.9.4
+[1m[92m   Compiling[0m tokio-rustls v0.26.4
+[1m[92m   Compiling[0m num-iter v0.1.45
+[1m[92m   Compiling[0m clap_derive v4.6.1
+[1m[92m   Compiling[0m num-complex v0.4.6
+[1m[92m   Compiling[0m uuid v1.23.1
+[1m[92m   Compiling[0m thiserror-impl v1.0.69
+[1m[92m   Compiling[0m serde_repr v0.1.20
+[1m[92m   Compiling[0m async-stream-impl v0.3.6
+[1m[92m   Compiling[0m fastrand v2.4.1
+[1m[92m   Compiling[0m jiff-core v1.1.1
+[1m[92m   Compiling[0m vstd v0.1.0 (https://github.com/verus-lang/verus?rev=2e59154#2e591548)
+[1m[92m   Compiling[0m ryu v1.0.23
+[1m[92m   Compiling[0m seahash v4.1.0
+[1m[92m   Compiling[0m rayon-core v1.13.0
+[1m[92m   Compiling[0m openssl-probe v0.2.1
+[1m[92m   Compiling[0m sqlx-postgres v0.9.1
+[1m[92m   Compiling[0m rustls-native-certs v0.8.3
+[1m[92m   Compiling[0m jiff v1.1.1
+[1m[92m   Compiling[0m serde_urlencoded v0.7.1
+[1m[92m   Compiling[0m tempfile v3.27.0
+[1m[92m   Compiling[0m clap v4.6.1
+[1m[92m   Compiling[0m async-stream v0.3.6
+[1m[92m   Compiling[0m bollard-stubs v1.52.1-rc.29.1.3
+[1m[92m   Compiling[0m num v0.4.3
+[1m[92m   Compiling[0m hyper-rustls v0.27.9
+[1m[92m   Compiling[0m crossbeam-deque v0.8.6
+[1m[92m   Compiling[0m builtin_macros v0.1.0 (https://github.com/verus-lang/verus?rev=2e59154#2e591548)
+[1m[92m   Compiling[0m postgres v0.19.15
+[1m[92m   Compiling[0m serde_with_macros v3.18.0
+[1m[92m   Compiling[0m parse-display-derive v0.9.1
+[1m[92m   Compiling[0m state_machines_macros v0.1.0 (https://github.com/verus-lang/verus?rev=2e59154#2e591548)
+[1m[33mwarning[0m: pgrx-pg-sys@0.18.0: In file included from /usr/include/postgresql/18/server/access/htup_details.h:21,
+[1m[33mwarning[0m: pgrx-pg-sys@0.18.0:                  from /usr/include/postgresql/18/server/executor/tuptable.h:18,
+[1m[33mwarning[0m: pgrx-pg-sys@0.18.0:                  from /usr/include/postgresql/18/server/access/tupconvert.h:20,
+[1m[33mwarning[0m: pgrx-pg-sys@0.18.0:                  from /usr/include/postgresql/18/server/nodes/execnodes.h:32,
+[1m[33mwarning[0m: pgrx-pg-sys@0.18.0:                  from /usr/include/postgresql/18/server/executor/execdesc.h:18,
+[1m[33mwarning[0m: pgrx-pg-sys@0.18.0:                  from /usr/include/postgresql/18/server/executor/executor.h:17,
+[1m[33mwarning[0m: pgrx-pg-sys@0.18.0:                  from /usr/include/postgresql/18/server/funcapi.h:21,
+[1m[33mwarning[0m: pgrx-pg-sys@0.18.0:                  from /home/runner/work/pg-trickle/pg-trickle/vendor/pgrx-pg-sys/include/pg18.h:14,
+[1m[33mwarning[0m: pgrx-pg-sys@0.18.0:                  from /home/runner/work/pg-trickle/pg-trickle/target/debug/build/pgrx-pg-sys/583c353b1ae7d0db/out/pgrx-cshim-static-pg18.c:1,
+[1m[33mwarning[0m: pgrx-pg-sys@0.18.0:                  from /home/runner/work/pg-trickle/pg-trickle/target/debug/build/pgrx-pg-sys/583c353b1ae7d0db/out/pgrx-cshim.c:15:
+[1m[33mwarning[0m: pgrx-pg-sys@0.18.0: /usr/include/postgresql/18/server/storage/bufpage.h: In function 'PageValidateSpecialPointer':
+[1m[33mwarning[0m: pgrx-pg-sys@0.18.0: /usr/include/postgresql/18/server/storage/bufpage.h:329:44: warning: unused parameter 'page' [-Wunused-parameter]
+[1m[33mwarning[0m: pgrx-pg-sys@0.18.0:   329 | PageValidateSpecialPointer(const PageData *page)
+[1m[33mwarning[0m: pgrx-pg-sys@0.18.0:       |                            ~~~~~~~~~~~~~~~~^~~~
+[1m[33mwarning[0m: pgrx-pg-sys@0.18.0: In file included from /usr/include/postgresql/18/server/nodes/execnodes.h:35:
+[1m[33mwarning[0m: pgrx-pg-sys@0.18.0: /usr/include/postgresql/18/server/lib/ilist.h: In function 'dlist_next_node':
+[1m[33mwarning[0m: pgrx-pg-sys@0.18.0: /usr/include/postgresql/18/server/lib/ilist.h:537:29: warning: unused parameter 'head' [-Wunused-parameter]
+[1m[33mwarning[0m: pgrx-pg-sys@0.18.0:   537 | dlist_next_node(dlist_head *head, dlist_node *node)
+[1m[33mwarning[0m: pgrx-pg-sys@0.18.0:       |                 ~~~~~~~~~~~~^~~~
+[1m[33mwarning[0m: pgrx-pg-sys@0.18.0: /usr/include/postgresql/18/server/lib/ilist.h: In function 'dlist_prev_node':
+[1m[33mwarning[0m: pgrx-pg-sys@0.18.0: /usr/include/postgresql/18/server/lib/ilist.h:547:29: warning: unused parameter 'head' [-Wunused-parameter]
+[1m[33mwarning[0m: pgrx-pg-sys@0.18.0:   547 | dlist_prev_node(dlist_head *head, dlist_node *node)
+[1m[33mwarning[0m: pgrx-pg-sys@0.18.0:       |                 ~~~~~~~~~~~~^~~~
+[1m[33mwarning[0m: pgrx-pg-sys@0.18.0: /usr/include/postgresql/18/server/lib/ilist.h: In function 'slist_next_node':
+[1m[33mwarning[0m: pgrx-pg-sys@0.18.0: /usr/include/postgresql/18/server/lib/ilist.h:1054:29: warning: unused parameter 'head' [-Wunused-parameter]
+[1m[33mwarning[0m: pgrx-pg-sys@0.18.0:  1054 | slist_next_node(slist_head *head, slist_node *node)
+[1m[33mwarning[0m: pgrx-pg-sys@0.18.0:       |                 ~~~~~~~~~~~~^~~~
+[1m[33mwarning[0m: pgrx-pg-sys@0.18.0: In file included from /usr/include/postgresql/18/server/storage/read_stream.h:17,
+[1m[33mwarning[0m: pgrx-pg-sys@0.18.0:                  from /usr/include/postgresql/18/server/access/tableam.h:24,
+[1m[33mwarning[0m: pgrx-pg-sys@0.18.0:                  from /usr/include/postgresql/18/server/access/heapam.h:23,
+[1m[33mwarning[0m: pgrx-pg-sys@0.18.0:                  from /home/runner/work/pg-trickle/pg-trickle/vendor/pgrx-pg-sys/include/pg18.h:25:
+[1m[33mwarning[0m: pgrx-pg-sys@0.18.0: /usr/include/postgresql/18/server/storage/bufmgr.h: In function 'BufferGetPageSize':
+[1m[33mwarning[0m: pgrx-pg-sys@0.18.0: /usr/include/postgresql/18/server/storage/bufmgr.h:406:26: warning: unused parameter 'buffer' [-Wunused-parameter]
+[1m[33mwarning[0m: pgrx-pg-sys@0.18.0:   406 | BufferGetPageSize(Buffer buffer)
+[1m[33mwarning[0m: pgrx-pg-sys@0.18.0:       |                   ~~~~~~~^~~~~~
+[1m[92m   Compiling[0m xattr v1.6.1
+[1m[92m   Compiling[0m hyperlocal v0.9.1
+[1m[92m   Compiling[0m half v2.7.1
+[1m[92m   Compiling[0m futures-executor v0.3.32
+[1m[92m   Compiling[0m cargo-platform v0.1.9
+[1m[92m   Compiling[0m semver v1.0.28
+[1m[92m   Compiling[0m filetime v0.2.27
+[1m[92m   Compiling[0m pg_trickle v0.111.0 (/home/runner/work/pg-trickle/pg-trickle)
+[1m[92m   Compiling[0m base64 v0.21.7
+[1m[92m   Compiling[0m builtin v0.1.0 (https://github.com/verus-lang/verus?rev=2e59154#2e591548)
+[1m[92m   Compiling[0m ciborium-io v0.2.2
+[1m[92m   Compiling[0m plotters-backend v0.3.7
+[1m[92m   Compiling[0m home v0.5.12
+[1m[92m   Compiling[0m plotters-svg v0.3.7
+[1m[92m   Compiling[0m ciborium-ll v0.2.2
+[1m[92m   Compiling[0m docker_credential v1.3.2
+[1m[92m   Compiling[0m bollard v0.20.2
+[1m[92m   Compiling[0m astral-tokio-tar v0.6.2
+[1m[92m   Compiling[0m cargo_metadata v0.18.1
+[1m[92m   Compiling[0m futures v0.3.32
+[1m[92m   Compiling[0m parse-display v0.9.1
+[1m[92m   Compiling[0m serde_with v3.18.0
+[1m[92m   Compiling[0m pgrx v0.18.0
+[1m[92m   Compiling[0m sqlx-macros-core v0.9.1
+[1m[92m   Compiling[0m croner v5.0.2
+[1m[92m   Compiling[0m ferroid v2.0.0
+[1m[92m   Compiling[0m itertools v0.10.5
+[1m[92m   Compiling[0m lru v0.19.2
+[1m[92m   Compiling[0m wait-timeout v0.2.1
+[1m[92m   Compiling[0m etcetera v0.11.0
+[1m[92m   Compiling[0m quick-error v1.2.3
+[1m[92m   Compiling[0m xxhash-rust v0.8.21
+[1m[92m   Compiling[0m bit-vec v0.10.2
+[1m[92m   Compiling[0m cast v0.3.0
+[1m[92m   Compiling[0m bit-set v0.11.1
+[1m[92m   Compiling[0m criterion-plot v0.5.0
+[1m[92m   Compiling[0m rusty-fork v0.3.1
+[1m[92m   Compiling[0m testcontainers v0.27.3
+[1m[92m   Compiling[0m sqlx-macros v0.9.1
+[1m[92m   Compiling[0m rayon v1.12.0
+[1m[92m   Compiling[0m clap-cargo v0.14.1
+[1m[92m   Compiling[0m ciborium v0.2.2
+[1m[92m   Compiling[0m plotters v0.3.7
+[1m[92m   Compiling[0m tinytemplate v1.2.1
+[1m[92m   Compiling[0m rand_xorshift v0.5.0
+[1m[92m   Compiling[0m sysinfo v0.34.2
+[1m[92m   Compiling[0m is-terminal v0.4.17
+[1m[92m   Compiling[0m anes v0.1.6
+[1m[92m   Compiling[0m oorandom v11.1.5
+[1m[92m   Compiling[0m core_detect v1.0.0
+[1m[92m   Compiling[0m unarray v0.1.4
+[1m[92m   Compiling[0m proptest v1.12.0
+[1m[92m   Compiling[0m pgrx-tests v0.18.0
+[1m[92m   Compiling[0m criterion v0.5.1
+[1m[92m   Compiling[0m sqlx v0.9.1
+[1m[92m   Compiling[0m testcontainers-modules v0.15.0
+[1m[92m   Compiling[0m regex-lite v0.1.9
+[1m[92m    Finished[0m `test` profile [unoptimized + debuginfo] target(s) in 1m 47s
+────────────
+[32;1m Nextest run[0m ID [1me616326e-ab13-489d-b2aa-5d9373e0496c[0m with nextest profile: [1mdefault[0m
+[32;1m    Starting[0m [1m37[0m tests across [1m5[0m binaries ([1m24[0m tests [33;1mskipped[0m)
+{"type":"suite","event":"started","test_count":2,"nextest":{"crate":"pg_trickle","test_binary":"e2e_hypertable_tests","kind":"test"}}
+{"type":"test","event":"started","name":"pg_trickle::e2e_hypertable_tests$test_timescaledb_hypertable_wal_admission_blocked_and_conversion_recovers"}
+{"type":"suite","event":"ok","passed":0,"failed":0,"ignored":2,"measured":0,"filtered_out":12,"exec_time":0,"nextest":{"crate":"pg_trickle","test_binary":"e2e_hypertable_tests","kind":"test"}}
+{"type":"suite","event":"started","test_count":2,"nextest":{"crate":"pg_trickle","test_binary":"e2e_hypertable_tests","kind":"test"}}
+{"type":"test","event":"started","name":"pg_trickle::e2e_hypertable_tests$test_timescaledb_hypertable_immediate_rejected_and_conversion_contained"}
+{"type":"suite","event":"ok","passed":0,"failed":0,"ignored":2,"measured":0,"filtered_out":12,"exec_time":0,"nextest":{"crate":"pg_trickle","test_binary":"e2e_hypertable_tests","kind":"test"}}
+[32;1m        PASS[0m [   9.108s] ( 1/37) [35;1mpg_trickle::e2e_hypertable_tests[0m [34;1mtest_timescaledb_hypertable_wal_admission_blocked_and_conversion_recovers[0m
+{"type":"suite","event":"started","test_count":2,"nextest":{"crate":"pg_trickle","test_binary":"e2e_hypertable_tests","kind":"test"}}
+{"type":"test","event":"ok","name":"pg_trickle::e2e_hypertable_tests$test_timescaledb_hypertable_wal_admission_blocked_and_conversion_recovers","exec_time":9.108414901}
+{"type":"suite","event":"started","test_count":6,"nextest":{"crate":"pg_trickle","test_binary":"e2e_timescaledb_composition_tests","kind":"test"}}
+{"type":"test","event":"started","name":"pg_trickle::e2e_timescaledb_composition_tests$test_timescaledb_composition_autonomous_retention_recovers_rollups"}
+{"type":"suite","event":"ok","passed":0,"failed":0,"ignored":6,"measured":0,"filtered_out":3,"exec_time":0,"nextest":{"crate":"pg_trickle","test_binary":"e2e_timescaledb_composition_tests","kind":"test"}}
+[32;1m        PASS[0m [   9.594s] ( 2/37) [35;1mpg_trickle::e2e_hypertable_tests[0m [34;1mtest_timescaledb_hypertable_immediate_rejected_and_conversion_contained[0m
+{"type":"test","event":"ok","name":"pg_trickle::e2e_hypertable_tests$test_timescaledb_hypertable_immediate_rejected_and_conversion_contained","exec_time":9.593835556}
+{"type":"suite","event":"started","test_count":6,"nextest":{"crate":"pg_trickle","test_binary":"e2e_timescaledb_composition_tests","kind":"test"}}
+{"type":"test","event":"started","name":"pg_trickle::e2e_timescaledb_composition_tests$test_timescaledb_composition_full_gapfill_tracks_late_data_and_removal"}
+{"type":"suite","event":"ok","passed":0,"failed":0,"ignored":6,"measured":0,"filtered_out":3,"exec_time":0,"nextest":{"crate":"pg_trickle","test_binary":"e2e_timescaledb_composition_tests","kind":"test"}}
+[32;1m        PASS[0m [   4.003s] ( 3/37) [35;1mpg_trickle::e2e_timescaledb_composition_tests[0m [34;1mtest_timescaledb_composition_full_gapfill_tracks_late_data_and_removal[0m
+{"type":"suite","event":"started","test_count":6,"nextest":{"crate":"pg_trickle","test_binary":"e2e_timescaledb_composition_tests","kind":"test"}}
+{"type":"test","event":"ok","name":"pg_trickle::e2e_timescaledb_composition_tests$test_timescaledb_composition_full_gapfill_tracks_late_data_and_removal","exec_time":4.002791599}
+{"type":"test","event":"started","name":"pg_trickle::e2e_timescaledb_composition_tests$test_timescaledb_composition_non_aligned_removal_recovers_then_diffs"}
+[32;1m        PASS[0m [   2.137s] ( 4/37) [35;1mpg_trickle::e2e_timescaledb_composition_tests[0m [34;1mtest_timescaledb_composition_non_aligned_removal_recovers_then_diffs[0m
+{"type":"test","event":"ok","name":"pg_trickle::e2e_timescaledb_composition_tests$test_timescaledb_composition_non_aligned_removal_recovers_then_diffs","exec_time":2.136542998}
+{"type":"test","event":"started","name":"pg_trickle::e2e_timescaledb_composition_tests$test_timescaledb_composition_rollups_survive_lifecycle_and_restart"}
+[32;1m        PASS[0m [   7.978s] ( 5/37) [35;1mpg_trickle::e2e_timescaledb_composition_tests[0m [34;1mtest_timescaledb_composition_autonomous_retention_recovers_rollups[0m
+{"type":"test","event":"ok","name":"pg_trickle::e2e_timescaledb_composition_tests$test_timescaledb_composition_autonomous_retention_recovers_rollups","exec_time":7.977605486}
+{"type":"test","event":"started","name":"pg_trickle::e2e_timescaledb_composition_tests$test_timescaledb_composition_storage_and_attachment_recover_aggregates"}
+[32;1m        PASS[0m [   6.392s] ( 6/37) [35;1mpg_trickle::e2e_timescaledb_composition_tests[0m [34;1mtest_timescaledb_composition_rollups_survive_lifecycle_and_restart[0m
+{"type":"test","event":"ok","name":"pg_trickle::e2e_timescaledb_composition_tests$test_timescaledb_composition_rollups_survive_lifecycle_and_restart","exec_time":6.392045919}
+{"type":"test","event":"started","name":"pg_trickle::e2e_timescaledb_composition_tests$test_timescaledb_composition_typed_bucket_boundaries_remain_differential"}
+[32;1m        PASS[0m [   2.422s] ( 7/37) [35;1mpg_trickle::e2e_timescaledb_composition_tests[0m [34;1mtest_timescaledb_composition_typed_bucket_boundaries_remain_differential[0m
+{"type":"test","event":"ok","name":"pg_trickle::e2e_timescaledb_composition_tests$test_timescaledb_composition_typed_bucket_boundaries_remain_differential","exec_time":2.422058052}
+{"type":"suite","event":"started","test_count":4,"nextest":{"crate":"pg_trickle","test_binary":"e2e_timescaledb_recovery_tests","kind":"test"}}
+{"type":"test","event":"started","name":"pg_trickle::e2e_timescaledb_recovery_tests$test_timescaledb_independent_frontiers_survive_recovery_and_restart"}
+{"type":"suite","event":"ok","passed":0,"failed":0,"ignored":4,"measured":0,"filtered_out":3,"exec_time":0,"nextest":{"crate":"pg_trickle","test_binary":"e2e_timescaledb_recovery_tests","kind":"test"}}
+[32;1m        PASS[0m [   9.740s] ( 8/37) [35;1mpg_trickle::e2e_timescaledb_composition_tests[0m [34;1mtest_timescaledb_composition_storage_and_attachment_recover_aggregates[0m
+{"type":"test","event":"ok","name":"pg_trickle::e2e_timescaledb_composition_tests$test_timescaledb_composition_storage_and_attachment_recover_aggregates","exec_time":9.739595422}
+{"type":"suite","event":"started","test_count":4,"nextest":{"crate":"pg_trickle","test_binary":"e2e_timescaledb_recovery_tests","kind":"test"}}
+{"type":"test","event":"started","name":"pg_trickle::e2e_timescaledb_recovery_tests$test_timescaledb_pg_trickle_upgrade_from_v01100_preserves_pending_cdc"}
+{"type":"suite","event":"ok","passed":0,"failed":0,"ignored":4,"measured":0,"filtered_out":3,"exec_time":0,"nextest":{"crate":"pg_trickle","test_binary":"e2e_timescaledb_recovery_tests","kind":"test"}}
+[32;1m        PASS[0m [   3.456s] ( 9/37) [35;1mpg_trickle::e2e_timescaledb_recovery_tests[0m [34;1mtest_timescaledb_independent_frontiers_survive_recovery_and_restart[0m
+{"type":"suite","event":"started","test_count":4,"nextest":{"crate":"pg_trickle","test_binary":"e2e_timescaledb_recovery_tests","kind":"test"}}
+{"type":"test","event":"ok","name":"pg_trickle::e2e_timescaledb_recovery_tests$test_timescaledb_independent_frontiers_survive_recovery_and_restart","exec_time":3.456417287}
+{"type":"test","event":"started","name":"pg_trickle::e2e_timescaledb_recovery_tests$test_timescaledb_scheduler_resumes_after_restart_with_pending_cdc"}
+[32;1m        PASS[0m [   4.941s] (10/37) [35;1mpg_trickle::e2e_timescaledb_recovery_tests[0m [34;1mtest_timescaledb_scheduler_resumes_after_restart_with_pending_cdc[0m
+{"type":"test","event":"ok","name":"pg_trickle::e2e_timescaledb_recovery_tests$test_timescaledb_scheduler_resumes_after_restart_with_pending_cdc","exec_time":4.940638305}
+{"type":"test","event":"started","name":"pg_trickle::e2e_timescaledb_recovery_tests$test_timescaledb_topology_metadata_scales_with_chunks_and_consumers"}
+[32;1m        PASS[0m [   6.822s] (11/37) [35;1mpg_trickle::e2e_timescaledb_recovery_tests[0m [34;1mtest_timescaledb_pg_trickle_upgrade_from_v01100_preserves_pending_cdc[0m
+{"type":"test","event":"ok","name":"pg_trickle::e2e_timescaledb_recovery_tests$test_timescaledb_pg_trickle_upgrade_from_v01100_preserves_pending_cdc","exec_time":6.822247086}
+{"type":"suite","event":"started","test_count":9,"nextest":{"crate":"pg_trickle","test_binary":"e2e_timescaledb_sql_tests","kind":"test"}}
+{"type":"test","event":"started","name":"pg_trickle::e2e_timescaledb_sql_tests$test_timescaledb_retention_alignment"}
+{"type":"suite","event":"ok","passed":0,"failed":0,"ignored":9,"measured":0,"filtered_out":3,"exec_time":0,"nextest":{"crate":"pg_trickle","test_binary":"e2e_timescaledb_sql_tests","kind":"test"}}
+[32;1m        PASS[0m [   2.257s] (12/37) [35;1mpg_trickle::e2e_timescaledb_sql_tests[0m [34;1mtest_timescaledb_retention_alignment[0m
+{"type":"suite","event":"started","test_count":9,"nextest":{"crate":"pg_trickle","test_binary":"e2e_timescaledb_sql_tests","kind":"test"}}
+{"type":"test","event":"ok","name":"pg_trickle::e2e_timescaledb_sql_tests$test_timescaledb_retention_alignment","exec_time":2.257310917}
+{"type":"test","event":"started","name":"pg_trickle::e2e_timescaledb_sql_tests$test_timescaledb_retention_dimensions"}
+[32;1m        PASS[0m [   2.473s] (13/37) [35;1mpg_trickle::e2e_timescaledb_sql_tests[0m [34;1mtest_timescaledb_retention_dimensions[0m
+{"type":"test","event":"ok","name":"pg_trickle::e2e_timescaledb_sql_tests$test_timescaledb_retention_dimensions","exec_time":2.473055032}
+{"type":"test","event":"started","name":"pg_trickle::e2e_timescaledb_sql_tests$test_timescaledb_sql_aggregate_contract"}
+[32;1m        PASS[0m [   3.172s] (14/37) [35;1mpg_trickle::e2e_timescaledb_sql_tests[0m [34;1mtest_timescaledb_sql_aggregate_contract[0m
+{"type":"test","event":"ok","name":"pg_trickle::e2e_timescaledb_sql_tests$test_timescaledb_sql_aggregate_contract","exec_time":3.171788927}
+{"type":"test","event":"started","name":"pg_trickle::e2e_timescaledb_sql_tests$test_timescaledb_sql_boundaries"}
+[32;1m        PASS[0m [   8.791s] (15/37) [35;1mpg_trickle::e2e_timescaledb_recovery_tests[0m [34;1mtest_timescaledb_topology_metadata_scales_with_chunks_and_consumers[0m
+{"type":"test","event":"ok","name":"pg_trickle::e2e_timescaledb_recovery_tests$test_timescaledb_topology_metadata_scales_with_chunks_and_consumers","exec_time":8.791145651}
+{"type":"test","event":"started","name":"pg_trickle::e2e_timescaledb_sql_tests$test_timescaledb_sql_gapfill"}
+[32;1m        PASS[0m [   3.927s] (16/37) [35;1mpg_trickle::e2e_timescaledb_sql_tests[0m [34;1mtest_timescaledb_sql_boundaries[0m
+{"type":"test","event":"ok","name":"pg_trickle::e2e_timescaledb_sql_tests$test_timescaledb_sql_boundaries","exec_time":3.927348687}
+{"type":"test","event":"started","name":"pg_trickle::e2e_timescaledb_sql_tests$test_timescaledb_sql_identity"}
+[32;1m        PASS[0m [   4.665s] (17/37) [35;1mpg_trickle::e2e_timescaledb_sql_tests[0m [34;1mtest_timescaledb_sql_gapfill[0m
+{"type":"test","event":"ok","name":"pg_trickle::e2e_timescaledb_sql_tests$test_timescaledb_sql_gapfill","exec_time":4.665355782}
+{"type":"test","event":"started","name":"pg_trickle::e2e_timescaledb_sql_tests$test_timescaledb_sql_joins_and_cascade"}
+[32;1m        PASS[0m [   3.374s] (18/37) [35;1mpg_trickle::e2e_timescaledb_sql_tests[0m [34;1mtest_timescaledb_sql_identity[0m
+{"type":"test","event":"ok","name":"pg_trickle::e2e_timescaledb_sql_tests$test_timescaledb_sql_identity","exec_time":3.373527405}
+{"type":"test","event":"started","name":"pg_trickle::e2e_timescaledb_sql_tests$test_timescaledb_sql_rollups"}
+[32;1m        PASS[0m [   3.147s] (19/37) [35;1mpg_trickle::e2e_timescaledb_sql_tests[0m [34;1mtest_timescaledb_sql_joins_and_cascade[0m
+{"type":"test","event":"ok","name":"pg_trickle::e2e_timescaledb_sql_tests$test_timescaledb_sql_joins_and_cascade","exec_time":3.146660978}
+{"type":"test","event":"started","name":"pg_trickle::e2e_timescaledb_sql_tests$test_timescaledb_sql_smoke"}
+[32;1m        PASS[0m [   7.487s] (20/37) [35;1mpg_trickle::e2e_timescaledb_sql_tests[0m [34;1mtest_timescaledb_sql_smoke[0m
+{"type":"test","event":"ok","name":"pg_trickle::e2e_timescaledb_sql_tests$test_timescaledb_sql_smoke","exec_time":7.487129582}
+{"type":"suite","event":"started","test_count":16,"nextest":{"crate":"pg_trickle","test_binary":"e2e_timescaledb_tests","kind":"test"}}
+{"type":"test","event":"started","name":"pg_trickle::e2e_timescaledb_tests$test_timescaledb_autonomous_retention_and_columnstore_policies_recover_consumers"}
+{"type":"suite","event":"ok","passed":0,"failed":0,"ignored":16,"measured":0,"filtered_out":3,"exec_time":0,"nextest":{"crate":"pg_trickle","test_binary":"e2e_timescaledb_tests","kind":"test"}}
+[32;1m        PASS[0m [   5.514s] (21/37) [35;1mpg_trickle::e2e_timescaledb_tests[0m [34;1mtest_timescaledb_autonomous_retention_and_columnstore_policies_recover_consumers[0m
+{"type":"suite","event":"started","test_count":16,"nextest":{"crate":"pg_trickle","test_binary":"e2e_timescaledb_tests","kind":"test"}}
+{"type":"test","event":"ok","name":"pg_trickle::e2e_timescaledb_tests$test_timescaledb_autonomous_retention_and_columnstore_policies_recover_consumers","exec_time":5.513583864}
+{"type":"test","event":"started","name":"pg_trickle::e2e_timescaledb_tests$test_timescaledb_cdc_rebuild_fences_dml_before_function_replacement"}
+[32;1m        PASS[0m [   2.651s] (22/37) [35;1mpg_trickle::e2e_timescaledb_tests[0m [34;1mtest_timescaledb_cdc_rebuild_fences_dml_before_function_replacement[0m
+{"type":"test","event":"ok","name":"pg_trickle::e2e_timescaledb_tests$test_timescaledb_cdc_rebuild_fences_dml_before_function_replacement","exec_time":2.65118188}
+{"type":"test","event":"started","name":"pg_trickle::e2e_timescaledb_tests$test_timescaledb_chunk_rollover_differential_vs_uncertain_recovery"}
+[32;1m        PASS[0m [   3.062s] (23/37) [35;1mpg_trickle::e2e_timescaledb_tests[0m [34;1mtest_timescaledb_chunk_rollover_differential_vs_uncertain_recovery[0m
+{"type":"test","event":"ok","name":"pg_trickle::e2e_timescaledb_tests$test_timescaledb_chunk_rollover_differential_vs_uncertain_recovery","exec_time":3.061851127}
+{"type":"test","event":"started","name":"pg_trickle::e2e_timescaledb_tests$test_timescaledb_chunk_rollover_ingest_refresh_smoke"}
+[32;1m        PASS[0m [  20.371s] (24/37) [35;1mpg_trickle::e2e_timescaledb_sql_tests[0m [34;1mtest_timescaledb_sql_rollups[0m
+{"type":"test","event":"ok","name":"pg_trickle::e2e_timescaledb_sql_tests$test_timescaledb_sql_rollups","exec_time":20.37092962}
+{"type":"test","event":"started","name":"pg_trickle::e2e_timescaledb_tests$test_timescaledb_columnstore_mixed_joins_keyless_bulk_and_cascades"}
+[32;1m        PASS[0m [   3.603s] (25/37) [35;1mpg_trickle::e2e_timescaledb_tests[0m [34;1mtest_timescaledb_columnstore_mixed_joins_keyless_bulk_and_cascades[0m
+{"type":"test","event":"ok","name":"pg_trickle::e2e_timescaledb_tests$test_timescaledb_columnstore_mixed_joins_keyless_bulk_and_cascades","exec_time":3.60296567}
+{"type":"test","event":"started","name":"pg_trickle::e2e_timescaledb_tests$test_timescaledb_columnstore_policy_and_conversion_distinguishes_continuity"}
+[32;1m        PASS[0m [   8.907s] (26/37) [35;1mpg_trickle::e2e_timescaledb_tests[0m [34;1mtest_timescaledb_chunk_rollover_ingest_refresh_smoke[0m
+{"type":"test","event":"ok","name":"pg_trickle::e2e_timescaledb_tests$test_timescaledb_chunk_rollover_ingest_refresh_smoke","exec_time":8.906751183}
+{"type":"test","event":"started","name":"pg_trickle::e2e_timescaledb_tests$test_timescaledb_concurrent_chunk_creation_and_refresh_preserve_frontiers"}
+[32;1m        PASS[0m [   4.987s] (27/37) [35;1mpg_trickle::e2e_timescaledb_tests[0m [34;1mtest_timescaledb_columnstore_policy_and_conversion_distinguishes_continuity[0m
+{"type":"test","event":"ok","name":"pg_trickle::e2e_timescaledb_tests$test_timescaledb_columnstore_policy_and_conversion_distinguishes_continuity","exec_time":4.986863931}
+{"type":"test","event":"started","name":"pg_trickle::e2e_timescaledb_tests$test_timescaledb_heap_conversion_rename_move_and_rebuild_preserve_capture"}
+[32;1m        PASS[0m [   2.062s] (28/37) [35;1mpg_trickle::e2e_timescaledb_tests[0m [34;1mtest_timescaledb_concurrent_chunk_creation_and_refresh_preserve_frontiers[0m
+{"type":"test","event":"ok","name":"pg_trickle::e2e_timescaledb_tests$test_timescaledb_concurrent_chunk_creation_and_refresh_preserve_frontiers","exec_time":2.062014894}
+{"type":"test","event":"started","name":"pg_trickle::e2e_timescaledb_tests$test_timescaledb_logical_restore_adopts_and_reinitializes_time_bucket_consumers"}
+[32;1m        PASS[0m [   2.649s] (29/37) [35;1mpg_trickle::e2e_timescaledb_tests[0m [34;1mtest_timescaledb_heap_conversion_rename_move_and_rebuild_preserve_capture[0m
+{"type":"test","event":"ok","name":"pg_trickle::e2e_timescaledb_tests$test_timescaledb_heap_conversion_rename_move_and_rebuild_preserve_capture","exec_time":2.649431702}
+{"type":"test","event":"started","name":"pg_trickle::e2e_timescaledb_tests$test_timescaledb_populated_attach_without_source_dml_reinitializes"}
+[32;1m        PASS[0m [   2.807s] (30/37) [35;1mpg_trickle::e2e_timescaledb_tests[0m [34;1mtest_timescaledb_populated_attach_without_source_dml_reinitializes[0m
+{"type":"test","event":"ok","name":"pg_trickle::e2e_timescaledb_tests$test_timescaledb_populated_attach_without_source_dml_reinitializes","exec_time":2.806895348}
+{"type":"test","event":"started","name":"pg_trickle::e2e_timescaledb_tests$test_timescaledb_repro_1656_auto_row_cdc_rebuild_columnstore_and_heap_control"}
+[31;1m        FAIL[0m [   6.169s] (31/37) [35;1mpg_trickle::e2e_timescaledb_tests[0m [34;1mtest_timescaledb_logical_restore_adopts_and_reinitializes_time_bucket_consumers[0m
+[31;1m [0m [31;1moutput[0m [31;1m───[0m
+
+    running 1 test
+    E2E connect attempt 1/30: error communicating with database: Connection reset by peer (os error 104)
+    E2E connect attempt 1/30: error communicating with database: Connection reset by peer (os error 104)
+
+    [0m[31;1mthread 'test_timescaledb_logical_restore_adopts_and_reinitializes_time_bucket_consumers' (26914) panicked at tests/e2e_timescaledb_tests.rs:3451:5:[0m
+    [31;1massertion `left == right` failed[0m
+      left: "\"$user\", public"
+     right: "\"postgres\", public"
+    note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+    test test_timescaledb_logical_restore_adopts_and_reinitializes_time_bucket_consumers ... FAILED
+
+    failures:
+
+    failures:
+        test_timescaledb_logical_restore_adopts_and_reinitializes_time_bucket_consumers
+
+    test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 18 filtered out; finished in 6.16s
+    [0m
+
+{"type":"test","event":"failed","name":"pg_trickle::e2e_timescaledb_tests$test_timescaledb_logical_restore_adopts_and_reinitializes_time_bucket_consumers","exec_time":6.169177926,"stdout":"E2E connect attempt 1/30: error communicating with database: Connection reset by peer (os error 104)\nE2E connect attempt 1/30: error communicating with database: Connection reset by peer (os error 104)\n\nthread 'test_timescaledb_logical_restore_adopts_and_reinitializes_time_bucket_consumers' (26914) panicked at tests/e2e_timescaledb_tests.rs:3451:5:\nassertion `left == right` failed\n  left: \"\\\"$user\\\", public\"\n right: \"\\\"postgres\\\", public\"\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n"}
+{"type":"test","event":"started","name":"pg_trickle::e2e_timescaledb_tests$test_timescaledb_repro_1657_drop_detach_zero_dml_and_detached_write_isolation"}
+[32;1m        PASS[0m [   2.766s] (32/37) [35;1mpg_trickle::e2e_timescaledb_tests[0m [34;1mtest_timescaledb_repro_1656_auto_row_cdc_rebuild_columnstore_and_heap_control[0m
+{"type":"test","event":"ok","name":"pg_trickle::e2e_timescaledb_tests$test_timescaledb_repro_1656_auto_row_cdc_rebuild_columnstore_and_heap_control","exec_time":2.765774096}
+{"type":"test","event":"started","name":"pg_trickle::e2e_timescaledb_tests$test_timescaledb_rollback_concurrency_restart_and_extension_order"}
+[32;1m        PASS[0m [   3.062s] (33/37) [35;1mpg_trickle::e2e_timescaledb_tests[0m [34;1mtest_timescaledb_repro_1657_drop_detach_zero_dml_and_detached_write_isolation[0m
+{"type":"test","event":"ok","name":"pg_trickle::e2e_timescaledb_tests$test_timescaledb_repro_1657_drop_detach_zero_dml_and_detached_write_isolation","exec_time":3.061567053}
+{"type":"test","event":"started","name":"pg_trickle::e2e_timescaledb_tests$test_timescaledb_scheduled_zero_dml_drop_detach_and_concurrency"}
+[32;1m        PASS[0m [   8.924s] (34/37) [35;1mpg_trickle::e2e_timescaledb_tests[0m [34;1mtest_timescaledb_rollback_concurrency_restart_and_extension_order[0m
+{"type":"test","event":"ok","name":"pg_trickle::e2e_timescaledb_tests$test_timescaledb_rollback_concurrency_restart_and_extension_order","exec_time":8.923719973}
+{"type":"test","event":"started","name":"pg_trickle::e2e_timescaledb_tests$test_timescaledb_split_merge_replacement_reinitializes_each_consumer"}
+[32;1m        PASS[0m [   2.863s] (35/37) [35;1mpg_trickle::e2e_timescaledb_tests[0m [34;1mtest_timescaledb_split_merge_replacement_reinitializes_each_consumer[0m
+{"type":"test","event":"ok","name":"pg_trickle::e2e_timescaledb_tests$test_timescaledb_split_merge_replacement_reinitializes_each_consumer","exec_time":2.863289714}
+{"type":"test","event":"started","name":"pg_trickle::e2e_timescaledb_tests$test_timescaledb_trusted_classification_roles_and_negative_controls"}
+[32;1m        PASS[0m [  14.440s] (36/37) [35;1mpg_trickle::e2e_timescaledb_tests[0m [34;1mtest_timescaledb_scheduled_zero_dml_drop_detach_and_concurrency[0m
+{"type":"test","event":"ok","name":"pg_trickle::e2e_timescaledb_tests$test_timescaledb_scheduled_zero_dml_drop_detach_and_concurrency","exec_time":14.439674582}
+[32;1m        PASS[0m [   7.546s] (37/37) [35;1mpg_trickle::e2e_timescaledb_tests[0m [34;1mtest_timescaledb_trusted_classification_roles_and_negative_controls[0m
+{"type":"test","event":"ok","name":"pg_trickle::e2e_timescaledb_tests$test_timescaledb_trusted_classification_roles_and_negative_controls","exec_time":7.545952372}
+────────────
+[31;1m     Summary[0m [ 105.370s] [1m37[0m tests run: [1m36[0m [32;1mpassed[0m, [1m1[0m [31;1mfailed[0m, [1m24[0m [33;1mskipped[0m
+[31;1m        FAIL[0m [   6.169s] (31/37) [35;1mpg_trickle::e2e_timescaledb_tests[0m [34;1mtest_timescaledb_logical_restore_adopts_and_reinitializes_time_bucket_consumers[0m
+{"type":"suite","event":"ok","passed":2,"failed":0,"ignored":2,"measured":0,"filtered_out":10,"exec_time":18.702250457,"nextest":{"crate":"pg_trickle","test_binary":"e2e_hypertable_tests","kind":"test"}}
+{"type":"suite","event":"ok","passed":6,"failed":0,"ignored":6,"measured":0,"filtered_out":18446744073709551613,"exec_time":32.670639476,"nextest":{"crate":"pg_trickle","test_binary":"e2e_timescaledb_composition_tests","kind":"test"}}
+{"type":"suite","event":"ok","passed":4,"failed":0,"ignored":4,"measured":0,"filtered_out":18446744073709551615,"exec_time":24.010448329,"nextest":{"crate":"pg_trickle","test_binary":"e2e_timescaledb_recovery_tests","kind":"test"}}
+{"type":"suite","event":"ok","passed":9,"failed":0,"ignored":9,"measured":0,"filtered_out":18446744073709551610,"exec_time":50.87310693,"nextest":{"crate":"pg_trickle","test_binary":"e2e_timescaledb_sql_tests","kind":"test"}}
+{"type":"suite","event":"failed","passed":15,"failed":1,"ignored":16,"measured":0,"filtered_out":18446744073709551603,"exec_time":82.010695315,"nextest":{"crate":"pg_trickle","test_binary":"e2e_timescaledb_tests","kind":"test"}}
+[31;1merror[0m: test run failed

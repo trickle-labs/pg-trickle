@@ -42,7 +42,7 @@ shift 2 2>/dev/null || true
 EXTRA_ARGS="${*:-}"
 
 # Verify prerequisites
-if ! docker image inspect "${BASE_IMAGE}" &>/dev/null; then
+if ! base_platform=$(docker image inspect "${BASE_IMAGE}" --format '{{.Os}}/{{.Architecture}}'); then
     echo "ERROR: Base image '${BASE_IMAGE}' not found."
     echo "       Run './tests/build_e2e_image.sh' first."
     exit 1
@@ -91,7 +91,14 @@ docker build \
     --build-arg "TO_VERSION=${TO_VERSION}" \
     -f "${SCRIPT_DIR}/Dockerfile.e2e-upgrade" \
     ${EXTRA_ARGS} \
-    "${PROJECT_ROOT}"
+    "${PROJECT_ROOT}" || {
+    status=$?
+    if [[ -n "${DOCKER_DEFAULT_PLATFORM:-}" && "$DOCKER_DEFAULT_PLATFORM" != "$base_platform" ]]; then
+        echo "Base image ${BASE_IMAGE} is ${base_platform}, but DOCKER_DEFAULT_PLATFORM=${DOCKER_DEFAULT_PLATFORM}." >&2
+        echo "To test the existing base, export DOCKER_DEFAULT_PLATFORM=${base_platform} for both build and test." >&2
+    fi
+    exit "$status"
+}
 
 echo ""
 echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"

@@ -1,0 +1,71 @@
+Full E2E run id: full-e2e-69433-1798389880
+warning: pgrx-pg-sys@0.18.0: In file included from /private/tmp/pg-trickle-pr1871/target/debug/build/pgrx-pg-sys/709c2c67096657d0/out/pgrx-cshim.c:15:
+warning: pgrx-pg-sys@0.18.0: In file included from /private/tmp/pg-trickle-pr1871/target/debug/build/pgrx-pg-sys/709c2c67096657d0/out/pgrx-cshim-static-pg18.c:1:
+warning: pgrx-pg-sys@0.18.0: In file included from /private/tmp/pg-trickle-pr1871/vendor/pgrx-pg-sys/include/pg18.h:14:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/funcapi.h:21:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/executor/executor.h:17:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/executor/execdesc.h:18:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/nodes/execnodes.h:32:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/access/tupconvert.h:20:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/executor/tuptable.h:18:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/access/htup_details.h:21:
+warning: pgrx-pg-sys@0.18.0: /opt/homebrew/include/postgresql@18/server/storage/bufpage.h:329:44: warning: unused parameter 'page' [-Wunused-parameter]
+warning: pgrx-pg-sys@0.18.0:   329 | PageValidateSpecialPointer(const PageData *page)
+warning: pgrx-pg-sys@0.18.0:       |                                            ^
+warning: pgrx-pg-sys@0.18.0: In file included from /private/tmp/pg-trickle-pr1871/target/debug/build/pgrx-pg-sys/709c2c67096657d0/out/pgrx-cshim.c:15:
+warning: pgrx-pg-sys@0.18.0: In file included from /private/tmp/pg-trickle-pr1871/target/debug/build/pgrx-pg-sys/709c2c67096657d0/out/pgrx-cshim-static-pg18.c:1:
+warning: pgrx-pg-sys@0.18.0: In file included from /private/tmp/pg-trickle-pr1871/vendor/pgrx-pg-sys/include/pg18.h:14:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/funcapi.h:21:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/executor/executor.h:17:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/executor/execdesc.h:18:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/nodes/execnodes.h:35:
+warning: pgrx-pg-sys@0.18.0: /opt/homebrew/include/postgresql@18/server/lib/ilist.h:537:29: warning: unused parameter 'head' [-Wunused-parameter]
+warning: pgrx-pg-sys@0.18.0:   537 | dlist_next_node(dlist_head *head, dlist_node *node)
+warning: pgrx-pg-sys@0.18.0:       |                             ^
+warning: pgrx-pg-sys@0.18.0: /opt/homebrew/include/postgresql@18/server/lib/ilist.h:547:29: warning: unused parameter 'head' [-Wunused-parameter]
+warning: pgrx-pg-sys@0.18.0:   547 | dlist_prev_node(dlist_head *head, dlist_node *node)
+warning: pgrx-pg-sys@0.18.0:       |                             ^
+warning: pgrx-pg-sys@0.18.0: /opt/homebrew/include/postgresql@18/server/lib/ilist.h:1054:29: warning: unused parameter 'head' [-Wunused-parameter]
+warning: pgrx-pg-sys@0.18.0:  1054 | slist_next_node(slist_head *head, slist_node *node)
+warning: pgrx-pg-sys@0.18.0:       |                             ^
+warning: pgrx-pg-sys@0.18.0: In file included from /private/tmp/pg-trickle-pr1871/target/debug/build/pgrx-pg-sys/709c2c67096657d0/out/pgrx-cshim.c:15:
+warning: pgrx-pg-sys@0.18.0: In file included from /private/tmp/pg-trickle-pr1871/target/debug/build/pgrx-pg-sys/709c2c67096657d0/out/pgrx-cshim-static-pg18.c:1:
+warning: pgrx-pg-sys@0.18.0: In file included from /private/tmp/pg-trickle-pr1871/vendor/pgrx-pg-sys/include/pg18.h:25:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/access/heapam.h:23:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/access/tableam.h:24:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/storage/read_stream.h:17:
+warning: pgrx-pg-sys@0.18.0: /opt/homebrew/include/postgresql@18/server/storage/bufmgr.h:406:26: warning: unused parameter 'buffer' [-Wunused-parameter]
+warning: pgrx-pg-sys@0.18.0:   406 | BufferGetPageSize(Buffer buffer)
+warning: pgrx-pg-sys@0.18.0:       |                          ^
+warning: pgrx-pg-sys@0.18.0: 5 warnings generated.
+   Compiling pg_trickle v0.111.0 (/private/tmp/pg-trickle-pr1871)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 6.02s
+────────────
+ Nextest run ID bfcc7f84-d435-4b37-b467-78f6a76e9644 with nextest profile: default
+    Starting 6 tests across 3 binaries (135 tests skipped)
+{"type":"suite","event":"started","test_count":4,"nextest":{"crate":"pg_trickle","test_binary":"e2e_hypertable_tests","kind":"test"}}
+{"type":"test","event":"started","name":"pg_trickle::e2e_hypertable_tests$test_hypertable_spoofed_metadata_ignored_and_ordinary_row_cdc_has_zero_guard"}
+{"type":"test","event":"started","name":"pg_trickle::e2e_hypertable_tests$test_inheritance_immediate_suspends_and_native_partition_control_passes"}
+        PASS [   2.769s] (1/6) pg_trickle::e2e_hypertable_tests test_hypertable_spoofed_metadata_ignored_and_ordinary_row_cdc_has_zero_guard
+{"type":"test","event":"ok","name":"pg_trickle::e2e_hypertable_tests$test_hypertable_spoofed_metadata_ignored_and_ordinary_row_cdc_has_zero_guard","exec_time":2.7694296659999997}
+{"type":"suite","event":"started","test_count":4,"nextest":{"crate":"pg_trickle","test_binary":"e2e_partition_tests","kind":"test"}}
+{"type":"test","event":"started","name":"pg_trickle::e2e_partition_tests$test_partition_range_differential_refresh"}
+        PASS [   2.827s] (2/6) pg_trickle::e2e_hypertable_tests test_inheritance_immediate_suspends_and_native_partition_control_passes
+{"type":"test","event":"ok","name":"pg_trickle::e2e_hypertable_tests$test_inheritance_immediate_suspends_and_native_partition_control_passes","exec_time":2.826754}
+{"type":"suite","event":"ok","passed":2,"failed":0,"ignored":2,"measured":0,"filtered_out":10,"exec_time":5.596183666,"nextest":{"crate":"pg_trickle","test_binary":"e2e_hypertable_tests","kind":"test"}}
+{"type":"test","event":"started","name":"pg_trickle::e2e_partition_tests$test_retention_concurrent_detach_preserves_retained_history"}
+        PASS [   2.569s] (3/6) pg_trickle::e2e_partition_tests test_partition_range_differential_refresh
+{"type":"test","event":"ok","name":"pg_trickle::e2e_partition_tests$test_partition_range_differential_refresh","exec_time":2.568724334}
+{"type":"suite","event":"started","test_count":2,"nextest":{"crate":"pg_trickle","test_binary":"e2e_stmt_cdc_tests","kind":"test"}}
+{"type":"test","event":"started","name":"pg_trickle::e2e_stmt_cdc_tests$test_stmt_cdc_default_trigger_is_statement_level"}
+        PASS [   2.662s] (4/6) pg_trickle::e2e_partition_tests test_retention_concurrent_detach_preserves_retained_history
+{"type":"test","event":"ok","name":"pg_trickle::e2e_partition_tests$test_retention_concurrent_detach_preserves_retained_history","exec_time":2.662273666}
+{"type":"suite","event":"ok","passed":2,"failed":0,"ignored":2,"measured":0,"filtered_out":106,"exec_time":5.230998,"nextest":{"crate":"pg_trickle","test_binary":"e2e_partition_tests","kind":"test"}}
+{"type":"test","event":"started","name":"pg_trickle::e2e_stmt_cdc_tests$test_stmt_cdc_pending_changes_and_retention_survive_rebuild"}
+        PASS [   2.565s] (5/6) pg_trickle::e2e_stmt_cdc_tests test_stmt_cdc_default_trigger_is_statement_level
+{"type":"test","event":"ok","name":"pg_trickle::e2e_stmt_cdc_tests$test_stmt_cdc_default_trigger_is_statement_level","exec_time":2.564528084}
+        PASS [   2.641s] (6/6) pg_trickle::e2e_stmt_cdc_tests test_stmt_cdc_pending_changes_and_retention_survive_rebuild
+{"type":"test","event":"ok","name":"pg_trickle::e2e_stmt_cdc_tests$test_stmt_cdc_pending_changes_and_retention_survive_rebuild","exec_time":2.641127}
+{"type":"suite","event":"ok","passed":2,"failed":0,"ignored":0,"measured":0,"filtered_out":15,"exec_time":5.205655084,"nextest":{"crate":"pg_trickle","test_binary":"e2e_stmt_cdc_tests","kind":"test"}}
+────────────
+     Summary [   8.132s] 6 tests run: 6 passed, 135 skipped

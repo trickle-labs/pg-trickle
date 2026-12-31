@@ -9,8 +9,8 @@ checks pass.
 This page walks through the recommended workflows, the gotchas, and
 how the [Snapshots](SNAPSHOTS.md) API fits in.
 
-> **TL;DR.** Physical backups preserve runtime state, but validate the restored
-> capture owner and frontier before accepting writes. Logical restores start
+> **TL;DR.** Check the restored capture owner, slots and frontiers before
+> accepting writes. `pg_basebackup` omits replication slots. Logical restores start
 > quarantined when their database identity changes; explicitly adopt the
 > database and protected-rebuild affected stream tables. Snapshots are
 > provenance-checked derived data, not a backup replacement.
@@ -21,7 +21,7 @@ how the [Snapshots](SNAPSHOTS.md) API fits in.
 
 | Tool | Best for | Notes |
 |---|---|---|
-| **pgBackRest / WAL-G / pg_basebackup** | Production backup & PITR | Full-fidelity; no special pg_trickle steps |
+| **pgBackRest / WAL-G / pg_basebackup** | Production backup & PITR | Validate capture state and any required WAL slots before resuming |
 | **`pg_dump` / `pg_restore`** | Source-data copies and schema migration | Stream-table refresh remains disabled after restore; recreate stream tables |
 | **Stream-table [snapshots](SNAPSHOTS.md)** | Replica bootstrap, archival of derived state, fast rollback of one stream table | Not a substitute for a real backup |
 
@@ -29,29 +29,40 @@ how the [Snapshots](SNAPSHOTS.md) API fits in.
 
 ## Physical backups (pgBackRest, pg_basebackup, WAL-G)
 
-Physical backups copy the data directory at the file-system level.
-Everything is captured: source tables, stream-table storage, the
-`pgtrickle.*` catalog, the `pgtrickle_changes.*` change buffers,
-and (in WAL CDC mode) the replication slots' on-disk state.
+Physical backups preserve logged source data, stream-table storage, the
+`pgtrickle.*` catalog and logged change buffers. Check which files your
+backup tool includes. The [PostgreSQL 18 base backup protocol](https://www.postgresql.org/docs/18/protocol-replication.html)
+copies `pg_replslot` as an empty directory. Even a `pg_basebackup` copy
+that passes `pg_verifybackup` will need recovery for streams using WAL CDC.
 
 **Restore procedure:**
 
 1. Restore the data directory exactly as you would for any
    PostgreSQL database.
-2. Start PostgreSQL.
-3. Before resuming application writes, validate the capture owner and all
-   source frontiers:
+2. Keep application traffic stopped. Start PostgreSQL with
+   [`pg_trickle.enabled = off`](CONFIGURATION.md#pg_trickleenabled) effective
+   for each database scheduler. Check for database overrides. A session-local
+   `SET` in the validation client does not pause automatic refreshes.
+3. In each restored database using pg_trickle, check capture ownership,
+   required slots and source frontiers.
 
    ```sql
    SELECT pgtrickle.capture_instance_status();
    SELECT pgtrickle.validate_recovery();
    ```
 
-4. Resume the scheduler only after the report is `SAFE`. A promoted or
+4. Read the top-level `status` in the JSON report. Resume the scheduler
+   and application writes only after the report is `SAFE`. A promoted or
    point-in-time-restored cluster may require protected reinitialization when
    the recoverable WAL position is behind a persisted frontier.
 
-**Point-in-time recovery (PITR).** The recovery validator compares each
+**Point-in-time recovery (PITR).** Choose a target after the base backup
+finished. Keep a [continuous WAL archive](https://www.postgresql.org/docs/18/continuous-archiving.html)
+through that target. PostgreSQL can recycle segments in the source
+cluster's `pg_wal` even when the backup itself passes `pg_verifybackup`.
+Rehearse the restore on an isolated copy before relying on it.
+
+The recovery validator compares each
 persisted frontier with the restored WAL position. If the frontier is ahead,
 the affected stream table is suspended with `RECOVERY_FRONTIER_UNPROVEN` and
 must be protected-rebuilt; it is never replayed from an unproven position.
@@ -66,18 +77,23 @@ silently switch to a new frontier.
 
 ## Logical backups (`pg_dump` / `pg_restore`)
 
-`pg_dump` produces a portable SQL script (or directory archive). Durable
-pg_trickle configuration and the registered dependency/CDC catalog rows are
-included according to the extension's `pg_extension_config_dump` policy. Those
-rows retain source-cluster identities and are not trusted after restore. The
-private window-state registry is excluded, and the current release does not
-reconcile the remaining state automatically.
+`pg_dump` produces a portable SQL script (or directory archive) from one
+consistent database snapshot. Changes committed after that snapshot are not in
+the archive. Durable pg_trickle configuration and registered dependency/CDC
+catalog rows are included according to the extension's
+`pg_extension_config_dump` policy. Those rows retain source-cluster identities
+and are not trusted after restore. The private window-state registry is
+excluded, and restore does not certify the remaining state automatically.
+Filtered or source-only dumps do not preserve an existing stream table's CDC
+and consumer state as a supported resume contract.
 
-**Restore in order:** restore pre-data, data, then post-data. With PostgreSQL
-18.7, custom archives do not expose foreign-key ordering dependencies between
-extension configuration table data items to parallel `pg_restore`. Restore the
-data section with one job; pre-data and post-data can remain parallel. This
-keeps pg_trickle catalog rows in foreign-key order during restore.
+For a PostgreSQL target without TimescaleDB, restore pre-data, data, then
+post-data. With PostgreSQL 18.7, custom archives do not expose foreign-key
+ordering dependencies between extension configuration table data items to
+parallel `pg_restore`. Restore the data section with one job; pre-data and
+post-data can remain parallel. For TimescaleDB targets, use the separate
+single-worker procedure below: TimescaleDB documents that `pg_restore -j` does
+not correctly restore its catalogs.
 
 ### Recommended workflow
 
@@ -123,6 +139,56 @@ pg_restore --host="$DEST_HOST" --port="$DEST_PORT" --exit-on-error --dbname=mydb
 pg_restore --host="$DEST_HOST" --port="$DEST_PORT" --exit-on-error --dbname=mydb_restored --jobs=4 --section=post-data mydb.dump
 ```
 
+### TimescaleDB hypertable restore
+
+Follow TimescaleDB's
+[logical backup and restore procedure](https://www.tigerdata.com/docs/deploy/self-hosted/backup-and-restore/logical-backup).
+Install the same TimescaleDB version used by the source before restoring; the
+dump does not select the extension version for the target. Create the target
+database first, install TimescaleDB there, call `timescaledb_pre_restore()`,
+run one `pg_restore` process without `-j`, then call `timescaledb_post_restore()`.
+Before `pg_restore`, remove `pg_trickle` from the destination's effective
+`shared_preload_libraries`, restart PostgreSQL, and verify both that the setting
+omits pg_trickle and that no pg_trickle worker is running. A database-level
+`pg_trickle.enabled = off` setting only disables scheduled refreshes; it does
+not suppress startup recovery or maintenance and is not a restore safety fence.
+Keep the worker disabled through `timescaledb_post_restore()`. Then restore the
+destination's intended preload list, including pg_trickle, restart PostgreSQL,
+and perform identity validation and explicit recovery while application writes
+remain stopped. The repository's compressed-hypertable witness uses this
+sequence and a full custom archive.
+
+```bash
+pg_dump --format=custom --file=timescaledb.dump "$SOURCE_DB"
+createdb mydb_restored
+# Before this step, remove pg_trickle from the destination's effective
+# shared_preload_libraries, restart PostgreSQL, and verify no pg_trickle worker.
+psql -X -v ON_ERROR_STOP=1 -d postgres \
+  -c "ALTER DATABASE mydb_restored SET pg_trickle.enabled = off"
+psql -X -v ON_ERROR_STOP=1 -d mydb_restored \
+  -c "CREATE EXTENSION IF NOT EXISTS timescaledb" \
+  -c "SELECT timescaledb_pre_restore()"
+pg_restore --exit-on-error --dbname=mydb_restored timescaledb.dump
+psql -X -v ON_ERROR_STOP=1 -d mydb_restored \
+  -c "SELECT timescaledb_post_restore()"
+# Restore the destination's intended shared_preload_libraries, including
+# pg_trickle, and restart PostgreSQL before running capture recovery below.
+```
+
+Do not use `pg_restore --create` for this procedure: TimescaleDB must already
+be installed in the target database before the restore hook runs. If restore
+fails, keep application traffic and pg_trickle scheduling stopped and rebuild
+the target from a clean database; do not accept a partially restored target.
+After `timescaledb_post_restore()`, inspect `pgtrickle.pgt_status()` and
+`pgtrickle.validate_recovery()`. A logical clone is quarantined until an
+operator adopts it with `pgtrickle.recover_capture_instance()`. Restored
+frontiers and change-buffer rows may be present in the archive, but they do
+not prove capture continuity. If relation OIDs changed, recreate the stream
+table DAG from its exported definitions, rebuild capture triggers, perform
+protected baseline refreshes, and compare exact results before enabling
+pg_trickle or returning writes. Changes made on the source after the dump
+snapshot require a separate, verified catch-up procedure before cutover.
+
 Stop and investigate if the dump, database creation, or any restore section
 fails; do not continue recovery against a partially restored database.
 
@@ -149,6 +215,15 @@ Reinitialization is suitable only when the registered relations still identify
 the intended source tables.
 
 ### Supported logical-restore recreation workflow
+
+**Check for sealed history before dropping anything.** On the source,
+inspect `sealed_ranges` from
+[`pgtrickle.get_stream_table_partition_retention(name)`](SQL_REFERENCE.md#pgtrickleget_stream_table_partition_retention)
+for each stream with a `RETAIN` policy. If any ranges are sealed, stop here.
+Dropping and recreating the stream discards aggregates for removed partitions.
+The surviving source rows cannot reconstruct them. Use a tested physical
+backup or recover the complete raw history first. See
+[partition retention](tutorials/PARTITIONED_TABLES.md).
 
 Run this with application writes and scheduling stopped. Export each definition
 before the dump; `export_definition()` includes the configured create and alter
@@ -217,11 +292,20 @@ each recreated stream table matches its defining query. This deliberately
 rebuilds frontiers and CDC state instead of guessing how old OIDs map to new
 relations.
 
-After those checks, restore the destination's intended
-`shared_preload_libraries` configuration and restart PostgreSQL. Verify the
-effective setting and worker health before returning application traffic. A
-`SAFE` recovery report alone does not prove that an uninitialized recreated
-table already contains the query result.
+After those checks, remove the temporary database-level worker override and
+restore the destination's intended `shared_preload_libraries` configuration:
+
+```sql
+ALTER DATABASE mydb_restored RESET pg_trickle.enabled;
+```
+
+Reconnect to `mydb_restored`, restart PostgreSQL after restoring
+`shared_preload_libraries`, and verify the effective `pg_trickle.enabled`
+setting and worker health before returning application traffic. If the
+destination intentionally uses a database-level `pg_trickle.enabled` value,
+set that value instead of resetting it. A `SAFE` recovery report alone does
+not prove that an uninitialized recreated table already contains the query
+result.
 
 Do not guess from similarly named relations or reuse the source database's
 capture slots and frontiers.
@@ -246,9 +330,6 @@ Logical restore therefore cannot reuse relation OIDs from the source cluster.
 The durable `window_strategy` plan remains available for diagnostics. Every
 v0.89 window plan is runtime-disabled, and restored stream-table refresh stays
 blocked until identity, CDC infrastructure, and frontier validation succeed.
-
-If you do not need the audit history, you can shrink the dump with
-`pg_dump --exclude-table='pgtrickle.pgt_refresh_history'`.
 
 ---
 
@@ -305,7 +386,7 @@ See [CloudNativePG integration](integrations/cloudnativepg.md).
       DML.
 - [ ] Off-site copy of backups (managed service, S3 with
       cross-region replication, etc.).
-- [ ] Monitoring on `pg_trickle.pgt_refresh_history` for restore
+- [ ] Monitoring on `pgtrickle.pgt_refresh_history` for restore
       drift.
 
 ---

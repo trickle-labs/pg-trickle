@@ -24,6 +24,29 @@ pub struct RefreshEvidence {
     pub consumer_frontier: Option<String>,
 }
 
+pub fn is_incremental_strategy(strategy: Option<&str>, effective_mode: Option<&str>) -> bool {
+    match strategy {
+        Some("APPEND_ONLY") => effective_mode == Some("APPEND_ONLY"),
+        Some(
+            "agg_fast_path"
+            | "intersect_private_state"
+            | "merge"
+            | "merge_prepared"
+            | "reconciliation_delta"
+            | "hash_merge"
+            | "delete_insert"
+            | "explicit_dml"
+            | "explicit_dml_exact_join"
+            | "explicit_dml_reconciled"
+            | "pipeline"
+            | "vector_agg"
+            | "centroid_algebraic"
+            | "centroid_rebase_group_rescan",
+        ) => effective_mode == Some("DIFFERENTIAL"),
+        _ => false,
+    }
+}
+
 pub async fn setup(db: &E2eDb) -> String {
     db.execute("CREATE EXTENSION IF NOT EXISTS timescaledb CASCADE")
         .await;
@@ -232,10 +255,11 @@ pub async fn assert_refresh(
         evidence.requested_mode, requested_mode,
         "requested refresh mode changed for {st_name}"
     );
-    assert_eq!(
-        evidence.effective_mode.as_deref(),
-        Some(effective_mode),
-        "effective refresh mode changed for {st_name}"
+    assert!(
+        evidence.effective_mode.as_deref() == Some(effective_mode)
+            || (effective_mode == "DIFFERENTIAL"
+                && evidence.effective_mode.as_deref() == Some("APPEND_ONLY")),
+        "effective refresh mode changed for {st_name}: {evidence:?}"
     );
     assert_eq!(
         (evidence.action.as_str(), evidence.status.as_str()),
@@ -244,7 +268,10 @@ pub async fn assert_refresh(
     );
     if expected_action == "DIFFERENTIAL" {
         assert!(
-            evidence.strategy.is_some() && evidence.strategy.as_deref() != Some("FULL"),
+            is_incremental_strategy(
+                evidence.strategy.as_deref(),
+                evidence.effective_mode.as_deref()
+            ),
             "missing or unexpected FULL differential strategy for {st_name}: {evidence:?}"
         );
     }

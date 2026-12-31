@@ -2,16 +2,21 @@
 
 | Field | Value |
 |---|---|
-| **Status** | Proposed — Revised After Architectural Review |
-| **Priority** | P1 — Availability and large-scale operational safety |
+| **Status** | Suspended indefinitely — research preserved |
+| **Priority** | Deferred without a target release |
 | **Target repository** | `trickle-labs/pg-trickle` |
 | **Path** | `plans/PLAN_FULL_REFRESH_AVAILABILITY.md` |
 | **Tracking issue** | [#1519](https://github.com/trickle-labs/pg-trickle/issues/1519) |
 | **Related issues / PRs** | [#1486](https://github.com/trickle-labs/pg-trickle/issues/1486), [#1503](https://github.com/trickle-labs/pg-trickle/pull/1503), [#1504](https://github.com/trickle-labs/pg-trickle/pull/1504), [#1511](https://github.com/trickle-labs/pg-trickle/pull/1511), [#1515](https://github.com/trickle-labs/pg-trickle/pull/1515), [#1516](https://github.com/trickle-labs/pg-trickle/pull/1516), [#1520](https://github.com/trickle-labs/pg-trickle/issues/1520), [#1540](https://github.com/trickle-labs/pg-trickle/pull/1540), [#1552](https://github.com/trickle-labs/pg-trickle/issues/1552), [#1554](https://github.com/trickle-labs/pg-trickle/pull/1554) |
 | **Baseline reviewed** | `main` at `9d35c1f2d0ffd42c376a33c0b31292fb875eb349` (`v0.109.0`) |
-| **Last updated** | 2026-12-23 (roadmap Phases 6–8; architectural baseline above unchanged) |
+| **Last updated** | 2026-12-26 (suspension only, original baseline retained) |
 
 ---
+
+> **Programme suspended.** The [handoff](performance/REPORT_FULL_REFRESH_PROGRAMME_SUSPENSION.md)
+> records superseding decisions and resumption gates. Read proposed phases
+> below as historical scope. A2 remains unqualified. Locked FULL stays default,
+> Shadow FULL stays contained and every safety requirement remains binding.
 
 ## 1. Executive Summary
 

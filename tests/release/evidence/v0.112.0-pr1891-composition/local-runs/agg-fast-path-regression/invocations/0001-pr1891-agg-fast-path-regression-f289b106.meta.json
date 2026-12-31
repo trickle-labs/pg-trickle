@@ -1,0 +1,135 @@
+{
+  "schema": "pg-trickle-test-invocation-v1",
+  "invocation_id": "0001-pr1891-agg-fast-path-regression-f289b106",
+  "seq": 1,
+  "label": "pr1891-agg-fast-path-regression",
+  "runner": "nextest",
+  "run_id": "full-e2e-agg-strategy-fix-20261229",
+  "run_attempt": "1",
+  "commit_sha": "6f96304c587dbd20993da9282a9b76004e01213f",
+  "job_name": "pr1891-agg-fast-path-regression",
+  "command": [
+    "cargo",
+    "nextest",
+    "run",
+    "--profile",
+    "ci",
+    "--test",
+    "e2e_full_join_aggregate_tests",
+    "--retries",
+    "0",
+    "--no-fail-fast"
+  ],
+  "exit_code": 0,
+  "status": "ok",
+  "error": null,
+  "expected_targets": [],
+  "expected_cases": [],
+  "missing_expected_cases": [],
+  "allow_zero_tests": false,
+  "attempt": 1,
+  "junit_file": "0001-pr1891-agg-fast-path-regression-f289b106.junit.xml",
+  "junit_sha256": "7c1df2e537b6ae0b398b2ecb54e101a33a71baff9c45e3fba26d75ea477d35b7",
+  "counts": {
+    "tests": 9,
+    "passed": 9,
+    "failed": 0,
+    "errors": 0,
+    "skipped": 0,
+    "flaky_reruns": 0
+  },
+  "observed_cases": [
+    {
+      "id": "e2e_full_join_aggregate_tests::e2e::oracle::tests::admission_classification_requires_structured_unsupported_reason",
+      "classname": "pg_trickle::e2e_full_join_aggregate_tests",
+      "name": "e2e::oracle::tests::admission_classification_requires_structured_unsupported_reason",
+      "status": "passed",
+      "time": 0.014,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_full_join_aggregate_tests::e2e::oracle::tests::schema_oracle_rejects_type_differences_by_default",
+      "classname": "pg_trickle::e2e_full_join_aggregate_tests",
+      "name": "e2e::oracle::tests::schema_oracle_rejects_type_differences_by_default",
+      "status": "passed",
+      "time": 0.014,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_full_join_aggregate_tests::e2e::oracle::tests::schema_oracle_checks_names_typmods_and_collations",
+      "classname": "pg_trickle::e2e_full_join_aggregate_tests",
+      "name": "e2e::oracle::tests::schema_oracle_checks_names_typmods_and_collations",
+      "status": "passed",
+      "time": 0.014,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_full_join_aggregate_tests::test_full_join_aggregate_sum_both_sides_same_cycle",
+      "classname": "pg_trickle::e2e_full_join_aggregate_tests",
+      "name": "test_full_join_aggregate_sum_both_sides_same_cycle",
+      "status": "passed",
+      "time": 6.478,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_full_join_aggregate_tests::test_full_join_aggregate_count_multi_cycle",
+      "classname": "pg_trickle::e2e_full_join_aggregate_tests",
+      "name": "test_full_join_aggregate_count_multi_cycle",
+      "status": "passed",
+      "time": 6.553,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_full_join_aggregate_tests::test_aggregate_legacy_count_identity_rebuilds_before_replay",
+      "classname": "pg_trickle::e2e_full_join_aggregate_tests",
+      "name": "test_aggregate_legacy_count_identity_rebuilds_before_replay",
+      "status": "passed",
+      "time": 6.595,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_full_join_aggregate_tests::test_full_join_diff_vs_full_property_10_cycles",
+      "classname": "pg_trickle::e2e_full_join_aggregate_tests",
+      "name": "test_full_join_diff_vs_full_property_10_cycles",
+      "status": "passed",
+      "time": 6.989,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_full_join_aggregate_tests::test_full_join_nested_aggregate_multi_cycle",
+      "classname": "pg_trickle::e2e_full_join_aggregate_tests",
+      "name": "test_full_join_nested_aggregate_multi_cycle",
+      "status": "passed",
+      "time": 5.717,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_full_join_aggregate_tests::test_full_join_same_key_siblings_gain_and_lose_matches",
+      "classname": "pg_trickle::e2e_full_join_aggregate_tests",
+      "name": "test_full_join_same_key_siblings_gain_and_lose_matches",
+      "status": "passed",
+      "time": 6.9,
+      "attempts": [
+        "passed"
+      ]
+    }
+  ],
+  "started_at": "2026-12-29T05:08:28.592545+00:00",
+  "completed_at": "2026-12-29T05:09:07.081925+00:00"
+}

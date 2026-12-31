@@ -1,0 +1,8 @@
+{
+  "schema": "pg-trickle-test-report-manifest-v1",
+  "commit_sha": "c694561667cde2c47c5acf7282d53f10baec2a9e",
+  "run_id": "pr1891-searchpath-replay-amd64-20261229",
+  "run_attempt": "1",
+  "job_name": "restore-searchpath-replay",
+  "created_at": "2026-12-29T05:58:58.125366+00:00"
+}

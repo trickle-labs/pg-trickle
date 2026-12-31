@@ -1,0 +1,22 @@
+{
+  "calls": [
+    {
+      "kind": "a",
+      "oid": "19480",
+      "owner": "timescaledb",
+      "return": "integer[]",
+      "signature": "histogram(double precision,double precision,double precision,integer)",
+      "volatility": "i"
+    },
+    {
+      "kind": "f",
+      "oid": "19420",
+      "owner": "timescaledb",
+      "return": "timestamp with time zone",
+      "signature": "time_bucket(interval,timestamp with time zone)",
+      "volatility": "i"
+    }
+  ],
+  "query": "SELECT time_bucket(interval '1 hour', ts) AS bucket, device,\n    histogram(v,0,100,4) FILTER (WHERE v IS NOT NULL) AS bins FROM readings GROUP BY 1,2",
+  "requested": "AUTO"
+}

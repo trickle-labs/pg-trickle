@@ -55,6 +55,32 @@ async fn refresh_differential(db: &E2eDb, stream_table: &str) {
     );
 }
 
+async fn assert_vector_repair(db: &E2eDb, stream_table: &str, requested: u64) -> i64 {
+    let detail: String = db
+        .query_scalar(&format!(
+            "SELECT h.refresh_reason_detail FROM pgtrickle.pgt_refresh_history h \
+             JOIN pgtrickle.pgt_stream_tables st USING (pgt_id) \
+             WHERE st.pgt_name = '{stream_table}' ORDER BY h.refresh_id DESC LIMIT 1"
+        ))
+        .await;
+    let evidence: serde_json::Value = serde_json::from_str(&detail).expect("cost evidence");
+    let stats = &evidence["vector_agg"];
+    assert_eq!(stats["rescan_selected"], requested > 0);
+    assert_eq!(stats["rescan_groups_requested"], requested);
+    for key in ["rescan_ms", "rescan_rows_read"] {
+        let value = stats.get(key).expect("explicit rescan metric");
+        if requested > 0 {
+            assert!(value.is_null(), "{stats}");
+        } else {
+            assert_eq!(value.as_f64(), Some(0.0));
+        }
+    }
+    for key in ["finalize_ms", "apply_ms"] {
+        assert!(stats[key].as_f64().is_some_and(|ms| ms >= 0.0), "{stats}");
+    }
+    evidence["output_rows_changed"].as_i64().expect("DML count")
+}
+
 async fn refresh_vector_st(db: &E2eDb, stream_table: &str) {
     let refresh = format!("SELECT pgtrickle.refresh_stream_table('{stream_table}')");
     db.execute_seq(&[
@@ -69,6 +95,83 @@ async fn refresh_vector_st(db: &E2eDb, stream_table: &str) {
 // ═══════════════════════════════════════════════════════════════════════
 // Basic aggregates: SUM, AVG, COUNT, MIN, MAX
 // ═══════════════════════════════════════════════════════════════════════
+
+#[tokio::test]
+async fn test_vector_aggregate_repeated_commits_bound_backend_cache_growth() {
+    let db = E2eDb::new().await.with_extension().await;
+    db.execute("CREATE TABLE cache_src (id int PRIMARY KEY, g int, v int)")
+        .await;
+    db.execute("INSERT INTO cache_src SELECT i, i % 10, 0 FROM generate_series(1, 200) i")
+        .await;
+    let query =
+        "SELECT g, sum(v) AS total, count(*) AS n, avg(v) AS mean FROM cache_src GROUP BY g";
+    db.create_st("cache_st", query, "24h", "DIFFERENTIAL").await;
+
+    // Keep the same backend, but drop the scratch tables at every commit.
+    let mut conn = db.pool.acquire().await.unwrap();
+    sqlx::raw_sql(
+        "SET pg_trickle.aggregate_fast_path = on; SET pg_trickle.refresh_strategy = 'differential'",
+    )
+    .execute(&mut *conn)
+    .await
+    .unwrap();
+    let mut samples = [0_i64; 3];
+    for (batch, sample) in samples.iter_mut().enumerate() {
+        // Skip ANALYZE in the final batch so CDC and delta columns also
+        // accumulate misses if the refresh only cleans the accumulator.
+        if batch == 2 {
+            sqlx::query("SET pg_trickle.analyze_before_delta = off")
+                .execute(&mut *conn)
+                .await
+                .unwrap();
+        }
+        for half in 0..2 {
+            sqlx::raw_sql(
+                "DO $$ BEGIN FOR i IN 1..64 LOOP
+                    UPDATE cache_src SET v = v + 1 WHERE id <= 50;
+                    COMMIT;
+                    PERFORM pgtrickle.refresh_stream_table('cache_st');
+                    COMMIT;
+                END LOOP; END $$",
+            )
+            .execute(&mut *conn)
+            .await
+            .unwrap();
+            if batch == 0 && half == 0 {
+                // Warm persistent table statistics before the first sample.
+                // Otherwise autoanalyze can first populate them mid-measurement.
+                // All scratch tables have already been dropped at COMMIT.
+                db.execute("ANALYZE").await;
+            }
+        }
+        *sample = sqlx::query_scalar(
+            "SELECT used_bytes FROM pg_backend_memory_contexts WHERE name = 'CacheMemoryContext'",
+        )
+        .fetch_one(&mut *conn)
+        .await
+        .unwrap();
+    }
+    drop(conn);
+    db.assert_st_matches_query("cache_st", query).await;
+    let refreshed: i64 = db.query_scalar(
+        "SELECT count(*) FROM pgtrickle.pgt_refresh_history h
+         JOIN pgtrickle.pgt_stream_tables st USING (pgt_id)
+         WHERE st.pgt_name = 'cache_st' AND h.action = 'DIFFERENTIAL'
+         AND h.status = 'COMPLETED' AND NOT h.was_full_fallback
+         AND h.merge_strategy_used = 'vector_agg' AND h.rows_inserted + h.rows_updated + h.rows_deleted > 0",
+    ).await;
+    assert_eq!(refreshed, 384);
+    // Allow 256 bytes of ordinary catalog churn per cycle after warmup. On
+    // PG18 the two scratch TOAST names alone retained 416 bytes per cycle,
+    // in addition to over 1.5 KiB of accumulator statistics misses.
+    for pair in samples.windows(2) {
+        let growth = pair[1] - pair[0];
+        assert!(
+            growth < 128 * 256,
+            "cache grew by {growth} bytes across 128 refreshes: {samples:?}"
+        );
+    }
+}
 
 #[tokio::test]
 async fn test_vector_aggregate_selected_for_bounded_mixed_pages_and_text_key_falls_back() {
@@ -146,6 +249,18 @@ async fn test_vector_aggregate_selected_for_bounded_mixed_pages_and_text_key_fal
         latest_merge_strategy(&db, "vector_extreme_st").await,
         "vector_agg"
     );
+    assert_vector_repair(&db, "vector_extreme_st", 0).await;
+
+    // The delete image requests repair, but changing a middle value
+    // preserves both extrema and the count. No delta row should be applied.
+    db.execute("UPDATE vector_extreme_source SET val = 12 WHERE id = 1")
+        .await;
+    refresh_vector_st(&db, "vector_extreme_st").await;
+    db.assert_st_matches_query("vector_extreme_st", extreme_query)
+        .await;
+    let changed = assert_vector_repair(&db, "vector_extreme_st", 1).await;
+    assert_eq!(changed, 0);
+
     db.execute("DELETE FROM vector_extreme_source WHERE id IN (3, 4)")
         .await;
     refresh_vector_st(&db, "vector_extreme_st").await;
@@ -155,6 +270,9 @@ async fn test_vector_aggregate_selected_for_bounded_mixed_pages_and_text_key_fal
         latest_merge_strategy(&db, "vector_extreme_st").await,
         "vector_agg"
     );
+
+    // Group 1 loses its minimum. Group 2 disappears but was still requested.
+    assert_vector_repair(&db, "vector_extreme_st", 2).await;
 
     db.execute("CREATE TABLE vector_global_source (id INT PRIMARY KEY, val INT)")
         .await;
@@ -184,6 +302,7 @@ async fn test_vector_aggregate_selected_for_bounded_mixed_pages_and_text_key_fal
         "vector_agg",
         "vector evidence: {global_evidence}"
     );
+    assert_vector_repair(&db, "vector_global_st", 1).await;
 }
 
 #[tokio::test]
@@ -524,6 +643,138 @@ async fn test_agg_min_max_differential() {
     db.assert_st_matches_query("agg_mm_st", q).await;
 }
 
+#[tokio::test]
+async fn test_agg_having_visible_group_seeds_min_max_from_rescan() {
+    let db = E2eDb::new().await.with_extension().await;
+    db.execute("CREATE TABLE agg_having_extrema (id INT PRIMARY KEY, grp TEXT, val INT NOT NULL)")
+        .await;
+    db.execute(
+        "INSERT INTO agg_having_extrema VALUES
+         (1, 'a', 55), (3, 'b', 120), (4, 'b', 130), (5, 'c', 25)",
+    )
+    .await;
+
+    let query = "SELECT grp, COUNT(*) AS n, SUM(val) AS total, MIN(val) AS lo, MAX(val) AS hi \
+                 FROM agg_having_extrema GROUP BY grp HAVING SUM(val) >= 100";
+    db.create_st("agg_having_extrema_st", query, "1m", "DIFFERENTIAL")
+        .await;
+    db.assert_st_matches_query("agg_having_extrema_st", query)
+        .await;
+
+    db.execute("INSERT INTO agg_having_extrema VALUES (2, 'a', 80)")
+        .await;
+    refresh_differential(&db, "agg_having_extrema_st").await;
+    db.assert_st_matches_query("agg_having_extrema_st", query)
+        .await;
+    let extrema: (i32, i32, i32, i32) = sqlx::query_as(
+        "SELECT a.lo, a.hi, b.lo, b.hi
+         FROM agg_having_extrema_st a JOIN agg_having_extrema_st b ON a.grp = 'a' AND b.grp = 'b'",
+    )
+    .fetch_one(&db.pool)
+    .await
+    .expect("read visible extrema groups after the hidden group crosses HAVING");
+    assert_eq!(extrema, (55, 80, 120, 130));
+
+    db.execute("INSERT INTO agg_having_extrema VALUES (6, 'a', 100)")
+        .await;
+    refresh_differential(&db, "agg_having_extrema_st").await;
+    db.assert_st_matches_query("agg_having_extrema_st", query)
+        .await;
+    db.execute("DELETE FROM agg_having_extrema WHERE id=6")
+        .await;
+    refresh_differential(&db, "agg_having_extrema_st").await;
+    db.assert_st_matches_query("agg_having_extrema_st", query)
+        .await;
+    let extrema: (i32, i32) =
+        sqlx::query_as("SELECT lo, hi FROM agg_having_extrema_st WHERE grp = 'a'")
+            .fetch_one(&db.pool)
+            .await
+            .expect("read active group a extrema after a maximum delete");
+    assert_eq!(extrema, (55, 80));
+    db.execute("UPDATE agg_having_extrema SET val=70 WHERE id=1")
+        .await;
+    refresh_differential(&db, "agg_having_extrema_st").await;
+    db.assert_st_matches_query("agg_having_extrema_st", query)
+        .await;
+    let extrema: (i32, i32) =
+        sqlx::query_as("SELECT lo, hi FROM agg_having_extrema_st WHERE grp = 'a'")
+            .fetch_one(&db.pool)
+            .await
+            .expect("read active group a extrema after a minimum update");
+    assert_eq!(extrema, (70, 80));
+    db.execute("UPDATE agg_having_extrema SET val=20 WHERE id=2")
+        .await;
+    refresh_differential(&db, "agg_having_extrema_st").await;
+    db.assert_st_matches_query("agg_having_extrema_st", query)
+        .await;
+    let group_a: Option<(i32, i32)> =
+        sqlx::query_as("SELECT lo, hi FROM agg_having_extrema_st WHERE grp = 'a'")
+            .fetch_optional(&db.pool)
+            .await
+            .expect("check group a after it falls below HAVING");
+    assert_eq!(group_a, None, "a group below HAVING must leave the result");
+    db.execute("UPDATE agg_having_extrema SET val=30 WHERE id=2")
+        .await;
+    refresh_differential(&db, "agg_having_extrema_st").await;
+    db.assert_st_matches_query("agg_having_extrema_st", query)
+        .await;
+    let extrema: (i32, i32) =
+        sqlx::query_as("SELECT lo, hi FROM agg_having_extrema_st WHERE grp = 'a'")
+            .fetch_one(&db.pool)
+            .await
+            .expect("read group a extrema after it becomes visible again");
+    assert_eq!(extrema, (30, 70));
+    db.execute("DELETE FROM agg_having_extrema WHERE id=1")
+        .await;
+    refresh_differential(&db, "agg_having_extrema_st").await;
+    db.assert_st_matches_query("agg_having_extrema_st", query)
+        .await;
+    let group_a: Option<(i32, i32)> =
+        sqlx::query_as("SELECT lo, hi FROM agg_having_extrema_st WHERE grp = 'a'")
+            .fetch_optional(&db.pool)
+            .await
+            .expect("check group a after deleting its minimum");
+    assert_eq!(
+        group_a, None,
+        "deleting an extremum can hide the group again"
+    );
+
+    // The independent hidden group must use its own affected-group rescan;
+    // later extremum changes cannot alter the still-visible group b.
+    db.execute("INSERT INTO agg_having_extrema VALUES (6, 'c', 75)")
+        .await;
+    refresh_differential(&db, "agg_having_extrema_st").await;
+    db.assert_st_matches_query("agg_having_extrema_st", query)
+        .await;
+    db.execute("UPDATE agg_having_extrema SET val=80 WHERE id=6")
+        .await;
+    refresh_differential(&db, "agg_having_extrema_st").await;
+    db.assert_st_matches_query("agg_having_extrema_st", query)
+        .await;
+    let extrema: (i32, i32) =
+        sqlx::query_as("SELECT lo, hi FROM agg_having_extrema_st WHERE grp = 'c'")
+            .fetch_one(&db.pool)
+            .await
+            .expect("read independent group c extrema after a minimum update");
+    assert_eq!(extrema, (25, 80));
+    db.execute("DELETE FROM agg_having_extrema WHERE id=6")
+        .await;
+    refresh_differential(&db, "agg_having_extrema_st").await;
+    db.assert_st_matches_query("agg_having_extrema_st", query)
+        .await;
+    let group_c: Option<(i32, i32)> =
+        sqlx::query_as("SELECT lo, hi FROM agg_having_extrema_st WHERE grp = 'c'")
+            .fetch_optional(&db.pool)
+            .await
+            .expect("check independent group c after it falls below HAVING");
+    assert_eq!(group_c, None, "the independent group must leave HAVING");
+    db.execute("DELETE FROM agg_having_extrema WHERE id=5")
+        .await;
+    refresh_differential(&db, "agg_having_extrema_st").await;
+    db.assert_st_matches_query("agg_having_extrema_st", query)
+        .await;
+}
+
 // ── #1456: bounded, hashable rescans with nullable composite group keys ──
 
 #[tokio::test]
@@ -682,7 +933,7 @@ async fn test_agg_expression_group_by_without_distinct_stays_differential() {
         .await;
 
         let predicate = if filtered { "WHERE id > 1" } else { "" };
-        let queries: Vec<_> = [
+        let mut queries: Vec<_> = [
             ("agg_daily", "(ts AT TIME ZONE 'UTC')::date"),
             ("agg_paths", "coalesce(props ->> 'path', '')"),
         ]
@@ -696,6 +947,12 @@ async fn test_agg_expression_group_by_without_distinct_stays_differential() {
             )
         })
         .collect();
+        queries.push(("agg_alias", format!(
+            "SELECT date_trunc('hour', ts AT TIME ZONE 'UTC') AS bucket, count(*) AS n FROM agg_events {predicate} GROUP BY bucket HAVING date_trunc('hour', ts AT TIME ZONE 'UTC') >= timestamp '2026-01-01 00:00'"
+        )));
+        queries.push(("agg_threshold", format!(
+            "SELECT date_trunc('day', ts AT TIME ZONE 'UTC') AS bucket, count(*) AS n FROM agg_events {predicate} GROUP BY bucket HAVING count(*) > 1"
+        )));
         for (name, query) in &queries {
             db.create_st(name, query, "1m", "DIFFERENTIAL").await;
             db.assert_st_matches_query(name, query).await;
@@ -714,6 +971,48 @@ async fn test_agg_expression_group_by_without_distinct_stays_differential() {
                 refresh_differential(&db, name).await;
                 db.assert_st_matches_query(name, query).await;
             }
+        }
+    }
+}
+
+#[tokio::test]
+async fn test_agg_resolved_overloads_differential() {
+    let db = E2eDb::new().await.with_extension().await;
+    db.execute_seq(&[
+        "CREATE TABLE observations(id int PRIMARY KEY, v int)",
+        "INSERT INTO observations VALUES (1,3),(2,NULL),(3,5)",
+        "CREATE AGGREGATE histogram(int) (sfunc=int4larger, stype=int)",
+        "CREATE AGGREGATE concat_labels(text) (sfunc=textcat, stype=text, initcond='')",
+        "CREATE FUNCTION histogram(text) RETURNS text IMMUTABLE LANGUAGE SQL AS 'SELECT upper($1)'",
+    ])
+    .await;
+    let queries = [
+        (
+            "custom_max",
+            "SELECT histogram(v) AS peak, array_agg(v ORDER BY id) AS vals FROM observations",
+        ),
+        (
+            "custom_order",
+            "SELECT concat_labels(id::text ORDER BY v NULLS FIRST,id) AS labels FROM observations",
+        ),
+        (
+            "scalar_text",
+            "SELECT id, histogram(v::text) AS label FROM observations",
+        ),
+    ];
+    for (name, query) in queries {
+        db.create_st(name, query, "1h", "DIFFERENTIAL").await;
+    }
+    for sql in [
+        "UPDATE observations SET id=4 WHERE id=2",
+        "DELETE FROM observations WHERE id=3",
+        "UPDATE observations SET v=8 WHERE id=4",
+        "DELETE FROM observations",
+    ] {
+        db.execute(sql).await;
+        for (name, query) in queries {
+            refresh_differential(&db, name).await;
+            db.assert_st_matches_query(name, query).await;
         }
     }
 }

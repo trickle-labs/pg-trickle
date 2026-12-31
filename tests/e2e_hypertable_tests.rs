@@ -622,7 +622,8 @@ async fn test_blocked_wal_source_health_and_fallback_recovery() {
         db.wait_for_condition(
             "both consumers converge after WAL fallback",
             "SELECT EXISTS(SELECT 1 FROM public.wal_rev_st1 WHERE id = 2 AND val = 200) \
-               AND EXISTS(SELECT 1 FROM public.wal_rev_st1 WHERE id = 1 AND val = 150)",
+               AND EXISTS(SELECT 1 FROM public.wal_rev_st1 WHERE id = 1 AND val = 150) \
+               AND EXISTS(SELECT 1 FROM public.wal_rev_st2 WHERE n = 2 AND s = 350)",
             std::time::Duration::from_secs(60),
             std::time::Duration::from_millis(200),
         )
@@ -640,11 +641,7 @@ async fn start_timescaledb_container(
     sqlx::PgPool,
 ) {
     use sqlx::postgres::PgPoolOptions;
-    use testcontainers::{
-        GenericImage, ImageExt,
-        core::{IntoContainerPort, WaitFor},
-        runners::AsyncRunner,
-    };
+    use testcontainers::{GenericImage, ImageExt, core::IntoContainerPort, runners::AsyncRunner};
 
     let (img_name, img_tag, copy_pkg) = match std::env::var("PGS_E2E_IMAGE") {
         Ok(val) if !val.is_empty() => {
@@ -687,9 +684,7 @@ async fn start_timescaledb_container(
 
     let mut image = GenericImage::new(img_name, img_tag)
         .with_exposed_port(5432_u16.tcp())
-        .with_wait_for(WaitFor::message_on_stderr(
-            "database system is ready to accept connections",
-        ))
+        .with_wait_for(e2e::postgres_ready_wait())
         .with_env_var("POSTGRES_PASSWORD", "postgres")
         .with_env_var("POSTGRES_DB", "postgres")
         .with_cmd(cmd);
@@ -716,6 +711,7 @@ async fn start_timescaledb_container(
     }
     .expect("start TimescaleDB E2E container");
     let port = container.get_host_port_ipv4(5432).await.unwrap();
+    e2e::wait_for_postgres_host_port(port).await;
     let cs = format!("postgres://postgres:postgres@127.0.0.1:{port}/postgres");
     let mut pool = None;
     for attempt in 0..30 {
@@ -724,7 +720,8 @@ async fn start_timescaledb_container(
                 pool = Some(p);
                 break;
             }
-            Err(_) if attempt < 29 => {
+            Err(e) if attempt < 29 => {
+                eprintln!("TimescaleDB E2E connect attempt {}/30: {e}", attempt + 1);
                 tokio::time::sleep(std::time::Duration::from_millis(250)).await;
             }
             Err(e) => panic!("connect to TimescaleDB container: {e}"),
@@ -739,7 +736,7 @@ async fn start_timescaledb_container(
 #[ignore = "requires timescale/timescaledb-ha:pg18 and matching-arch extension package in PGT_EXTENSION_DIR"]
 #[tokio::test]
 async fn test_timescaledb_hypertable_wal_admission_blocked_and_conversion_recovers() {
-    let (_container, pool) = start_timescaledb_container(&["pg_trickle.cdc_mode=auto"]).await;
+    let (container, pool) = start_timescaledb_container(&["pg_trickle.cdc_mode=auto"]).await;
 
     for stmt in [
         "CREATE EXTENSION IF NOT EXISTS timescaledb",
@@ -958,7 +955,23 @@ async fn test_timescaledb_hypertable_wal_admission_blocked_and_conversion_recove
         "UPDATE tm.conv_src SET v = 18 WHERE id = 2 AND d = '2026-02-15'",
         "DELETE FROM tm.conv_src WHERE id = 1 AND d = '2026-01-15'",
     ] {
-        sqlx::query(stmt).execute(&pool).await.unwrap();
+        if let Err(error) = sqlx::query(stmt).execute(&pool).await {
+            let server_logs = match tokio::process::Command::new("docker")
+                .args(["logs", "--tail", "500", container.id()])
+                .output()
+                .await
+            {
+                Ok(output) => format!(
+                    "{}{}",
+                    String::from_utf8_lossy(&output.stdout),
+                    String::from_utf8_lossy(&output.stderr)
+                ),
+                Err(log_error) => format!("could not read container logs: {log_error}"),
+            };
+            panic!(
+                "converted hypertable DML failed ({stmt}): {error}\nTimescaleDB server logs:\n{server_logs}"
+            );
+        }
     }
 
     // Verify exact convergence on all stream tables (hypertables, converted hypertable, heap control).
@@ -1607,9 +1620,28 @@ async fn test_timescaledb_hypertable_immediate_rejected_and_conversion_contained
         if suspended_count == 3 && remaining_ivm_trigs == 0 {
             break;
         }
+        let stream_states: String = sqlx::query_scalar(
+            "SELECT COALESCE(string_agg(\
+                 pgt_name::text || ':' || status::text || ':' || needs_reinit::text, ',' \
+                 ORDER BY pgt_name::text), '') \
+             FROM pgtrickle.pgt_stream_tables \
+             WHERE pgt_schema = 'tm' AND pgt_name IN ('conv_imm_st','conv_imm_ds','conv_dml_st')",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let source_state: String = sqlx::query_scalar(
+            "SELECT c.relkind::text || ':' || (EXISTS (\
+                 SELECT 1 FROM timescaledb_information.hypertables \
+                 WHERE hypertable_schema = 'tm' AND hypertable_name = 'conv_imm_src'\
+             ))::text FROM pg_class c WHERE c.oid = 'tm.conv_imm_src'::regclass",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
         assert!(
             std::time::Instant::now() < suspend_deadline,
-            "scheduler did not contain converted IMMEDIATE streams in time (suspended={suspended_count}, trigs={remaining_ivm_trigs})"
+            "scheduler did not contain converted IMMEDIATE streams in time (suspended={suspended_count}, trigs={remaining_ivm_trigs}, streams={stream_states}, source={source_state})"
         );
         tokio::time::sleep(std::time::Duration::from_millis(150)).await;
     }

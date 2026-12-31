@@ -25,10 +25,9 @@ pub fn diff_filter(ctx: &mut DiffContext, op: &OpTree) -> Result<DiffResult, PgT
         ));
     };
 
-    // Detect HAVING context (Filter directly over Aggregate) before diffing
-    // the child, so diff_aggregate can build a full-rescan CTE for groups
-    // that cross the HAVING threshold from below.
-    let is_having = matches!(child.as_ref(), OpTree::Aggregate { .. });
+    // A SELECT alias can put a target projection between HAVING and its aggregate.
+    let is_having = matches!(child.as_ref(), OpTree::Aggregate { .. })
+        || matches!(child.as_ref(), OpTree::Project { child, .. } if matches!(child.as_ref(), OpTree::Aggregate { .. }));
 
     // ── P2-7: Predicate pushdown into Scan ───────────────────────────
     //

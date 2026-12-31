@@ -3741,7 +3741,7 @@ schema and argument types.
 
 - **VOLATILE** and **STABLE** functions (e.g., `random()`, `clock_timestamp()`, `now()`) are FULL-only in incremental admission. AUTO falls back to FULL; explicit DIFFERENTIAL and IMMEDIATE modes are rejected.
 - **VOLATILE operators** backed by volatile functions are also detected.
-- **IMMUTABLE** functions are always safe and produce no warnings.
+- **IMMUTABLE** functions pass the volatility check. Other restrictions still apply. For example, the TimescaleDB histogram aggregate requires a matching column null filter. See [time-series SQL qualification](integrations/timescaledb-compatibility.md#time-series-sql-qualification-1665).
 
 FULL mode accepts all volatility classes since it re-evaluates the entire query each time.
 
@@ -6176,11 +6176,13 @@ ORDER BY total_refreshes DESC;
 
 Export a stream table's configuration as reproducible PostgreSQL SQL. Returns
 an executable SQL script containing an idempotent `DO` block that calls
-`pgtrickle.drop_stream_table(...)` if the stream table exists, followed by
-`SELECT pgtrickle.create_stream_table(...)` with the full defining query
-(including TopK `ORDER BY … LIMIT …` clauses) and all configured options, plus
-any `SELECT pgtrickle.alter_stream_table(...)` calls for post-creation
-settings (tier, fuse mode, etc.).
+`pgtrickle.drop_stream_table(...)` if the stream table exists, followed by a
+scoped `DO` block that applies the persisted defining `search_path` while it
+calls `pgtrickle.create_stream_table(...)` with the full defining query
+(including TopK `ORDER BY … LIMIT …` clauses) and configured options. The
+scoped block restores the caller's `search_path`. Any
+`pgtrickle.alter_stream_table(...)` calls for post-creation settings (tier,
+fuse mode, etc.) follow it.
 
 **Parameters:**
 

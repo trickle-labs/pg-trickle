@@ -92,7 +92,7 @@ MUTANTS_1291 = (
             left,
             &left_result.cte_name,
             left_cols,
-            ctx.fallback_leaf_oids(),
+            ctx.leaf_policy(),
             ctx.st_source_pgt_ids(),
         )
     } else {
@@ -107,47 +107,10 @@ MUTANTS_1291 = (
     Mutant(
         name="full-join-old-match-guard",
         source="src/dvm/operators/full_join.rs",
-        anchor="""-- Guard AND EXISTS R_old: fires only when left row previously had a match.
--- Guard AND NOT EXISTS ΔL_I same-key: prevents duplicate with Part 3a when a
--- left INSERT (from UPDATE) and a right DELETE happen for the same key in the
--- same cycle — Part 3a handles new left rows; Part 5 handles pre-existing ones.
-SELECT pgtrickle.encode_row_id_v3('SYNTHETIC', ROW(0::int8)) AS __pgt_row_id,
-       'I'::TEXT AS __pgt_action,
-       {l_null_right_padded}
-FROM {left_table} l
-WHERE (SELECT has_del FROM {right_flags_cte})
-  AND EXISTS (
-    SELECT 1 FROM {delta_right} dr
-    WHERE dr.__pgt_action = 'D' AND {join_cond_part2}
-  )
-  AND NOT EXISTS (
-    SELECT 1 FROM {right_table} r WHERE {not_exists_cond_lr}
-  )
-  AND EXISTS (
+        anchor="""  AND EXISTS (
     SELECT 1 FROM {r_old_snapshot} __pgt_r_old WHERE {r_old_cond}
-  )
-  AND NOT EXISTS (
-    SELECT 1 FROM {delta_left} dl2 WHERE dl2.__pgt_action = 'I' AND {part5_excl_cond}
   )""",
-        replacement="""-- Guard AND EXISTS R_old: fires only when left row previously had a match.
--- Guard AND NOT EXISTS ΔL_I same-key: prevents duplicate with Part 3a when a
--- left INSERT (from UPDATE) and a right DELETE happen for the same key in the
--- same cycle — Part 3a handles new left rows; Part 5 handles pre-existing ones.
-SELECT pgtrickle.encode_row_id_v3('SYNTHETIC', ROW(0::int8)) AS __pgt_row_id,
-       'I'::TEXT AS __pgt_action,
-       {l_null_right_padded}
-FROM {left_table} l
-WHERE (SELECT has_del FROM {right_flags_cte})
-  AND EXISTS (
-    SELECT 1 FROM {delta_right} dr
-    WHERE dr.__pgt_action = 'D' AND {join_cond_part2}
-  )
-  AND NOT EXISTS (
-    SELECT 1 FROM {right_table} r WHERE {not_exists_cond_lr}
-  )
-  AND NOT EXISTS (
-    SELECT 1 FROM {delta_left} dl2 WHERE dl2.__pgt_action = 'I' AND {part5_excl_cond}
-  )""",
+        replacement="  -- mutant: omitted old right match check",
         test="test_diff_full_equivalence_full_join_old_match_guard_mutation",
         expected_sql="__pgt_r_old WHERE",
         mutant_sql="-- Part 5: Insert NULL-padded left rows when a left row loses ALL right matches.",

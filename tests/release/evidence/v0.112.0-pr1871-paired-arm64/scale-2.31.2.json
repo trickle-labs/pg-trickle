@@ -1,0 +1,123 @@
+{
+  "measurements": [
+    {
+      "change_buffer_rows_final": 2,
+      "change_buffer_rows_peak": 2,
+      "changed_rows": 1,
+      "consumers": 1,
+      "differential": [
+        {
+          "duration_ms": 49.675917,
+          "metadata_query_calls": 13,
+          "metadata_query_ms": 2.1927069999999995,
+          "stream": "tscale.st_2_1"
+        }
+      ],
+      "logical_chunks": 2,
+      "no_data": [
+        {
+          "duration_ms": 68.629916,
+          "metadata_query_calls": 13,
+          "metadata_query_ms": 10.856582000000001,
+          "stream": "tscale.st_2_1"
+        }
+      ]
+    },
+    {
+      "change_buffer_rows_final": 2,
+      "change_buffer_rows_peak": 2,
+      "changed_rows": 1,
+      "consumers": 2,
+      "differential": [
+        {
+          "duration_ms": 67.20008299999999,
+          "metadata_query_calls": 13,
+          "metadata_query_ms": 3.2919960000000006,
+          "stream": "tscale.st_10_1"
+        },
+        {
+          "duration_ms": 85.409083,
+          "metadata_query_calls": 13,
+          "metadata_query_ms": 3.526748000000001,
+          "stream": "tscale.st_10_2"
+        }
+      ],
+      "logical_chunks": 10,
+      "no_data": [
+        {
+          "duration_ms": 47.880041999999996,
+          "metadata_query_calls": 13,
+          "metadata_query_ms": 2.909418,
+          "stream": "tscale.st_10_1"
+        },
+        {
+          "duration_ms": 47.632541,
+          "metadata_query_calls": 13,
+          "metadata_query_ms": 2.8345019999999996,
+          "stream": "tscale.st_10_2"
+        }
+      ]
+    },
+    {
+      "change_buffer_rows_final": 2,
+      "change_buffer_rows_peak": 2,
+      "changed_rows": 1,
+      "consumers": 4,
+      "differential": [
+        {
+          "duration_ms": 69.784167,
+          "metadata_query_calls": 13,
+          "metadata_query_ms": 3.326707,
+          "stream": "tscale.st_30_1"
+        },
+        {
+          "duration_ms": 63.95466700000001,
+          "metadata_query_calls": 13,
+          "metadata_query_ms": 3.136958000000001,
+          "stream": "tscale.st_30_2"
+        },
+        {
+          "duration_ms": 81.677375,
+          "metadata_query_calls": 13,
+          "metadata_query_ms": 3.7360420000000008,
+          "stream": "tscale.st_30_3"
+        },
+        {
+          "duration_ms": 137.384875,
+          "metadata_query_calls": 13,
+          "metadata_query_ms": 3.2278340000000005,
+          "stream": "tscale.st_30_4"
+        }
+      ],
+      "logical_chunks": 30,
+      "no_data": [
+        {
+          "duration_ms": 48.628958,
+          "metadata_query_calls": 13,
+          "metadata_query_ms": 3.4368309999999997,
+          "stream": "tscale.st_30_1"
+        },
+        {
+          "duration_ms": 67.283958,
+          "metadata_query_calls": 13,
+          "metadata_query_ms": 5.412538999999999,
+          "stream": "tscale.st_30_2"
+        },
+        {
+          "duration_ms": 56.97025,
+          "metadata_query_calls": 13,
+          "metadata_query_ms": 3.215543,
+          "stream": "tscale.st_30_3"
+        },
+        {
+          "duration_ms": 78.201917,
+          "metadata_query_calls": 13,
+          "metadata_query_ms": 4.531044000000001,
+          "stream": "tscale.st_30_4"
+        }
+      ]
+    }
+  ],
+  "postgres_version": "18.7 (Debian 18.7-1.pgdg12+2)",
+  "timescaledb_version": "2.31.2"
+}

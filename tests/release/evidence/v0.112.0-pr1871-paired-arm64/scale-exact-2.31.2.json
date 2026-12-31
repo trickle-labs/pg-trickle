@@ -1,0 +1,123 @@
+{
+  "measurements": [
+    {
+      "change_buffer_rows_final": 2,
+      "change_buffer_rows_peak": 2,
+      "changed_rows": 1,
+      "consumers": 1,
+      "differential": [
+        {
+          "duration_ms": 34.121875,
+          "matching_filtered_nested_query_calls": 13,
+          "matching_filtered_nested_query_ms": 1.5789110000000002,
+          "stream": "tscale.st_2_1"
+        }
+      ],
+      "logical_chunks": 2,
+      "no_data": [
+        {
+          "duration_ms": 32.005832999999996,
+          "matching_filtered_nested_query_calls": 13,
+          "matching_filtered_nested_query_ms": 2.9483330000000003,
+          "stream": "tscale.st_2_1"
+        }
+      ]
+    },
+    {
+      "change_buffer_rows_final": 2,
+      "change_buffer_rows_peak": 2,
+      "changed_rows": 1,
+      "consumers": 2,
+      "differential": [
+        {
+          "duration_ms": 34.691792,
+          "matching_filtered_nested_query_calls": 13,
+          "matching_filtered_nested_query_ms": 1.657335,
+          "stream": "tscale.st_10_1"
+        },
+        {
+          "duration_ms": 34.479042,
+          "matching_filtered_nested_query_calls": 13,
+          "matching_filtered_nested_query_ms": 1.793416,
+          "stream": "tscale.st_10_2"
+        }
+      ],
+      "logical_chunks": 10,
+      "no_data": [
+        {
+          "duration_ms": 33.137375,
+          "matching_filtered_nested_query_calls": 13,
+          "matching_filtered_nested_query_ms": 1.9824599999999997,
+          "stream": "tscale.st_10_1"
+        },
+        {
+          "duration_ms": 28.492832999999997,
+          "matching_filtered_nested_query_calls": 13,
+          "matching_filtered_nested_query_ms": 1.721333,
+          "stream": "tscale.st_10_2"
+        }
+      ]
+    },
+    {
+      "change_buffer_rows_final": 2,
+      "change_buffer_rows_peak": 2,
+      "changed_rows": 1,
+      "consumers": 4,
+      "differential": [
+        {
+          "duration_ms": 36.88325,
+          "matching_filtered_nested_query_calls": 13,
+          "matching_filtered_nested_query_ms": 2.1939170000000003,
+          "stream": "tscale.st_30_1"
+        },
+        {
+          "duration_ms": 38.475708,
+          "matching_filtered_nested_query_calls": 13,
+          "matching_filtered_nested_query_ms": 2.319502,
+          "stream": "tscale.st_30_2"
+        },
+        {
+          "duration_ms": 37.24275,
+          "matching_filtered_nested_query_calls": 13,
+          "matching_filtered_nested_query_ms": 2.1767959999999995,
+          "stream": "tscale.st_30_3"
+        },
+        {
+          "duration_ms": 37.357042,
+          "matching_filtered_nested_query_calls": 13,
+          "matching_filtered_nested_query_ms": 2.2340470000000003,
+          "stream": "tscale.st_30_4"
+        }
+      ],
+      "logical_chunks": 30,
+      "no_data": [
+        {
+          "duration_ms": 32.925917,
+          "matching_filtered_nested_query_calls": 13,
+          "matching_filtered_nested_query_ms": 2.3301670000000003,
+          "stream": "tscale.st_30_1"
+        },
+        {
+          "duration_ms": 31.512916,
+          "matching_filtered_nested_query_calls": 13,
+          "matching_filtered_nested_query_ms": 2.166086,
+          "stream": "tscale.st_30_2"
+        },
+        {
+          "duration_ms": 31.489917,
+          "matching_filtered_nested_query_calls": 13,
+          "matching_filtered_nested_query_ms": 2.139877,
+          "stream": "tscale.st_30_3"
+        },
+        {
+          "duration_ms": 33.49275,
+          "matching_filtered_nested_query_calls": 13,
+          "matching_filtered_nested_query_ms": 2.153835,
+          "stream": "tscale.st_30_4"
+        }
+      ]
+    }
+  ],
+  "postgres_version": "18.7 (Debian 18.7-1.pgdg12+2)",
+  "timescaledb_version": "2.31.2"
+}

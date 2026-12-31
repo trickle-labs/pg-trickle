@@ -164,6 +164,300 @@ async fn test_trigger_captures_insert() {
 }
 
 #[tokio::test]
+async fn test_cdc_replaced_capture_function_recovers_then_resumes_differential() {
+    let db = E2eDb::new().await.with_extension().await;
+    db.execute("CREATE TABLE cdc_replaced_src (id INT PRIMARY KEY, val TEXT)")
+        .await;
+    db.execute("INSERT INTO cdc_replaced_src VALUES (1, 'initial')")
+        .await;
+    db.create_st(
+        "cdc_replaced_st",
+        "SELECT id, val FROM cdc_replaced_src",
+        "1m",
+        "DIFFERENTIAL",
+    )
+    .await;
+    db.create_st(
+        "cdc_replaced_peer",
+        "SELECT id, val FROM cdc_replaced_src",
+        "1m",
+        "DIFFERENTIAL",
+    )
+    .await;
+    db.refresh_st("cdc_replaced_st").await;
+    db.refresh_st("cdc_replaced_peer").await;
+
+    let source_oid = db.table_oid("cdc_replaced_src").await as i64;
+    let buffer = db.change_buffer_table(source_oid).await;
+    let stable_name: String = db
+        .query_scalar(&format!(
+            "SELECT source_stable_name FROM pgtrickle.pgt_change_tracking \
+             WHERE source_relid = {source_oid}::oid"
+        ))
+        .await;
+    db.execute(&format!(
+        "CREATE OR REPLACE FUNCTION pgtrickle_changes.pg_trickle_cdc_ins_fn_{stable_name}() \
+         RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RETURN NULL; END; $$"
+    ))
+    .await;
+    db.execute("INSERT INTO cdc_replaced_src VALUES (2, 'missed by replaced function')")
+        .await;
+    let uncaptured: i64 = db
+        .query_scalar(&format!(
+            "SELECT count(*) FROM {buffer} WHERE action = 'I' AND id = 2"
+        ))
+        .await;
+    assert_eq!(
+        uncaptured, 0,
+        "the replaced function must demonstrate a CDC gap"
+    );
+
+    db.refresh_st("cdc_replaced_st").await;
+    let action: String = db
+        .query_scalar(
+            "SELECT h.action || '|' || h.status FROM pgtrickle.pgt_refresh_history h \
+             JOIN pgtrickle.pgt_stream_tables st USING (pgt_id) \
+             WHERE st.pgt_name = 'cdc_replaced_st' \
+             ORDER BY h.refresh_id DESC LIMIT 1",
+        )
+        .await;
+    assert_eq!(action, "REINITIALIZE|COMPLETED");
+    let (effective_mode, needs_reinit): (String, bool) = sqlx::query_as(
+        "SELECT effective_refresh_mode, needs_reinit \
+         FROM pgtrickle.pgt_stream_tables WHERE pgt_name = 'cdc_replaced_st'",
+    )
+    .fetch_one(&db.pool)
+    .await
+    .unwrap();
+    assert_eq!(effective_mode, "FULL");
+    assert!(!needs_reinit);
+    db.assert_st_matches_query(
+        "public.cdc_replaced_st",
+        "SELECT id, val FROM cdc_replaced_src",
+    )
+    .await;
+    let pending_barriers: i64 = db
+        .query_scalar(&format!("SELECT count(*) FROM {buffer} WHERE action = 'T'"))
+        .await;
+    assert!(
+        pending_barriers > 0,
+        "the first consumer's recovery must preserve the barrier for its peer"
+    );
+
+    db.refresh_st("cdc_replaced_peer").await;
+    let peer_action: String = db
+        .query_scalar(
+            "SELECT h.action || '|' || h.status FROM pgtrickle.pgt_refresh_history h \
+             JOIN pgtrickle.pgt_stream_tables st USING (pgt_id) \
+             WHERE st.pgt_name = 'cdc_replaced_peer' \
+             ORDER BY h.refresh_id DESC LIMIT 1",
+        )
+        .await;
+    assert_eq!(peer_action, "FULL|COMPLETED");
+    e2e::oracle::assert_effective_refresh_mode(&db, "cdc_replaced_peer", "FULL")
+        .await
+        .unwrap();
+    db.assert_st_matches_query(
+        "public.cdc_replaced_peer",
+        "SELECT id, val FROM cdc_replaced_src",
+    )
+    .await;
+
+    db.execute("INSERT INTO cdc_replaced_src VALUES (3, 'captured after rebuild')")
+        .await;
+    for st_name in ["cdc_replaced_st", "cdc_replaced_peer"] {
+        db.refresh_st(st_name).await;
+        let action: String = db
+            .query_scalar(&format!(
+                "SELECT action FROM pgtrickle.pgt_refresh_history h \
+                 JOIN pgtrickle.pgt_stream_tables st USING (pgt_id) \
+                 WHERE st.pgt_name = '{st_name}' \
+                 ORDER BY h.refresh_id DESC LIMIT 1"
+            ))
+            .await;
+        assert_eq!(action, "DIFFERENTIAL");
+        e2e::oracle::assert_effective_refresh_mode(&db, st_name, "DIFFERENTIAL")
+            .await
+            .unwrap();
+        db.assert_st_matches_query(
+            &format!("public.{st_name}"),
+            "SELECT id, val FROM cdc_replaced_src",
+        )
+        .await;
+    }
+}
+
+#[tokio::test]
+async fn test_cdc_capture_function_replacement_waits_for_refresh_certification() {
+    let db = E2eDb::new().await.with_extension().await;
+    db.execute("CREATE TABLE cdc_fn_race_src (id INT PRIMARY KEY)")
+        .await;
+    db.execute("INSERT INTO cdc_fn_race_src VALUES (1)").await;
+    db.create_st(
+        "cdc_fn_race_st",
+        "SELECT id FROM cdc_fn_race_src",
+        "1m",
+        "DIFFERENTIAL",
+    )
+    .await;
+    db.refresh_st("cdc_fn_race_st").await;
+
+    let source_oid = db.table_oid("cdc_fn_race_src").await as i64;
+    let stable_name: String = db
+        .query_scalar(&format!(
+            "SELECT source_stable_name FROM pgtrickle.pgt_change_tracking \
+             WHERE source_relid = {source_oid}::oid"
+        ))
+        .await;
+    let replacement = format!(
+        "CREATE OR REPLACE FUNCTION pgtrickle_changes.pg_trickle_cdc_ins_fn_{stable_name}() \
+         RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RETURN NULL; END; $$"
+    );
+
+    let mut refresh_tx = db.pool.begin().await.expect("begin certified refresh");
+    sqlx::query("SELECT pgtrickle.refresh_stream_table('cdc_fn_race_st')")
+        .execute(&mut *refresh_tx)
+        .await
+        .expect("refresh without source changes");
+
+    let ddl_pool = db.pool.clone();
+    let ddl = tokio::spawn(async move {
+        let mut conn = ddl_pool.acquire().await?;
+        sqlx::query("SELECT set_config('application_name', 'cdc_fn_replace_wait', false)")
+            .execute(&mut *conn)
+            .await?;
+        sqlx::query(sqlx::AssertSqlSafe(replacement))
+            .execute(&mut *conn)
+            .await
+    });
+    let replacement_waiting = db
+        .wait_for_condition(
+            "capture function replacement waits for refresh certification",
+            "SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_stat_activity \
+             WHERE application_name = 'cdc_fn_replace_wait' \
+               AND wait_event_type = 'Lock' \
+               AND query ILIKE '%CREATE OR REPLACE FUNCTION%')",
+            std::time::Duration::from_secs(10),
+            std::time::Duration::from_millis(20),
+        )
+        .await;
+    if !replacement_waiting {
+        refresh_tx.rollback().await.expect("release refresh locks");
+        let _ = ddl.await;
+        panic!("capture function DDL must wait for the certified refresh transaction");
+    }
+    refresh_tx
+        .commit()
+        .await
+        .expect("commit certified refresh and release function locks");
+    tokio::time::timeout(std::time::Duration::from_secs(10), ddl)
+        .await
+        .expect("capture function replacement should proceed after refresh commit")
+        .expect("capture function DDL task should finish")
+        .expect("capture function replacement should succeed");
+
+    db.execute("INSERT INTO cdc_fn_race_src VALUES (2)").await;
+    db.refresh_st("cdc_fn_race_st").await;
+    let action: String = db
+        .query_scalar(
+            "SELECT action FROM pgtrickle.pgt_refresh_history h \
+             JOIN pgtrickle.pgt_stream_tables st USING (pgt_id) \
+             WHERE st.pgt_name = 'cdc_fn_race_st' \
+             ORDER BY h.refresh_id DESC LIMIT 1",
+        )
+        .await;
+    assert_eq!(action, "REINITIALIZE");
+    db.assert_st_matches_query("public.cdc_fn_race_st", "SELECT id FROM cdc_fn_race_src")
+        .await;
+}
+
+#[tokio::test]
+async fn test_cdc_capture_function_search_path_change_recovers_before_frontier() {
+    let db = E2eDb::new().await.with_extension().await;
+    db.execute("CREATE TABLE cdc_fn_path_src (id INT PRIMARY KEY)")
+        .await;
+    db.execute("INSERT INTO cdc_fn_path_src VALUES (1)").await;
+    db.create_st(
+        "cdc_fn_path_st",
+        "SELECT id FROM cdc_fn_path_src",
+        "1m",
+        "DIFFERENTIAL",
+    )
+    .await;
+    db.refresh_st("cdc_fn_path_st").await;
+
+    let source_oid = db.table_oid("cdc_fn_path_src").await as i64;
+    let buffer = db.change_buffer_table(source_oid).await;
+    let stable_name: String = db
+        .query_scalar(&format!(
+            "SELECT source_stable_name FROM pgtrickle.pgt_change_tracking \
+             WHERE source_relid = {source_oid}::oid"
+        ))
+        .await;
+    db.execute("CREATE SCHEMA cdc_lsn_shadow").await;
+    db.execute(
+        "CREATE FUNCTION cdc_lsn_shadow.pg_current_wal_insert_lsn() \
+         RETURNS pg_lsn LANGUAGE sql IMMUTABLE AS $$ SELECT '0/0'::pg_lsn $$",
+    )
+    .await;
+    db.execute(&format!(
+        "ALTER FUNCTION pgtrickle_changes.pg_trickle_cdc_ins_fn_{stable_name}() \
+         SET search_path = cdc_lsn_shadow, pg_catalog, pg_temp"
+    ))
+    .await;
+    db.execute("INSERT INTO cdc_fn_path_src VALUES (2)").await;
+    let captured_lsn: String = db
+        .query_scalar(&format!(
+            "SELECT lsn::text FROM {buffer} WHERE action = 'I' AND id = 2"
+        ))
+        .await;
+    assert_eq!(
+        captured_lsn, "0/0",
+        "the shadow function must expose the LSN gap"
+    );
+
+    db.refresh_st("cdc_fn_path_st").await;
+    let action: String = db
+        .query_scalar(
+            "SELECT h.action || '|' || h.status FROM pgtrickle.pgt_refresh_history h \
+             JOIN pgtrickle.pgt_stream_tables st USING (pgt_id) \
+             WHERE st.pgt_name = 'cdc_fn_path_st' \
+             ORDER BY h.refresh_id DESC LIMIT 1",
+        )
+        .await;
+    assert_eq!(action, "REINITIALIZE|COMPLETED");
+    db.assert_st_matches_query("public.cdc_fn_path_st", "SELECT id FROM cdc_fn_path_src")
+        .await;
+
+    let safe_config: bool = db
+        .query_scalar(&format!(
+            "SELECT p.prosecdef AND p.prolang = l.oid \
+             AND p.proconfig = ARRAY['search_path=pgtrickle_changes, pgtrickle, pg_catalog, pg_temp'] \
+             FROM pg_catalog.pg_proc p JOIN pg_catalog.pg_language l ON l.lanname = 'plpgsql' \
+             WHERE p.oid = 'pgtrickle_changes.pg_trickle_cdc_ins_fn_{stable_name}()'::regprocedure"
+        ))
+        .await;
+    assert!(
+        safe_config,
+        "protected recovery must restore CDC function attributes"
+    );
+
+    db.execute("INSERT INTO cdc_fn_path_src VALUES (3)").await;
+    db.refresh_st("cdc_fn_path_st").await;
+    let resumed_action: String = db
+        .query_scalar(
+            "SELECT action FROM pgtrickle.pgt_refresh_history h \
+             JOIN pgtrickle.pgt_stream_tables st USING (pgt_id) \
+             WHERE st.pgt_name = 'cdc_fn_path_st' \
+             ORDER BY h.refresh_id DESC LIMIT 1",
+        )
+        .await;
+    assert_eq!(resumed_action, "DIFFERENTIAL");
+    db.assert_st_matches_query("public.cdc_fn_path_st", "SELECT id FROM cdc_fn_path_src")
+        .await;
+}
+
+#[tokio::test]
 async fn test_trigger_captures_update() {
     let db = E2eDb::new().await.with_extension().await;
 
@@ -1273,4 +1567,52 @@ async fn test_t4b_truncate_then_insert_separate_transactions() {
         .query_scalar("SELECT count(*)::bigint FROM public.t4b_st WHERE val LIKE 'initial_%'")
         .await;
     assert_eq!(initial_rows, 0, "T-4b: no initial rows must survive");
+}
+
+#[tokio::test]
+async fn test_overlapping_cleanup_preserves_lagging_consumer_and_sentinel() {
+    let db = E2eDb::new().await.with_extension().await;
+    db.execute("CREATE TABLE overlap_src (id int PRIMARY KEY, v int)")
+        .await;
+    db.execute("INSERT INTO overlap_src SELECT i, i FROM generate_series(1, 100) i")
+        .await;
+    let query = "SELECT id, v FROM overlap_src";
+    for name in ["overlap_fast", "overlap_slow"] {
+        db.create_st(name, query, "1h", "DIFFERENTIAL").await;
+    }
+    let buffer = db
+        .change_buffer_table(db.table_oid("overlap_src").await as i64)
+        .await;
+
+    // Pin both refreshes to one backend so the second sees the queued job.
+    db.execute_seq(&[
+        "SET pg_trickle.refresh_strategy = 'differential'",
+        "UPDATE overlap_src SET v = -1 WHERE id = 1",
+        "SELECT pgtrickle.refresh_stream_table('overlap_fast')",
+        "UPDATE overlap_src SET v = -2 WHERE id = 2",
+        "SELECT pgtrickle.refresh_stream_table('overlap_fast')",
+    ])
+    .await;
+    let retained: i64 = db
+        .query_scalar(&format!("SELECT count(*) FROM {buffer} WHERE action = 'I'"))
+        .await;
+    assert_eq!(retained, 2);
+    db.refresh_st("overlap_slow").await;
+    db.assert_st_matches_query("overlap_slow", query).await;
+
+    // Only the new change can remain after both consumers advanced.
+    db.execute_seq(&[
+        "UPDATE overlap_src SET v = -3 WHERE id = 3",
+        "SELECT pgtrickle.refresh_stream_table('overlap_fast')",
+    ])
+    .await;
+    let remaining: i64 = db
+        .query_scalar(&format!("SELECT count(*) FROM {buffer} WHERE action = 'I'"))
+        .await;
+    assert_eq!(remaining, 1);
+    let sentinels: i64 = db
+        .query_scalar(&format!("SELECT count(*) FROM {buffer} WHERE action = 'S'"))
+        .await;
+    assert_eq!(sentinels, 1);
+    db.assert_st_matches_query("overlap_fast", query).await;
 }

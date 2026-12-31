@@ -1499,28 +1499,28 @@ pub(super) fn parallel_dispatch_tick(
         .filter_map(|(&uid, us)| us.inflight_job_id.map(|jid| (uid, jid)))
         .collect();
 
+    // Decode the entire poll before changing any unit. A failed batch must
+    // never look like vanished jobs or release capacity for a partial result.
+    let ids = inflight_ids.iter().map(|&(_, id)| id).collect();
+    let jobs = match SchedulerJob::poll_by_ids(ids) {
+        Ok(jobs) => jobs,
+        Err(e) => {
+            warning!("pg_trickle: parallel dispatch — job poll failed: {}", e);
+            return;
+        }
+    };
+    // Preserve the original unit order independently of the database row order.
     for (unit_id, job_id) in inflight_ids {
-        let job = match SchedulerJob::get_by_id(job_id) {
-            Ok(Some(j)) => j,
-            Ok(None) => {
-                warning!(
-                    "pg_trickle: parallel dispatch — job {} vanished, treating as failure",
-                    job_id,
-                );
-                if let Some(us) = state.unit_states.get_mut(&unit_id) {
-                    us.inflight_job_id = None;
-                }
-                state.per_db_inflight = state.per_db_inflight.saturating_sub(1);
-                continue;
+        let Some(job) = jobs.get(&job_id) else {
+            warning!(
+                "pg_trickle: parallel dispatch — job {} vanished, treating as failure",
+                job_id,
+            );
+            if let Some(us) = state.unit_states.get_mut(&unit_id) {
+                us.inflight_job_id = None;
             }
-            Err(e) => {
-                warning!(
-                    "pg_trickle: parallel dispatch — error polling job {}: {}",
-                    job_id,
-                    e,
-                );
-                continue; // Try again next tick
-            }
+            state.per_db_inflight = state.per_db_inflight.saturating_sub(1);
+            continue;
         };
 
         if !job.status.is_terminal() {
@@ -1617,16 +1617,16 @@ pub(super) fn parallel_dispatch_tick(
 
                 // Older jobs and other failure paths still need this safety net.
                 // An atomically recorded failure may already have been resumed.
-                if job.status == JobStatus::PermanentFailed && !job.member_failure_recorded {
+                if let Some(failure) = &job.failure {
                     // PERF-5: O(1) lookup via unit_by_id.
                     let unit = eu_dag.unit_by_id(unit_id);
                     if let Some(unit) = unit {
-                        let error_detail = job
+                        let error_detail = failure
                             .outcome_detail
                             .as_deref()
                             .unwrap_or("Refresh failed permanently");
                         for &pgt_id in &unit.member_pgt_ids {
-                            let Some(generation) = job.generation_for_member(pgt_id) else {
+                            let Some(generation) = failure.generation_for_member(pgt_id) else {
                                 warning!(
                                     "pg_trickle: failed job {} lacks recovery fence for member {}",
                                     job_id,
@@ -2339,6 +2339,63 @@ mod tests {
             root_pgt_id: pgt_id,
             label: format!("u{id}"),
         }
+    }
+
+    #[test]
+    fn test_parallel_rebuild_replaces_members_and_edges_even_at_same_version() {
+        use crate::dag::ExecutionUnitKind::{AtomicGroup, FusedChain};
+        let mut state = ParallelDispatchState::new();
+        let a = ExecutionUnitId(1);
+        let b = ExecutionUnitId(2);
+        for (units, edges, expected) in [
+            (vec![], vec![], vec![]),
+            (vec![make_test_unit(1, 1)], vec![], vec![a]),
+            (
+                vec![make_test_unit(1, 1), make_test_unit(2, 2)],
+                vec![(a, b)],
+                vec![a, b],
+            ),
+            (
+                vec![make_test_unit(1, 1), make_test_unit(2, 2)],
+                vec![(b, a)],
+                vec![b, a],
+            ),
+            (vec![make_test_unit(2, 2)], vec![], vec![b]),
+        ] {
+            state.rebuild(
+                ExecutionUnitDag::from_units_and_edges_for_test(units, edges),
+                1,
+            );
+            let dag = state.eu_dag.as_ref().unwrap();
+            assert_eq!(state.unit_states.len(), expected.len());
+            for _ in 0..2 {
+                assert_eq!(dag.topological_order().unwrap(), expected);
+            }
+            for (index, id) in expected.iter().enumerate() {
+                assert_eq!(state.unit_states[id].remaining_upstreams, index);
+            }
+        }
+        for (kind, member, absent) in [(AtomicGroup, 3, 2), (FusedChain, 4, 3)] {
+            let mut unit = make_test_unit(1, 1);
+            unit.kind = kind;
+            unit.member_pgt_ids.push(member);
+            state.rebuild(ExecutionUnitDag::from_units_for_test(vec![unit]), 2);
+            let dag = state.eu_dag.as_ref().unwrap();
+            assert_eq!(dag.unit_for_pgt(member).unwrap().kind, kind);
+            assert!(dag.unit_for_pgt(absent).is_none());
+            assert_eq!(dag.topological_order().unwrap(), [a]);
+        }
+        state.rebuild(
+            ExecutionUnitDag::from_units_and_edges_for_test(
+                vec![make_test_unit(1, 1), make_test_unit(2, 2)],
+                vec![(a, b), (b, a)],
+            ),
+            3,
+        );
+        assert!(matches!(
+            state.eu_dag.as_ref().unwrap().topological_order(),
+            Err(crate::error::PgTrickleError::CycleDetected(_))
+        ));
     }
 
     #[test]

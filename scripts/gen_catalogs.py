@@ -46,6 +46,8 @@ _TEST_ONLY_SQL_FUNCTIONS = frozenset({
     "e2e_rethrow_handled_error",
     "e2e_run_sql_off_thread",
     "e2e_worker_error_recovery",
+    "hypertable_proof_test",
+    "hypertable_retention_candidate_test",
     "retention_candidate_test",
     "retention_capture_multiset_test",
     "retention_detach_test",

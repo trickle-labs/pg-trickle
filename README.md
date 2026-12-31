@@ -334,6 +334,7 @@ For full benchmark methodology and how to run your own benchmarks, see [docs/BEN
 
 - PostgreSQL 18.x
 - Rust 1.85+ (edition 2024) with [pgrx](https://github.com/pgcentralfoundation/pgrx) 0.18.x
+- Python 3.11+ as `python3` for source builds
 
 ### Install
 
@@ -433,7 +434,7 @@ SELECT pgtrickle.refresh_stream_table('regional_totals');
 SELECT pgtrickle.alter_stream_table(
     'regional_totals',
     query => 'SELECT region, SUM(amount) AS total, COUNT(*) AS cnt
-              FROM orders WHERE active GROUP BY region'
+              FROM orders WHERE amount >= 100 GROUP BY region'
 );
 
 -- Check status and overall health

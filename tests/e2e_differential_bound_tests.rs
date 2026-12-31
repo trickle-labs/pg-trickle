@@ -15,7 +15,7 @@ use sqlx::{
     AssertSqlSafe, Connection, PgPool, Postgres, pool::PoolConnection, postgres::PgPoolOptions,
 };
 use std::time::{Duration, Instant};
-use testcontainers::{ImageExt, runners::AsyncRunner};
+use testcontainers::{GenericImage, ImageExt, core::IntoContainerPort, runners::AsyncRunner};
 
 const INPUT_BOUNDARY: i32 = 1;
 
@@ -38,12 +38,16 @@ async fn test_issue_1761_native_error_fields_survive_preloaded_hooks() {
     db.execute("DROP TABLE error_preload_only").await;
     let db = db.with_extension().await;
     let version: String = db.query_scalar("SHOW server_version").await;
-    let control = testcontainers_modules::postgres::Postgres::default()
-        .with_tag(version.split_whitespace().next().unwrap())
+    let control = GenericImage::new("postgres", version.split_whitespace().next().unwrap())
+        .with_exposed_port(5432_u16.tcp())
+        .with_wait_for(e2e::postgres_ready_wait())
+        .with_env_var("POSTGRES_PASSWORD", "postgres")
+        .with_env_var("POSTGRES_DB", "postgres")
         .start()
         .await
         .expect("start PostgreSQL control");
     let port = control.get_host_port_ipv4(5432).await.unwrap();
+    e2e::wait_for_postgres_host_port(port).await;
     let native_url = format!("postgres://postgres:postgres@127.0.0.1:{port}/postgres");
     let native = PgPool::connect(&native_url).await.unwrap();
     let (native_driver, native_connection) =
@@ -745,6 +749,174 @@ async fn assert_no_full_fallback(db: &E2eDb, st: &str) {
     .await
     .expect("read refresh history");
     assert_eq!(fallbacks, 0, "race must not be hidden by a FULL fallback");
+}
+
+#[tokio::test]
+async fn test_full_join_fanout_preserves_staggered_cuts() {
+    use e2e::{oracle, property_support::TraceConfig, timescaledb};
+
+    const JOIN: &str = "SELECT coalesce(l.k,r.k) AS bucket, l.v, r.w, count(*) AS copies
+                        FROM fan_l l FULL JOIN fan_r r ON l.k=r.k
+                        GROUP BY coalesce(l.k,r.k), l.v, r.w";
+    const SLOW: &str = "SELECT l.k, l.v, r.w FROM fan_l l JOIN fan_r r ON l.k=r.k";
+    const TOTAL: &str = "SELECT bucket, sum(copies) AS n, sum(v*copies) AS s, sum(w*copies) AS t
+                         FROM fan_fast GROUP BY bucket";
+
+    // Retained images belong to different windows even within one shared buffer.
+    async fn pending(db: &E2eDb, st: &str, source: &str, expected: (i64, i64)) -> i64 {
+        let (key, buffer) = if source == "fan_fast" {
+            let key = format!("pgt_{}", pgt_id(db, "fan_fast").await);
+            let buffer = format!("pgtrickle_changes.changes_{key}");
+            (key, buffer)
+        } else {
+            let oid = i64::from(db.table_oid(source).await);
+            (oid.to_string(), db.change_buffer_table(oid).await)
+        };
+        let (lsn, ins, del): (i64, i64, i64) = sqlx::query_as(AssertSqlSafe(format!(
+            "SELECT (cut - '0/0'::pg_lsn)::bigint, count(*) FILTER (WHERE action='I'), count(*) FILTER (WHERE action='D')
+             FROM (SELECT (frontier->'sources'->$1->>'lsn')::pg_lsn AS cut
+                   FROM pgtrickle.pgt_stream_tables WHERE pgt_name=$2) s
+             LEFT JOIN {buffer} b ON b.lsn > cut GROUP BY cut"
+        )))
+        .bind(key)
+        .bind(st)
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
+        assert_eq!((ins, del), expected, "{st} pending on {source} at {lsn}");
+        lsn
+    }
+
+    async fn assert_incremental(db: &E2eDb, name: &str) {
+        let evidence = timescaledb::assert_differential_refresh(db, name, "DIFFERENTIAL").await;
+        assert!(
+            matches!(
+                evidence.strategy.as_deref(),
+                Some("merge" | "merge_prepared" | "explicit_dml" | "explicit_dml_exact_join")
+            ),
+            "unexpected strategy for {name}: {evidence:?}"
+        );
+    }
+
+    let seed = TraceConfig::from_env().seed_override.unwrap_or(20261227);
+    let moved = 1 + seed % 2;
+    let amount = 1 + (seed / 2) % 100;
+    let batch = format!(
+        "BEGIN;
+         UPDATE fan_l SET k=3, v={amount} WHERE id={moved};
+         SAVEPOINT s; DELETE FROM fan_l; DELETE FROM fan_r; ROLLBACK TO s;
+         DELETE FROM fan_l WHERE id=3;
+         DELETE FROM fan_r WHERE k=1;
+         INSERT INTO fan_r VALUES (5,2,NULL);
+         COMMIT"
+    );
+    let writer = "BEGIN;
+                  UPDATE fan_r SET k=3 WHERE id=5;
+                  INSERT INTO fan_l VALUES (5,1,NULL);
+                  INSERT INTO fan_r VALUES (6,1,5);
+                  COMMIT";
+    eprintln!("PGS_PROP_SEED={seed}\n{batch}\nfan_fast input_boundary: {writer}");
+    let db = E2eDb::new().await.with_extension().await;
+    e2e::disable_scheduler(&db).await;
+    db.execute_seq(&[
+        "CREATE TABLE fan_l(id int PRIMARY KEY, k int, v int)",
+        "CREATE TABLE fan_r(id int PRIMARY KEY, k int, w int)",
+        "INSERT INTO fan_l VALUES (1,1,NULL),(2,1,NULL),(3,2,7),(4,NULL,8)",
+        "INSERT INTO fan_r VALUES (1,1,5),(2,1,5),(3,3,6),(4,NULL,9)",
+        &format!("CREATE TABLE fast_initial AS {JOIN}"),
+        &format!("CREATE TABLE slow_initial AS {SLOW}"),
+    ])
+    .await;
+    for (name, query) in [("fan_fast", JOIN), ("fan_slow", SLOW), ("fan_total", TOTAL)] {
+        db.create_st(name, query, "24h", "DIFFERENTIAL").await;
+        oracle::assert_st_query_exact(
+            &db,
+            name,
+            &query.replace("fan_fast", "fast_initial"),
+            "initial",
+        )
+        .await;
+    }
+    for (op, expected) in [("EXCEPT ALL", (1, 0)), ("UNION ALL", (0, 1))] {
+        let query = format!("SELECT * FROM slow_initial {op} SELECT 1,NULL::int,5");
+        let diff = oracle::compare_st_to_query(&db, "fan_slow", &query)
+            .await
+            .unwrap_err();
+        assert_eq!((diff.extra_count, diff.missing_count), expected);
+    }
+    sqlx::raw_sql(AssertSqlSafe(batch))
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    db.execute(&format!("CREATE TABLE fast_first AS {JOIN}"))
+        .await;
+    let mut cuts = Vec::new();
+    for src in ["fan_l", "fan_r"] {
+        timescaledb::assert_cdc_mode(&db, src, timescaledb::CdcMode::Statement).await;
+        let fast = pending(&db, "fan_fast", src, (1, 2)).await;
+        let slow = pending(&db, "fan_slow", src, (1, 2)).await;
+        cuts.push((src, fast, slow));
+    }
+    let (mut blocker, id, task) = start_bounded_refresh(&db, "fan_fast").await;
+    tokio::time::timeout(
+        Duration::from_secs(5),
+        sqlx::raw_sql(writer).execute(&db.pool),
+    )
+    .await
+    .expect("writer must commit while refresh is paused")
+    .unwrap();
+    finish_bounded_refresh(&mut blocker, id, task).await;
+
+    for (previous, current, child_delta) in [
+        ("fast_initial", "fast_first", (3, 3)),
+        ("fast_first", "fast_last", (2, 2)),
+    ] {
+        let first = current == "fast_first";
+        if !first {
+            db.execute(&format!("CREATE TABLE fast_last AS {JOIN}"))
+                .await;
+            refresh_normally(&db, "fan_fast").await;
+        }
+        assert_incremental(&db, "fan_fast").await;
+        let fast = format!("SELECT * FROM {current}");
+        oracle::assert_st_query_exact(&db, "fan_fast", &fast, current).await;
+        oracle::assert_st_query_exact(
+            &db,
+            "fan_total",
+            &TOTAL.replace("fan_fast", previous),
+            previous,
+        )
+        .await;
+        oracle::assert_st_query_exact(&db, "fan_slow", "SELECT * FROM slow_initial", current).await;
+        for (src, fast_cut, slow_cut) in &mut cuts {
+            let (remaining, backlog) = if *src == "fan_l" {
+                ((1, 0), (2, 2))
+            } else {
+                ((2, 1), (3, 3))
+            };
+            let next = pending(&db, "fan_fast", src, if first { remaining } else { (0, 0) }).await;
+            assert!(next > *fast_cut, "fast consumer stalled on {src}");
+            *fast_cut = next;
+            assert_eq!(pending(&db, "fan_slow", src, backlog).await, *slow_cut);
+        }
+        let child_cut = pending(&db, "fan_total", "fan_fast", child_delta).await;
+        refresh_normally(&db, "fan_total").await;
+        assert_incremental(&db, "fan_total").await;
+        assert!(pending(&db, "fan_total", "fan_fast", (0, 0)).await > child_cut);
+        oracle::assert_st_query_exact(
+            &db,
+            "fan_total",
+            &TOTAL.replace("fan_fast", current),
+            current,
+        )
+        .await;
+    }
+    refresh_normally(&db, "fan_slow").await;
+    assert_incremental(&db, "fan_slow").await;
+    for (src, _, slow_cut) in cuts {
+        assert!(pending(&db, "fan_slow", src, (0, 0)).await > slow_cut);
+    }
+    oracle::assert_st_query_exact(&db, "fan_slow", SLOW, "catch-up").await;
 }
 
 async fn extremum_case(minimum: bool) {
@@ -1601,6 +1773,24 @@ async fn polling_rescan_uses_the_captured_matview_image() {
     assert_no_full_fallback(&db, "bound_poll_st").await;
 }
 
+// Count statements, including D/I scans that returned no rows. Timings
+// alone cannot distinguish a skipped scan from a very cheap one.
+#[cfg(not(feature = "light-e2e"))]
+async fn assert_polling_comparisons(db: &E2eDb, proofs: i64, deltas: i64) {
+    let counts: (i64, i64, i64) = sqlx::query_as(
+        "SELECT
+             COALESCE(sum(calls) FILTER (WHERE query ILIKE 'SELECT NOT EXISTS (%record_send%UNION ALL%'), 0)::bigint,
+             COALESCE(sum(calls) FILTER (WHERE query ILIKE 'INSERT INTO %changes_%' AND query ILIKE '%EXCEPT ALL%'), 0)::bigint,
+             COALESCE(sum(calls) FILTER (WHERE query ILIKE 'SELECT NOT EXISTS (%record_send%EXCEPT ALL%'), 0)::bigint
+         FROM pg_stat_statements
+         WHERE dbid = (SELECT oid FROM pg_database WHERE datname = current_database())",
+    )
+    .fetch_one(&db.pool)
+    .await
+    .expect("count polling comparison statements");
+    assert_eq!(counts, (proofs, deltas, 0), "early, delta and late scans");
+}
+
 #[cfg(not(feature = "light-e2e"))]
 #[tokio::test]
 async fn polling_snapshot_noop_performance_witness() {
@@ -1609,6 +1799,14 @@ async fn polling_snapshot_noop_performance_witness() {
         .await;
     db.execute("ALTER SYSTEM SET pg_stat_statements.track = 'all'")
         .await;
+    // Opt in to the million-row spill control without changing the release fixture.
+    let stress = std::env::var("PGT_POLLING_STRESS").as_deref() == Ok("1");
+    let rows: i32 = if stress { 1_000_000 } else { 25_000 };
+    let total = i64::from(rows);
+    let step = rows * 4;
+    if stress {
+        db.execute("ALTER SYSTEM SET work_mem = '1MB'").await;
+    }
     let restart = tokio::process::Command::new("docker")
         .args(["restart", db.container_id()])
         .output()
@@ -1623,9 +1821,9 @@ async fn polling_snapshot_noop_performance_witness() {
     db.execute("CREATE EXTENSION pg_stat_statements").await;
     db.execute("CREATE TABLE mv_in(id int PRIMARY KEY, v int NOT NULL, payload text)")
         .await;
-    db.execute(
-        "INSERT INTO mv_in SELECT i, i, repeat(md5(i::text), 8) FROM generate_series(1, 25000) i",
-    )
+    db.execute(&format!(
+        "INSERT INTO mv_in SELECT i, i, repeat(md5(i::text), 8) FROM generate_series(1, {rows}) i"
+    ))
     .await;
     db.execute("CREATE MATERIALIZED VIEW mv AS SELECT * FROM mv_in")
         .await;
@@ -1693,7 +1891,7 @@ async fn polling_snapshot_noop_performance_witness() {
         .expect("read unchanged stream table result");
 
     eprintln!(
-        "polling-snapshot-1677 rows=25000 width=~272B polls=2 \
+        "polling-snapshot-1677 rows={rows} width=~272B polls=2 \
          source_rows={} source_ms={:.2} delta_rows={} delta_wal_bytes={} delta_ms={:.2} delta_temp_read={} delta_temp_written={} \
          snapshot_insert_rows={} snapshot_insert_wal_bytes={} truncate_calls={} truncate_wal_bytes={} \
          representation_support_ms={:.2} exact_image_ms={:.2} proof_ms={:.2} total_wal_bytes={} total_temp_read={} total_temp_written={} \
@@ -1722,11 +1920,12 @@ async fn polling_snapshot_noop_performance_witness() {
         refresh_history,
         result,
     );
-    assert_eq!(metrics.0, 50_000, "each poll must read the source once");
+    assert_eq!(metrics.0, 2 * total, "each poll must read the source once");
     let expect_skip = std::env::var("PGT_EXPECT_POLLING_SNAPSHOT_SKIP")
         .map(|value| value != "0")
         .unwrap_or(true);
     if expect_skip {
+        assert_polling_comparisons(&db, 2, 0).await;
         assert_eq!(
             metrics.2, 0,
             "unchanged polls must not reinsert snapshot rows"
@@ -1740,13 +1939,13 @@ async fn polling_snapshot_noop_performance_witness() {
             "snapshot heap must stay intact"
         );
     } else {
-        assert_eq!(metrics.2, 50_000);
+        assert_eq!(metrics.2, 2 * total);
         assert_eq!(metrics.4, 2);
         assert_ne!(snapshot_after.0, snapshot_before.0);
     }
     assert_eq!(metrics.6, 0, "unchanged polls must emit no CDC rows");
     assert!(refresh_history.contains("NO_DATA:COMPLETED"));
-    assert_eq!(result, (25_000, 25_000));
+    assert_eq!(result, (rows, total));
 
     db.execute("CREATE TABLE mv_small_in(id int PRIMARY KEY, v int NOT NULL)")
         .await;
@@ -1815,6 +2014,9 @@ async fn polling_snapshot_noop_performance_witness() {
         small_before,
         small_after,
     );
+    if expect_skip {
+        assert_polling_comparisons(&db, 2, 0).await;
+    }
     assert_eq!(small_metrics.0, 200);
     assert_eq!(small_metrics.2, if expect_skip { 0 } else { 200 });
     assert_eq!(small_metrics.4, if expect_skip { 0 } else { 2 });
@@ -1827,7 +2029,7 @@ async fn polling_snapshot_noop_performance_witness() {
     .fetch_one(&db.pool)
     .await
     .expect("inspect large snapshot before mostly unchanged poll");
-    db.execute("UPDATE mv_in SET v = v + 100000 WHERE id = 1")
+    db.execute(&format!("UPDATE mv_in SET v = v + {step} WHERE id = 1"))
         .await;
     db.execute("REFRESH MATERIALIZED VIEW CONCURRENTLY mv")
         .await;
@@ -1852,7 +2054,7 @@ async fn polling_snapshot_noop_performance_witness() {
     .await
     .expect("inspect large snapshot after mostly unchanged poll");
     eprintln!(
-        "polling-snapshot-1677 case=mostly-changed rows=25000 width=~272B changed_source_rows=1 source_rows={} source_ms={:.2} delta_rows={} delta_wal_bytes={} delta_ms={:.2} snapshot_insert_rows={} snapshot_insert_wal_bytes={} truncate_calls={} truncate_wal_bytes={} proof_ms={:.2} total_wal_bytes={} temp_read={} temp_written={} refresh_ms={:.2} snapshot_before={:?} snapshot_after={:?}",
+        "polling-snapshot-1677 case=mostly-changed rows={rows} width=~272B changed_source_rows=1 source_rows={} source_ms={:.2} delta_rows={} delta_wal_bytes={} delta_ms={:.2} snapshot_insert_rows={} snapshot_insert_wal_bytes={} truncate_calls={} truncate_wal_bytes={} proof_ms={:.2} total_wal_bytes={} temp_read={} temp_written={} refresh_ms={:.2} snapshot_before={:?} snapshot_after={:?}",
         mostly_metrics.0,
         mostly_metrics.1,
         mostly_metrics.6,
@@ -1870,11 +2072,11 @@ async fn polling_snapshot_noop_performance_witness() {
         large_before,
         large_after,
     );
-    assert_eq!(mostly_metrics.0, 25_000);
+    assert_eq!(mostly_metrics.0, total);
     assert_eq!(mostly_metrics.6, 2);
-    assert_eq!(mostly_metrics.2, 25_000);
+    assert_eq!(mostly_metrics.2, total);
     assert_eq!(mostly_metrics.4, 1);
-    assert_eq!(mostly_metrics.11 + mostly_metrics.12, 0.0);
+    assert_polling_comparisons(&db, i64::from(expect_skip), 2).await;
     assert_ne!(large_after, large_before);
     let first_change_action: String = db
         .query_scalar(
@@ -1908,10 +2110,11 @@ async fn polling_snapshot_noop_performance_witness() {
             .fetch_one(&db.pool)
             .await
             .expect("read result after one captured mutation"),
-        (100_001, 25_000)
+        (step + 1, total)
     );
 
-    db.execute("UPDATE mv_in SET v = v + 100000").await;
+    db.execute(&format!("UPDATE mv_in SET v = v + {step}"))
+        .await;
     db.execute("REFRESH MATERIALIZED VIEW CONCURRENTLY mv")
         .await;
     db.execute("SELECT pg_stat_statements_reset()").await;
@@ -1935,7 +2138,7 @@ async fn polling_snapshot_noop_performance_witness() {
     .await
     .expect("inspect large snapshot after changed poll");
     eprintln!(
-        "polling-snapshot-1677 case=changed rows=25000 width=~272B changed_source_rows=25000 source_rows={} source_ms={:.2} delta_rows={} delta_wal_bytes={} delta_ms={:.2} snapshot_insert_rows={} snapshot_insert_wal_bytes={} truncate_calls={} truncate_wal_bytes={} proof_ms={:.2} total_wal_bytes={} temp_read={} temp_written={} refresh_ms={:.2} snapshot_before={:?} snapshot_after={:?}",
+        "polling-snapshot-1677 case=changed rows={rows} width=~272B changed_source_rows={rows} source_rows={} source_ms={:.2} delta_rows={} delta_wal_bytes={} delta_ms={:.2} snapshot_insert_rows={} snapshot_insert_wal_bytes={} truncate_calls={} truncate_wal_bytes={} proof_ms={:.2} total_wal_bytes={} temp_read={} temp_written={} refresh_ms={:.2} snapshot_before={:?} snapshot_after={:?}",
         changed_metrics.0,
         changed_metrics.1,
         changed_metrics.6,
@@ -1953,18 +2156,18 @@ async fn polling_snapshot_noop_performance_witness() {
         large_after,
         changed_snapshot,
     );
-    assert_eq!(changed_metrics.0, 25_000);
-    assert_eq!(changed_metrics.6, 50_000);
-    assert_eq!(changed_metrics.2, 25_000);
+    assert_eq!(changed_metrics.0, total);
+    assert_eq!(changed_metrics.6, 2 * total);
+    assert_eq!(changed_metrics.2, total);
     assert_eq!(changed_metrics.4, 1);
-    assert_eq!(changed_metrics.11 + changed_metrics.12, 0.0);
+    assert_polling_comparisons(&db, i64::from(expect_skip), 2).await;
     assert_ne!(changed_snapshot.0, large_after.0);
     assert_eq!(
         sqlx::query_as::<_, (i32, i64)>("SELECT mx, n FROM mv_st")
             .fetch_one(&db.pool)
             .await
             .expect("read result after fully changed poll"),
-        (200_001, 25_000)
+        (2 * step + 1, total)
     );
 
     if let Ok(path) = std::env::var("PGS_RELEASE_MEASUREMENT_JSON") {
@@ -1988,6 +2191,8 @@ async fn polling_snapshot_noop_performance_witness() {
                     "snapshot_truncate_wal_bytes": metrics.5,
                     "representation_support_ms": metrics.12,
                     "exact_image_ms": metrics.11,
+                    "temp_read": metrics.14,
+                    "temp_written": metrics.15,
                     "total_wal_bytes": metrics.13,
                     "refresh_ms": [first_ms, second_ms],
                     "snapshot_before": snapshot_before,
@@ -2011,6 +2216,10 @@ async fn polling_snapshot_noop_performance_witness() {
                     "source_capture_ms": mostly_metrics.1,
                     "delta_rows": mostly_metrics.6,
                     "delta_scan_ms": mostly_metrics.8,
+                    "exact_image_ms": mostly_metrics.11,
+                    "representation_support_ms": mostly_metrics.12,
+                    "temp_read": mostly_metrics.14,
+                    "temp_written": mostly_metrics.15,
                     "snapshot_insert_rows": mostly_metrics.2,
                     "snapshot_insert_wal_bytes": mostly_metrics.3,
                     "snapshot_truncate_calls": mostly_metrics.4,
@@ -2024,6 +2233,10 @@ async fn polling_snapshot_noop_performance_witness() {
                     "source_capture_ms": changed_metrics.1,
                     "delta_rows": changed_metrics.6,
                     "delta_scan_ms": changed_metrics.8,
+                    "exact_image_ms": changed_metrics.11,
+                    "representation_support_ms": changed_metrics.12,
+                    "temp_read": changed_metrics.14,
+                    "temp_written": changed_metrics.15,
                     "snapshot_insert_rows": changed_metrics.2,
                     "snapshot_insert_wal_bytes": changed_metrics.3,
                     "snapshot_truncate_calls": changed_metrics.4,
@@ -2097,6 +2310,27 @@ async fn polling_snapshot_proof_preserves_numeric_scale_and_replaces_unsupported
         "numeric scale changes are not representation-equivalent"
     );
     assert_eq!(captured_scale, "1.00");
+
+    db.execute("UPDATE poll_repr_src SET amount = 1.000 WHERE id = 1")
+        .await;
+    db.execute("INSERT INTO poll_repr_src VALUES (2, 2.0)")
+        .await;
+    db.execute("REFRESH MATERIALIZED VIEW poll_repr_mv").await;
+    db.try_execute_with_config(
+        &["SET pg_trickle.matview_polling = on"],
+        "SELECT pgtrickle.refresh_stream_table('poll_repr_st')",
+    )
+    .await
+    .expect("poll mixed scale and cardinality changes");
+    let amounts: Vec<String> = sqlx::query_scalar(AssertSqlSafe(format!(
+        "SELECT amount::text FROM {numeric_snapshot} ORDER BY id"
+    )))
+    .fetch_all(&db.pool)
+    .await
+    .expect("read both updated representations");
+    assert_eq!(amounts, ["1.000", "2.0"]);
+    let count: i64 = db.query_scalar("SELECT n FROM poll_repr_st").await;
+    assert_eq!(count, 2);
 
     db.execute("CREATE TYPE poll_unsupported_value AS (amount numeric, label text)")
         .await;
@@ -2296,6 +2530,26 @@ async fn polling_multiset_preserves_duplicate_and_null_deltas() {
             .await
             .expect("read exact duplicate and NULL multiset result");
     assert_eq!(rows, vec![(None, 1), (Some(5), 2), (Some(7), 1)]);
+
+    // Keep the same distinct values, then exercise each empty side and
+    // an unchanged empty poll. A one-way subset check misses pure additions.
+    for mutation in [
+        "INSERT INTO poll_multiset_src VALUES (6, NULL), (7, 5)",
+        "DELETE FROM poll_multiset_src",
+        "DELETE FROM poll_multiset_src",
+        "INSERT INTO poll_multiset_src VALUES (8, NULL), (9, NULL)",
+    ] {
+        db.execute(mutation).await;
+        db.execute("REFRESH MATERIALIZED VIEW poll_multiset_mv")
+            .await;
+        db.try_execute_with_config(
+            &["SET pg_trickle.matview_polling = on"],
+            "SELECT pgtrickle.refresh_stream_table('poll_multiset_st')",
+        )
+        .await
+        .expect("poll duplicate or empty multiset");
+        db.assert_st_matches_query("poll_multiset_st", query).await;
+    }
 }
 
 #[tokio::test]
@@ -2719,19 +2973,25 @@ async fn test_issue_1486_forced_diff_counts_the_complete_window() {
 #[tokio::test]
 async fn test_issue_1486_pipeline_apply_uses_indexed_target_probes() {
     let db = E2eDb::new_dedicated_instance().await.with_extension().await;
-    db.execute("CREATE TABLE plan1486_src (id int PRIMARY KEY, v int)")
+    db.execute("CREATE TABLE plan1486_src (id int PRIMARY KEY, v int, payload text)")
         .await;
-    db.execute("INSERT INTO plan1486_src SELECT g, g FROM generate_series(1, 100000) g")
+    db.execute("INSERT INTO plan1486_src SELECT g, g, NULL FROM generate_series(1, 100000) g")
         .await;
     db.execute("ANALYZE plan1486_src").await;
-    let query = "SELECT id, v FROM plan1486_src";
+    let query = "SELECT id, v, payload FROM plan1486_src";
     db.create_st("plan1486_st", query, "1h", "DIFFERENTIAL")
         .await;
     db.execute("SELECT pgtrickle.pause_scheduler(ARRAY['public.plan1486_st'])")
         .await;
     db.execute("ANALYZE plan1486_st").await;
-    db.execute("UPDATE plan1486_src SET v = -v WHERE id <= 600")
-        .await;
+    // Cross both the slot group and fetch boundaries with a partial tail.
+    // Alternate NULL and wide values so stale slot contents are observable.
+    db.execute(
+        "UPDATE plan1486_src SET v = -v,
+                payload = CASE WHEN id % 3 <> 0 THEN repeat(md5(id::text), 128) END
+          WHERE id <= 601",
+    )
+    .await;
 
     let mut tx = db.pool.begin().await.expect("begin inspected refresh");
     for statement in [
@@ -4465,8 +4725,8 @@ async fn test_issue_1642_ignore_pre_fix_l2_sql() {
         "DIFFERENTIAL",
     )
     .await;
-    // V2 predates keyed capture ordering, V3 predates exact join endpoint images.
-    for (version, expected) in [(2, 5), (3, 6)] {
+    // Reject SQL generated before each change to capture order, endpoint images or join padding.
+    for (version, expected) in [(2, 5), (3, 6), (4, 7)] {
         let planted = sqlx::query(
             "UPDATE pgtrickle.pgt_template_cache SET planning_version=$1, delta_sql='stale_template_sql' \
              WHERE pgt_id=(SELECT pgt_id FROM pgtrickle.pgt_stream_tables WHERE pgt_name='old1642_st')",
@@ -4491,7 +4751,7 @@ async fn test_issue_1642_ignore_pre_fix_l2_sql() {
         );
         let regenerated: bool = db
             .query_scalar(
-                "SELECT planning_version>=4 AND delta_sql <> 'stale_template_sql' \
+                "SELECT planning_version>=5 AND delta_sql <> 'stale_template_sql' \
              FROM pgtrickle.pgt_template_cache JOIN pgtrickle.pgt_stream_tables USING(pgt_id) \
              WHERE pgt_name='old1642_st'",
             )

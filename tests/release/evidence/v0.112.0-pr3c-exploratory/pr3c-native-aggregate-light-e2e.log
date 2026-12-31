@@ -1,0 +1,334 @@
+Candidate provenance OK: commit=ef518822b631 platform=linux/arm64 pg=18.7 digest=2c520b20a732
+Running light-E2E shard 1/1 with 1 test targets
+  e2e_aggregate_coverage_tests
+Light-E2E run id: light-e2e-95674-1798464353
+Creating shared light-E2E PostgreSQL container...
+PGT_ACTUAL_POSTGRESQL_VERSION=18.6 (Debian 18.6-1.pgdg13+2)
+WARNING:  pg_trickle: loaded without shared_preload_libraries. Background scheduler and shared memory are disabled. Add 'pg_trickle' to shared_preload_libraries in postgresql.conf for full functionality.
+Shared container 42af16358a73 ready on port 58245 (template: pgt_ext_template_shared)
+warning: pgrx-pg-sys@0.18.0: In file included from /Users/grove/projects/pg-trickle3/target/debug/build/pgrx-pg-sys/709c2c67096657d0/out/pgrx-cshim.c:15:
+warning: pgrx-pg-sys@0.18.0: In file included from /Users/grove/projects/pg-trickle3/target/debug/build/pgrx-pg-sys/709c2c67096657d0/out/pgrx-cshim-static-pg18.c:1:
+warning: pgrx-pg-sys@0.18.0: In file included from /Users/grove/projects/pg-trickle3/vendor/pgrx-pg-sys/include/pg18.h:14:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/funcapi.h:21:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/executor/executor.h:17:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/executor/execdesc.h:18:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/nodes/execnodes.h:32:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/access/tupconvert.h:20:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/executor/tuptable.h:18:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/access/htup_details.h:21:
+warning: pgrx-pg-sys@0.18.0: /opt/homebrew/include/postgresql@18/server/storage/bufpage.h:329:44: warning: unused parameter 'page' [-Wunused-parameter]
+warning: pgrx-pg-sys@0.18.0:   329 | PageValidateSpecialPointer(const PageData *page)
+warning: pgrx-pg-sys@0.18.0:       |                                            ^
+warning: pgrx-pg-sys@0.18.0: In file included from /Users/grove/projects/pg-trickle3/target/debug/build/pgrx-pg-sys/709c2c67096657d0/out/pgrx-cshim.c:15:
+warning: pgrx-pg-sys@0.18.0: In file included from /Users/grove/projects/pg-trickle3/target/debug/build/pgrx-pg-sys/709c2c67096657d0/out/pgrx-cshim-static-pg18.c:1:
+warning: pgrx-pg-sys@0.18.0: In file included from /Users/grove/projects/pg-trickle3/vendor/pgrx-pg-sys/include/pg18.h:14:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/funcapi.h:21:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/executor/executor.h:17:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/executor/execdesc.h:18:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/nodes/execnodes.h:35:
+warning: pgrx-pg-sys@0.18.0: /opt/homebrew/include/postgresql@18/server/lib/ilist.h:537:29: warning: unused parameter 'head' [-Wunused-parameter]
+warning: pgrx-pg-sys@0.18.0:   537 | dlist_next_node(dlist_head *head, dlist_node *node)
+warning: pgrx-pg-sys@0.18.0:       |                             ^
+warning: pgrx-pg-sys@0.18.0: /opt/homebrew/include/postgresql@18/server/lib/ilist.h:547:29: warning: unused parameter 'head' [-Wunused-parameter]
+warning: pgrx-pg-sys@0.18.0:   547 | dlist_prev_node(dlist_head *head, dlist_node *node)
+warning: pgrx-pg-sys@0.18.0:       |                             ^
+warning: pgrx-pg-sys@0.18.0: /opt/homebrew/include/postgresql@18/server/lib/ilist.h:1054:29: warning: unused parameter 'head' [-Wunused-parameter]
+warning: pgrx-pg-sys@0.18.0:  1054 | slist_next_node(slist_head *head, slist_node *node)
+warning: pgrx-pg-sys@0.18.0:       |                             ^
+warning: pgrx-pg-sys@0.18.0: In file included from /Users/grove/projects/pg-trickle3/target/debug/build/pgrx-pg-sys/709c2c67096657d0/out/pgrx-cshim.c:15:
+warning: pgrx-pg-sys@0.18.0: In file included from /Users/grove/projects/pg-trickle3/target/debug/build/pgrx-pg-sys/709c2c67096657d0/out/pgrx-cshim-static-pg18.c:1:
+warning: pgrx-pg-sys@0.18.0: In file included from /Users/grove/projects/pg-trickle3/vendor/pgrx-pg-sys/include/pg18.h:25:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/access/heapam.h:23:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/access/tableam.h:24:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/storage/read_stream.h:17:
+warning: pgrx-pg-sys@0.18.0: /opt/homebrew/include/postgresql@18/server/storage/bufmgr.h:406:26: warning: unused parameter 'buffer' [-Wunused-parameter]
+warning: pgrx-pg-sys@0.18.0:   406 | BufferGetPageSize(Buffer buffer)
+warning: pgrx-pg-sys@0.18.0:       |                          ^
+warning: pgrx-pg-sys@0.18.0: 5 warnings generated.
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.39s
+────────────
+ Nextest run ID 3bf2e6f3-e242-4b79-9b56-8437990227f3 with nextest profile: default
+    Starting 35 tests across 1 binary (3 tests skipped)
+       START [         ] ( 1/35) pg_trickle::e2e_aggregate_coverage_tests test_agg_array_agg_differential
+
+running 1 test
+test test_agg_array_agg_differential ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 37 filtered out; finished in 0.64s
+
+        PASS [   0.652s] ( 1/35) pg_trickle::e2e_aggregate_coverage_tests test_agg_array_agg_differential
+       START [         ] ( 2/35) pg_trickle::e2e_aggregate_coverage_tests test_agg_avg_differential
+
+running 1 test
+test test_agg_avg_differential ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 37 filtered out; finished in 0.42s
+
+        PASS [   0.433s] ( 2/35) pg_trickle::e2e_aggregate_coverage_tests test_agg_avg_differential
+       START [         ] ( 3/35) pg_trickle::e2e_aggregate_coverage_tests test_agg_avg_distinct_numeric_differential
+
+running 1 test
+test test_agg_avg_distinct_numeric_differential ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 37 filtered out; finished in 0.40s
+
+        PASS [   0.410s] ( 3/35) pg_trickle::e2e_aggregate_coverage_tests test_agg_avg_distinct_numeric_differential
+       START [         ] ( 4/35) pg_trickle::e2e_aggregate_coverage_tests test_agg_bit_and_or_differential
+
+running 1 test
+test test_agg_bit_and_or_differential ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 37 filtered out; finished in 0.39s
+
+        PASS [   0.399s] ( 4/35) pg_trickle::e2e_aggregate_coverage_tests test_agg_bit_and_or_differential
+       START [         ] ( 5/35) pg_trickle::e2e_aggregate_coverage_tests test_agg_bool_and_or_every_differential
+
+running 1 test
+test test_agg_bool_and_or_every_differential ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 37 filtered out; finished in 0.39s
+
+        PASS [   0.404s] ( 5/35) pg_trickle::e2e_aggregate_coverage_tests test_agg_bool_and_or_every_differential
+       START [         ] ( 6/35) pg_trickle::e2e_aggregate_coverage_tests test_agg_count_differential
+
+running 1 test
+test test_agg_count_differential ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 37 filtered out; finished in 0.38s
+
+        PASS [   0.397s] ( 6/35) pg_trickle::e2e_aggregate_coverage_tests test_agg_count_differential
+       START [         ] ( 7/35) pg_trickle::e2e_aggregate_coverage_tests test_agg_count_distinct_differential
+
+running 1 test
+test test_agg_count_distinct_differential ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 37 filtered out; finished in 0.48s
+
+        PASS [   0.492s] ( 7/35) pg_trickle::e2e_aggregate_coverage_tests test_agg_count_distinct_differential
+       START [         ] ( 8/35) pg_trickle::e2e_aggregate_coverage_tests test_agg_distinct_bound_exceeded_falls_back_to_full
+
+running 1 test
+test test_agg_distinct_bound_exceeded_falls_back_to_full ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 37 filtered out; finished in 0.73s
+
+        PASS [   0.742s] ( 8/35) pg_trickle::e2e_aggregate_coverage_tests test_agg_distinct_bound_exceeded_falls_back_to_full
+       START [         ] ( 9/35) pg_trickle::e2e_aggregate_coverage_tests test_agg_distinct_unsupported_forms_use_full_or_reject_diff
+
+running 1 test
+test test_agg_distinct_unsupported_forms_use_full_or_reject_diff ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 37 filtered out; finished in 0.37s
+
+        PASS [   0.386s] ( 9/35) pg_trickle::e2e_aggregate_coverage_tests test_agg_distinct_unsupported_forms_use_full_or_reject_diff
+       START [         ] (10/35) pg_trickle::e2e_aggregate_coverage_tests test_agg_expression_group_by_without_distinct_stays_differential
+
+running 1 test
+test test_agg_expression_group_by_without_distinct_stays_differential ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 37 filtered out; finished in 1.72s
+
+        PASS [   1.740s] (10/35) pg_trickle::e2e_aggregate_coverage_tests test_agg_expression_group_by_without_distinct_stays_differential
+       START [         ] (11/35) pg_trickle::e2e_aggregate_coverage_tests test_agg_having_visible_group_seeds_min_max_from_rescan
+
+running 1 test
+test test_agg_having_visible_group_seeds_min_max_from_rescan ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 37 filtered out; finished in 0.38s
+
+        PASS [   0.393s] (11/35) pg_trickle::e2e_aggregate_coverage_tests test_agg_having_visible_group_seeds_min_max_from_rescan
+       START [         ] (12/35) pg_trickle::e2e_aggregate_coverage_tests test_agg_json_agg_differential
+
+running 1 test
+test test_agg_json_agg_differential ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 37 filtered out; finished in 0.37s
+
+        PASS [   0.381s] (12/35) pg_trickle::e2e_aggregate_coverage_tests test_agg_json_agg_differential
+       START [         ] (13/35) pg_trickle::e2e_aggregate_coverage_tests test_agg_json_object_agg_differential
+
+running 1 test
+test test_agg_json_object_agg_differential ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 37 filtered out; finished in 0.37s
+
+        PASS [   0.387s] (13/35) pg_trickle::e2e_aggregate_coverage_tests test_agg_json_object_agg_differential
+       START [         ] (14/35) pg_trickle::e2e_aggregate_coverage_tests test_agg_jsonb_agg_differential
+
+running 1 test
+test test_agg_jsonb_agg_differential ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 37 filtered out; finished in 0.37s
+
+        PASS [   0.386s] (14/35) pg_trickle::e2e_aggregate_coverage_tests test_agg_jsonb_agg_differential
+       START [         ] (15/35) pg_trickle::e2e_aggregate_coverage_tests test_agg_jsonb_object_agg_differential
+
+running 1 test
+test test_agg_jsonb_object_agg_differential ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 37 filtered out; finished in 0.38s
+
+        PASS [   0.391s] (15/35) pg_trickle::e2e_aggregate_coverage_tests test_agg_jsonb_object_agg_differential
+       START [         ] (16/35) pg_trickle::e2e_aggregate_coverage_tests test_agg_mass_extreme_deletes_rescan_nullable_composite_groups
+
+running 1 test
+test test_agg_mass_extreme_deletes_rescan_nullable_composite_groups ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 37 filtered out; finished in 0.61s
+
+        PASS [   0.626s] (16/35) pg_trickle::e2e_aggregate_coverage_tests test_agg_mass_extreme_deletes_rescan_nullable_composite_groups
+       START [         ] (17/35) pg_trickle::e2e_aggregate_coverage_tests test_agg_min_max_differential
+
+running 1 test
+test test_agg_min_max_differential ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 37 filtered out; finished in 0.39s
+
+        PASS [   0.406s] (17/35) pg_trickle::e2e_aggregate_coverage_tests test_agg_min_max_differential
+       START [         ] (18/35) pg_trickle::e2e_aggregate_coverage_tests test_agg_mixed_dml_stress
+
+running 1 test
+test test_agg_mixed_dml_stress ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 37 filtered out; finished in 0.48s
+
+        PASS [   0.492s] (18/35) pg_trickle::e2e_aggregate_coverage_tests test_agg_mixed_dml_stress
+       START [         ] (19/35) pg_trickle::e2e_aggregate_coverage_tests test_agg_mode_differential
+
+running 1 test
+test test_agg_mode_differential ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 37 filtered out; finished in 0.40s
+
+        PASS [   0.416s] (19/35) pg_trickle::e2e_aggregate_coverage_tests test_agg_mode_differential
+       START [         ] (20/35) pg_trickle::e2e_aggregate_coverage_tests test_agg_nonfinite_sum_avg_return_to_finite_after_deletes
+
+running 1 test
+test test_agg_nonfinite_sum_avg_return_to_finite_after_deletes ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 37 filtered out; finished in 3.65s
+
+        PASS [   3.659s] (20/35) pg_trickle::e2e_aggregate_coverage_tests test_agg_nonfinite_sum_avg_return_to_finite_after_deletes
+       START [         ] (21/35) pg_trickle::e2e_aggregate_coverage_tests test_agg_percentile_cont_differential
+
+running 1 test
+test test_agg_percentile_cont_differential ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 37 filtered out; finished in 0.38s
+
+        PASS [   0.392s] (21/35) pg_trickle::e2e_aggregate_coverage_tests test_agg_percentile_cont_differential
+       START [         ] (22/35) pg_trickle::e2e_aggregate_coverage_tests test_agg_percentile_disc_differential
+
+running 1 test
+test test_agg_percentile_disc_differential ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 37 filtered out; finished in 0.37s
+
+        PASS [   0.379s] (22/35) pg_trickle::e2e_aggregate_coverage_tests test_agg_percentile_disc_differential
+       START [         ] (23/35) pg_trickle::e2e_aggregate_coverage_tests test_agg_quoted_columns_avg_and_filter_differential
+
+running 1 test
+test test_agg_quoted_columns_avg_and_filter_differential ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 37 filtered out; finished in 0.46s
+
+        PASS [   0.475s] (23/35) pg_trickle::e2e_aggregate_coverage_tests test_agg_quoted_columns_avg_and_filter_differential
+       START [         ] (24/35) pg_trickle::e2e_aggregate_coverage_tests test_agg_quoted_columns_immediate_insert_update_delete
+
+running 1 test
+test test_agg_quoted_columns_immediate_insert_update_delete ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 37 filtered out; finished in 0.38s
+
+        PASS [   0.396s] (24/35) pg_trickle::e2e_aggregate_coverage_tests test_agg_quoted_columns_immediate_insert_update_delete
+       START [         ] (25/35) pg_trickle::e2e_aggregate_coverage_tests test_agg_quoted_identifiers_direct_sum_count_path_differential
+
+running 1 test
+test test_agg_quoted_identifiers_direct_sum_count_path_differential ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 37 filtered out; finished in 0.44s
+
+        PASS [   0.453s] (25/35) pg_trickle::e2e_aggregate_coverage_tests test_agg_quoted_identifiers_direct_sum_count_path_differential
+       START [         ] (26/35) pg_trickle::e2e_aggregate_coverage_tests test_agg_quoted_joined_aliases_and_compound_group_differential
+
+running 1 test
+test test_agg_quoted_joined_aliases_and_compound_group_differential ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 37 filtered out; finished in 0.49s
+
+        PASS [   0.502s] (26/35) pg_trickle::e2e_aggregate_coverage_tests test_agg_quoted_joined_aliases_and_compound_group_differential
+       START [         ] (27/35) pg_trickle::e2e_aggregate_coverage_tests test_agg_resolved_overloads_differential
+
+running 1 test
+test test_agg_resolved_overloads_differential ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 37 filtered out; finished in 0.72s
+
+        PASS [   0.728s] (27/35) pg_trickle::e2e_aggregate_coverage_tests test_agg_resolved_overloads_differential
+       START [         ] (28/35) pg_trickle::e2e_aggregate_coverage_tests test_agg_statistical_special_numeric_rescans_auxiliaries
+
+running 1 test
+test test_agg_statistical_special_numeric_rescans_auxiliaries ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 37 filtered out; finished in 0.40s
+
+        PASS [   0.409s] (28/35) pg_trickle::e2e_aggregate_coverage_tests test_agg_statistical_special_numeric_rescans_auxiliaries
+       START [         ] (29/35) pg_trickle::e2e_aggregate_coverage_tests test_agg_string_agg_differential
+
+running 1 test
+test test_agg_string_agg_differential ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 37 filtered out; finished in 0.39s
+
+        PASS [   0.403s] (29/35) pg_trickle::e2e_aggregate_coverage_tests test_agg_string_agg_differential
+       START [         ] (30/35) pg_trickle::e2e_aggregate_coverage_tests test_agg_sum_differential
+
+running 1 test
+test test_agg_sum_differential ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 37 filtered out; finished in 0.42s
+
+        PASS [   0.433s] (30/35) pg_trickle::e2e_aggregate_coverage_tests test_agg_sum_differential
+       START [         ] (31/35) pg_trickle::e2e_aggregate_coverage_tests test_agg_sum_distinct_differential
+
+running 1 test
+test test_agg_sum_distinct_differential ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 37 filtered out; finished in 0.45s
+
+        PASS [   0.464s] (31/35) pg_trickle::e2e_aggregate_coverage_tests test_agg_sum_distinct_differential
+       START [         ] (32/35) pg_trickle::e2e_aggregate_coverage_tests test_agg_sum_special_numeric_global_and_batched_changes
+
+running 1 test
+test test_agg_sum_special_numeric_global_and_batched_changes ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 37 filtered out; finished in 0.46s
+
+        PASS [   0.468s] (32/35) pg_trickle::e2e_aggregate_coverage_tests test_agg_sum_special_numeric_global_and_batched_changes
+       START [         ] (33/35) pg_trickle::e2e_aggregate_coverage_tests test_agg_sum_special_numeric_values_rescan_affected_groups
+
+running 1 test
+test test_agg_sum_special_numeric_values_rescan_affected_groups ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 37 filtered out; finished in 3.36s
+
+        PASS [   3.373s] (33/35) pg_trickle::e2e_aggregate_coverage_tests test_agg_sum_special_numeric_values_rescan_affected_groups
+       START [         ] (34/35) pg_trickle::e2e_aggregate_coverage_tests test_vector_aggregate_repeated_commits_bound_backend_cache_growth
+
+running 1 test
+test test_vector_aggregate_repeated_commits_bound_backend_cache_growth ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 37 filtered out; finished in 9.44s
+
+        PASS [   9.458s] (34/35) pg_trickle::e2e_aggregate_coverage_tests test_vector_aggregate_repeated_commits_bound_backend_cache_growth
+       START [         ] (35/35) pg_trickle::e2e_aggregate_coverage_tests test_vector_aggregate_selected_for_bounded_mixed_pages_and_text_key_falls_back
+
+running 1 test
+test test_vector_aggregate_selected_for_bounded_mixed_pages_and_text_key_falls_back ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 37 filtered out; finished in 0.75s
+
+        PASS [   0.762s] (35/35) pg_trickle::e2e_aggregate_coverage_tests test_vector_aggregate_selected_for_bounded_mixed_pages_and_text_key_falls_back
+────────────
+     Summary [  32.690s] 35 tests run: 35 passed, 3 skipped
+Cleaning up light-E2E containers for run light-e2e-95674-1798464353

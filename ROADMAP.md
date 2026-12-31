@@ -6,16 +6,15 @@ for details.
 
 ## Current work
 
-[v0.111.0](plans/PLAN_0_111_0.md) is in release preparation (qualification not
-yet started; final candidate SHA not yet frozen). Its committed runtime
-workstreams — #1681 (lightweight scheduler eligibility, PR #1793), #1671
-(differential vector/centroid/join improvements, PRs #1791, #1792, #1798, #1799),
-#1682 (source-kind-aware frontier keys, PR #1787), and the #1789 snapshot cache
-fix (PR #1796) — are merged on `main`, alongside approved Criterion
-reproducibility (#1783, PR #1797) and generalized targeted qualification
-recovery (#1785, PR #1803). Generalized publication-only delivery (#1784) is
-being implemented independently and must merge before final qualification.
-#1684 (further scheduler ready-queue work) is deferred.
+[v0.111.0](https://github.com/trickle-labs/pg-trickle/releases/tag/v0.111.0)
+was published on 2026-12-25. See the [release plan](plans/PLAN_0_111_0.md)
+and [qualification record](https://github.com/trickle-labs/pg-trickle/issues/1805#issuecomment-8049315715)
+for the distinct runtime and tag revisions.
+
+Near-term priorities are production correctness and reliability, release
+recovery and reproducibility, first-class TimescaleDB compatibility, production
+longevity testing toward v1.0, and adoption through operational documentation
+and ecosystem integration.
 
 [v0.110.0](https://github.com/trickle-labs/pg-trickle/releases/tag/v0.110.0)
 was published on 2026-12-21. Its release reconciliation, artifact checksums,
@@ -40,8 +39,9 @@ provenance and qualification record are in [tracker #1755](https://github.com/tr
 **source** compatibility ([#1659](https://github.com/trickle-labs/pg-trickle/issues/1659)):
 real-extension multi-version qualification, chunk lifecycle and capture reconciliation,
 time-series functions, protected TRIM/RETAIN, and the operational contract.
-Implementation and qualification have not started; this does not change the
-v0.111.0 scope or current support claims.
+[Test infrastructure](https://github.com/trickle-labs/pg-trickle/pull/1849) has merged.
+[Broader qualification](https://github.com/trickle-labs/pg-trickle/issues/1664) remains open.
+Current support stays limited to the qualified configuration.
 
 ## Release constraints
 
@@ -49,8 +49,16 @@ v0.111.0 scope or current support claims.
 - Use differential refresh wherever supported. Keep whole-query `FULL` as a visible fallback of last resort.
 - Keep `pg_trickle.full_refresh_strategy = 'locked'` and Shadow FULL execution
   contained. Preserve the SQL surface and v0.106.1 upgrade floor.
-- Keep TimescaleDB support limited to the qualified configuration. Broader
-  integration and Shadow FULL development continue independently.
+
+## Indefinitely deferred
+
+[Availability-preserving FULL](https://github.com/trickle-labs/pg-trickle/issues/1519),
+compatible semantic deployments and dependent dbt capabilities have no
+release date or target version. Neither ordinary releases nor v1.0 require
+them. Locked FULL remains the supported fallback. Family A2, rolling ranges
+on a logged heap with independently advancing generations, remains the
+preferred unqualified research direction. The [research handoff](plans/performance/REPORT_FULL_REFRESH_PROGRAMME_SUSPENSION.md)
+preserves all safety and qualification gates and the conditions for resumption.
 
 ## v1.0 status
 
