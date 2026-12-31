@@ -8,6 +8,9 @@ use e2e::E2eDb;
 async fn test_identity_scalar_frames_preserve_installed_v2_v3_bytes() {
     let db = E2eDb::new_dedicated().await.with_extension().await;
     for (value, tail) in [
+        ("NULL::smallint", "0200ff"),
+        ("NULL::integer", "0300ff"),
+        ("NULL::bigint", "0400ff"),
         ("true::boolean", "010101ff"),
         ("NULL::boolean", "0100ff"),
         ("1::smallint", "02018001ff"),
@@ -33,6 +36,42 @@ async fn test_identity_scalar_frames_preserve_installed_v2_v3_bytes() {
                     "{version}/{domain}/{value}"
                 );
             }
+        }
+    }
+}
+
+#[tokio::test]
+async fn immediate_integer_keys_match_population_and_generic_v3() {
+    let db = E2eDb::new_dedicated().await.with_extension().await;
+    for (ty, min, max) in [
+        ("int2", "-32768", "32767"),
+        ("int4", "-2147483648", "2147483647"),
+        ("int8", "-9223372036854775808", "9223372036854775807"),
+    ] {
+        let query = format!("SELECT id,v FROM src_{ty}");
+        let stream = format!("st_{ty}");
+        db.execute(&format!("CREATE TABLE src_{ty}(id {ty} PRIMARY KEY,v int)"))
+            .await;
+        db.execute(&format!("INSERT INTO src_{ty} VALUES ({min},0),(0,0)"))
+            .await;
+        db.execute(&format!(
+            "SELECT pgtrickle.create_stream_table('{stream}', $${query}$$, NULL, 'IMMEDIATE')"
+        ))
+        .await;
+        for mutation in [
+            format!("INSERT INTO src_{ty} VALUES (-1,1),(1,1),({max},1)"),
+            format!("UPDATE src_{ty} SET v=v+1"),
+            format!("DELETE FROM src_{ty} WHERE id IN ({min},{max})"),
+        ] {
+            db.execute(&mutation).await;
+            e2e::oracle::assert_st_query_exact(&db, &stream, &query, &mutation).await;
+            let mismatches: i64 = db
+                .query_scalar(&format!(
+                    "SELECT count(*) FROM {stream} WHERE __pgt_row_id IS DISTINCT FROM \
+                     pgtrickle.encode_row_id_v3('SCAN_KEY',ROW(id))"
+                ))
+                .await;
+            assert_eq!(mismatches, 0, "{mutation}");
         }
     }
 }
@@ -393,6 +432,74 @@ async fn test_row_id_v2_sql_entry_points_are_exact_and_bounded() {
         ]
     );
 
+    // Force wide values out of line and compare complete frames, including
+    // embedded zeros, non-ASCII bytes and a NULL distinct from empty text.
+    db.execute_seq(&[
+        "CREATE TABLE wide_identity (label text, payload bytea)",
+        "ALTER TABLE wide_identity ALTER COLUMN label SET STORAGE EXTERNAL",
+        "ALTER TABLE wide_identity ALTER COLUMN payload SET STORAGE EXTERNAL",
+        "INSERT INTO wide_identity VALUES (repeat('ø', 4096), decode(repeat('00ff41', 4096), 'hex'))",
+    ])
+    .await;
+    for version in [2, 3] {
+        let actual: Vec<u8> = db
+            .query_scalar(&format!(
+                "SELECT pgtrickle.encode_row_id_v{version}('SCAN_KEY', \
+                 ROW(label, payload, NULL::text, ''::text)) FROM wide_identity"
+            ))
+            .await;
+        let mut expected = vec![version, 1, 0, 0, 0, 4, 9, 1];
+        expected.extend_from_slice("ø".repeat(4096).as_bytes());
+        expected.extend_from_slice(&[0, 0, 12, 1]);
+        expected.extend_from_slice(&[0, 255, 255, 65].repeat(4096));
+        expected.extend_from_slice(&[0, 0, 9, 0, 9, 1, 0, 0, 255]);
+        assert_eq!(actual, expected);
+
+        let oversized = db
+            .try_execute(&format!(
+                "SELECT pgtrickle.encode_row_id_v{version}('SCAN_KEY', \
+                 ROW(decode(repeat('00', 524288), 'hex')))"
+            ))
+            .await
+            .expect_err("escaped bytea exceeds the complete frame limit");
+        assert!(oversized.to_string().contains("encoded identity exceeds"));
+    }
+
+    // Keyless CDC must distinguish rows even when their long prefixes match.
+    e2e::disable_scheduler(&db).await;
+    let query = "SELECT label, payload FROM public.wide_identity";
+    db.create_st("wide_stream", query, "24h", "DIFFERENTIAL")
+        .await;
+    let mut connection = db.pool.acquire().await.unwrap();
+    sqlx::query("SET pg_trickle.refresh_strategy = 'differential'")
+        .execute(&mut *connection)
+        .await
+        .unwrap();
+    sqlx::query("SET pg_trickle.differential_max_change_ratio = 0")
+        .execute(&mut *connection)
+        .await
+        .unwrap();
+    for mutation in [
+        "INSERT INTO wide_identity SELECT label, payload || decode('00', 'hex') FROM wide_identity",
+        "UPDATE wide_identity SET label = label || 'x' WHERE octet_length(payload) = 12288",
+        "DELETE FROM wide_identity WHERE octet_length(payload) = 12289",
+    ] {
+        db.execute(mutation).await;
+        sqlx::query("SELECT pgtrickle.refresh_stream_table('wide_stream')")
+            .execute(&mut *connection)
+            .await
+            .unwrap();
+        e2e::oracle::assert_st_query_exact(&db, "wide_stream", query, mutation).await;
+        let differential: bool = db
+            .query_scalar(
+                "SELECT action = 'DIFFERENTIAL' AND NOT coalesce(was_full_fallback, false) \
+                 FROM pgtrickle.pgt_refresh_history JOIN pgtrickle.pgt_stream_tables USING (pgt_id) \
+                 WHERE pgt_name = 'wide_stream' ORDER BY refresh_id DESC LIMIT 1",
+            )
+            .await;
+        assert!(differential, "{mutation}");
+    }
+
     let mdm_identity: Vec<u8> = db
         .query_scalar(
             "SELECT pgtrickle.encode_row_id_v2(\
@@ -692,4 +799,66 @@ async fn test_row_id_v2_bpchar_identity_matches_postgres_equality() {
         )
         .await;
     assert!(corrected_distinguishes_tab);
+}
+
+#[tokio::test]
+async fn test_keyed_pairs_preserve_exact_images_in_projection_and_join() {
+    let db = E2eDb::new().await.with_extension().await;
+    e2e::disable_scheduler(&db).await;
+    db.execute("CREATE TABLE pair_src(id int PRIMARY KEY, v numeric, k int)")
+        .await;
+    db.execute("CREATE TABLE pair_dim(k int PRIMARY KEY, label text)")
+        .await;
+    db.execute("INSERT INTO pair_dim VALUES (1,'one'),(2,'two')")
+        .await;
+    db.execute("INSERT INTO pair_src VALUES (1,1.0,1),(2,NULL,2),(3,3,1),(4,4,2)")
+        .await;
+    let consumers = [
+        ("pair_projection", "SELECT id,v,k FROM pair_src"),
+        (
+            "pair_join",
+            "SELECT s.id,s.v,d.label FROM pair_src s JOIN pair_dim d ON s.k=d.k WHERE s.k=1",
+        ),
+    ];
+    for (stream, query) in consumers {
+        db.create_st(stream, query, "24h", "DIFFERENTIAL").await;
+    }
+    let mut conn = db.pool.acquire().await.unwrap();
+    sqlx::raw_sql(
+        "SET pg_trickle.refresh_strategy='differential';
+         SET pg_trickle.differential_max_change_ratio=0",
+    )
+    .execute(&mut *conn)
+    .await
+    .unwrap();
+    for batch in [
+        "UPDATE pair_src SET v=1.00 WHERE id=1;
+         UPDATE pair_src SET v=2,k=1 WHERE id=2;
+         UPDATE pair_src SET v=NULL,k=2 WHERE id=3",
+        "DELETE FROM pair_src WHERE id=2; INSERT INTO pair_src VALUES (2,2.00,1);
+         INSERT INTO pair_src VALUES (5,NULL,1); DELETE FROM pair_src WHERE id=5;
+         UPDATE pair_src SET v=v WHERE id=1",
+        "UPDATE pair_src SET v=7 WHERE id=2; UPDATE pair_src SET v=8 WHERE id=2;
+         UPDATE pair_src SET id=9 WHERE id=1; UPDATE pair_src SET k=1 WHERE id=4",
+    ] {
+        sqlx::raw_sql(batch).execute(&mut *conn).await.unwrap();
+        for (stream, query) in consumers {
+            sqlx::query(sqlx::AssertSqlSafe(format!(
+                "SELECT pgtrickle.refresh_stream_table('{stream}')"
+            )))
+            .execute(&mut *conn)
+            .await
+            .unwrap();
+            e2e::oracle::assert_st_query_exact(&db, stream, query, batch).await;
+            let fallback: bool = db
+                .query_scalar(&format!(
+                    "SELECT coalesce(h.was_full_fallback,false) OR h.action='FULL'
+                       FROM pgtrickle.pgt_refresh_history h
+                       JOIN pgtrickle.pgt_stream_tables s USING(pgt_id)
+                      WHERE s.pgt_name='{stream}' ORDER BY h.refresh_id DESC LIMIT 1"
+                ))
+                .await;
+            assert!(!fallback, "{stream}: {batch}");
+        }
+    }
 }
