@@ -4228,22 +4228,23 @@ pub fn get_slot_positions_at_bound(
             context: format!("source OID {}", oid.to_u32()),
             reason: e.to_string(),
         })?;
-        let untracked_full_buffer = if full_baseline && tracking_slot.is_none() {
-            let change_schema = crate::config::pg_trickle_change_buffer_schema();
-            let buffer = buffer_qualified_name_for_oid(&change_schema, *oid);
-            let exists = Spi::get_one_with_args::<bool>(
-                "SELECT pg_catalog.to_regclass($1) IS NOT NULL",
-                &[buffer.as_str().into()],
-            )
-            .map_err(|e| PgTrickleError::SafeFrontierUnavailable {
-                context: format!("protected source OID {}", oid.to_u32()),
-                reason: format!("change-buffer existence lookup failed: {e}"),
-            })?
-            .unwrap_or(false);
-            Some((buffer, exists))
-        } else {
-            None
-        };
+        let untracked_full_buffer =
+            if full_baseline && wal_position.is_none() && tracking_slot.is_none() {
+                let change_schema = crate::config::pg_trickle_change_buffer_schema();
+                let buffer = buffer_qualified_name_for_oid(&change_schema, *oid);
+                let exists = Spi::get_one_with_args::<bool>(
+                    "SELECT pg_catalog.to_regclass($1) IS NOT NULL",
+                    &[buffer.as_str().into()],
+                )
+                .map_err(|e| PgTrickleError::SafeFrontierUnavailable {
+                    context: format!("protected source OID {}", oid.to_u32()),
+                    reason: format!("change-buffer existence lookup failed: {e}"),
+                })?
+                .unwrap_or(false);
+                Some((buffer, exists))
+            } else {
+                None
+            };
         let position = match wal_position {
             Some(_) if full_baseline => protected_full_baseline_position(*oid, safe_bound)?,
             Some(lsn) => confirmed_wal_position(*oid, &lsn)?,
