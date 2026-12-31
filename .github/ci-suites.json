@@ -13747,6 +13747,18 @@
       "observed_light_s": 1.005,
       "observed_full_s": 9.848
     },
+    "e2e_ivm_tests::test_ivm_visibility_quoted_int_key_and_composite_fallback": {
+      "allocation": "light_only",
+      "features": "light-e2e",
+      "harness": "stock PG 18.6 with packaged extension",
+      "risk_surface": "IMMEDIATE transition tables and owner-scoped delta application",
+      "assertion": "Compare quoted int4 key moves and composite-key fallback with native SQL",
+      "isolation": "parallel",
+      "dual_reason": null,
+      "cfg_note": null,
+      "observed_light_s": null,
+      "observed_full_s": null
+    },
     "e2e_ivm_tests::test_ivm_window_function_create_succeeds": {
       "allocation": "light_only",
       "features": "light-e2e",
