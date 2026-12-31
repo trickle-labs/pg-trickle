@@ -1527,9 +1527,8 @@ pub(crate) fn has_downstream_st_consumers_checked(pgt_id: i64) -> Result<bool, P
 /// planner to recognise the scan CTE as empty at plan time and skip
 /// downstream join branches.
 ///
-/// Returns `Err(PgTrickleError::UnresolvedPlaceholder)` if any
-/// `__PGS_[A-Z0-9_]+__` or `__PGT_[A-Z0-9_]+__` token remains after
-/// all substitution passes (A41-2).
+/// Reject incomplete windows and remaining __PGS_ tokens. Partition
+/// placeholders belong to a later stage.
 pub(crate) fn resolve_lsn_placeholders(
     template: &str,
     source_oids: &[u32],
@@ -1537,118 +1536,107 @@ pub(crate) fn resolve_lsn_placeholders(
     new_frontier: &Frontier,
     zero_change_oids: &std::collections::HashSet<u32>,
 ) -> Result<String, PgTrickleError> {
-    // C-2: For every source OID whose LSN placeholders appear in the template,
-    // assert that BOTH halves (PREV and NEW) are present before substituting.
-    // If a template contains one half but not the other, the codegen produced
-    // an asymmetric LSN window that would miss changes or double-count them.
-    //
-    // We intentionally do NOT require that every OID in source_oids has tokens
-    // in the template — valid delta SQL may omit a source table entirely (e.g.
-    // delete-rederivation paths that reference only some sources).
-    //
-    // Exception: ST-to-ST sources use a "pgt_" key prefix and are handled
-    // by the separate pgt_prefix block below — skip the check for those.
-    for &oid in source_oids {
-        let prev_tok = format!("__PGS_PREV_LSN_{oid}__");
-        let new_tok = format!("__PGS_NEW_LSN_{oid}__");
-        let has_prev = template.contains(&prev_tok);
-        let has_new = template.contains(&new_tok);
-        if has_prev && !has_new {
-            return Err(PgTrickleError::UnresolvedPlaceholder {
-                token: new_tok.clone(),
-                context: format!(
-                    "C-2: source OID {oid} has PREV LSN placeholder but NEW LSN \
-                     placeholder ({new_tok}) is absent — asymmetric LSN window in \
-                     the delta template"
-                ),
-            });
-        }
-        if has_new && !has_prev {
-            return Err(PgTrickleError::UnresolvedPlaceholder {
-                token: prev_tok.clone(),
-                context: format!(
-                    "C-2: source OID {oid} has NEW LSN placeholder but PREV LSN \
-                     placeholder ({prev_tok}) is absent — asymmetric LSN window in \
-                     the delta template"
-                ),
-            });
-        }
+    use crate::version::FrontierSourceKey;
+
+    if !template.contains("__PGS_") {
+        return Ok(template.to_owned());
     }
 
-    let mut sql = template.to_string();
-    for &oid in source_oids {
-        if zero_change_oids.contains(&oid) {
-            // B3-1: Replace the full LSN range predicate with FALSE so
-            // PG can prune the change-buffer scan CTE at plan time.
-            let lsn_pred = format!(
-                "'__PGS_PREV_LSN_{oid}__'::pg_lsn AND c.lsn <= '__PGS_NEW_LSN_{oid}__'::pg_lsn"
-            );
-            if sql.contains(&lsn_pred) {
-                sql = sql.replace(
-                    &format!("c.lsn > {lsn_pred}"),
-                    "FALSE /* B3-1: zero-change source pruned */",
-                );
-            } else {
-                // Cleanup SQL or other patterns that don't use `c.lsn` alias.
-                sql = sql.replace(
-                    &format!("__PGS_PREV_LSN_{oid}__"),
-                    &prev_frontier.get_base_lsn(oid),
-                );
-                sql = sql.replace(
-                    &format!("__PGS_NEW_LSN_{oid}__"),
-                    &new_frontier.get_base_lsn(oid),
-                );
-            }
+    // Keep observations local to this execution. An omitted source is legal,
+    // but a referenced source needs both ends of its window (C-2).
+    #[derive(Default)]
+    struct Window {
+        prev: Option<String>,
+        new: Option<String>,
+        pruned: bool,
+    }
+
+    let allowed: HashSet<_> = source_oids.iter().copied().collect();
+    let mut windows = HashMap::<FrontierSourceKey, Window>::new();
+    let mut sql = String::with_capacity(template.len());
+    let mut rest = template;
+    while let Some((literal, tail)) = rest.split_once("__PGS_") {
+        sql.push_str(literal);
+        let (prev, body) = if let Some(body) = tail.strip_prefix("PREV_LSN_") {
+            (true, body)
+        } else if let Some(body) = tail.strip_prefix("NEW_LSN_") {
+            (false, body)
         } else {
-            sql = sql.replace(
-                &format!("__PGS_PREV_LSN_{oid}__"),
-                &prev_frontier.get_base_lsn(oid),
-            );
-            sql = sql.replace(
-                &format!("__PGS_NEW_LSN_{oid}__"),
-                &new_frontier.get_base_lsn(oid),
-            );
+            // Leave unrelated tokens for the shared validation below.
+            sql.push_str("__PGS_");
+            rest = tail;
+            continue;
+        };
+        let invalid = || PgTrickleError::UnresolvedPlaceholder {
+            token: format!("__PGS_{}", tail.split("__").next().unwrap_or_default()),
+            context: "invalid LSN placeholder in refresh template".into(),
+        };
+        let (id, after) = body.split_once("__").ok_or_else(invalid)?;
+        let key = FrontierSourceKey::parse(id).ok_or_else(invalid)?;
+        if key.encoded() != id
+            || matches!(key, FrontierSourceKey::BaseRelation(oid) if !allowed.contains(&oid))
+        {
+            return Err(invalid());
+        }
+        let window = windows.entry(key).or_default();
+        rest = after;
+
+        // Prune only an exact range. Other references to this same source
+        // (e.g. cleanup predicates) still need their individual bounds.
+        const START: &str = "c.lsn > '";
+        if prev
+            && sql.ends_with(START)
+            && matches!(key, FrontierSourceKey::BaseRelation(oid) if zero_change_oids.contains(&oid))
+            && let Some(suffix) = after
+                .strip_prefix("'::pg_lsn AND c.lsn <= '__PGS_NEW_LSN_")
+                .and_then(|s| s.strip_prefix(id))
+                .and_then(|s| s.strip_prefix("__'::pg_lsn"))
+        {
+            sql.truncate(sql.len() - START.len());
+            sql.push_str("FALSE /* B3-1: zero-change source pruned */");
+            window.pruned = true;
+            rest = suffix;
+            continue;
+        }
+
+        let (slot, frontier) = if prev {
+            (&mut window.prev, prev_frontier)
+        } else {
+            (&mut window.new, new_frontier)
+        };
+        sql.push_str(slot.get_or_insert_with(|| frontier.get_lsn(key)));
+    }
+    sql.push_str(rest);
+
+    for (key, window) in windows {
+        if !window.pruned && window.prev.is_some() != window.new.is_some() {
+            let missing = if window.prev.is_none() { "PREV" } else { "NEW" };
+            return Err(PgTrickleError::UnresolvedPlaceholder {
+                token: format!("__PGS_{missing}_LSN_{}__", key.encoded()),
+                context: "C-2: asymmetric LSN window in the delta template".into(),
+            });
         }
     }
-
-    // ST-ST-4: Resolve pgt_-prefixed placeholders for ST source frontiers.
-    // These use the format `__PGS_PREV_LSN_pgt_{id}__` / `__PGS_NEW_LSN_pgt_{id}__`.
-    // The frontier stores ST sources under the key "pgt_{id}".
-    let pgt_prefix = "__PGS_PREV_LSN_pgt_";
-    if sql.contains(pgt_prefix) {
-        // Extract all pgt_ IDs from the template
-        let mut search_from = 0usize;
-        let mut pgt_ids: Vec<i64> = Vec::new();
-        while let Some(pos) = sql[search_from..].find(pgt_prefix) {
-            let start = search_from + pos + pgt_prefix.len();
-            let end = sql[start..]
-                .find("__")
-                .map(|p| start + p)
-                .unwrap_or(sql.len());
-            if let Ok(id) = sql[start..end].parse::<i64>()
-                && !pgt_ids.contains(&id)
-            {
-                pgt_ids.push(id);
-            }
-            search_from = end;
-        }
-
-        for pgt_id in &pgt_ids {
-            let frontier_key = crate::version::FrontierSourceKey::StreamTable(*pgt_id);
-            let prev_lsn = prev_frontier.get_lsn(frontier_key);
-            let new_lsn = new_frontier.get_lsn(frontier_key);
-
-            sql = sql.replace(&format!("__PGS_PREV_LSN_pgt_{pgt_id}__"), &prev_lsn);
-            sql = sql.replace(&format!("__PGS_NEW_LSN_pgt_{pgt_id}__"), &new_lsn);
-        }
-    }
-
-    // A41-2: Assert no LSN placeholders remain.  __PGT_*__ tokens (e.g.
-    // __PGT_PART_PRED__) are resolved in a later stage and must not be
-    // flagged here.
     crate::dvm::check_no_remaining_placeholders_for(&sql, "resolve_lsn_placeholders", &["__PGS_"])?;
-
     Ok(sql)
+}
+
+/// MERGE and USING each embed the unmodified delta exactly once. Only the
+/// surrounding literal spans need validation after binding the shared delta.
+pub(crate) fn wrap_bound_delta(
+    wrapper: &str,
+    template: &str,
+    bound: &str,
+) -> Result<String, PgTrickleError> {
+    let Some((before, after)) = wrapper.split_once(template) else {
+        return Err(PgTrickleError::InternalError(
+            "missing delta in refresh SQL wrapper".into(),
+        ));
+    };
+    for span in [before, after] {
+        crate::dvm::check_no_remaining_placeholders_for(span, "wrap_bound_delta", &["__PGS_"])?;
+    }
+    Ok([before, bound, after].concat())
 }
 
 // ── D-2: Prepared statement helpers ─────────────────────────────────
@@ -1849,17 +1837,44 @@ pub(crate) fn observable_change_sql(old: &str, new: &str) -> String {
     )
 }
 
-/// Never use lossy hash equality to suppress a storage update, irrespective
-/// of output width.
+/// Keep the first comparison cheap, then amortize record construction on wide
+/// projections. Each CASE checks every field type before comparing images, so
+/// a widened delta still forces an update. Never use a lossy hash here.
 pub(crate) fn build_is_distinct_clause(user_cols: &[String]) -> String {
-    user_cols
+    const BLOCK: usize = 8;
+    let prefix = if user_cols.len() <= BLOCK {
+        user_cols.len()
+    } else {
+        1
+    };
+    let (single, rest) = user_cols.split_at(prefix);
+    let mut clauses = single
         .iter()
         .map(|c| {
             let qc = crate::sql_builder::ident(c);
             observable_change_sql(&format!("st.{qc}"), &format!("d.{qc}"))
         })
-        .collect::<Vec<_>>()
-        .join(" OR ")
+        .collect::<Vec<_>>();
+    for group in rest.chunks(BLOCK) {
+        let mut types = Vec::new();
+        let mut old = Vec::new();
+        let mut new = Vec::new();
+        for col in group {
+            let qc = crate::sql_builder::ident(col);
+            types.push(format!(
+                "pg_catalog.pg_typeof(st.{qc}) = pg_catalog.pg_typeof(d.{qc})"
+            ));
+            old.push(format!("st.{qc}"));
+            new.push(format!("d.{qc}"));
+        }
+        clauses.push(format!(
+            "(CASE WHEN {} THEN pg_catalog.record_image_ne(ROW({}), ROW({})) ELSE TRUE END)",
+            types.join(" AND "),
+            old.join(", "),
+            new.join(", "),
+        ));
+    }
+    clauses.join(" OR ")
 }
 
 /// B3-2: Build a USING clause with weight aggregation for cross-source
