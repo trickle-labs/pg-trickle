@@ -645,11 +645,8 @@ async fn start_timescaledb_container(
 
     let (img_name, img_tag, copy_pkg) = match std::env::var("PGS_E2E_IMAGE") {
         Ok(val) if !val.is_empty() => {
-            if let Some((name, tag)) = val.split_once(':') {
-                (name.to_string(), tag.to_string(), false)
-            } else {
-                (val, "latest".to_string(), false)
-            }
+            let (name, tag) = e2e::image::parse(&val);
+            (name, tag, false)
         }
         _ => (
             "timescale/timescaledb-ha".to_string(),

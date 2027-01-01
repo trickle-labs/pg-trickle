@@ -26745,6 +26745,18 @@
       "observed_light_s": 0.769,
       "observed_full_s": null
     },
+    "e2e_smoke_tests::test_image_reference_preserves_registry_port": {
+      "allocation": "light_only",
+      "features": "light-e2e",
+      "harness": "stock PG 18.6 with packaged extension",
+      "risk_surface": "E2E Docker image selection",
+      "assertion": "Preserve registry ports and default untagged images to latest",
+      "isolation": "parallel",
+      "dual_reason": null,
+      "cfg_note": null,
+      "observed_light_s": null,
+      "observed_full_s": null
+    },
     "e2e_smoke_tests::test_create_extension_succeeds": {
       "allocation": "light_only",
       "features": "light-e2e",

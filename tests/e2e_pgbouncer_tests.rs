@@ -79,24 +79,11 @@ impl Drop for DockerNetwork {
     }
 }
 
-fn e2e_image() -> (String, String) {
-    match std::env::var("PGS_E2E_IMAGE") {
-        Ok(val) if !val.is_empty() => {
-            if let Some((name, tag)) = val.split_once(':') {
-                (name.to_string(), tag.to_string())
-            } else {
-                (val, "latest".to_string())
-            }
-        }
-        _ => ("pg_trickle_e2e".to_string(), "latest".to_string()),
-    }
-}
-
 impl PgBouncerTestDb {
     async fn new() -> Self {
         let network = DockerNetwork::create().await;
 
-        let (img_name, img_tag) = e2e_image();
+        let (img_name, img_tag) = e2e::image::configured();
         let pg_hostname = format!("pgt_pg_{}", unique_suffix());
 
         // ── Start PostgreSQL with the pg_trickle extension ─────────────
