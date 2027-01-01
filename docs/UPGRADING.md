@@ -100,6 +100,76 @@ and function signatures match v0.110.0.
   [v0.110.0 legacy covering-index migration notes](#01090-to-01100-published-upgrade)
   below. No additional catalog repair is introduced in v0.111.0.
 
+## Existing stale grouped-window results from v0.111.0 (issue #1881)
+
+The published v0.111.0 package can leave incorrect rows in an already-refreshed
+differential stream table when its query groups on a nullable key, renames a
+grouping output used by a window expression, and a source update moves a row
+between groups. The fix in [PR #1873](https://github.com/trickle-labs/pg-trickle/pull/1873)
+corrects later maintenance; installing a library with that fix does not rewrite
+rows already stored. In the verified upgrade reproduction, a no-change
+differential refresh returned `NO_DATA` and left both the affected stream and
+its downstream consumer incorrect. The published v0.111.0 artifact is
+confirmed affected; the scope of earlier published versions has not been
+established.
+
+Use the catalog query below to find grouped queries with window expressions.
+It is a candidate list only: inspect each definition for renamed grouping
+outputs, nullable grouping keys, and rank or other window calculations, then
+include its downstream consumers in the comparison.
+
+```sql
+SELECT pgt_id, format('%I.%I', pgt_schema, pgt_name) AS stream_table,
+       defining_query
+FROM pgtrickle.pgt_stream_tables
+WHERE defining_query ILIKE '%GROUP BY%'
+  AND defining_query ILIKE '%OVER%'
+ORDER BY pgt_id;
+```
+
+During a maintenance window, take a restorable backup and coordinate writes and
+refreshes for each candidate pipeline. Compare each stream table with its
+original defining query over the source tables. Run both directions in one SQL
+statement so PostgreSQL uses one visible input snapshot:
+
+```sql
+WITH expected AS MATERIALIZED (
+    -- Paste the stream table's original defining query here.
+    SELECT ...
+), differences AS (
+    (SELECT * FROM public.my_stream_table
+     EXCEPT ALL
+     SELECT * FROM expected)
+    UNION ALL
+    (SELECT * FROM expected
+     EXCEPT ALL
+     SELECT * FROM public.my_stream_table)
+)
+SELECT count(*) AS mismatching_rows FROM differences;
+```
+
+A zero count confirms this comparison only; it does not check other pipeline
+tables. Compare every downstream consumer separately. A `NO_DATA` refresh or a
+zero pending-change count is not proof that previously stored rows are correct.
+
+If the current source tables still contain everything needed to reconstruct
+the intended result, install a version containing the fix and explicitly
+reinitialize the affected stream tables as their owner or a superuser. Repair
+upstream tables before downstream consumers, and refresh each after
+reinitializing it:
+
+```sql
+SELECT pgtrickle.reinitialize_stream_table('public.my_stream_table');
+SELECT pgtrickle.refresh_stream_table('public.my_stream_table');
+```
+
+Repeat the bidirectional comparison for each table, then make a later source
+change and compare again before returning the pipeline to normal operation.
+Reinitialization rebuilds from current source data; it cannot recover source
+history that has already been removed. If a correct rebuild depends on missing
+history or retained output rows, stop and plan a restore or another
+history-aware repair instead of reinitializing.
+
 ## 0.109.0 to 0.110.0 (published upgrade)
 
 The v0.110.0 catalog retains the v0.109.0 SQL surface, grants and function

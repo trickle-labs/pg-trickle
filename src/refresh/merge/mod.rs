@@ -605,11 +605,15 @@ fn live_sources_at_refresh_cut(
         .collect::<Vec<_>>();
     crate::cdc::lock_source_relations(&oids)?;
     let schema = crate::config::pg_trickle_change_buffer_schema();
+    let upstream_ids = st.upstream_ids(dependencies)?;
     for dep in producers {
         let (buffer, key) = if dep.source_type == "STREAM_TABLE" {
-            let id = StreamTableMeta::pgt_id_for_relid(dep.source_relid).ok_or_else(|| {
-                PgTrickleError::InternalError("missing upstream stream table".into())
-            })?;
+            let id = upstream_ids
+                .get(&dep.source_relid.to_u32())
+                .copied()
+                .ok_or_else(|| {
+                    PgTrickleError::InternalError("missing upstream stream table".into())
+                })?;
             (
                 crate::sql_builder::qualified(&schema, &format!("changes_pgt_{id}")),
                 crate::version::FrontierSourceKey::StreamTable(id),
@@ -891,6 +895,7 @@ fn parse_and_enforce_distinct_aggregate_bounds(
     prev_frontier: &Frontier,
     new_frontier: &Frontier,
     dependencies: &[StDependency],
+    upstream_ids: &std::collections::HashMap<u32, i64>,
 ) -> Result<
     (
         dvm::ParseResult,
@@ -909,11 +914,12 @@ fn parse_and_enforce_distinct_aggregate_bounds(
         return Ok((result, None));
     }
 
-    let mut stage = crate::refresh::delta_stage::DeltaStage::prepare(
+    let mut stage = crate::refresh::delta_stage::DeltaStage::prepare_with_ids(
         st,
         dependencies,
         prev_frontier,
         new_frontier,
+        upstream_ids,
     )?;
     let required_oids: std::collections::HashSet<u32> =
         checks.iter().map(|check| check.source_oid).collect();
@@ -1261,6 +1267,9 @@ fn execute_differential_refresh_inner(
     crate::refresh::clear_last_cost_evidence();
     crate::refresh::set_last_ann_churn_operations(None);
     set_effective_mode("DIFFERENTIAL");
+    // Decide once per refresh, before entering the stream owner's context.
+    // Keep timing evidence for strategy selection even with INFO output off.
+    let log_profile = crate::config::pg_trickle_log_refresh_profile();
     validate_differential_refresh_inputs(st, prev_frontier)?;
     crate::api::clear_distance_snapshot();
 
@@ -1556,28 +1565,18 @@ fn execute_differential_refresh_inner(
     // compare the physical shared buffer (including another consumer's
     // retained history) to this stream's storage cardinality.
 
-    // C-1: Drain any deferred cleanups from the previous refresh cycle.
-    // This runs before the decision query so stale rows are removed
-    // before we check for new changes.
-    drain_pending_cleanups();
-
-    // C-1b: Frontier-based cleanup — always runs regardless of thread-local
-    // state.  The deferred cleanup (above) relies on PENDING_CLEANUP in
-    // thread-local storage, which is lost when a connection pool dispatches
-    // successive refresh calls to different PostgreSQL backend processes.
-    // This additional pass uses the catalog frontier (persisted in
-    // pgt_stream_tables.frontier) to compute the safe cleanup threshold,
-    // ensuring stale change buffer rows are removed even when the
-    // thread-local queue is empty.
-    cleanup_change_buffers_by_frontier(&change_schema, &catalog_source_oids);
+    // Combine queued work with the unconditional catalog fallback before
+    // the decision query. Pooled backends may have no local queue.
+    drain_pending_cleanups(&change_schema, &catalog_source_oids);
 
     // C-1c: ST buffer cleanup — delete consumed rows from upstream ST
     // change buffers (changes_pgt_{id}) using frontier thresholds.
-    let st_source_pgt_ids: Vec<i64> = StDependency::get_for_st(st.pgt_id)
-        .unwrap_or_default()
+    let upstream_ids = st.upstream_ids(&dependencies)?;
+    // Retain catalog order for cleanup and frontier checks, independent of hash order.
+    let st_source_pgt_ids: Vec<i64> = dependencies
         .iter()
         .filter(|dep| dep.source_type == "STREAM_TABLE")
-        .filter_map(|dep| crate::catalog::StreamTableMeta::pgt_id_for_relid(dep.source_relid))
+        .filter_map(|dep| upstream_ids.get(&dep.source_relid.to_u32()).copied())
         .collect();
     // Graph V1 members publish at one shared bound.  A downstream member may
     // still carry a frontier from the previous pass while an upstream member
@@ -1827,6 +1826,7 @@ fn execute_differential_refresh_inner(
         prev_frontier,
         new_frontier,
         &dependencies,
+        &upstream_ids,
     )?;
     if has_legacy_group_identity(st, &effective_defining_query, &parsed_query.tree)? {
         return source_boundary_fallback(
@@ -2700,7 +2700,7 @@ fn execute_differential_refresh_inner(
                         crate::refresh::set_last_ann_churn_operations(Some(applied));
                         crate::shmem::record_diff_refresh(true);
                         crate::shmem::record_refresh_mode(true);
-                        return Ok((applied.max(1), 0));
+                        return Ok((applied, 0));
                     }
                     Err(reason) => {
                         subtxn.rollback();
@@ -2773,11 +2773,12 @@ fn execute_differential_refresh_inner(
     let staging_start = Instant::now();
     let mut delta_stage = match early_stage {
         Some(stage) => stage,
-        None => crate::refresh::delta_stage::DeltaStage::prepare(
+        None => crate::refresh::delta_stage::DeltaStage::prepare_with_ids(
             st,
             &dependencies,
             prev_frontier,
             new_frontier,
+            &upstream_ids,
         )?,
     };
     let t_staging = staging_start.elapsed();
@@ -2793,7 +2794,7 @@ fn execute_differential_refresh_inner(
         let shared_gen = crate::shmem::current_cache_generation();
         LOCAL_MERGE_CACHE_GEN.with(|local| {
             if local.get() < shared_gen {
-                MERGE_TEMPLATE_CACHE.with(|cache| cache.borrow_mut().clear());
+                clear_merge_templates();
                 clear_prepared_merge_statements();
                 local.set(shared_gen);
             }
@@ -2858,21 +2859,11 @@ fn execute_differential_refresh_inner(
     let cached = if concrete_delta {
         None
     } else {
-        MERGE_TEMPLATE_CACHE
-            .with(|cache| {
-                let map = cache.borrow();
-                map.peek(&st.pgt_id)
-                    .filter(|entry| {
-                        entry.defining_query_hash == query_hash
-                            && entry.planning_version
-                                == crate::dvm::planner::TEMPLATE_FORMAT_VERSION
-                    })
-                    .cloned()
-            })
-            .filter(|entry| {
-                entry.statistics_epoch
-                    == crate::dvm::planner::statistics_epoch_for_sources(&entry.source_oids)
-            })
+        lookup_merge_template(
+            st.pgt_id,
+            query_hash,
+            crate::dvm::planner::statistics_epoch_for_sources,
+        )
     };
 
     let was_cache_hit = cached.is_some();
@@ -3103,32 +3094,28 @@ fn execute_differential_refresh_inner(
         let using_template: std::sync::Arc<str> = template_using.into();
         let delta_template: std::sync::Arc<str> = delta_sql_template.into();
         if !concrete_delta {
-            // P-8: Resize LRU cache if needed, then put() (automatically evicts LRU at capacity).
-            maybe_evict_lru_cache_entry();
-            MERGE_TEMPLATE_CACHE.with(|cache| {
-                cache.borrow_mut().put(
-                    st.pgt_id,
-                    CachedMergeTemplate {
-                        defining_query_hash: query_hash,
-                        statistics_epoch: crate::dvm::planner::statistics_epoch_for_sources(
-                            &source_oids,
-                        ),
-                        planning_version: crate::dvm::planner::TEMPLATE_FORMAT_VERSION,
-                        merge_sql_template: merge_template.clone(),
-                        source_oids: source_oids.clone(),
-                        required_bounded_sources: delta_result.required_bounded_sources.clone(),
-                        cleanup_sql_template: cleanup_template.into(),
-                        parameterized_merge_sql: parameterized_merge_sql.clone().into(),
-                        trigger_delete_template: trigger_delete_template.clone().into(),
-                        trigger_update_template: trigger_update_template.clone().into(),
-                        trigger_insert_template: trigger_insert_template.clone().into(),
-                        trigger_using_template: using_template.clone(),
-                        delta_sql_template: delta_template.clone(),
-                        is_all_algebraic: delta_result.is_all_algebraic,
-                        is_deduplicated: delta_result.is_deduplicated,
-                    },
-                );
-            });
+            cache_merge_template(
+                st.pgt_id,
+                CachedMergeTemplate {
+                    defining_query_hash: query_hash,
+                    statistics_epoch: crate::dvm::planner::statistics_epoch_for_sources(
+                        &source_oids,
+                    ),
+                    planning_version: crate::dvm::planner::TEMPLATE_FORMAT_VERSION,
+                    merge_sql_template: merge_template.clone(),
+                    source_oids: source_oids.clone(),
+                    required_bounded_sources: delta_result.required_bounded_sources.clone(),
+                    cleanup_sql_template: cleanup_template.into(),
+                    parameterized_merge_sql: parameterized_merge_sql.clone().into(),
+                    trigger_delete_template: trigger_delete_template.clone().into(),
+                    trigger_update_template: trigger_update_template.clone().into(),
+                    trigger_insert_template: trigger_insert_template.clone().into(),
+                    trigger_using_template: using_template.clone(),
+                    delta_sql_template: delta_template.clone(),
+                    is_all_algebraic: delta_result.is_all_algebraic,
+                    is_deduplicated: delta_result.is_deduplicated,
+                },
+            );
         }
 
         RefreshTemplates {
@@ -3164,15 +3151,14 @@ fn execute_differential_refresh_inner(
     // For ST-on-ST dependencies, the delta template references the
     // upstream ST's pgt_relid (the storage table OID).  These must be
     // included in the validation set alongside TABLE/FT/MV OIDs.
-    let all_dep_oids: Vec<u32> = StDependency::get_for_st(st.pgt_id)
-        .unwrap_or_default()
+    let all_dep_oids: std::collections::HashSet<u32> = StDependency::get_for_st(st.pgt_id)?
         .into_iter()
         .map(|dep| dep.source_relid.to_u32())
         .collect();
     let delta_oids = &resolved.source_oids;
     let missing_in_delta: Vec<&u32> = delta_oids
         .iter()
-        .filter(|oid| !all_dep_oids.contains(oid))
+        .filter(|oid| !all_dep_oids.contains(*oid))
         .collect();
     if !missing_in_delta.is_empty() {
         return Err(PgTrickleError::InternalError(format!(
@@ -3218,7 +3204,7 @@ fn execute_differential_refresh_inner(
         }
         let missing_in_sql: Vec<&u32> = sql_oids
             .iter()
-            .filter(|oid| !all_dep_oids.contains(oid))
+            .filter(|oid| !all_dep_oids.contains(*oid))
             .collect();
         if !missing_in_sql.is_empty() {
             // Dump first 500 chars of merge SQL for diagnosis
@@ -3646,13 +3632,15 @@ fn execute_differential_refresh_inner(
                 });
             }
 
-            pgrx::info!(
-                "[PGS_PROFILE] decision={:.2}ms insert_exec={:.2}ms total={:.2}ms affected={} mode=APPEND_ONLY",
-                t_decision.as_secs_f64() * 1000.0,
-                t_insert.as_secs_f64() * 1000.0,
-                (t_decision + t_insert).as_secs_f64() * 1000.0,
-                rows_inserted,
-            );
+            if log_profile {
+                pgrx::info!(
+                    "[PGS_PROFILE] decision={:.2}ms insert_exec={:.2}ms total={:.2}ms affected={} mode=APPEND_ONLY",
+                    t_decision.as_secs_f64() * 1000.0,
+                    t_insert.as_secs_f64() * 1000.0,
+                    (t_decision + t_insert).as_secs_f64() * 1000.0,
+                    rows_inserted,
+                );
+            }
 
             // G12-ERM-1: Record the effective mode for this execution path.
             set_effective_mode("APPEND_ONLY");
@@ -4340,21 +4328,23 @@ fn execute_differential_refresh_inner(
             );
             vector_stats = Some(stats);
             let repair = stats.rescan_groups_requested.is_some();
-            pgrx::info!(
-                "[PGS_VECTOR_AGG] rows={} pages={} groups={} rescans={} bytes={} max_page_bytes={} read_ms={:.3} reduce_ms={:.3} rescan_ms={} apply_ms={:.3} rescan_selected={} finalize_ms={:.3}",
-                stats.rows_read,
-                stats.pages_completed,
-                stats.groups_emitted,
-                stats.rescan_groups_requested.unwrap_or(0),
-                stats.bytes_copied,
-                stats.largest_page_bytes,
-                stats.read_time.as_secs_f64() * 1000.0,
-                stats.reduce_time.as_secs_f64() * 1000.0,
-                if repair { "unavailable" } else { "0.000" },
-                stats.apply_time.as_secs_f64() * 1000.0,
-                repair,
-                stats.finalize_time.as_secs_f64() * 1000.0,
-            );
+            if log_profile {
+                pgrx::info!(
+                    "[PGS_VECTOR_AGG] rows={} pages={} groups={} rescans={} bytes={} max_page_bytes={} read_ms={:.3} reduce_ms={:.3} rescan_ms={} apply_ms={:.3} rescan_selected={} finalize_ms={:.3}",
+                    stats.rows_read,
+                    stats.pages_completed,
+                    stats.groups_emitted,
+                    stats.rescan_groups_requested.unwrap_or(0),
+                    stats.bytes_copied,
+                    stats.largest_page_bytes,
+                    stats.read_time.as_secs_f64() * 1000.0,
+                    stats.reduce_time.as_secs_f64() * 1000.0,
+                    if repair { "unavailable" } else { "0.000" },
+                    stats.apply_time.as_secs_f64() * 1000.0,
+                    repair,
+                    stats.finalize_time.as_secs_f64() * 1000.0,
+                );
+            }
             (
                 usize::try_from(stats.applied_rows).map_err(|_| {
                     PgTrickleError::InternalError(
@@ -4554,19 +4544,21 @@ fn execute_differential_refresh_inner(
             })?;
             let t_ins = t_ins_start.elapsed();
 
-            pgrx::info!(
-                "[PGS_PROFILE] delete_insert: materialize={:.2}ms delete={:.2}ms({}) \
-             update={:.2}ms({}) insert={:.2}ms({}) for {}.{}",
-                t_mat.as_secs_f64() * 1000.0,
-                t_del.as_secs_f64() * 1000.0,
-                del_count,
-                t_upd.as_secs_f64() * 1000.0,
-                upd_count,
-                t_ins.as_secs_f64() * 1000.0,
-                ins_count,
-                schema,
-                name,
-            );
+            if log_profile {
+                pgrx::info!(
+                    "[PGS_PROFILE] delete_insert: materialize={:.2}ms delete={:.2}ms({}) \
+                 update={:.2}ms({}) insert={:.2}ms({}) for {}.{}",
+                    t_mat.as_secs_f64() * 1000.0,
+                    t_del.as_secs_f64() * 1000.0,
+                    del_count,
+                    t_upd.as_secs_f64() * 1000.0,
+                    upd_count,
+                    t_ins.as_secs_f64() * 1000.0,
+                    ins_count,
+                    schema,
+                    name,
+                );
+            }
 
             (del_count + upd_count + ins_count, "delete_insert")
         } else if use_agg_fast_path {
@@ -4620,19 +4612,21 @@ fn execute_differential_refresh_inner(
             })?;
             let t_ins = t_ins_start.elapsed();
 
-            pgrx::info!(
-                "[PGS_PROFILE] agg_fast_path: materialize={:.2}ms delete={:.2}ms({}) \
-             update={:.2}ms({}) insert={:.2}ms({}) for {}.{}",
-                t_mat.as_secs_f64() * 1000.0,
-                t_del.as_secs_f64() * 1000.0,
-                del_count,
-                t_upd.as_secs_f64() * 1000.0,
-                upd_count,
-                t_ins.as_secs_f64() * 1000.0,
-                ins_count,
-                schema,
-                name,
-            );
+            if log_profile {
+                pgrx::info!(
+                    "[PGS_PROFILE] agg_fast_path: materialize={:.2}ms delete={:.2}ms({}) \
+                 update={:.2}ms({}) insert={:.2}ms({}) for {}.{}",
+                    t_mat.as_secs_f64() * 1000.0,
+                    t_del.as_secs_f64() * 1000.0,
+                    del_count,
+                    t_upd.as_secs_f64() * 1000.0,
+                    upd_count,
+                    t_ins.as_secs_f64() * 1000.0,
+                    ins_count,
+                    schema,
+                    name,
+                );
+            }
 
             (del_count + upd_count + ins_count, "agg_fast_path")
         } else if use_explicit_dml {
@@ -4785,18 +4779,20 @@ fn execute_differential_refresh_inner(
             })?;
             let t_ins = t_ins_start.elapsed();
 
-            pgrx::info!(
-                "[PGS_PROFILE] explicit_dml: materialize={:.2}ms delete={:.2}ms({}) update={:.2}ms({}) insert={:.2}ms({}) for {}.{}",
-                t_mat.as_secs_f64() * 1000.0,
-                t_del.as_secs_f64() * 1000.0,
-                del_count,
-                t_upd.as_secs_f64() * 1000.0,
-                upd_count,
-                t_ins.as_secs_f64() * 1000.0,
-                ins_count,
-                schema,
-                name,
-            );
+            if log_profile {
+                pgrx::info!(
+                    "[PGS_PROFILE] explicit_dml: materialize={:.2}ms delete={:.2}ms({}) update={:.2}ms({}) insert={:.2}ms({}) for {}.{}",
+                    t_mat.as_secs_f64() * 1000.0,
+                    t_del.as_secs_f64() * 1000.0,
+                    del_count,
+                    t_upd.as_secs_f64() * 1000.0,
+                    upd_count,
+                    t_ins.as_secs_f64() * 1000.0,
+                    ins_count,
+                    schema,
+                    name,
+                );
+            }
 
             if exact_signed_multiset_join
                 && !uses_reconciliation_delta
@@ -5060,13 +5056,8 @@ fn execute_differential_refresh_inner(
     // (which costs 0.5–7ms), we enqueue the cleanup work and execute it
     // at the start of the NEXT refresh.  The cleanup uses the min-frontier
     // approach to safely handle shared change buffers across multiple STs.
-    let cleanup_source_oids = MERGE_TEMPLATE_CACHE.with(|cache| {
-        let map = cache.borrow();
-        map.peek(&st.pgt_id)
-            .map(|entry| entry.source_oids.clone())
-            .unwrap_or_default()
-    });
-
+    // Oversized and concrete templates may never enter the L1 cache.
+    let cleanup_source_oids = resolved.source_oids;
     if !cleanup_source_oids.is_empty() {
         PENDING_CLEANUP.with(|q| {
             q.borrow_mut().push(PendingCleanup {
@@ -5099,20 +5090,22 @@ fn execute_differential_refresh_inner(
     };
 
     // Emit timing breakdown for profiling
-    pgrx::info!(
-        "[PGS_PROFILE] decision={:.2}ms generate+build={:.2}ms merge_exec={:.2}ms cleanup_enqueue={:.2}ms total={:.2}ms affected={} phantom_cleanup={} delta_est={} mode=INCR path={} hints={} strategy={}",
-        t_decision.as_secs_f64() * 1000.0,
-        t1.duration_since(t0).as_secs_f64() * 1000.0,
-        t2.duration_since(t1).as_secs_f64() * 1000.0,
-        t3.duration_since(t2).as_secs_f64() * 1000.0,
-        (t_decision.as_secs_f64() + t3.duration_since(t0).as_secs_f64()) * 1000.0,
-        merge_count,
-        phantom_cleanup_count,
-        total_change_count,
-        cache_path,
-        hint_tier,
-        strategy_label,
-    );
+    if log_profile {
+        pgrx::info!(
+            "[PGS_PROFILE] decision={:.2}ms generate+build={:.2}ms merge_exec={:.2}ms cleanup_enqueue={:.2}ms total={:.2}ms affected={} phantom_cleanup={} delta_est={} mode=INCR path={} hints={} strategy={}",
+            t_decision.as_secs_f64() * 1000.0,
+            t1.duration_since(t0).as_secs_f64() * 1000.0,
+            t2.duration_since(t1).as_secs_f64() * 1000.0,
+            t3.duration_since(t2).as_secs_f64() * 1000.0,
+            (t_decision.as_secs_f64() + t3.duration_since(t0).as_secs_f64()) * 1000.0,
+            merge_count,
+            phantom_cleanup_count,
+            total_change_count,
+            cache_path,
+            hint_tier,
+            strategy_label,
+        );
+    }
 
     // PERF-2 (v0.31.0): Plan-aware delta routing log.
     // When adaptive_merge_strategy = true, log a recommendation if the
@@ -5179,8 +5172,18 @@ fn execute_differential_refresh_inner(
     if materializes_delta && merge_count == 0 && phantom_cleanup_count == 0 {
         crate::api::output_delta::record_empty_apply(st.pgt_id);
     }
-    // Preserve the legacy work counter independently of proven empty output capture.
-    let effective_count = (merge_count as i64).max(1);
+    // A nonempty CDC window can produce no target writes. Do not turn
+    // consumed input into a synthetic insert. Keep a conservative signal
+    // for repair-only work and effects we cannot observe on the target.
+    let effective_count = if user_triggers_active
+        || phantom_cleanup_count > 0
+        || st.st_partition_key.is_some()
+        || is_distributed_st
+    {
+        (merge_count as i64).max(1)
+    } else {
+        merge_count as i64
+    };
     crate::refresh::set_last_ann_churn_operations(if user_triggers_active {
         None
     } else {
