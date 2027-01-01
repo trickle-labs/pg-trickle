@@ -11,8 +11,7 @@
 //!
 //! Prerequisites: `just build-e2e-image`
 
-#[path = "common/e2e_image.rs"]
-mod image;
+mod e2e;
 
 use sqlx::PgPool;
 use sqlx::postgres::PgPoolOptions;
@@ -84,15 +83,13 @@ impl PgBouncerTestDb {
     async fn new() -> Self {
         let network = DockerNetwork::create().await;
 
-        let (img_name, img_tag) = image::configured();
+        let (img_name, img_tag) = e2e::image::configured();
         let pg_hostname = format!("pgt_pg_{}", unique_suffix());
 
         // ── Start PostgreSQL with the pg_trickle extension ─────────────
         let pg_image = GenericImage::new(img_name, img_tag)
             .with_exposed_port(5432_u16.tcp())
-            .with_wait_for(WaitFor::message_on_stderr(
-                "database system is ready to accept connections",
-            ))
+            .with_wait_for(e2e::postgres_ready_wait())
             .with_env_var("POSTGRES_PASSWORD", "postgres")
             .with_env_var("POSTGRES_DB", "postgres")
             .with_network(&network.name)
@@ -110,6 +107,7 @@ impl PgBouncerTestDb {
             .get_host_port_ipv4(5432)
             .await
             .expect("failed to get PG host port");
+        e2e::wait_for_postgres_host_port(pg_host_port).await;
 
         // Connect directly for admin tasks and CREATE EXTENSION
         let admin_url = format!("postgres://postgres:postgres@127.0.0.1:{pg_host_port}/postgres");
@@ -150,6 +148,7 @@ impl PgBouncerTestDb {
             .get_host_port_ipv4(5432)
             .await
             .expect("failed to get PgBouncer host port");
+        e2e::wait_for_postgres_host_port(pgb_host_port).await;
 
         let bouncer_url =
             format!("postgres://postgres:postgres@127.0.0.1:{pgb_host_port}/postgres");

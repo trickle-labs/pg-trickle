@@ -954,3 +954,58 @@ async fn test_lsn_wal_transition_rejects_malformed_and_preserves_results() {
     )
     .await;
 }
+
+// Exercise the same parameterized statements as the SPI caller, including
+// plans where the planner cannot inspect the bound at plan time.
+#[path = "../src/cdc/frontier_sql.rs"]
+mod frontier_sql;
+
+#[tokio::test]
+async fn test_lsn_trigger_frontier_endpoints_and_recovery_markers() {
+    let db = E2eDb::new().await.with_extension().await;
+    let mut conn = db.pool.acquire().await.unwrap();
+    for stmt in [
+        "CREATE TEMP TABLE buf (lsn pg_lsn, action text, source_xid xid \
+         DEFAULT pg_current_xact_id()::xid)",
+        "CREATE INDEX ON buf (lsn) INCLUDE (action)",
+        "INSERT INTO buf VALUES ('0/90', 'T')",
+    ] {
+        sqlx::query(stmt).execute(&mut *conn).await.unwrap();
+    }
+
+    for mode in ["force_generic_plan", "force_custom_plan"] {
+        sqlx::query("BEGIN").execute(&mut *conn).await.unwrap();
+        sqlx::query("SELECT set_config('plan_cache_mode', $1, true)")
+            .bind(mode)
+            .execute(&mut *conn)
+            .await
+            .unwrap();
+        // The first marker belongs to a different transaction. Each step
+        // adds to the preceding fixture unless explicitly cleared.
+        for (setup, differential, protected) in [
+            ("SELECT 1", "0/50", "0/50"),
+            ("DELETE FROM buf", "0/50", "0/50"),
+            ("INSERT INTO buf VALUES('0/0', 'T', NULL)", "0/50", "0/50"),
+            ("INSERT INTO buf VALUES ('0/20', 'I')", "0/20", "0/50"),
+            ("INSERT INTO buf VALUES ('0/80', 'I')", "0/50", "0/50"),
+            ("INSERT INTO buf VALUES('0/70', 'T', NULL)", "0/50", "0/50"),
+            ("INSERT INTO buf VALUES ('0/50', 'T')", "0/50", "0/50"),
+            ("INSERT INTO buf VALUES ('0/60', 'T')", "0/50", "0/60"),
+            ("INSERT INTO buf VALUES ('0/55', 'T')", "0/50", "0/60"),
+        ] {
+            sqlx::query(setup).execute(&mut *conn).await.unwrap();
+            for (sql, expected) in [
+                (frontier_sql::differential("buf"), differential),
+                (frontier_sql::protected("buf"), protected),
+            ] {
+                let actual: String = sqlx::query_scalar(AssertSqlSafe(sql))
+                    .bind("0/50")
+                    .fetch_one(&mut *conn)
+                    .await
+                    .unwrap();
+                assert_eq!(actual, expected, "{mode} after {setup}");
+            }
+        }
+        sqlx::query("ROLLBACK").execute(&mut *conn).await.unwrap();
+    }
+}

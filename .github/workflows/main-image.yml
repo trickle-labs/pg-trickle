@@ -1,0 +1,111 @@
+name: Main development image
+
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+  packages: write
+
+env:
+  IMAGE: ghcr.io/trickle-labs/pg_trickle
+
+jobs:
+  build:
+    if: github.repository == 'trickle-labs/pg-trickle'
+    strategy:
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-latest
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@v4
+      - uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: docker/build-push-action@v7
+        id: build
+        with:
+          context: .
+          file: Dockerfile.ghcr
+          platforms: linux/${{ matrix.arch }}
+          labels: |
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.version=main-${{ github.sha }}
+          outputs: type=image,name=${{ env.IMAGE }},push-by-digest=true,name-canonical=true,push=true
+          cache-from: type=gha,scope=main-${{ matrix.arch }}
+          cache-to: type=gha,scope=main-${{ matrix.arch }},mode=max
+      - name: Check first startup and extension version
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: |
+          set -euo pipefail
+          [[ "$DIGEST" =~ ^sha256:[a-f0-9]{64}$ ]]
+          docker run -d --name smoke -e POSTGRES_PASSWORD=smoke "$IMAGE@$DIGEST"
+          trap 'docker rm -fv smoke' EXIT
+          # The temporary initdb server only accepts socket connections.
+          for attempt in {1..60}; do
+            if docker exec smoke pg_isready -h 127.0.0.1 -U postgres -q; then
+              docker exec smoke psql -XAtq -U postgres -v ON_ERROR_STOP=1 -c \
+                "SELECT pgtrickle.version()::text = extversion FROM pg_extension WHERE extname = 'pg_trickle'" |
+                grep -qx t
+              echo "$DIGEST" > "${{ matrix.arch }}.digest"
+              exit 0
+            fi
+            sleep 2
+          done
+          docker logs smoke
+          exit 1
+      - uses: actions/upload-artifact@v7
+        with:
+          name: main-${{ matrix.arch }}
+          path: ${{ matrix.arch }}.digest
+          if-no-files-found: error
+          retention-days: 1
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    concurrency:
+      group: main-image-manifest
+      cancel-in-progress: false
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: main-*
+          merge-multiple: true
+      - uses: docker/setup-buildx-action@v4
+      - uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Publish the tested revision and advance main only at the branch tip
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          sources=()
+          for arch in amd64 arm64; do
+            digest=$(cat "$arch.digest")
+            [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]
+            sources+=("$IMAGE@$digest")
+          done
+          tags=(-t "$IMAGE:main-$GITHUB_SHA")
+          tip=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)
+          if [[ "$tip" == "$GITHUB_SHA" ]]; then
+            tags+=(-t "$IMAGE:main")
+          fi
+          docker buildx imagetools create "${tags[@]}" "${sources[@]}"
+          docker buildx imagetools inspect "$IMAGE:main-$GITHUB_SHA"
