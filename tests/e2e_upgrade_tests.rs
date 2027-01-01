@@ -3194,6 +3194,26 @@ async fn test_upgrade_chain_function_parity_with_fresh_install() {
     ))
     .await;
 
+    let check_receipt_index = |pool: &sqlx::PgPool| {
+        let pool = pool.clone();
+        async move {
+            let keys: Vec<String> = sqlx::query_scalar(
+                "SELECT pg_catalog.pg_get_indexdef(i.indexrelid, k, false) \
+                 FROM pg_catalog.pg_index i \
+                 CROSS JOIN LATERAL generate_series(1, i.indnkeyatts::int) AS k \
+                 WHERE i.indexrelid = 'pgtrickle.pgt_wal_receipts_pending_idx'::regclass \
+                   AND i.indisvalid ORDER BY k",
+            )
+            .fetch_all(&pool)
+            .await
+            .expect("read WAL receipt index keys");
+            assert_eq!(keys, ["source_relid", "status", "receipt_id"]);
+        }
+    };
+    if to_version == "0.111.0" {
+        check_receipt_index(&db.pool).await;
+    }
+
     let fetch_routines = |pool: &sqlx::PgPool| {
         let pool = pool.clone();
         async move {
@@ -3233,6 +3253,9 @@ async fn test_upgrade_chain_function_parity_with_fresh_install() {
     ))
     .await;
 
+    if to_version == "0.111.0" {
+        check_receipt_index(&db.pool).await;
+    }
     let fresh_routines = fetch_routines(&db.pool).await;
     let fresh_sigs: Vec<&str> = fresh_routines
         .iter()
