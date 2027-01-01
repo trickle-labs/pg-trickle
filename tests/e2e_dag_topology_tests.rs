@@ -732,3 +732,37 @@ async fn run_deep_chain_trace(seed: u64, config: &TraceConfig) {
         assert_st_query_invariants(&db, &DEEP_CHAIN_INVARIANTS, seed, cycle, "cycle").await;
     }
 }
+
+#[tokio::test]
+async fn test_mixed_stream_union_retains_changes_for_lagging_sibling() {
+    let db = E2eDb::new().await.with_extension().await;
+    disable_scheduler(&db).await;
+    db.execute("CREATE TABLE mix_src (id int PRIMARY KEY, v int NOT NULL)")
+        .await;
+    db.execute("CREATE TABLE mix_local (id int PRIMARY KEY, v int NOT NULL)")
+        .await;
+    for name in ["mix_a", "mix_b"] {
+        db.create_st(name, "SELECT id, v FROM mix_src", "24h", "DIFFERENTIAL")
+            .await;
+    }
+    let query = "SELECT id, v FROM mix_local UNION ALL SELECT id, v FROM mix_a
+                 UNION ALL SELECT id, v FROM mix_b";
+    for name in ["mix_live", "mix_lag"] {
+        db.create_st(name, query, "24h", "DIFFERENTIAL").await;
+    }
+    db.execute("INSERT INTO mix_local VALUES (1, 10)").await;
+    for sql in [
+        "INSERT INTO mix_src VALUES (1, 10)",
+        "UPDATE mix_src SET v = 20 WHERE id = 1",
+    ] {
+        db.execute(sql).await;
+        db.refresh_st("mix_a").await;
+        db.refresh_st("mix_b").await;
+        db.refresh_st("mix_live").await;
+        db.assert_st_matches_query("mix_live", query).await;
+        db.refresh_st("mix_live").await;
+        db.assert_st_matches_query("mix_live", query).await;
+    }
+    db.refresh_st("mix_lag").await;
+    db.assert_st_matches_query("mix_lag", query).await;
+}
