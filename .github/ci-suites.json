@@ -4348,7 +4348,7 @@
       "features": "light-e2e (packaged ext) + pg18 (full container)",
       "harness": "stock PG 18.6 packaged extension + custom E2E container",
       "risk_surface": "CDC continuity / protected recovery",
-      "assertion": "Committed legacy OID-buffer recovery covers its above-cut same-transaction barrier, preserves the exact marker for its peer, and resumes DIFFERENTIAL capture",
+      "assertion": "Committed legacy OID-buffer recovery preserves its exact recovery XID through scheduler visibility settlement, covers the above-cut same-transaction barrier, retains exact CDC obligations for its peer, and resumes DIFFERENTIAL capture",
       "isolation": "parallel",
       "dual_reason": "Verifies durable per-consumer recovery frontiers, exact shared-marker retention, and subsequent CDC maintenance on packaged and preloaded PostgreSQL.",
       "cfg_note": null,
