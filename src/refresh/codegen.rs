@@ -1097,15 +1097,12 @@ pub(crate) fn capture_diff_to_table(
         .collect::<Vec<_>>()
         .join(", ");
 
-    let pre_col_refs: String = user_cols
+    let image_cols = user_cols
         .iter()
-        .map(|c| format!("pre.\"{}\"", c.replace('"', "\"\"")))
-        .collect::<Vec<_>>()
-        .join(", ");
-
-    let post_col_refs: String = user_cols
-        .iter()
-        .map(|c| format!("post.\"{}\"", c.replace('"', "\"\"")))
+        .map(|c| {
+            let qc = format!("\"{}\"", c.replace('"', "\"\""));
+            format!("CASE WHEN phase.is_new THEN post.{qc} ELSE pre.{qc} END")
+        })
         .collect::<Vec<_>>()
         .join(", ");
 
@@ -1240,46 +1237,29 @@ pub(crate) fn capture_diff_to_table(
         });
     }
 
-    let mut total: i64 = 0;
-
-    // Pair duplicate identities by occurrence so count changes produce one
-    // buffer event per added or removed row instead of disappearing in an
-    // existence check on __pgt_row_id.
-    let del_sql = format!(
+    // Pair physical occurrences once. A changed pair produces both phases,
+    // an unmatched occurrence only its own. Order explicitly so change_id
+    // allocation sees every delete before any insert, even for replacements.
+    let sql = format!(
         "INSERT INTO {target_table} (lsn, action, __pgt_row_id, source_xid, source_commit_at, {flat_col_list}) \
-         SELECT {lsn_expr}, 'D', pre.__pgt_row_id, NULL::xid, {source_commit_at}, {pre_col_refs} \
+         SELECT {lsn_expr}, CASE WHEN phase.is_new THEN 'I' ELSE 'D' END, \
+                CASE WHEN phase.is_new THEN post.__pgt_row_id ELSE pre.__pgt_row_id END, \
+                NULL::xid, {source_commit_at}, {image_cols} \
          FROM (SELECT pre.*, row_number() OVER (PARTITION BY pre.__pgt_row_id ORDER BY pre.tableoid, pre.ctid) AS __pgt_occurrence \
                FROM __pgt_pre_{pgt_id} pre {pre_delta_filter}) pre \
-         LEFT JOIN {post_numbered} ON {pre_post_match} \
-         WHERE post.__pgt_occurrence IS NULL OR ({is_distinct_pairs})"
+         FULL JOIN {post_numbered} ON {pre_post_match} \
+         CROSS JOIN (VALUES (false), (true)) AS phase(is_new) \
+         WHERE (pre.__pgt_occurrence IS NULL OR post.__pgt_occurrence IS NULL OR ({is_distinct_pairs})) \
+           AND CASE WHEN phase.is_new THEN post.__pgt_occurrence ELSE pre.__pgt_occurrence END IS NOT NULL \
+         ORDER BY phase.is_new"
     );
-    total += Spi::connect_mut(|c| {
+    Spi::connect_mut(|c| {
         Ok::<i64, PgTrickleError>(
-            c.update(&del_sql, None, &[])
+            c.update(&sql, None, &[])
                 .map_err(|e| PgTrickleError::SpiError(e.to_string()))?
                 .len() as i64,
         )
-    })?;
-
-    // Also preserve value changes as D+I pairs while emitting one event for
-    // every unmatched duplicate occurrence.
-    let ins_sql = format!(
-        "INSERT INTO {target_table} (lsn, action, __pgt_row_id, source_xid, source_commit_at, {flat_col_list}) \
-         SELECT {lsn_expr}, 'I', post.__pgt_row_id, NULL::xid, {source_commit_at}, {post_col_refs} \
-         FROM {post_numbered} \
-         LEFT JOIN (SELECT pre.*, row_number() OVER (PARTITION BY pre.__pgt_row_id ORDER BY pre.tableoid, pre.ctid) AS __pgt_occurrence \
-                    FROM __pgt_pre_{pgt_id} pre {pre_delta_filter}) pre ON {pre_post_match} \
-         WHERE pre.__pgt_occurrence IS NULL OR ({is_distinct_pairs})"
-    );
-    total += Spi::connect_mut(|c| {
-        Ok::<i64, PgTrickleError>(
-            c.update(&ins_sql, None, &[])
-                .map_err(|e| PgTrickleError::SpiError(e.to_string()))?
-                .len() as i64,
-        )
-    })?;
-
-    Ok(total)
+    })
 }
 
 /// Capture the effective delta from a DIFFERENTIAL refresh into the ST's
