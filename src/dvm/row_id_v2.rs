@@ -695,21 +695,70 @@ pub fn encode_tuple_v3(
     encode_tuple_with_version(IDENTITY_VERSION_V3, domain, fields)
 }
 
-fn encode_tuple_with_version(
+/// Public EncodedField callers already supply canonical bytes. PostgreSQL
+/// text and bytea can instead borrow their input until the frame is written.
+#[derive(Clone, Copy)]
+struct FrameField<'a> {
+    type_tag: u8,
+    payload: Option<&'a [u8]>,
+    escape: bool,
+}
+
+impl<'a> From<EncodedField<'a>> for FrameField<'a> {
+    fn from(field: EncodedField<'a>) -> Self {
+        Self {
+            type_tag: field.type_tag,
+            payload: field.payload,
+            escape: false,
+        }
+    }
+}
+
+impl<'a> FrameField<'a> {
+    fn variable(version: u8, type_tag: u8, payload: &'a [u8]) -> Self {
+        let bytes = match (type_tag, version) {
+            (TYPE_BPCHAR, IDENTITY_VERSION_V3) => trim_bpchar_v3(payload),
+            (TYPE_BPCHAR, _) => payload.trim_ascii_end(),
+            _ => payload,
+        };
+        Self {
+            type_tag,
+            payload: Some(bytes),
+            escape: true,
+        }
+    }
+
+    fn payload_len(self) -> Option<usize> {
+        match self.payload {
+            None => Some(0),
+            Some(bytes) if self.escape => {
+                // Reject an impossible size before scanning for escapes.
+                if bytes.len() > MAX_ENCODED_IDENTITY_BYTES {
+                    return None;
+                }
+                Some(escaped_len(bytes))
+            }
+            Some(bytes) => Some(bytes.len()),
+        }
+    }
+}
+
+fn encode_tuple_with_version<'a>(
     identity_version: u8,
     domain: IdentityDomain,
-    fields: &[EncodedField<'_>],
+    fields: &[impl Copy + Into<FrameField<'a>>],
 ) -> Result<Vec<u8>, RowIdV2Error> {
-    if let [field] = fields
-        && crate::identity_frame::fixed_scalar_width(field.type_tag) != 0
-    {
-        return crate::identity_frame::encode_scalar_frame(
-            identity_version,
-            domain.tag(),
-            field.type_tag,
-            field.payload,
-        )
-        .ok_or_else(|| wire_error("invalid admitted scalar payload or identity version"));
+    if let [single] = fields {
+        let field = (*single).into();
+        if crate::identity_frame::fixed_scalar_width(field.type_tag) != 0 {
+            return crate::identity_frame::encode_scalar_frame(
+                identity_version,
+                domain.tag(),
+                field.type_tag,
+                field.payload,
+            )
+            .ok_or_else(|| wire_error("invalid admitted scalar payload or identity version"));
+        }
     }
     if fields.len() > MAX_TUPLE_FIELDS {
         return Err(RowIdV2Error::TooManyFields {
@@ -718,7 +767,7 @@ fn encode_tuple_with_version(
         });
     }
     let payload_bytes = fields.iter().try_fold(0usize, |size, field| {
-        size.checked_add(field.payload.map_or(0, <[u8]>::len))
+        size.checked_add((*field).into().payload_len()?)
     });
     let output_bytes = match payload_bytes.and_then(|payload_bytes| {
         crate::identity_frame::checked_frame_size(fields.len(), payload_bytes)
@@ -735,6 +784,7 @@ fn encode_tuple_with_version(
     output.push(domain.tag());
     output.extend_from_slice(&(fields.len() as u32).to_be_bytes());
     for field in fields {
+        let field = (*field).into();
         if !is_known_type_tag(field.type_tag) {
             return Err(RowIdV2Error::InvalidFieldMetadata {
                 field: "<framing>".to_owned(),
@@ -757,7 +807,11 @@ fn encode_tuple_with_version(
             None => output.push(NULL_TAG),
             Some(payload) => {
                 output.push(VALUE_TAG);
-                output.extend_from_slice(payload);
+                if field.escape {
+                    append_escaped(&mut output, payload);
+                } else {
+                    output.extend_from_slice(payload);
+                }
             }
         }
         if output.len() > MAX_ENCODED_IDENTITY_BYTES {
@@ -1132,17 +1186,29 @@ pub fn encode_float64(value: f64) -> [u8; 8] {
     sortable.to_be_bytes()
 }
 
-/// Escape arbitrary bytes and append the variable-value terminator.
-pub fn encode_bytes(value: &[u8]) -> Vec<u8> {
-    let mut output = Vec::with_capacity(value.len() + 2);
-    for byte in value {
-        if *byte == 0 {
+fn escaped_len(value: &[u8]) -> usize {
+    value.len() + value.iter().filter(|&&byte| byte == 0).count() + VARIABLE_END_TAG.len()
+}
+
+fn append_escaped(output: &mut Vec<u8>, value: &[u8]) {
+    let mut start = 0;
+    for (index, &byte) in value.iter().enumerate() {
+        if byte == 0 {
+            if start < index {
+                output.extend_from_slice(&value[start..index]);
+            }
             output.extend_from_slice(&VARIABLE_ESCAPE_TAG);
-        } else {
-            output.push(*byte);
+            start = index + 1;
         }
     }
+    output.extend_from_slice(&value[start..]);
     output.extend_from_slice(&VARIABLE_END_TAG);
+}
+
+/// Escape arbitrary bytes and append the variable-value terminator.
+pub fn encode_bytes(value: &[u8]) -> Vec<u8> {
+    let mut output = Vec::with_capacity(escaped_len(value));
+    append_escaped(&mut output, value);
     output
 }
 
@@ -1158,11 +1224,15 @@ pub fn encode_bpchar(value: &[u8]) -> Vec<u8> {
 
 /// Encode V3 bpchar, ignoring only trailing literal spaces as PostgreSQL does.
 pub fn encode_bpchar_v3(value: &[u8]) -> Vec<u8> {
+    encode_bytes(trim_bpchar_v3(value))
+}
+
+fn trim_bpchar_v3(value: &[u8]) -> &[u8] {
     let end = value
         .iter()
         .rposition(|byte| *byte != b' ')
         .map_or(0, |index| index + 1);
-    encode_bytes(&value[..end])
+    &value[..end]
 }
 
 fn encode_numeric_datum(value: &RawElement) -> Result<Vec<u8>, RowIdV2Error> {
@@ -1558,12 +1628,14 @@ fn datum_error(field: &str, error: impl fmt::Display) -> RowIdV2Error {
     }
 }
 
-fn raw_varlena_payload(value: &RawElement) -> Vec<u8> {
+// Keep the borrow local to the live tuple and the current PostgreSQL
+// memory context. No slice escapes the enclosing SQL encoder call.
+fn raw_varlena_payload(value: &RawElement) -> &[u8] {
     // SAFETY: PostgreSQL's type descriptor says this datum is a varlena value; detoasting
     // produces a readable pointer for the duration of this call.
     let varlena = unsafe { pg_sys::pg_detoast_datum_packed(value.0.datum().cast_mut_ptr()) };
     // SAFETY: `varlena` is the non-null pointer returned by PostgreSQL above.
-    unsafe { pgrx::varlena_to_byte_slice(varlena) }.to_vec()
+    unsafe { pgrx::varlena_to_byte_slice(varlena) }
 }
 
 fn raw_fixed_payload(value: &RawElement, bytes: usize) -> Vec<u8> {
@@ -1577,7 +1649,6 @@ fn encode_record_field(
     attno: std::num::NonZeroUsize,
     field: &str,
     descriptor: &TypeDescriptor,
-    identity_version: u8,
 ) -> Result<Option<Vec<u8>>, RowIdV2Error> {
     match descriptor.scalar {
         ScalarSupport::Bool => record
@@ -1618,27 +1689,6 @@ fn encode_record_field(
             .get_by_index::<f64>(attno)
             .map_err(|error| datum_error(field, error))
             .map(|value| value.map(|value| encode_float64(value).to_vec())),
-        ScalarSupport::Bytes => record
-            .get_by_index::<RawElement>(attno)
-            .map_err(|error| datum_error(field, error))
-            .map(|value| value.map(|value| encode_bytes(&raw_varlena_payload(&value)))),
-        ScalarSupport::Text => record
-            .get_by_index::<RawElement>(attno)
-            .map_err(|error| datum_error(field, error))
-            .map(|value| {
-                value.map(|value| {
-                    let value = raw_varlena_payload(&value);
-                    if descriptor.type_tag == TYPE_BPCHAR {
-                        if identity_version == IDENTITY_VERSION_V3 {
-                            encode_bpchar_v3(&value)
-                        } else {
-                            encode_bpchar(&value)
-                        }
-                    } else {
-                        encode_text(&value)
-                    }
-                })
-            }),
         ScalarSupport::Numeric => record
             .get_by_index::<RawElement>(attno)
             .map_err(|error| datum_error(field, error))
@@ -1700,7 +1750,7 @@ fn encode_record_field(
             .and_then(|value| {
                 value.map_or(Ok(None), |value| {
                     encode_network_payload(
-                        &raw_varlena_payload(&value),
+                        raw_varlena_payload(&value),
                         descriptor.type_tag == TYPE_CIDR,
                     )
                     .map(Some)
@@ -1715,7 +1765,7 @@ fn encode_record_field(
             .map_err(|error| datum_error(field, error))
             .and_then(|value| {
                 value.map_or(Ok(None), |value| {
-                    encode_bit_payload(&raw_varlena_payload(&value)).map(Some)
+                    encode_bit_payload(raw_varlena_payload(&value)).map(Some)
                 })
             }),
         ScalarSupport::Enum => record
@@ -1775,6 +1825,23 @@ fn encode_record_field(
     }
 }
 
+enum RecordPayload {
+    Encoded(Vec<u8>),
+    Variable(RawElement),
+}
+
+// Detoast each variable field once. The tuple and its memory context
+// stay live across sizing and writing the final frame.
+fn borrow_field(version: u8, (tag, payload): &(u8, Option<RecordPayload>)) -> FrameField<'_> {
+    match payload {
+        None => EncodedField::null(*tag).into(),
+        Some(RecordPayload::Encoded(bytes)) => EncodedField::value(*tag, bytes).into(),
+        Some(RecordPayload::Variable(value)) => {
+            FrameField::variable(version, *tag, raw_varlena_payload(value))
+        }
+    }
+}
+
 fn encode_record(
     identity_version: u8,
     domain: &str,
@@ -1788,7 +1855,7 @@ fn encode_record(
         });
     }
     let registry = TypeRegistry::new();
-    let mut fields: Vec<(u8, Option<Vec<u8>>)> = Vec::with_capacity(record.len());
+    let mut fields = Vec::with_capacity(record.len());
     for (attno, attribute) in record.attributes() {
         let field = attribute.name();
         if attribute.attisdropped {
@@ -1824,25 +1891,25 @@ fn encode_record(
                 unsafe { pgrx::pg_sys::get_collation_isdeterministic(attribute.attcollation) };
             validate_collation(field, deterministic)?;
         }
-        let payload = encode_record_field(&record, attno, field, descriptor, identity_version)?;
+        let payload = match descriptor.scalar {
+            ScalarSupport::Bytes | ScalarSupport::Text => record
+                .get_by_index::<RawElement>(attno)
+                .map_err(|error| datum_error(field, error))?
+                .map(RecordPayload::Variable),
+            _ => {
+                let bytes = encode_record_field(&record, attno, field, descriptor)?;
+                bytes.map(RecordPayload::Encoded)
+            }
+        };
         fields.push((descriptor.type_tag, payload));
     }
-    if let [(type_tag, payload)] = fields.as_slice() {
-        return encode_tuple_with_version(
-            identity_version,
-            domain,
-            &[EncodedField {
-                type_tag: *type_tag,
-                payload: payload.as_deref(),
-            }],
-        );
+    if let [single] = fields.as_slice() {
+        let field = borrow_field(identity_version, single);
+        return encode_tuple_with_version(identity_version, domain, &[field]);
     }
     let borrowed = fields
         .iter()
-        .map(|(type_tag, payload)| EncodedField {
-            type_tag: *type_tag,
-            payload: payload.as_deref(),
-        })
+        .map(|field| borrow_field(identity_version, field))
         .collect::<Vec<_>>();
     encode_tuple_with_version(identity_version, domain, &borrowed)
 }
@@ -1927,6 +1994,64 @@ mod tests {
             ]
         );
         assert!(validate_identity_v2(&encoded).is_ok());
+    }
+
+    #[test]
+    fn variable_frame_matches_bytewise_encoding() {
+        for version in [IDENTITY_VERSION_V2, IDENTITY_VERSION_V3] {
+            for bytes in [
+                &b""[..],
+                "ø水".as_bytes(),
+                b"\x00\x00X\xff\x00",
+                b"abc\t  ",
+                &[0; 8192],
+            ] {
+                for tag in [TYPE_BYTEA, TYPE_TEXT, TYPE_VARCHAR, TYPE_BPCHAR] {
+                    let canonical = match (tag, version) {
+                        (TYPE_BPCHAR, IDENTITY_VERSION_V2) => bytes.trim_ascii_end(),
+                        (TYPE_BPCHAR, _) if bytes == b"abc\t  " => &b"abc\t"[..],
+                        _ => bytes,
+                    };
+                    let mut expected = vec![version, DOMAIN_SCAN_KEY, 0, 0, 0, 2, tag, VALUE_TAG];
+                    for &byte in canonical {
+                        expected.push(byte);
+                        if byte == 0 {
+                            expected.push(0xff);
+                        }
+                    }
+                    expected.extend_from_slice(&[0, 0, TYPE_TEXT, NULL_TAG, TUPLE_END_TAG]);
+                    let fields = [
+                        FrameField::variable(version, tag, bytes),
+                        EncodedField::null(TYPE_TEXT).into(),
+                    ];
+                    let domain = IdentityDomain::ScanKey;
+                    let actual = encode_tuple_with_version(version, domain, &fields).unwrap();
+                    assert_eq!(actual, expected);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn variable_frame_counts_escapes_before_allocation() {
+        for version in [IDENTITY_VERSION_V2, IDENTITY_VERSION_V3] {
+            // Nine framing bytes, two terminator bytes and one nonzero byte.
+            let mut bytes = vec![0; (MAX_ENCODED_IDENTITY_BYTES - 12) / 2];
+            bytes.push(1);
+            let encode = |raw: &[u8]| {
+                encode_tuple_with_version(
+                    version,
+                    IdentityDomain::ScanKey,
+                    &[FrameField::variable(version, TYPE_BYTEA, raw)],
+                )
+            };
+            assert_eq!(encode(&bytes).unwrap().len(), MAX_ENCODED_IDENTITY_BYTES);
+            bytes.push(1);
+            assert!(matches!(
+                encode(&bytes),
+                Err(RowIdV2Error::EncodedIdentityTooLarge { .. })
+            ));
+        }
     }
 
     #[test]
