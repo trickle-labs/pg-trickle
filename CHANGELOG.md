@@ -187,6 +187,8 @@ follows [Semantic Versioning](https://semver.org/) (see
 
 - **Avoid unnecessary full refreshes after one disk spill.** With spill detection enabled, the inline scheduler now counts temporary blocks written during each MERGE. Earlier spills no longer count toward later clean refreshes ([#1942](https://github.com/trickle-labs/pg-trickle/issues/1942)).
 
+- **Avoid false change notifications.** When a differential refresh processes changes that cancel out and writes no rows, it can now advance its input position without changing the data timestamp, waking dependent streams or sending an outbox summary.
+
 - **Restore health checks for dashboards.** `pgtrickle.health_summary()` now reports the oldest refresh age in seconds and returns NULL when no table has refreshed. This also fixes a missing-column error in the bundled Prometheus query.
 
 - **See which refreshes recheck MIN and MAX.** Vector refresh profiles now count groups requested for rechecking after deletions and separate finalization from target writes. Log readers should accept `rescan_ms=unavailable` when the check shares a SQL statement ([#1967](https://github.com/trickle-labs/pg-trickle/issues/1967)).
