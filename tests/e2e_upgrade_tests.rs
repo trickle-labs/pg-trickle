@@ -5468,3 +5468,234 @@ async fn test_upgrade_chain_immediate_nested_join_union_all_issue_1762() {
     assert!(!diff_fallback);
     db.assert_st_matches_query("upg_diff_1762_st", query).await;
 }
+
+/// Preserve the published v0.111.0 window bug across a library replacement,
+/// then verify that an explicit rebuild repairs both a stream and its consumer.
+#[cfg(not(feature = "light-e2e"))]
+#[tokio::test]
+#[ignore = "requires the verified v0.111.0 package and a current candidate package"]
+async fn test_upgrade_v0111_stale_grouped_window_requires_reinitialize() {
+    async fn refresh_differential(db: &E2eDb, table: &str) {
+        let sql = format!("SELECT pgtrickle.refresh_stream_table('{table}')");
+        db.execute_seq(&["SET pg_trickle.refresh_strategy = 'differential'", &sql])
+            .await;
+    }
+
+    async fn matches_expected(db: &E2eDb, table: &str) -> bool {
+        db.query_scalar(&format!(
+            "SELECT NOT EXISTS (\
+                (SELECT k, grp, total, r FROM {table} EXCEPT ALL \
+                 SELECT k, grp, total, r FROM grouped_expected) \
+                UNION ALL \
+                (SELECT k, grp, total, r FROM grouped_expected EXCEPT ALL \
+                 SELECT k, grp, total, r FROM {table}))"
+        ))
+        .await
+    }
+
+    async fn source_lsns(db: &E2eDb) -> String {
+        db.query_scalar(
+            "SELECT (SELECT jsonb_object_agg(key, value->>'lsn') FROM jsonb_each(frontier->'sources'))::text \
+             FROM pgtrickle.pgt_stream_tables WHERE pgt_schema = 'public' AND pgt_name = 'grouped_mapped'",
+        )
+        .await
+    }
+
+    async fn pending_changes_after_frontier(db: &E2eDb, table: &str) -> i64 {
+        let (pgt_id, frontier): (i64, serde_json::Value) = sqlx::query_as(
+            "SELECT pgt_id, frontier FROM pgtrickle.pgt_stream_tables \
+             WHERE pgt_schema = 'public' AND pgt_name = $1",
+        )
+        .bind(table)
+        .fetch_one(&db.pool)
+        .await
+        .expect("read consumer frontier");
+        let sources: Vec<(String, String, i64)> = sqlx::query_as(
+            "SELECT cb.buffer_key, cb.source_kind, cb.source_id \
+             FROM pgtrickle.pgt_dependencies d \
+             JOIN pgtrickle.pgt_change_buffers cb ON \
+                  (cb.source_kind = 'BASE' AND cb.source_id = d.source_relid::bigint) \
+               OR (cb.source_kind = 'STREAM_TABLE' AND cb.source_id = \
+                   (SELECT upstream.pgt_id FROM pgtrickle.pgt_stream_tables upstream \
+                    WHERE upstream.pgt_relid = d.source_relid)) \
+             WHERE d.pgt_id = $1",
+        )
+        .bind(pgt_id)
+        .fetch_all(&db.pool)
+        .await
+        .expect("read consumer source buffers");
+
+        let mut pending = 0;
+        for (buffer_key, source_kind, source_id) in sources {
+            let frontier_key = if source_kind == "BASE" {
+                source_id.to_string()
+            } else {
+                format!("pgt_{source_id}")
+            };
+            let lsn = frontier["sources"][frontier_key]["lsn"]
+                .as_str()
+                .expect("consumer frontier contains each source");
+            let buffer: String = sqlx::query_scalar(
+                "SELECT format('%I.%I', \
+                        COALESCE(NULLIF(current_setting('pg_trickle.change_buffer_schema', true), ''), \
+                                 'pgtrickle_changes'), $1)",
+            )
+            .bind(buffer_key)
+            .fetch_one(&db.pool)
+            .await
+            .expect("qualify source buffer");
+            pending += sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(format!(
+                "SELECT count(*)::bigint FROM {buffer} WHERE lsn > $1::pg_lsn"
+            )))
+            .bind(lsn)
+            .fetch_one(&db.pool)
+            .await
+            .expect("count records beyond consumer frontier");
+        }
+        pending
+    }
+
+    let historical = std::env::var("PGS_UPGRADE_V0111_DIR")
+        .expect("set PGS_UPGRADE_V0111_DIR to the verified v0.111.0 package");
+    let candidate = std::env::var("PGT_EXTENSION_DIR")
+        .expect("set PGT_EXTENSION_DIR to the packaged candidate extension");
+    let mut db = E2eDb::new_dedicated().await;
+    db.execute("DROP EXTENSION IF EXISTS pg_trickle CASCADE")
+        .await;
+    switch_upgrade_files(
+        &mut db,
+        &format!("{historical}/lib/pg_trickle.so"),
+        &format!("{historical}/extension"),
+        false,
+    )
+    .await;
+    db.execute("CREATE EXTENSION pg_trickle VERSION '0.111.0' CASCADE")
+        .await;
+    db.execute_seq(&[
+        "CREATE TABLE grouped_source (id int PRIMARY KEY, grp text, k text, v int)",
+        "INSERT INTO grouped_source VALUES (1,'A','p',3),(2,'A','q',3),(3,NULL,'p',2),(4,'B','q',4)",
+        "CREATE VIEW grouped_expected AS SELECT grp AS k, k AS grp, sum(v) AS total, rank() OVER (PARTITION BY grp ORDER BY sum(v) DESC, k) AS r FROM grouped_source GROUP BY grp,k",
+    ])
+    .await;
+    db.create_st(
+        "grouped_mapped",
+        "SELECT grp AS k, k AS grp, sum(v) AS total, rank() OVER (PARTITION BY grp ORDER BY sum(v) DESC, k) AS r FROM grouped_source GROUP BY grp,k",
+        "24h",
+        "DIFFERENTIAL",
+    )
+    .await;
+    db.create_st(
+        "grouped_consumer",
+        "SELECT k, grp, total, r FROM grouped_mapped",
+        "24h",
+        "DIFFERENTIAL",
+    )
+    .await;
+    db.execute("UPDATE grouped_source SET grp = NULL WHERE id = 2")
+        .await;
+    refresh_differential(&db, "grouped_mapped").await;
+    refresh_differential(&db, "grouped_consumer").await;
+    let historical_count: i64 = db.query_scalar("SELECT count(*) FROM grouped_mapped").await;
+    assert_eq!(
+        historical_count, 5,
+        "v0.111.0 must reproduce the published stale row"
+    );
+    assert!(!matches_expected(&db, "grouped_mapped").await);
+    assert!(!matches_expected(&db, "grouped_consumer").await);
+
+    switch_upgrade_files(
+        &mut db,
+        &format!("{candidate}/usr/lib/postgresql/18/lib/pg_trickle.so"),
+        &format!("{candidate}/usr/share/postgresql/18/extension"),
+        true,
+    )
+    .await;
+    e2e::attest_release_installation(db.container_id());
+    let candidate_loaded: bool = db
+        .query_scalar(
+            "SELECT extversion = '0.111.0' AND pgtrickle.version() = extversion \
+         FROM pg_extension WHERE extname = 'pg_trickle'",
+        )
+        .await;
+    assert!(
+        candidate_loaded,
+        "the candidate library must preserve the installed v0.111.0 catalog"
+    );
+    db.execute("SELECT pgtrickle.resume_all()").await;
+    let before_noop = source_lsns(&db).await;
+    let pending_before = pending_changes_after_frontier(&db, "grouped_mapped").await
+        + pending_changes_after_frontier(&db, "grouped_consumer").await;
+    refresh_differential(&db, "grouped_mapped").await;
+    refresh_differential(&db, "grouped_consumer").await;
+    let (action, status, fallback): (String, String, bool) = sqlx::query_as(
+        "SELECT h.action, h.status, h.was_full_fallback FROM pgtrickle.pgt_refresh_history h \
+         JOIN pgtrickle.pgt_stream_tables s USING (pgt_id) \
+         WHERE s.pgt_name = 'grouped_mapped' ORDER BY refresh_id DESC LIMIT 1",
+    )
+    .fetch_one(&db.pool)
+    .await
+    .expect("read no-change refresh history");
+    assert_eq!(
+        (action.as_str(), status.as_str(), fallback),
+        ("NO_DATA", "COMPLETED", false)
+    );
+    assert!(
+        !matches_expected(&db, "grouped_mapped").await,
+        "no-change differential refresh must not conceal stale committed rows"
+    );
+    let after_noop = source_lsns(&db).await;
+    let pending_after = pending_changes_after_frontier(&db, "grouped_mapped").await
+        + pending_changes_after_frontier(&db, "grouped_consumer").await;
+    assert_eq!(
+        before_noop, after_noop,
+        "no-op refresh must not advance the source frontier"
+    );
+    assert_eq!(
+        pending_before, 0,
+        "the old state has no unconsumed CDC rows"
+    );
+    assert_eq!(
+        pending_after, 0,
+        "the no-change refresh leaves no unconsumed CDC rows"
+    );
+    assert!(
+        !matches_expected(&db, "grouped_consumer").await,
+        "no-change differential refresh must leave the downstream's stale rows visible"
+    );
+
+    db.execute("SELECT pgtrickle.reinitialize_stream_table('grouped_mapped')")
+        .await;
+    refresh_differential(&db, "grouped_mapped").await;
+    db.execute("SELECT pgtrickle.reinitialize_stream_table('grouped_consumer')")
+        .await;
+    refresh_differential(&db, "grouped_consumer").await;
+    assert!(matches_expected(&db, "grouped_mapped").await);
+    assert!(matches_expected(&db, "grouped_consumer").await);
+    let both_reinitialized: bool = db.query_scalar(
+        "WITH latest AS (\
+             SELECT DISTINCT ON (s.pgt_name) s.pgt_name, h.action, h.status, h.merge_strategy_used \
+             FROM pgtrickle.pgt_refresh_history h JOIN pgtrickle.pgt_stream_tables s USING (pgt_id) \
+             WHERE s.pgt_name IN ('grouped_mapped', 'grouped_consumer') ORDER BY s.pgt_name, h.refresh_id DESC \
+         ) SELECT count(*) = 2 AND bool_and(action = 'REINITIALIZE' AND status = 'COMPLETED' AND merge_strategy_used = 'FULL') FROM latest",
+    ).await;
+    assert!(
+        both_reinitialized,
+        "the root and downstream must each record a completed protected rebuild"
+    );
+
+    db.execute("UPDATE grouped_source SET v = 4 WHERE id = 1")
+        .await;
+    refresh_differential(&db, "grouped_mapped").await;
+    refresh_differential(&db, "grouped_consumer").await;
+    assert!(matches_expected(&db, "grouped_mapped").await);
+    assert!(matches_expected(&db, "grouped_consumer").await);
+    let latest_is_differential: bool = db.query_scalar(
+        "SELECT h.action = 'DIFFERENTIAL' AND h.status = 'COMPLETED' AND NOT h.was_full_fallback \
+         FROM pgtrickle.pgt_refresh_history h JOIN pgtrickle.pgt_stream_tables s USING (pgt_id) \
+         WHERE s.pgt_name = 'grouped_mapped' ORDER BY h.refresh_id DESC LIMIT 1",
+    ).await;
+    assert!(
+        latest_is_differential,
+        "repair must preserve later differential maintenance"
+    );
+}

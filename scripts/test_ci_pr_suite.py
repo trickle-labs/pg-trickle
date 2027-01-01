@@ -18,6 +18,23 @@ import run_ci_allocation
 
 
 class AllocationTests(unittest.TestCase):
+    def test_v0111_stale_window_recovery_has_a_pinned_scheduled_invocation(self):
+        case = "e2e_upgrade_tests::test_upgrade_v0111_stale_grouped_window_requires_reinitialize"
+        policy = json.loads((ci_pr_suite.ROOT / ".github/ci-suites.json").read_text())
+        self.assertEqual(policy["case_allocations"][case]["allocation"], "scheduled_only")
+        self.assertIn(case, policy["scheduled_cases"])
+
+        workflow = (ci_pr_suite.ROOT / ".github/workflows/ci.yml").read_text()
+        upgrade = workflow.split("  upgrade-e2e-tests:\n")[1].split(
+            "  # ── Benchmark regression gate", 1
+        )[0]
+        self.assertIn("if: matrix.from == '0.108.3'", upgrade)
+        self.assertIn("c19b7dbb477a65f9917857d21c9f643a7acee900f94f2c3125094aaeea54f6da", upgrade)
+        self.assertIn('echo "PGS_UPGRADE_V0111_DIR=$history/package"', upgrade)
+        self.assertIn("not test(test_upgrade_v0111_stale_grouped_window_requires_reinitialize)", upgrade)
+        self.assertIn("--no-tests fail --retries 0", upgrade)
+        self.assertIn("test(test_upgrade_v0111_stale_grouped_window_requires_reinitialize)", upgrade)
+
     def test_current_inventory_and_permanent_regressions_are_covered(self):
         full = ci_pr_suite.targets()
         for name in (
