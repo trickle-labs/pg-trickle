@@ -439,6 +439,14 @@ async fn test_cdc_legacy_capture_recovery_commits_frontiers_and_resumes_differen
     .fetch_one(&db.pool)
     .await
     .unwrap();
+    let result_rows: Vec<(i32, String)> =
+        sqlx::query_as("SELECT id, val FROM cdc_replaced_st ORDER BY id")
+            .fetch_all(&db.pool)
+            .await
+            .unwrap();
+    eprintln!(
+        "pgt_pr2033_frontier_observation source_oid={source_oid} marker_lsn={same_transaction_barrier} marker_xid={recovery_xid} graph_bound={tick_watermark} stored_frontier={stored_frontier} effective_mode={effective_mode} needs_reinit={needs_reinit} result_rows={result_rows:?}"
+    );
     assert_eq!(
         refresh_xid, recovery_xid,
         "refresh committed with the recovery transaction"
