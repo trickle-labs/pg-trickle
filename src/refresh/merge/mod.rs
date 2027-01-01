@@ -2794,7 +2794,7 @@ fn execute_differential_refresh_inner(
         let shared_gen = crate::shmem::current_cache_generation();
         LOCAL_MERGE_CACHE_GEN.with(|local| {
             if local.get() < shared_gen {
-                MERGE_TEMPLATE_CACHE.with(|cache| cache.borrow_mut().clear());
+                clear_merge_templates();
                 clear_prepared_merge_statements();
                 local.set(shared_gen);
             }
@@ -2859,21 +2859,11 @@ fn execute_differential_refresh_inner(
     let cached = if concrete_delta {
         None
     } else {
-        MERGE_TEMPLATE_CACHE
-            .with(|cache| {
-                let map = cache.borrow();
-                map.peek(&st.pgt_id)
-                    .filter(|entry| {
-                        entry.defining_query_hash == query_hash
-                            && entry.planning_version
-                                == crate::dvm::planner::TEMPLATE_FORMAT_VERSION
-                    })
-                    .cloned()
-            })
-            .filter(|entry| {
-                entry.statistics_epoch
-                    == crate::dvm::planner::statistics_epoch_for_sources(&entry.source_oids)
-            })
+        lookup_merge_template(
+            st.pgt_id,
+            query_hash,
+            crate::dvm::planner::statistics_epoch_for_sources,
+        )
     };
 
     let was_cache_hit = cached.is_some();
@@ -3104,32 +3094,28 @@ fn execute_differential_refresh_inner(
         let using_template: std::sync::Arc<str> = template_using.into();
         let delta_template: std::sync::Arc<str> = delta_sql_template.into();
         if !concrete_delta {
-            // P-8: Resize LRU cache if needed, then put() (automatically evicts LRU at capacity).
-            maybe_evict_lru_cache_entry();
-            MERGE_TEMPLATE_CACHE.with(|cache| {
-                cache.borrow_mut().put(
-                    st.pgt_id,
-                    CachedMergeTemplate {
-                        defining_query_hash: query_hash,
-                        statistics_epoch: crate::dvm::planner::statistics_epoch_for_sources(
-                            &source_oids,
-                        ),
-                        planning_version: crate::dvm::planner::TEMPLATE_FORMAT_VERSION,
-                        merge_sql_template: merge_template.clone(),
-                        source_oids: source_oids.clone(),
-                        required_bounded_sources: delta_result.required_bounded_sources.clone(),
-                        cleanup_sql_template: cleanup_template.into(),
-                        parameterized_merge_sql: parameterized_merge_sql.clone().into(),
-                        trigger_delete_template: trigger_delete_template.clone().into(),
-                        trigger_update_template: trigger_update_template.clone().into(),
-                        trigger_insert_template: trigger_insert_template.clone().into(),
-                        trigger_using_template: using_template.clone(),
-                        delta_sql_template: delta_template.clone(),
-                        is_all_algebraic: delta_result.is_all_algebraic,
-                        is_deduplicated: delta_result.is_deduplicated,
-                    },
-                );
-            });
+            cache_merge_template(
+                st.pgt_id,
+                CachedMergeTemplate {
+                    defining_query_hash: query_hash,
+                    statistics_epoch: crate::dvm::planner::statistics_epoch_for_sources(
+                        &source_oids,
+                    ),
+                    planning_version: crate::dvm::planner::TEMPLATE_FORMAT_VERSION,
+                    merge_sql_template: merge_template.clone(),
+                    source_oids: source_oids.clone(),
+                    required_bounded_sources: delta_result.required_bounded_sources.clone(),
+                    cleanup_sql_template: cleanup_template.into(),
+                    parameterized_merge_sql: parameterized_merge_sql.clone().into(),
+                    trigger_delete_template: trigger_delete_template.clone().into(),
+                    trigger_update_template: trigger_update_template.clone().into(),
+                    trigger_insert_template: trigger_insert_template.clone().into(),
+                    trigger_using_template: using_template.clone(),
+                    delta_sql_template: delta_template.clone(),
+                    is_all_algebraic: delta_result.is_all_algebraic,
+                    is_deduplicated: delta_result.is_deduplicated,
+                },
+            );
         }
 
         RefreshTemplates {
@@ -5070,13 +5056,8 @@ fn execute_differential_refresh_inner(
     // (which costs 0.5–7ms), we enqueue the cleanup work and execute it
     // at the start of the NEXT refresh.  The cleanup uses the min-frontier
     // approach to safely handle shared change buffers across multiple STs.
-    let cleanup_source_oids = MERGE_TEMPLATE_CACHE.with(|cache| {
-        let map = cache.borrow();
-        map.peek(&st.pgt_id)
-            .map(|entry| entry.source_oids.clone())
-            .unwrap_or_default()
-    });
-
+    // Oversized and concrete templates may never enter the L1 cache.
+    let cleanup_source_oids = resolved.source_oids;
     if !cleanup_source_oids.is_empty() {
         PENDING_CLEANUP.with(|q| {
             q.borrow_mut().push(PendingCleanup {
