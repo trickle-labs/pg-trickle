@@ -1605,3 +1605,51 @@ async fn test_t4b_truncate_then_insert_separate_transactions() {
         .await;
     assert_eq!(initial_rows, 0, "T-4b: no initial rows must survive");
 }
+
+#[tokio::test]
+async fn test_overlapping_cleanup_preserves_lagging_consumer_and_sentinel() {
+    let db = E2eDb::new().await.with_extension().await;
+    db.execute("CREATE TABLE overlap_src (id int PRIMARY KEY, v int)")
+        .await;
+    db.execute("INSERT INTO overlap_src SELECT i, i FROM generate_series(1, 100) i")
+        .await;
+    let query = "SELECT id, v FROM overlap_src";
+    for name in ["overlap_fast", "overlap_slow"] {
+        db.create_st(name, query, "1h", "DIFFERENTIAL").await;
+    }
+    let buffer = db
+        .change_buffer_table(db.table_oid("overlap_src").await as i64)
+        .await;
+
+    // Pin both refreshes to one backend so the second sees the queued job.
+    db.execute_seq(&[
+        "SET pg_trickle.refresh_strategy = 'differential'",
+        "UPDATE overlap_src SET v = -1 WHERE id = 1",
+        "SELECT pgtrickle.refresh_stream_table('overlap_fast')",
+        "UPDATE overlap_src SET v = -2 WHERE id = 2",
+        "SELECT pgtrickle.refresh_stream_table('overlap_fast')",
+    ])
+    .await;
+    let retained: i64 = db
+        .query_scalar(&format!("SELECT count(*) FROM {buffer} WHERE action = 'I'"))
+        .await;
+    assert_eq!(retained, 2);
+    db.refresh_st("overlap_slow").await;
+    db.assert_st_matches_query("overlap_slow", query).await;
+
+    // Only the new change can remain after both consumers advanced.
+    db.execute_seq(&[
+        "UPDATE overlap_src SET v = -3 WHERE id = 3",
+        "SELECT pgtrickle.refresh_stream_table('overlap_fast')",
+    ])
+    .await;
+    let remaining: i64 = db
+        .query_scalar(&format!("SELECT count(*) FROM {buffer} WHERE action = 'I'"))
+        .await;
+    assert_eq!(remaining, 1);
+    let sentinels: i64 = db
+        .query_scalar(&format!("SELECT count(*) FROM {buffer} WHERE action = 'S'"))
+        .await;
+    assert_eq!(sentinels, 1);
+    db.assert_st_matches_query("overlap_fast", query).await;
+}

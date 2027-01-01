@@ -781,23 +781,35 @@ pub(crate) fn finalize(
         } else {
             format!("b.__pgt_row_id, {col_refs}")
         };
+        // Count only actions actually written. RETURNING keeps the CTE narrow
+        // even for wide output rows, and avoids a second scan of the payload.
         let sql = format!(
-            "INSERT INTO {payload} ({target_cols}) SELECT $1, row_number() OVER (ORDER BY b.change_id) - 1, CASE b.action WHEN 'D' THEN 'DELETE' ELSE 'INSERT' END, {select_cols} FROM {source} b WHERE b.change_id > $2"
+            "WITH published AS (\
+                 INSERT INTO {payload} ({target_cols}) \
+                 SELECT $1, row_number() OVER (ORDER BY b.change_id) - 1, \
+                        CASE b.action WHEN 'D' THEN 'DELETE' ELSE 'INSERT' END, {select_cols} \
+                 FROM {source} b WHERE b.change_id > $2 \
+                 RETURNING action\
+             ) SELECT count(*) FILTER (WHERE action = 'INSERT'), \
+                      count(*) FILTER (WHERE action = 'DELETE') FROM published"
         );
-        let count = Spi::connect_mut(|client| {
-            let result = client
-                .update(&sql, None, &[token.into(), start.into()])
-                .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
-            Ok::<i64, PgTrickleError>(result.len() as i64)
+        let (inserted, deleted) = Spi::connect_mut(|client| {
+            let row = spi(client.update(&sql, None, &[token.into(), start.into()]))?.first();
+            Ok::<_, PgTrickleError>((spi(row.get::<i64>(1))?, spi(row.get::<i64>(2))?))
         })?;
-        // nosemgrep: rust.spi.get_one_with_args.dynamic-format — payload is a quoted, OID-derived relation name.
-        let inserted = spi(Spi::get_one_with_args::<i64>(
-            &format!("SELECT count(*)::bigint FROM {payload} WHERE batch_token = $1 AND action = 'INSERT'"),
-            &[token.into()],
-        ))?
-        .unwrap_or(0);
-        let deleted = count.saturating_sub(inserted);
-        (count, inserted, deleted)
+        match (inserted, deleted) {
+            (Some(ins), Some(del)) if ins + del == changed_rows => (changed_rows, ins, del),
+            _ => {
+                return Err(delta_error(
+                    "PGT_EXT_CONSUMER_BLOCKED",
+                    format!(
+                        "output-delta payload count mismatch for stream {} batch {token}: \
+                         expected {changed_rows} actions, got {inserted:?} inserts and {deleted:?} deletes",
+                        meta.pgt_id
+                    ),
+                ));
+            }
+        }
     } else {
         (0, 0, 0)
     };
