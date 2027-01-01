@@ -599,6 +599,8 @@ pub struct VectorAggregateExecution<'a> {
     /// Private scratch table recreated WITH NO DATA for this execution.
     pub accumulator_relation: &'a str,
     pub delta_relation: &'a str,
+    /// Caller proved that a MIN/MAX window has no delete rows.
+    pub insert_only_minmax: bool,
     /// Existing DELETE, UPDATE, INSERT or MERGE apply statements.
     pub apply_page_sql: &'a [&'a str],
     pub page_byte_limit: u64,

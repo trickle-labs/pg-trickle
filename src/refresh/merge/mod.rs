@@ -4312,6 +4312,7 @@ fn execute_differential_refresh_inner(
             let execution = crate::refresh::vectorized_agg::VectorAggregateExecution {
                 accumulator_relation: accumulator,
                 delta_relation: raw_delta,
+                insert_only_minmax: *insert_only_minmax,
                 apply_page_sql: &apply,
                 page_byte_limit: crate::config::pg_trickle_memory_budget().delta_pipeline_bytes,
             };
