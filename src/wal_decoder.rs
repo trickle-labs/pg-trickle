@@ -34,6 +34,8 @@
 //! - `pg_trickle.cdc_mode` set to `'auto'` or `'wal'`
 
 use pgrx::prelude::*;
+use std::borrow::Cow;
+use std::rc::Rc;
 
 use crate::catalog::{CdcMode, StDependency};
 use crate::cdc;
@@ -802,13 +804,16 @@ pub fn poll_wal_changes(
     // If a prior bounded peek persisted only an open transaction prefix, extend
     // this peek enough to get past that prefix and reach its COMMIT.
     let configured_limit = crate::config::pg_trickle_wal_max_changes_per_poll();
+    // An outer aggregate would scan every receipt before evaluating CASE.
+    // Only run the count subquery when the newest message is not a COMMIT.
     let pending_prefix_count = Spi::get_one_with_args::<i64>(
-        "SELECT CASE WHEN (SELECT data FROM pgtrickle.pgt_wal_receipts \
-                          WHERE source_relid = $1 AND slot_name = $2 AND status = 'RECEIVED' \
-                          ORDER BY receipt_id DESC LIMIT 1) LIKE 'COMMIT %' \
-                    THEN 0 ELSE count(*) END \
-           FROM pgtrickle.pgt_wal_receipts \
-          WHERE source_relid = $1 AND slot_name = $2 AND status = 'RECEIVED'",
+        "SELECT CASE WHEN (SELECT data NOT LIKE 'COMMIT %' \
+                             FROM pgtrickle.pgt_wal_receipts \
+                            WHERE source_relid = $1 AND slot_name = $2 AND status = 'RECEIVED' \
+                            ORDER BY receipt_id DESC LIMIT 1) \
+                     THEN (SELECT count(*) FROM pgtrickle.pgt_wal_receipts \
+                            WHERE source_relid = $1 AND slot_name = $2 AND status = 'RECEIVED') \
+                     ELSE 0 END",
         &[source_oid.into(), slot_name.into()],
     )
     .map_err(|e| PgTrickleError::SpiError(e.to_string()))?
@@ -836,184 +841,107 @@ pub fn poll_wal_changes(
     // sensitive names, and partition routing (child table arrives instead of root).
     let filter_names = resolve_wal_filter_names(source_oid, source_table_name)?;
 
-    Spi::connect(|client| {
-        let result = client
-            .select(&poll_sql, None, &[])
-            .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
-        let mut messages = Vec::new();
-        for row in result {
-            let lsn = row
-                .get::<String>(1)
-                .map_err(|e| PgTrickleError::SpiError(e.to_string()))?
-                .unwrap_or_default();
-            let source_xid = row
-                .get::<String>(2)
-                .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
-            let data = row
-                .get::<String>(3)
-                .map_err(|e| PgTrickleError::SpiError(e.to_string()))?
-                .unwrap_or_default();
-            let receipt_order = row
-                .get::<i64>(4)
-                .map_err(|e| PgTrickleError::SpiError(e.to_string()))?
-                .unwrap_or_default();
-            messages.push((lsn, source_xid, data, receipt_order));
+    // Own the peek once. Release its SPI result before consuming any prefix.
+    let raw = read_decoded_messages(&poll_sql, slot_name, &filter_names)?;
+    if is_complete_internal_wal_batch(&raw) {
+        // Receipt-table writes are part of the same slot; consume their
+        // complete transactions directly so they cannot create receipt loops.
+        let sql = format!(
+            "SELECT lsn::text, xid::text, data \
+               FROM pg_logical_slot_get_changes('{slot_name}', NULL, {max_changes})",
+            slot_name = slot_name,
+            max_changes = raw.len(),
+        );
+        if !verify_decoded_prefix(&sql, raw.iter())? {
+            return Err(PgTrickleError::WalTransitionError(format!(
+                "internal WAL transaction acknowledgement mismatch for source OID {}",
+                oid_u32
+            )));
         }
-
-        if is_complete_internal_wal_batch(&messages) {
-            // Receipt-table writes are part of the same slot; consume their
-            // complete transactions directly so they cannot create receipt loops.
-            let sql = format!(
-                "SELECT lsn::text, xid::text, data \
-                   FROM pg_logical_slot_get_changes('{slot_name}', NULL, {max_changes})",
-                slot_name = slot_name,
-                max_changes = messages.len(),
-            );
-            let actual = client
-                .select(&sql, None, &[])
-                .map_err(|e| PgTrickleError::SpiError(e.to_string()))?
-                .map(|row| {
-                    Ok::<_, PgTrickleError>((
-                        row.get::<String>(1)
-                            .map_err(|e| PgTrickleError::SpiError(e.to_string()))?
-                            .unwrap_or_default(),
-                        row.get::<String>(2)
-                            .map_err(|e| PgTrickleError::SpiError(e.to_string()))?,
-                        row.get::<String>(3)
-                            .map_err(|e| PgTrickleError::SpiError(e.to_string()))?
-                            .unwrap_or_default(),
-                    ))
-                })
-                .collect::<Result<Vec<_>, _>>()?;
-            let expected = messages
-                .iter()
-                .map(|(lsn, xid, data, _)| (lsn.clone(), xid.clone(), data.clone()))
-                .collect::<Vec<_>>();
-            if actual != expected {
-                return Err(PgTrickleError::WalTransitionError(format!(
-                    "internal WAL transaction acknowledgement mismatch for source OID {}",
-                    oid_u32
-                )));
-            }
-            // Clear receipt prefixes persisted before this source-free transaction was complete.
-            let xids = messages
-                .iter()
-                .filter(|(_, _, data, _)| data.starts_with("BEGIN "))
-                .filter_map(|(_, xid, _, _)| xid.as_deref());
-            return acknowledge_source_free_receipts(source_oid, slot_name, xids);
-        }
-
-        let raw = messages
+        // Clear receipt prefixes persisted before this source-free transaction was complete.
+        let xids = raw
             .iter()
-            .enumerate()
-            .map(|(index, (lsn, source_xid, data, _))| WalReceipt {
-                receipt_id: index as i64 + 1,
-                slot_name: slot_name.to_string(),
-                lsn: lsn.clone(),
-                source_xid: source_xid.clone(),
-                source_change: extract_table_name_from_test_decoding(data)
-                    .is_some_and(|name| filter_names.contains(name)),
-                data: data.clone(),
-            })
-            .collect::<Vec<_>>();
-        let source_free = source_free_prefix_len(&raw)?;
-        let consumable = if source_free > 0 {
-            source_free
-        } else {
-            acknowledged_replay_len(source_oid, &raw)?
-        };
-        if consumable > 0 {
-            let max_changes =
-                crate::receipt::receipt_ack_row_limit(consumable).ok_or_else(|| {
-                    PgTrickleError::WalTransitionError(
-                        "WAL replay prefix exceeds PostgreSQL's row-count bound".into(),
-                    )
-                })?;
-            let sql = format!(
-                "SELECT lsn::text, xid::text, data \
-                   FROM pg_logical_slot_get_changes('{slot_name}', NULL, {max_changes})",
-                slot_name = slot_name,
-            );
-            let actual = client
-                .select(&sql, None, &[])
-                .map_err(|e| PgTrickleError::SpiError(e.to_string()))?
-                .map(|row| {
-                    Ok::<_, PgTrickleError>((
-                        row.get::<String>(1)
-                            .map_err(|e| PgTrickleError::SpiError(e.to_string()))?
-                            .unwrap_or_default(),
-                        row.get::<String>(2)
-                            .map_err(|e| PgTrickleError::SpiError(e.to_string()))?,
-                        row.get::<String>(3)
-                            .map_err(|e| PgTrickleError::SpiError(e.to_string()))?
-                            .unwrap_or_default(),
-                    ))
-                })
-                .collect::<Result<Vec<_>, _>>()?;
-            let expected = messages[..consumable]
-                .iter()
-                .map(|(lsn, xid, data, _)| (lsn.clone(), xid.clone(), data.clone()))
-                .collect::<Vec<_>>();
-            if actual != expected {
-                return Err(PgTrickleError::WalTransitionError(format!(
-                    "WAL replay prefix acknowledgement mismatch for source OID {}",
-                    oid_u32
-                )));
-            }
-            let xids = source_free_cleanup_xids(&raw[..consumable], source_free)?;
-            return acknowledge_source_free_receipts(source_oid, slot_name, xids);
+            .filter(|row| row.data.starts_with("BEGIN "))
+            .filter_map(|row| row.source_xid.as_deref());
+        acknowledge_source_free_receipts(source_oid, slot_name, xids)?;
+        return Ok((0, None));
+    }
+
+    let source_free = source_free_prefix_len(&raw)?;
+    let consumable = if source_free > 0 {
+        source_free
+    } else {
+        acknowledged_replay_len(source_oid, &raw)?
+    };
+    if consumable > 0 {
+        let max_changes = crate::receipt::receipt_ack_row_limit(consumable).ok_or_else(|| {
+            PgTrickleError::WalTransitionError(
+                "WAL replay prefix exceeds PostgreSQL's row-count bound".into(),
+            )
+        })?;
+        let sql = format!(
+            "SELECT lsn::text, xid::text, data \
+               FROM pg_logical_slot_get_changes('{slot_name}', NULL, {max_changes})",
+            slot_name = slot_name,
+        );
+        if !verify_decoded_prefix(&sql, raw[..consumable].iter())? {
+            return Err(PgTrickleError::WalTransitionError(format!(
+                "WAL replay prefix acknowledgement mismatch for source OID {}",
+                oid_u32
+            )));
         }
-        let mut ends = receipt_complete_transaction_ends(&raw)?;
-        let complete_end = ends.last().copied().unwrap_or(0);
-        if complete_end < raw.len() {
-            ends.push(raw.len());
-        }
-        let mut start = 0;
-        for end in ends {
-            let transaction = &raw[start..end];
-            let complete = end <= complete_end;
-            let source_free = complete && is_source_free_transaction(transaction);
-            if !source_free {
-                for index in start..end {
-                    let (lsn, source_xid, data, receipt_order) = &messages[index];
-                    let source_change = raw[index].source_change;
-                    if source_change && let Some(action) = parse_pgoutput_action(data) {
-                        if action != 'T' {
-                            let parsed = parse_pgoutput_columns(data);
-                            if detect_schema_mismatch(&parsed, columns) {
-                                return Err(PgTrickleError::WalTransitionError(format!(
-                                    "Schema change detected for source OID {} — \
-                                     decoded columns don't match expected columns",
-                                    oid_u32
-                                )));
-                            }
+        let xids = source_free_cleanup_xids(&raw[..consumable], source_free)?;
+        acknowledge_source_free_receipts(source_oid, slot_name, xids)?;
+        return Ok((0, None));
+    }
+    let mut ends = receipt_complete_transaction_ends(&raw)?;
+    let complete_end = ends.last().copied().unwrap_or(0);
+    if complete_end < raw.len() {
+        ends.push(raw.len());
+    }
+    let mut start = 0;
+    for end in ends {
+        let transaction = &raw[start..end];
+        let complete = end <= complete_end;
+        let source_free = complete && is_source_free_transaction(transaction);
+        if !source_free {
+            for row in transaction {
+                let data = &row.data;
+                let source_change = row.source_change;
+                if source_change && let Some(action) = parse_pgoutput_action(data) {
+                    if action != 'T' {
+                        let parsed = parse_pgoutput_columns(data);
+                        if detect_schema_mismatch(&parsed, columns) {
+                            return Err(PgTrickleError::WalTransitionError(format!(
+                                "Schema change detected for source OID {} — \
+                                 decoded columns don't match expected columns",
+                                oid_u32
+                            )));
                         }
-                        count += 1;
                     }
-
-                    // Preserve unrelated rows in mixed transactions for exact slot framing.
-                    let receipt_data = durable_receipt_data(
-                        data,
-                        source_change,
-                        source_xid.as_deref(),
-                        *receipt_order,
-                    );
-                    store_wal_receipt(
-                        source_oid,
-                        slot_name,
-                        lsn,
-                        source_xid.as_deref(),
-                        &receipt_data,
-                        source_change,
-                    )?;
+                    count += 1;
                 }
-                last_lsn = transaction.last().map(|row| row.lsn.clone());
-            }
-            start = end;
-        }
 
-        Ok::<(), PgTrickleError>(())
-    })?;
+                // Preserve unrelated rows in mixed transactions for exact slot framing.
+                let receipt_data = durable_receipt_data(
+                    data,
+                    source_change,
+                    row.source_xid.as_deref(),
+                    row.receipt_id,
+                );
+                store_wal_receipt(
+                    source_oid,
+                    slot_name,
+                    &row.lsn,
+                    row.source_xid.as_deref(),
+                    &receipt_data,
+                    source_change,
+                )?;
+            }
+            last_lsn = transaction.last().map(|row| row.lsn.clone());
+        }
+        start = end;
+    }
 
     if let Some(ref lsn) = last_lsn {
         update_receipt_watermark(source_oid, "receipt_high_water_lsn", lsn)?;
@@ -1022,23 +950,23 @@ pub fn poll_wal_changes(
     Ok((count, last_lsn))
 }
 
-fn is_complete_internal_wal_batch(messages: &[(String, Option<String>, String, i64)]) -> bool {
+fn is_complete_internal_wal_batch(messages: &[WalReceipt]) -> bool {
     if messages.is_empty() {
         return false;
     }
 
     let mut index = 0;
     while index < messages.len() {
-        let xid = messages[index].1.as_deref();
-        if !messages[index].2.starts_with("BEGIN ") {
+        let xid = messages[index].source_xid.as_deref();
+        if !messages[index].data.starts_with("BEGIN ") {
             return false;
         }
         index += 1;
 
-        while index < messages.len() && !messages[index].2.starts_with("COMMIT ") {
-            let (.., message_xid, data, _) = &messages[index];
-            if message_xid.as_deref() != xid
-                || !extract_table_name_from_test_decoding(data).is_some_and(|name| {
+        while index < messages.len() && !messages[index].data.starts_with("COMMIT ") {
+            let row = &messages[index];
+            if row.source_xid.as_deref() != xid
+                || !extract_table_name_from_test_decoding(&row.data).is_some_and(|name| {
                     name.starts_with("pgtrickle.") || name.starts_with("pgtrickle_changes.")
                 })
             {
@@ -1047,7 +975,7 @@ fn is_complete_internal_wal_batch(messages: &[(String, Option<String>, String, i
             index += 1;
         }
 
-        if index == messages.len() || messages[index].1.as_deref() != xid {
+        if index == messages.len() || messages[index].source_xid.as_deref() != xid {
             return false;
         }
         index += 1;
@@ -1086,7 +1014,7 @@ fn store_wal_receipt(
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct WalReceipt {
     receipt_id: i64,
-    slot_name: String,
+    slot_name: Rc<str>,
     lsn: String,
     source_xid: Option<String>,
     data: String,
@@ -1266,7 +1194,8 @@ fn load_wal_receipts(
                 slot_name: row
                     .get::<String>(2)
                     .map_err(|e| PgTrickleError::SpiError(e.to_string()))?
-                    .ok_or_else(|| PgTrickleError::InternalError("WAL slot name is NULL".into()))?,
+                    .ok_or_else(|| PgTrickleError::InternalError("WAL slot name is NULL".into()))?
+                    .into(),
                 lsn: row
                     .get::<String>(3)
                     .map_err(|e| PgTrickleError::SpiError(e.to_string()))?
@@ -1348,19 +1277,19 @@ fn wal_ack_peek_limit(
         .min(i32::MAX as i64) as i32)
 }
 
-fn durable_receipt_data(
-    data: &str,
+fn durable_receipt_data<'a>(
+    data: &'a str,
     source_change: bool,
     source_xid: Option<&str>,
     receipt_order: i64,
-) -> String {
+) -> Cow<'a, str> {
     if source_change || data.starts_with("BEGIN ") || data.starts_with("COMMIT ") {
-        data.to_string()
+        Cow::Borrowed(data)
     } else {
-        format!(
+        Cow::Owned(format!(
             "pgtrickle:non-source:{}:{receipt_order}",
             source_xid.unwrap_or_default()
-        )
+        ))
     }
 }
 
@@ -1387,17 +1316,22 @@ fn read_decoded_messages(
         let rows = client
             .select(sql, None, &[])
             .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
-        let mut messages = Vec::new();
+        let slot_name: Rc<str> = slot_name.into();
+        let mut messages = Vec::with_capacity(rows.len());
         for row in rows {
             let data = row
                 .get::<String>(3)
                 .map_err(|e| PgTrickleError::SpiError(e.to_string()))?
                 .unwrap_or_default();
             messages.push(WalReceipt {
-                receipt_id: i64::try_from(messages.len()).map_err(|_| {
-                    PgTrickleError::WalTransitionError("decoded WAL prefix is too large".into())
-                })?,
-                slot_name: slot_name.to_string(),
+                // WITH ORDINALITY supplies the one-based durable marker order.
+                receipt_id: row
+                    .get::<i64>(4)
+                    .map_err(|e| PgTrickleError::SpiError(e.to_string()))?
+                    .ok_or_else(|| {
+                        PgTrickleError::WalTransitionError("decoded WAL ordinal is NULL".into())
+                    })?,
+                slot_name: Rc::clone(&slot_name),
                 lsn: row
                     .get::<String>(1)
                     .map_err(|e| PgTrickleError::SpiError(e.to_string()))?
@@ -1411,6 +1345,47 @@ fn read_decoded_messages(
             });
         }
         Ok(messages)
+    })
+}
+
+type DecodedFields = (String, Option<String>, String);
+
+/// Compare even unrelated payloads verbatim here. Durable receipts may store
+/// markers instead, so receipt_matches_decoded_message is too permissive.
+fn decoded_prefix_matches<'a>(
+    expected: impl Iterator<Item = &'a WalReceipt>,
+    mut actual: impl Iterator<Item = Result<DecodedFields, PgTrickleError>>,
+) -> Result<bool, PgTrickleError> {
+    for message in expected {
+        let Some((lsn, xid, data)) = actual.next().transpose()? else {
+            return Ok(false);
+        };
+        if message.lsn != lsn || message.source_xid != xid || message.data != data {
+            return Ok(false);
+        }
+    }
+    // A consuming call can return more rows than requested to finish a transaction.
+    Ok(actual.next().transpose()?.is_none())
+}
+
+fn verify_decoded_prefix<'a>(
+    sql: &str,
+    expected: impl Iterator<Item = &'a WalReceipt>,
+) -> Result<bool, PgTrickleError> {
+    Spi::connect(|client| {
+        let rows = client
+            .select(sql, None, &[])
+            .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
+        // SPI still owns its result. Only one converted row is live in Rust.
+        let actual = rows.map(|row| {
+            let spi_error = |e: pgrx::spi::SpiError| PgTrickleError::SpiError(e.to_string());
+            Ok((
+                row.get::<String>(1).map_err(spi_error)?.unwrap_or_default(),
+                row.get::<String>(2).map_err(spi_error)?,
+                row.get::<String>(3).map_err(spi_error)?.unwrap_or_default(),
+            ))
+        });
+        decoded_prefix_matches(expected, actual)
     })
 }
 
@@ -1458,7 +1433,7 @@ fn acknowledged_replay_len(
             source_oid.into(),
             first.lsn.as_str().into(),
             first.data.as_str().into(),
-            first.slot_name.as_str().into(),
+            first.slot_name.as_ref().into(),
         ],
     )
     .map_err(|e| PgTrickleError::SpiError(e.to_string()))?
@@ -1831,22 +1806,12 @@ fn acknowledge_receipt_batch(
               ORDER BY decoded.lsn, decoded.ordinality",
             first.slot_name, max_changes
         );
-        let actual = read_decoded_messages(&sql, &first.slot_name, &filters)?;
         let mut expected = raw[..consumed]
             .iter()
             .map(|message| Ok((lsn_position(&message.lsn)?, message.receipt_id, message)))
             .collect::<Result<Vec<_>, PgTrickleError>>()?;
         expected.sort_by_key(|(lsn, order, _)| (*lsn, *order));
-        if actual.len() != expected.len()
-            || actual
-                .iter()
-                .zip(&expected)
-                .any(|(actual, (_, _, expected))| {
-                    actual.lsn != expected.lsn
-                        || actual.source_xid != expected.source_xid
-                        || actual.data != expected.data
-                })
-        {
+        if !verify_decoded_prefix(&sql, expected.into_iter().map(|(_, _, row)| row))? {
             return Err(PgTrickleError::WalTransitionError(format!(
                 "WAL receipt acknowledgement mismatch for source OID {}",
                 source_oid.to_u32()
@@ -4217,6 +4182,57 @@ mod tests {
     }
 
     #[test]
+    fn test_decoded_prefix_requires_exact_order_fields_and_length() {
+        let mut rows = decoded_transaction(1, &[("unrelated payload", false)]);
+        rows[1].source_xid = None;
+        let matches = |actual: &[WalReceipt]| {
+            let fields = actual
+                .iter()
+                .map(|row| Ok((row.lsn.clone(), row.source_xid.clone(), row.data.clone())));
+            decoded_prefix_matches(rows.iter(), fields).unwrap()
+        };
+        assert!(matches(&rows));
+        assert!(!matches(&rows[..2]));
+        assert!(!matches(&[]));
+        let mut extra = rows.clone();
+        extra.push(rows[2].clone());
+        assert!(!matches(&extra));
+        let mut reordered = rows.clone();
+        reordered.swap(0, 1);
+        assert!(!matches(&reordered));
+        for index in 0..rows.len() {
+            let mut changed = rows.clone();
+            changed[index].data.push('!');
+            assert!(!matches(&changed));
+        }
+        let mut changed = rows.clone();
+        changed[0].lsn.push('0');
+        assert!(!matches(&changed));
+        let mut changed = rows.clone();
+        changed[1].source_xid = Some(String::new());
+        assert!(!matches(&changed));
+        let error = PgTrickleError::SpiError("interrupted".into());
+        let interrupted = std::iter::once(Err(error));
+        assert!(decoded_prefix_matches(rows.iter(), interrupted).is_err());
+    }
+
+    #[test]
+    fn test_receipt_interrupted_ack_skips_confirmed_prefix_only() {
+        let first = decoded_transaction(1, &[("table public.src: INSERT: id[int4]:1", true)]);
+        let next = decoded_transaction(2, &[("table public.src: INSERT: id[int4]:2", true)]);
+        let applied = [first, next.clone()].concat();
+        // The slot advanced through the first COMMIT before status persistence.
+        assert_eq!(
+            represented_slot_prefix(&next, &applied, 0x18).unwrap(),
+            (3, 6, 3)
+        );
+        assert_eq!(
+            represented_slot_prefix(&[], &applied, 0x28).unwrap(),
+            (0, 6, 6)
+        );
+    }
+
+    #[test]
     fn test_receipt_rewind_requires_exact_source_slot_and_frame() {
         let raw = decoded_transaction(
             42,
@@ -4284,21 +4300,21 @@ mod tests {
             durable_receipt_data("COMMIT 42", false, Some("42"), 2),
             "COMMIT 42"
         );
-        assert_eq!(
+        assert!(matches!(
             durable_receipt_data(&payload, true, Some("42"), 17),
-            payload
-        );
+            Cow::Borrowed(data) if data == payload
+        ));
     }
 
     #[test]
     fn test_complete_internal_wal_batch_can_be_acknowledged_without_receipts() {
-        let message = |lsn: &str, data: &str, order| {
-            (
-                lsn.to_string(),
-                Some("42".to_string()),
-                data.to_string(),
-                order,
-            )
+        let message = |lsn: &str, data: &str, order| WalReceipt {
+            receipt_id: order,
+            slot_name: "slot".into(),
+            lsn: lsn.into(),
+            source_xid: Some("42".into()),
+            data: data.into(),
+            source_change: false,
         };
         let internal = vec![
             message("0/10", "BEGIN 42", 1),

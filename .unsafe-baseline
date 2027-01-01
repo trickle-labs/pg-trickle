@@ -30,7 +30,7 @@ src/lib.rs 1
 src/monitor/alert.rs 1
 src/phase0_bgw.rs 21
 src/refresh/delta_stage.rs 4
-src/refresh/mod.rs 2
+src/refresh/mod.rs 3
 src/refresh/pipeline.rs 10
 src/refresh/shadow_build.rs 12
 src/refresh/shadow_eligibility.rs 1
