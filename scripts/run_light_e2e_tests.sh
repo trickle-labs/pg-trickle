@@ -534,13 +534,17 @@ start_shared_light_e2e_container() {
     docker cp "$ext_dir/usr/lib/postgresql/18/lib/." \
         "$cid:/usr/lib/postgresql/18/lib/"
     docker start "$cid" >/dev/null
+    local port
+    port=$(docker inspect \
+        --format='{{(index (index .NetworkSettings.Ports "5432/tcp") 0).HostPort}}' \
+        "$cid")
 
     # The official image starts a temporary postmaster during initdb. Wait for
-    # its init-complete marker before probing SQL so the probe cannot hit the
-    # socket gap between the temporary and final postmaster.
+    # its init-complete marker and the host-published port before setup connects.
     local i=0
     until docker logs "$cid" 2>&1 | grep -F 'PostgreSQL init process complete; ready for start up.' >/dev/null \
-        && docker exec "$cid" psql -U postgres -d postgres -Atqc 'SELECT 1' >/dev/null 2>&1; do
+        && docker exec "$cid" psql -U postgres -d postgres -Atqc 'SELECT 1' >/dev/null 2>&1 \
+        && pg_isready -q -h 127.0.0.1 -p "$port" -U postgres -d postgres; do
         i=$((i + 1))
         if [[ $i -gt 120 ]]; then
             echo "ERROR: shared light-E2E container failed to become ready" >&2
@@ -565,11 +569,6 @@ start_shared_light_e2e_container() {
             --output "$PGT_RELEASE_ATTESTATION_PATH"
     fi
 
-    local port
-    port=$(docker inspect \
-        --format='{{(index (index .NetworkSettings.Ports "5432/tcp") 0).HostPort}}' \
-        "$cid")
-
     export PGT_LIGHT_E2E_PORT="$port"
     export PGT_LIGHT_E2E_CONTAINER_ID="$cid"
     export PGT_LIGHT_E2E_TEMPLATE_DB="$template_db"
@@ -588,23 +587,22 @@ fi
 
 
 if [[ "${PGT_RELEASE_MACHINE_FORMAT:-0}" == "1" ]]; then
+    capture_args=()
     if [[ "$ignored_only" == true ]]; then
         cargo_args+=(--run-ignored only)
     fi
-    capture_args=()
     if [[ "$no_capture" == true ]]; then
         capture_args+=(--no-capture)
     fi
-    NEXTEST_EXPERIMENTAL_LIBTEST_JSON=1 cargo nextest run "${cargo_args[@]}" "${capture_args[@]}" \
+    NEXTEST_EXPERIMENTAL_LIBTEST_JSON=1 cargo nextest run "${cargo_args[@]}" ${capture_args[@]+"${capture_args[@]}"} \
         --message-format libtest-json-plus \
         --no-fail-fast \
         --retries "${PGT_RELEASE_NEXTEST_RETRIES:-2}"
 elif command -v cargo-nextest >/dev/null 2>&1 && [[ "${PGT_DISABLE_NEXTEST:-0}" != "1" ]]; then
-    capture_args=()
+    nextest_args=("${cargo_args[@]}")
     if [[ "$no_capture" == true ]]; then
-        capture_args+=(--no-capture)
+        nextest_args+=(--no-capture)
     fi
-    nextest_args=("${cargo_args[@]}" "${capture_args[@]}")
     if [[ -z "${test_filter:-}" && "$ignored_only" != true && "${PGT_LIGHT_INCLUDE_SUBMODULE_TESTS:-0}" != "1" ]]; then
         nextest_args+=(-E 'not test(/^e2e::oracle::/) & not test(/^dvm_fuzz::/)')
     fi
@@ -620,14 +618,10 @@ elif command -v cargo-nextest >/dev/null 2>&1 && [[ "${PGT_DISABLE_NEXTEST:-0}" 
         cargo nextest run "${nextest_args[@]}"
     fi
 else
-    capture_args=()
-    if [[ "$no_capture" == true ]]; then
-        capture_args+=(--nocapture)
-    fi
     if [[ "$ignored_only" == true ]]; then
         cargo_test_cmd=(cargo test "${cargo_args[@]}" -- --ignored --test-threads=1 --nocapture)
     elif [[ "$no_capture" == true ]]; then
-        cargo_test_cmd=(cargo test "${cargo_args[@]}" -- --test-threads=1 "${capture_args[@]}")
+        cargo_test_cmd=(cargo test "${cargo_args[@]}" -- --test-threads=1 --nocapture)
     else
         cargo_test_cmd=(cargo test "${cargo_args[@]}" -- --test-threads=1)
     fi

@@ -55,6 +55,32 @@ async fn refresh_differential(db: &E2eDb, stream_table: &str) {
     );
 }
 
+async fn assert_vector_repair(db: &E2eDb, stream_table: &str, requested: u64) -> i64 {
+    let detail: String = db
+        .query_scalar(&format!(
+            "SELECT h.refresh_reason_detail FROM pgtrickle.pgt_refresh_history h \
+             JOIN pgtrickle.pgt_stream_tables st USING (pgt_id) \
+             WHERE st.pgt_name = '{stream_table}' ORDER BY h.refresh_id DESC LIMIT 1"
+        ))
+        .await;
+    let evidence: serde_json::Value = serde_json::from_str(&detail).expect("cost evidence");
+    let stats = &evidence["vector_agg"];
+    assert_eq!(stats["rescan_selected"], requested > 0);
+    assert_eq!(stats["rescan_groups_requested"], requested);
+    for key in ["rescan_ms", "rescan_rows_read"] {
+        let value = stats.get(key).expect("explicit rescan metric");
+        if requested > 0 {
+            assert!(value.is_null(), "{stats}");
+        } else {
+            assert_eq!(value.as_f64(), Some(0.0));
+        }
+    }
+    for key in ["finalize_ms", "apply_ms"] {
+        assert!(stats[key].as_f64().is_some_and(|ms| ms >= 0.0), "{stats}");
+    }
+    evidence["output_rows_changed"].as_i64().expect("DML count")
+}
+
 async fn refresh_vector_st(db: &E2eDb, stream_table: &str) {
     let refresh = format!("SELECT pgtrickle.refresh_stream_table('{stream_table}')");
     db.execute_seq(&[
@@ -223,6 +249,18 @@ async fn test_vector_aggregate_selected_for_bounded_mixed_pages_and_text_key_fal
         latest_merge_strategy(&db, "vector_extreme_st").await,
         "vector_agg"
     );
+    assert_vector_repair(&db, "vector_extreme_st", 0).await;
+
+    // The delete image requests repair, but changing a middle value
+    // preserves both extrema and the count. No delta row should be applied.
+    db.execute("UPDATE vector_extreme_source SET val = 12 WHERE id = 1")
+        .await;
+    refresh_vector_st(&db, "vector_extreme_st").await;
+    db.assert_st_matches_query("vector_extreme_st", extreme_query)
+        .await;
+    let changed = assert_vector_repair(&db, "vector_extreme_st", 1).await;
+    assert_eq!(changed, 0);
+
     db.execute("DELETE FROM vector_extreme_source WHERE id IN (3, 4)")
         .await;
     refresh_vector_st(&db, "vector_extreme_st").await;
@@ -232,6 +270,9 @@ async fn test_vector_aggregate_selected_for_bounded_mixed_pages_and_text_key_fal
         latest_merge_strategy(&db, "vector_extreme_st").await,
         "vector_agg"
     );
+
+    // Group 1 loses its minimum. Group 2 disappears but was still requested.
+    assert_vector_repair(&db, "vector_extreme_st", 2).await;
 
     db.execute("CREATE TABLE vector_global_source (id INT PRIMARY KEY, val INT)")
         .await;
@@ -261,6 +302,7 @@ async fn test_vector_aggregate_selected_for_bounded_mixed_pages_and_text_key_fal
         "vector_agg",
         "vector evidence: {global_evidence}"
     );
+    assert_vector_repair(&db, "vector_global_st", 1).await;
 }
 
 #[tokio::test]
