@@ -79,6 +79,7 @@ pub(crate) fn with_internal_trigger_ddl<T>(
 
 // ── A45-7: Submodules extracted from this file ────────────────────────────
 
+mod frontier_sql;
 pub(crate) mod rebuild;
 /// Trigger rebuild and WAL availability helpers.
 pub(crate) mod window;
@@ -2117,6 +2118,52 @@ pub fn count_downstream_st_consumers(pgt_id: i64) -> Result<i64, PgTrickleError>
     .ok_or_else(|| PgTrickleError::InternalError("downstream consumer count returned NULL".into()))
 }
 
+/// Called only after finding no eligible consumers and marking suspended
+/// dependants for reinitialization. Keep TRUNCATE's lock order and strength:
+/// two concurrent probes must not both take ACCESS SHARE then try to upgrade.
+fn clear_inactive_st_buffer(pgt_id: i64, change_schema: &str) -> Result<(), PgTrickleError> {
+    let name = format!("changes_pgt_{pgt_id}");
+    let buffer = crate::sql_builder::qualified(change_schema, &name);
+    let exists = Spi::get_one_with_args::<bool>(
+        "SELECT to_regclass($1) IS NOT NULL",
+        &[buffer.clone().into()],
+    )
+    .map_err(|e| PgTrickleError::SpiError(format!("checking stream-table buffer {buffer}: {e}")))?
+    .unwrap_or(false);
+    if !exists {
+        return Ok(());
+    }
+
+    // nosemgrep: rust.spi.run.dynamic-format — buffer is a quoted schema and numeric stream-table ID.
+    Spi::run(&format!("LOCK TABLE {buffer} IN ACCESS EXCLUSIVE MODE"))
+        .map_err(|e| PgTrickleError::SpiError(format!("locking inactive buffer {buffer}: {e}")))?;
+
+    // Probe the whole buffer, not just action = 'S'. A second row of any
+    // kind disproves cleanliness, even a duplicate of the correct sentinel.
+    let sql = format!(
+        "SELECT count(*) = 1 AND bool_and(\
+             b.lsn = '0/0'::pg_lsn AND b.action = 'S' AND b.__pgt_row_id = (\
+                 SELECT pgtrickle.encode_row_id_v3('SYNTHETIC', ROW(sentinel_token::bigint)) \
+                 FROM pgtrickle.pgt_change_buffers \
+                 WHERE source_kind = 'STREAM_TABLE' AND source_id = $1 AND buffer_key = $2\
+             )) \
+         FROM (SELECT lsn, action, __pgt_row_id FROM {buffer} LIMIT 2) b"
+    );
+    let clean = Spi::get_one_with_args::<bool>(&sql, &[pgt_id.into(), name.as_str().into()])
+        .map_err(|e| PgTrickleError::SpiError(format!("checking inactive buffer {buffer}: {e}")))?;
+    if clean == Some(true) {
+        return Ok(());
+    }
+
+    // nosemgrep: rust.spi.run.dynamic-format — buffer is a quoted schema and numeric stream-table ID.
+    Spi::run(&format!("TRUNCATE TABLE {buffer}")).map_err(|e| {
+        PgTrickleError::SpiError(format!(
+            "clearing inactive stream-table buffer {buffer}: {e}"
+        ))
+    })?;
+    restore_registered_sentinel(change_schema, &name, "STREAM_TABLE", pgt_id)
+}
+
 /// Keep an ST change buffer only while at least one consumer can use its deltas.
 ///
 /// When every downstream ST is suspended or errored, those consumers need a
@@ -2166,29 +2213,7 @@ pub fn sync_st_change_buffer_capture(pgt_id: i64) -> Result<bool, PgTrickleError
         ))
     })?;
 
-    let change_schema = crate::config::pg_trickle_change_buffer_schema();
-    let buffer = crate::sql_builder::qualified(&change_schema, &format!("changes_pgt_{pgt_id}"));
-    let exists = Spi::get_one_with_args::<bool>(
-        "SELECT to_regclass($1) IS NOT NULL",
-        &[buffer.clone().into()],
-    )
-    .map_err(|e| PgTrickleError::SpiError(format!("checking stream-table buffer {buffer}: {e}")))?
-    .unwrap_or(false);
-    if exists {
-        Spi::run(&format!("TRUNCATE TABLE {buffer}")) // nosemgrep: rust.spi.run.dynamic-format — buffer uses quoted schema and a numeric stream-table ID.
-            .map_err(|e| {
-                PgTrickleError::SpiError(format!(
-                    "clearing inactive stream-table buffer {buffer}: {e}"
-                ))
-            })?;
-        // Buffer validation requires its registry sentinel after the clear.
-        restore_registered_sentinel(
-            &change_schema,
-            &format!("changes_pgt_{pgt_id}"),
-            "STREAM_TABLE",
-            pgt_id,
-        )?;
-    }
+    clear_inactive_st_buffer(pgt_id, &crate::config::pg_trickle_change_buffer_schema())?;
     Ok(false)
 }
 
@@ -3552,7 +3577,8 @@ pub(crate) fn hypertable_capture_triggers_healthy(
     .map(|healthy| healthy.unwrap_or(false))
 }
 
-fn scalar_pk_row_id_expr(domain: &str, value: &str, sql_type: &str) -> Option<String> {
+/// Direct V3 frame for a proven non-null scalar integer primary key.
+pub(crate) fn scalar_pk_row_id_expr(domain: &str, value: &str, sql_type: &str) -> Option<String> {
     if domain != "SCAN_KEY" {
         return None;
     }
@@ -4256,29 +4282,15 @@ pub fn get_slot_positions_at_bound(
                     reason: "polling baseline frontier was NULL".to_string(),
                 })?
             }
+            None if full_baseline => protected_full_baseline_position(*oid, safe_bound)?,
             None => {
-                // Protected FULL/REINITIALIZE snapshots hold source SHARE
-                // locks. A discontinuity marker written by this transaction
-                // during topology recovery is part of that protected baseline
-                // even when it is above the graph's earlier shared tick cut.
-                // Other buffer rows ahead of the cut must never extend it:
-                // centroid state binding needs to see those unsafe rows.
-                // DIFFERENTIAL instead uses its immutable, holdback-aware
-                // visibility bound and caps the visible buffer high-water mark.
                 let change_schema = crate::config::pg_trickle_change_buffer_schema();
                 let buffer = buffer_qualified_name_for_oid(&change_schema, *oid);
-                // nosemgrep: rust.spi.get_one_with_args.dynamic-format — buffer is a quoted catalog-derived identifier; safe_bound is a parameter.
+                // Keep the plain MAX eligible for an index endpoint plan even
+                // when PostgreSQL cannot fold parameters in a generic plan.
                 Spi::get_one_with_args::<String>(
-                    &format!(
-                        "SELECT (CASE WHEN $2::boolean \
-                                  THEN GREATEST(\
-                                      $1::pg_lsn, \
-                                      COALESCE(MAX(lsn) FILTER (WHERE action = 'T' AND (lsn <= $1::pg_lsn OR source_xid = pg_current_xact_id()::xid)), $1::pg_lsn)) \
-                                ELSE COALESCE(LEAST(MAX(lsn), $1::pg_lsn), $1::pg_lsn) \
-                                END)::text \
-                         FROM {buffer} WHERE lsn > '0/0'::pg_lsn"
-                    ),
-                    &[safe_bound.into(), full_baseline.into()],
+                    &frontier_sql::differential(&buffer),
+                    &[safe_bound.into()],
                 )
                 .map_err(|e| PgTrickleError::SafeFrontierUnavailable {
                     context: format!("trigger source OID {}", oid.to_u32()),
@@ -4301,26 +4313,15 @@ fn protected_full_baseline_position(
 ) -> Result<String, PgTrickleError> {
     let change_schema = crate::config::pg_trickle_change_buffer_schema();
     let buffer = buffer_qualified_name_for_oid(&change_schema, source_oid);
-    // nosemgrep: rust.spi.get_one_with_args.dynamic-format — buffer is a quoted internal relation name derived from the source OID; safe_bound remains bound.
-    Spi::get_one_with_args::<String>(
-        &format!(
-            "SELECT GREATEST($1::pg_catalog.pg_lsn, \
-                    COALESCE(MAX(lsn) FILTER (WHERE action = 'T' \
-                               AND (lsn <= $1::pg_catalog.pg_lsn \
-                                    OR source_xid = pg_catalog.pg_current_xact_id()::xid)), \
-                             $1::pg_catalog.pg_lsn))::text \
-             FROM {buffer} WHERE lsn > '0/0'::pg_catalog.pg_lsn"
-        ),
-        &[safe_bound.into()],
-    )
-    .map_err(|e| PgTrickleError::SafeFrontierUnavailable {
-        context: format!("protected source OID {}", source_oid.to_u32()),
-        reason: format!("capture discontinuity frontier lookup failed: {e}"),
-    })?
-    .ok_or_else(|| PgTrickleError::SafeFrontierUnavailable {
-        context: format!("protected source OID {}", source_oid.to_u32()),
-        reason: "capture discontinuity frontier was NULL".to_string(),
-    })
+    Spi::get_one_with_args::<String>(&frontier_sql::protected(&buffer), &[safe_bound.into()])
+        .map_err(|e| PgTrickleError::SafeFrontierUnavailable {
+            context: format!("protected source OID {}", source_oid.to_u32()),
+            reason: format!("capture discontinuity frontier lookup failed: {e}"),
+        })?
+        .ok_or_else(|| PgTrickleError::SafeFrontierUnavailable {
+            context: format!("protected source OID {}", source_oid.to_u32()),
+            reason: "capture discontinuity frontier was NULL".to_string(),
+        })
 }
 
 fn confirmed_wal_position(source_oid: pg_sys::Oid, lsn: &str) -> Result<String, PgTrickleError> {
