@@ -245,6 +245,7 @@ async fn test_cdc_replaced_capture_function_recovers_then_resumes_differential()
     );
 }
 
+#[cfg(not(feature = "light-e2e"))]
 #[tokio::test]
 async fn test_cdc_legacy_capture_recovery_commits_frontiers_and_resumes_differential() {
     let db = E2eDb::new().await.with_extension().await;
