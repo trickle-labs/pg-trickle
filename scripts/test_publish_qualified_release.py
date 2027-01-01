@@ -10,6 +10,7 @@ import tempfile
 import unittest
 import zipfile
 from datetime import datetime, timezone
+from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
@@ -521,6 +522,11 @@ class PublishQualifiedReleaseTests(unittest.TestCase):
 
     def test_v2_route_requires_runtime_and_tooling_proof_before_bypassing_qualification(self) -> None:
         manifest = make_v2_manifest()
+        # Exercise the real authorization verifier within the fixture's validity window.
+        verify_at_fixture_time = partial(
+            pub.verify_publication_authorization,
+            now=datetime(2026, 12, 25, tzinfo=timezone.utc),
+        )
         with tempfile.TemporaryDirectory(dir=ROOT) as temp_dir:
             root = Path(temp_dir)
             contract_path = root / "publication.json"
@@ -540,6 +546,7 @@ class PublishQualifiedReleaseTests(unittest.TestCase):
                 make_v2_auth_comment(manifest), make_permission(), manifest["accepted_release_commit"],
             )
             with (
+                patch.object(pub, "verify_publication_authorization", side_effect=verify_at_fixture_time),
                 patch.object(pub, "check_release_revision_equivalence", return_value={"status": "passed"}) as equivalence,
                 patch.object(pub, "verify_publication_tooling", return_value={"status": "passed"}) as tooling,
                 patch.object(pub, "verify_routing_artifacts", return_value={"status": "passed"}),
@@ -550,6 +557,7 @@ class PublishQualifiedReleaseTests(unittest.TestCase):
             tooling.assert_called_once()
 
             with (
+                patch.object(pub, "verify_publication_authorization", side_effect=verify_at_fixture_time),
                 patch.object(pub, "check_release_revision_equivalence", side_effect=ValueError("runtime changes")),
                 patch.object(pub, "verify_publication_tooling") as tooling,
             ):
@@ -777,8 +785,15 @@ class PublishQualifiedReleaseTests(unittest.TestCase):
         manifest = make_v2_manifest()
         comment = make_v2_auth_comment(manifest)
         permission = make_permission()
-        accepted = pub.verify_publication_authorization(manifest, comment, permission)
+        fixture_now = datetime(2026, 12, 25, tzinfo=timezone.utc)
+        accepted = pub.verify_publication_authorization(manifest, comment, permission, now=fixture_now)
         self.assertEqual(accepted["contract_sha256"], manifest["authorization"]["contract_sha256"])
+
+        with self.assertRaisesRegex(ValueError, "stale"):
+            pub.verify_publication_authorization(
+                manifest, comment, permission,
+                now=datetime(2027, 1, 1, tzinfo=timezone.utc),
+            )
 
         expired = copy.deepcopy(manifest)
         expired["authorization"]["expires_at"] = "2026-12-22T00:00:00Z"
@@ -791,11 +806,11 @@ class PublishQualifiedReleaseTests(unittest.TestCase):
 
         wrong_platform = make_v2_auth_comment(manifest, body=comment["body"].replace("linux-amd64", "linux-x64"))
         with self.assertRaisesRegex(ValueError, "authorization comment"):
-            pub.verify_publication_authorization(manifest, wrong_platform, permission)
+            pub.verify_publication_authorization(manifest, wrong_platform, permission, now=fixture_now)
 
         stale_hash = make_v2_auth_comment(manifest, body=comment["body"].replace(manifest["authorization"]["contract_sha256"], "0" * 64))
         with self.assertRaisesRegex(ValueError, "authorization comment"):
-            pub.verify_publication_authorization(manifest, stale_hash, permission)
+            pub.verify_publication_authorization(manifest, stale_hash, permission, now=fixture_now)
 
     def test_recovery_acceptance_preserves_all_authorized_identities(self) -> None:
         manifest = make_v2_recovery_manifest()
