@@ -13619,6 +13619,18 @@
       "observed_light_s": 0.87,
       "observed_full_s": 9.783
     },
+    "e2e_ivm_tests::test_ivm_filtered_actions_preserve_statement_triggers": {
+      "allocation": "light_only",
+      "features": "light-e2e",
+      "harness": "stock PG 18.6 with packaged extension",
+      "risk_surface": "IMMEDIATE transition tables and owner-scoped delta application",
+      "assertion": "Verify filtered projection counts, rollback and statement trigger observability",
+      "isolation": "parallel",
+      "dual_reason": null,
+      "cfg_note": null,
+      "observed_light_s": null,
+      "observed_full_s": null
+    },
     "e2e_ivm_tests::test_ivm_full_refresh_preserves_immediate_descendants": {
       "allocation": "light_only",
       "features": "light-e2e",
