@@ -1973,8 +1973,10 @@ async fn test_timescaledb_columnstore_policy_and_conversion_distinguishes_contin
         db.wait_for_condition(
             "columnstore policy job success",
             &format!(
-                "SELECT last_run_started_at IS NOT NULL AND lower(last_run_status) = 'success'
-                 FROM timescaledb_information.job_stats WHERE job_id = {job_id}"
+                "SELECT COALESCE((SELECT last_run_started_at IS NOT NULL \
+                                  AND lower(last_run_status) = 'success' \
+                                  FROM timescaledb_information.job_stats \
+                                  WHERE job_id = {job_id}), false)"
             ),
             std::time::Duration::from_secs(30),
             std::time::Duration::from_millis(50),
