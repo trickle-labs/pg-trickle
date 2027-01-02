@@ -1973,8 +1973,10 @@ async fn test_timescaledb_columnstore_policy_and_conversion_distinguishes_contin
         db.wait_for_condition(
             "columnstore policy job success",
             &format!(
-                "SELECT last_run_started_at IS NOT NULL AND lower(last_run_status) = 'success'
-                 FROM timescaledb_information.job_stats WHERE job_id = {job_id}"
+                "SELECT COALESCE((SELECT last_run_started_at IS NOT NULL \
+                                  AND lower(last_run_status) = 'success' \
+                                  FROM timescaledb_information.job_stats \
+                                  WHERE job_id = {job_id}), false)"
             ),
             std::time::Duration::from_secs(30),
             std::time::Duration::from_millis(50),
@@ -4931,6 +4933,24 @@ async fn test_timescaledb_legacy_buffer_without_capture_relid_recovers_on_refres
         marker_rows >= 1,
         "legacy buffer rebuild must record a discontinuity marker for sibling consumers"
     );
+    let cdc_after_cons_a: String = db
+        .query_scalar(&format!(
+            "SELECT COALESCE(string_agg( \
+                 format('%s:%s:%s:%s:%s', change_id, action, \
+                        COALESCE(capture_relid::text, 'NULL'), source_xid, lsn), \
+                 ',' ORDER BY change_id), '') FROM {buffer_tbl}"
+        ))
+        .await;
+    let frontier_after_cons_a: String = db
+        .query_scalar(
+            "SELECT frontier::text FROM pgtrickle.pgt_stream_tables \
+             WHERE pgt_schema = 'lcr' AND pgt_name = 'cons_a'",
+        )
+        .await;
+    eprintln!(
+        "LEGACY_BUFFER_DIAG phase=after_cons_a_recovery frontier={frontier_after_cons_a} \
+         cdc={cdc_after_cons_a}"
+    );
 
     // Consumer B's frontier must not have been advanced by Consumer A's recovery.
     let cons_b_frontier_after_a: Option<String> = db
@@ -4953,11 +4973,70 @@ async fn test_timescaledb_legacy_buffer_without_capture_relid_recovers_on_refres
         "lagging sibling consumer must also recover conservatively"
     );
     db.assert_st_matches_query("lcr.cons_b", q).await;
+    let cdc_after_cons_b: String = db
+        .query_scalar(&format!(
+            "SELECT COALESCE(string_agg( \
+                 format('%s:%s:%s:%s:%s', change_id, action, \
+                        COALESCE(capture_relid::text, 'NULL'), source_xid, lsn), \
+                 ',' ORDER BY change_id), '') FROM {buffer_tbl}"
+        ))
+        .await;
+    eprintln!("LEGACY_BUFFER_DIAG phase=after_cons_b_recovery cdc={cdc_after_cons_b}");
 
     // Subsequent healthy DML resumes DIFFERENTIAL for both consumers.
+    let frontiers_before_steady: String = db
+        .query_scalar(
+            "SELECT string_agg(pgt_name::text || ':' || frontier::text, ',' ORDER BY pgt_name) \
+             FROM pgtrickle.pgt_stream_tables WHERE pgt_schema = 'lcr'",
+        )
+        .await;
+    let cdc_before_steady: String = db
+        .query_scalar(&format!(
+            "SELECT COALESCE(string_agg( \
+                 format('%s:%s:%s:%s:%s', change_id, action, \
+                        COALESCE(capture_relid::text, 'NULL'), source_xid, lsn), \
+                 ',' ORDER BY change_id), '') FROM {buffer_tbl}"
+        ))
+        .await;
+    let recovery_xids: String = db
+        .query_scalar(
+            "SELECT string_agg(pgt_name || ':' || COALESCE(visibility_xid::text, 'NULL'), \
+                                ',' ORDER BY pgt_name) \
+             FROM (SELECT DISTINCT ON (st.pgt_name) st.pgt_name::text AS pgt_name, \
+                          h.visibility_xid \
+                   FROM pgtrickle.pgt_refresh_history h \
+                   JOIN pgtrickle.pgt_stream_tables st USING (pgt_id) \
+                   WHERE st.pgt_schema = 'lcr' \
+                   ORDER BY st.pgt_name, h.refresh_id DESC) latest",
+        )
+        .await;
+    eprintln!(
+        "LEGACY_BUFFER_DIAG phase=before_steady frontiers={frontiers_before_steady} \
+         visibility_xids={recovery_xids} cdc={cdc_before_steady}"
+    );
     db.execute("INSERT INTO lcr.events VALUES (5, '2026-03-04 10:00:00+00', 50)")
         .await;
     db.refresh_st("lcr.cons_a").await;
+    let (action_a_steady, status_a_steady, _) =
+        latest_refresh_action_and_status(&db, "lcr.cons_a").await;
+    let frontiers_after_a: String = db
+        .query_scalar(
+            "SELECT string_agg(pgt_name::text || ':' || frontier::text, ',' ORDER BY pgt_name) \
+             FROM pgtrickle.pgt_stream_tables WHERE pgt_schema = 'lcr'",
+        )
+        .await;
+    let cdc_after_a: String = db
+        .query_scalar(&format!(
+            "SELECT COALESCE(string_agg( \
+                 format('%s:%s:%s:%s:%s', change_id, action, \
+                        COALESCE(capture_relid::text, 'NULL'), source_xid, lsn), \
+                 ',' ORDER BY change_id), '') FROM {buffer_tbl}"
+        ))
+        .await;
+    eprintln!(
+        "LEGACY_BUFFER_DIAG phase=after_cons_a action={action_a_steady} \
+         status={status_a_steady} frontiers={frontiers_after_a} cdc={cdc_after_a}"
+    );
     db.refresh_st("lcr.cons_b").await;
     assert_eq!(
         latest_refresh_action_and_status(&db, "lcr.cons_a").await.0,
