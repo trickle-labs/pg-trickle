@@ -177,6 +177,8 @@ follows [Semantic Versioning](https://semver.org/) (see
 
 ### Fixed
 
+- **Suspend IMMEDIATE streams after native inheritance changes.** Adding or removing an inherited child now suspends affected IMMEDIATE stream tables and requires `resume_stream_table` to rebuild safely, so a manual refresh cannot certify stale source membership ([#1888](https://github.com/trickle-labs/pg-trickle/issues/1888)).
+
 - **Preserve duplicate TopK winners.** Keyless rankings now add and remove individual copies when equal values cross the cutoff. Refresh counts and downstream consumers see the same changes.
 
 - **Count each freshness sample once.** Repeated scheduler checks could erase progress toward a breach or raise an alert too soon. Breach and recovery decisions now count distinct settled refreshes even when the scheduler checks several times between them ([#1918](https://github.com/trickle-labs/pg-trickle/issues/1918)).

@@ -717,7 +717,54 @@ async fn test_fuse_exact_streak_survives_postgres_restart() {
     }
 
     assert_streak(&db, 0).await;
+    db.execute("CREATE SEQUENCE public.fuse_restart_abort_attempts")
+        .await;
+    db.execute(
+        "CREATE FUNCTION public.reject_fuse_restart_streak_update() RETURNS trigger
+         LANGUAGE plpgsql AS $$
+         DECLARE
+           attempt_already_marked boolean;
+         BEGIN
+           IF OLD.pgt_name = 'fuse_restart_st'
+              AND NEW.fuse_over_ceiling_cycles IS DISTINCT FROM OLD.fuse_over_ceiling_cycles THEN
+             SELECT is_called INTO attempt_already_marked
+             FROM public.fuse_restart_abort_attempts;
+             IF NOT attempt_already_marked THEN
+               PERFORM nextval('public.fuse_restart_abort_attempts');
+               RAISE EXCEPTION 'injected one-shot FUSE streak update abort';
+             END IF;
+           END IF;
+           RETURN NEW;
+         END
+         $$",
+    )
+    .await;
+    db.execute(
+        "CREATE TRIGGER reject_fuse_restart_streak_update
+         BEFORE UPDATE ON pgtrickle.pgt_stream_tables
+         FOR EACH ROW EXECUTE FUNCTION public.reject_fuse_restart_streak_update()",
+    )
+    .await;
+    // The first catalog UPDATE aborts, then the scheduled retry succeeds.
+    // The sequence proves one failure; streak 1 proves the failed update did not persist.
     observe_batch(&db, 2, 21, 1).await;
+    let (attempts, called): (i64, bool) =
+        sqlx::query_as("SELECT last_value, is_called FROM public.fuse_restart_abort_attempts")
+            .fetch_one(&db.pool)
+            .await
+            .expect("inspect nontransactional FUSE update attempt marker");
+    assert_eq!(
+        (attempts, called),
+        (1, true),
+        "first FUSE streak UPDATE was not aborted"
+    );
+    db.execute("DROP TRIGGER reject_fuse_restart_streak_update ON pgtrickle.pgt_stream_tables")
+        .await;
+    db.execute("DROP FUNCTION public.reject_fuse_restart_streak_update()")
+        .await;
+    db.execute("DROP SEQUENCE public.fuse_restart_abort_attempts")
+        .await;
+
     // A successful below-ceiling observation breaks the consecutive streak.
     observe_batch(&db, 22, 22, 0).await;
     observe_batch(&db, 23, 42, 1).await;

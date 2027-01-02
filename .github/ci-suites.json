@@ -116,6 +116,8 @@
     "e2e_hypertable_tests": [
       "test_blocked_wal_source_health_and_fallback_recovery",
       "test_immediate_ordinary_heap_and_partition_unaffected_under_scheduler",
+      "test_inheritance_ddl_waits_before_taking_child_access_exclusive_lock",
+      "test_inheritance_mixed_ddl_locks_direct_child_consumers_before_child_lock",
       "test_inheritance_scheduler_zero_dml_catches_detach",
       "test_spoofed_hypertable_metadata_does_not_block_ordinary_heap_wal_cdc"
     ],
@@ -12658,6 +12660,17 @@
       "observed_light_s": null,
       "observed_full_s": 10.832
     },
+    "e2e_graph_keyless_snapshot_tests::test_graph_exact_join_waiter_rollback_cancel_and_independence": {
+      "allocation": "full_only",
+      "features": "pg18",
+      "harness": "custom E2E container (shared_preload_libraries + logical WAL + bgworker)",
+      "risk_surface": "graph refresh serialization, rollback, cancellation and independent progress",
+      "assertion": "Conflicting refreshes serialize safely; rollback and cancellation leave no partial durable state; independent graphs proceed with exact results and frontiers",
+      "dual_reason": null,
+      "cfg_note": null,
+      "observed_light_s": null,
+      "observed_full_s": null
+    },
     "e2e_graph_keyless_snapshot_tests::test_graph_join_keeps_row_security_admission_barrier_after_reconciled_baseline": {
       "allocation": "full_only",
       "features": "pg18",
@@ -12862,6 +12875,30 @@
       "observed_light_s": null,
       "observed_full_s": null
     },
+    "e2e_hypertable_tests::test_inheritance_ddl_waits_before_taking_child_access_exclusive_lock": {
+      "allocation": "dual",
+      "features": "light-e2e (packaged ext) + pg18 (full container)",
+      "harness": "stock PG 18.6 packaged extension + custom E2E container",
+      "risk_surface": "native inheritance DDL / IMMEDIATE refresh lock ordering",
+      "assertion": "NO INHERIT waits for stream-table and source locks before child ACCESS EXCLUSIVE",
+      "isolation": "parallel",
+      "dual_reason": "Verifies the DDL/refresh lock order on both packaged stock PostgreSQL and the preloaded full E2E runtime.",
+      "cfg_note": null,
+      "observed_light_s": null,
+      "observed_full_s": null
+    },
+    "e2e_hypertable_tests::test_inheritance_mixed_ddl_locks_direct_child_consumers_before_child_lock": {
+      "allocation": "dual",
+      "features": "light-e2e (packaged ext) + pg18 (full container)",
+      "harness": "stock PG 18.6 packaged extension + custom E2E container",
+      "risk_surface": "native inheritance DDL / IMMEDIATE refresh lock ordering",
+      "assertion": "Mixed NO INHERIT and child DDL waits for direct consumers before child ACCESS EXCLUSIVE",
+      "isolation": "parallel",
+      "dual_reason": "Verifies the mixed-DDL consumer lock order on both packaged stock PostgreSQL and the preloaded full E2E runtime.",
+      "cfg_note": null,
+      "observed_light_s": null,
+      "observed_full_s": null
+    },
     "e2e_hypertable_tests::test_inheritance_immediate_suspends_and_native_partition_control_passes": {
       "allocation": "light_only",
       "features": "light-e2e",
@@ -12874,7 +12911,19 @@
       "observed_light_s": null,
       "observed_full_s": null
     },
-    "e2e_hypertable_tests::test_inheritance_rollback_concurrent_writes_multiple_consumers_pending_cdc": {
+    "e2e_hypertable_tests::test_inheritance_unqualified_names_use_invoker_search_path": {
+      "allocation": "light_only",
+      "features": "light-e2e",
+      "harness": "stock PG 18.6 with packaged extension",
+      "risk_surface": "native inheritance DDL relation identity across SECURITY DEFINER hooks",
+      "assertion": "Same-named parent and child relations follow the invoking session search_path",
+      "isolation": "parallel",
+      "dual_reason": null,
+      "cfg_note": null,
+      "observed_light_s": null,
+      "observed_full_s": null
+    },
+    "e2e_hypertable_tests::test_inheritance_multiple_consumers_frontiers_pending_cdc_recover": {
       "allocation": "light_only",
       "features": "light-e2e",
       "harness": "stock PG 18.6 with packaged extension",
