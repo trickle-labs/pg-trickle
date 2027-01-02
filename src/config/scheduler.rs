@@ -113,12 +113,15 @@ pub static PGS_ALLOW_CIRCULAR: GucSetting<bool> = GucSetting::<bool>::new(false)
 /// from overcommitting the shared PostgreSQL `max_worker_processes` budget.
 pub static PGS_MAX_DYNAMIC_REFRESH_WORKERS: GucSetting<i32> = GucSetting::<i32>::new(4);
 
+pub(crate) const ADAPTIVE_WORKERS_DEFAULT: bool = false;
+
 /// v0.90.0: Enable advisory adaptive worker recommendations.
 ///
 /// Worker admission remains bounded by `max_dynamic_refresh_workers`; the
 /// adaptive target starts at the configured floor and moves one worker at a
 /// time after three matching observations.
-pub static PGS_ADAPTIVE_WORKERS: GucSetting<bool> = GucSetting::<bool>::new(false);
+pub static PGS_ADAPTIVE_WORKERS: GucSetting<bool> =
+    GucSetting::<bool>::new(ADAPTIVE_WORKERS_DEFAULT);
 
 /// v0.90.0: Lower bound for adaptive worker demand.
 pub static PGS_ADAPTIVE_WORKERS_MIN: GucSetting<i32> = GucSetting::<i32>::new(1);

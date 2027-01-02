@@ -653,11 +653,10 @@ mod tests {
         }
     }
 
-    // Note: GUC default value tests (PGS_WATERMARK_HOLDBACK_TIMEOUT,
-    // PGS_SPILL_THRESHOLD_BLOCKS, PGS_SPILL_CONSECUTIVE_LIMIT) require a
-    // PostgreSQL backend and are covered by E2E tests.  Calling
-    // `GucSetting::get()` in multi-threaded unit tests triggers pgrx's
-    // "postgres FFI may not be called from multiple threads" guard.
+    // GUC defaults must be read from an installed PostgreSQL backend. Calling
+    // `GucSetting::get()` from process-level unit tests can trip pgrx's
+    // process-wide active-thread guard when separate tests use different OS
+    // threads; installed-extension GUC behavior is covered by E2E tests.
 
     // ── DF-G1: SelfMonitoringAutoApply normalizer tests ────────────────
 
@@ -894,13 +893,13 @@ mod tests {
 
     #[test]
     fn test_refresh_profile_defaults_to_off() {
-        assert!(!pg_trickle_log_refresh_profile());
+        assert!(!std::hint::black_box(dvm::LOG_REFRESH_PROFILE_DEFAULT));
     }
 
     #[test]
     fn test_adaptive_workers_defaults_to_off() {
         assert!(
-            !pg_trickle_adaptive_workers(),
+            !std::hint::black_box(scheduler::ADAPTIVE_WORKERS_DEFAULT),
             "pg_trickle.adaptive_workers must default to off as documented"
         );
     }

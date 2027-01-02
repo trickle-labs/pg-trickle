@@ -37,6 +37,86 @@ async fn setup_guc_test(db: &E2eDb) {
 
 const GUC_QUERY: &str = "SELECT grp, SUM(val) AS total, COUNT(*) AS cnt FROM guc_src GROUP BY grp";
 
+#[tokio::test]
+async fn test_guc_refresh_profile_default_set_reset_is_session_local() {
+    let db = E2eDb::new().await.with_extension().await;
+    setup_guc_test(&db).await;
+    db.create_st("guc_st", GUC_QUERY, "1m", "DIFFERENTIAL")
+        .await;
+
+    let mut default_session = db.pool.acquire().await.unwrap();
+    let mut configured_session = db.pool.acquire().await.unwrap();
+    let default_pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(&mut *default_session)
+        .await
+        .unwrap();
+    let configured_pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(&mut *configured_session)
+        .await
+        .unwrap();
+    assert_ne!(default_pid, configured_pid);
+
+    let refresh_profile_default: bool =
+        sqlx::query_scalar("SELECT current_setting('pg_trickle.log_refresh_profile')::boolean")
+            .fetch_one(&mut *default_session)
+            .await
+            .unwrap();
+    let adaptive_workers_default: bool =
+        sqlx::query_scalar("SELECT current_setting('pg_trickle.adaptive_workers')::boolean")
+            .fetch_one(&mut *default_session)
+            .await
+            .unwrap();
+    assert!(!refresh_profile_default);
+    assert!(!adaptive_workers_default);
+
+    sqlx::query("INSERT INTO guc_src (grp, val) VALUES ('a', 5)")
+        .execute(&mut *default_session)
+        .await
+        .unwrap();
+    sqlx::query("SELECT pgtrickle.refresh_stream_table('guc_st')")
+        .execute(&mut *default_session)
+        .await
+        .unwrap();
+
+    sqlx::query("SET pg_trickle.log_refresh_profile = on")
+        .execute(&mut *configured_session)
+        .await
+        .unwrap();
+    let refresh_profile_configured: bool =
+        sqlx::query_scalar("SELECT current_setting('pg_trickle.log_refresh_profile')::boolean")
+            .fetch_one(&mut *configured_session)
+            .await
+            .unwrap();
+    let refresh_profile_other_session: bool =
+        sqlx::query_scalar("SELECT current_setting('pg_trickle.log_refresh_profile')::boolean")
+            .fetch_one(&mut *default_session)
+            .await
+            .unwrap();
+    assert!(refresh_profile_configured);
+    assert!(!refresh_profile_other_session);
+
+    sqlx::query("INSERT INTO guc_src (grp, val) VALUES ('b', 5)")
+        .execute(&mut *configured_session)
+        .await
+        .unwrap();
+    sqlx::query("SELECT pgtrickle.refresh_stream_table('guc_st')")
+        .execute(&mut *configured_session)
+        .await
+        .unwrap();
+
+    sqlx::query("RESET pg_trickle.log_refresh_profile")
+        .execute(&mut *configured_session)
+        .await
+        .unwrap();
+    let refresh_profile_reset: bool =
+        sqlx::query_scalar("SELECT current_setting('pg_trickle.log_refresh_profile')::boolean")
+            .fetch_one(&mut *configured_session)
+            .await
+            .unwrap();
+    assert!(!refresh_profile_reset);
+    db.assert_st_matches_query("guc_st", GUC_QUERY).await;
+}
+
 /// Helper: mutate then refresh and verify.
 async fn mutate_and_verify(db: &E2eDb) {
     db.execute("INSERT INTO guc_src (grp, val) VALUES ('a', 5), ('d', 99)")

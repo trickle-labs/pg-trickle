@@ -13126,6 +13126,18 @@
       "observed_light_s": 0.454,
       "observed_full_s": 5.363
     },
+    "e2e_guc_variation_tests::test_guc_refresh_profile_default_set_reset_is_session_local": {
+      "allocation": "light_only",
+      "features": "light-e2e",
+      "harness": "stock PG 18.6 with packaged extension",
+      "risk_surface": "refresh-profile GUC default, session override, RESET, and backend read",
+      "assertion": "Installed GUC defaults, session isolation, and refresh-profile reads in a PostgreSQL backend",
+      "isolation": "parallel",
+      "dual_reason": null,
+      "cfg_note": null,
+      "observed_light_s": null,
+      "observed_full_s": null
+    },
     "e2e_having_transition_tests::test_having_all_nine_truth_transitions_match_postgresql": {
       "allocation": "light_only",
       "features": "light-e2e",

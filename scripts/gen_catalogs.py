@@ -69,6 +69,10 @@ _GUC_STATIC_RE = re.compile(
 )
 _GUC_STATIC_REF_RE = re.compile(r'&(PGS_\w+)\s*,')
 _GUC_DEFAULT_BOOL = re.compile(r"GucSetting::<bool>::new\((true|false)\)")
+_GUC_DEFAULT_BOOL_CONST = re.compile(r"GucSetting::<bool>::new\((\w+)\)")
+_GUC_BOOL_CONST = re.compile(
+    r"^\s*pub(?:\(crate\))?\s+const\s+(\w+):\s*bool\s*=\s*(true|false)\s*;"
+)
 _GUC_DEFAULT_I32 = re.compile(r"GucSetting::<i32>::new\(([^)]+)\)")
 _GUC_DEFAULT_F64 = re.compile(r"GucSetting::<f64>::new\(([^)]+)\)")
 _GUC_DEFAULT_STR = re.compile(r'GucSetting::<Option<.*?>>::new\((?:Some\(c"([^"]+)"\)|None)\)')
@@ -138,6 +142,11 @@ def extract_gucs(config_rs: Path) -> list[dict]:
     else:
         text = config_rs.read_text(encoding="utf-8")
     lines = text.splitlines()
+    bool_constants = {}
+    for line in lines:
+        bm = _GUC_BOOL_CONST.match(line)
+        if bm:
+            bool_constants[bm.group(1)] = bm.group(2)
 
     # Pass 1: build the PGS_* → pg_trickle.* name map from registration calls
     static_to_name = _build_static_to_guc_name_map(lines)
@@ -187,6 +196,10 @@ def extract_gucs(config_rs: Path) -> list[dict]:
                 seg = "\n".join(lines[scan : scan + 3])
                 for pattern, fmt in [
                     (_GUC_DEFAULT_BOOL, lambda m: m.group(1)),
+                    (
+                        _GUC_DEFAULT_BOOL_CONST,
+                        lambda m: bool_constants.get(m.group(1), "—"),
+                    ),
                     (_GUC_DEFAULT_I32, lambda m: m.group(1).replace("_", "")),
                     (_GUC_DEFAULT_F64, lambda m: m.group(1)),
                     (_GUC_DEFAULT_STR, lambda m: f'"{m.group(1)}"' if m.group(1) else "None"),
