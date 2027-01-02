@@ -1941,13 +1941,37 @@ jobs:
           echo "PGS_UPGRADE_HISTORICAL_DIR=$history/package" >> "$GITHUB_ENV"
           echo "PGT_EXTENSION_DIR=$candidate" >> "$GITHUB_ENV"
 
+      - name: Prepare v0.111.0 package for stale grouped-window recovery test
+        if: matrix.from == '0.108.3'
+        run: |
+          history="$RUNNER_TEMP/upgrade-v0111"
+          mkdir -p "$history/package"
+          curl --fail --location --retry 3 \
+            "https://github.com/trickle-labs/pg-trickle/releases/download/v0.111.0/pg_trickle-0.111.0-pg18-linux-amd64.tar.gz" \
+            --output "$history/history.tar.gz"
+          echo "c19b7dbb477a65f9917857d21c9f643a7acee900f94f2c3125094aaeea54f6da  $history/history.tar.gz" | sha256sum -c -
+          tar xzf "$history/history.tar.gz" -C "$history/package" --strip-components=1
+          echo "PGS_UPGRADE_V0111_DIR=$history/package" >> "$GITHUB_ENV"
+
       - name: Run upgrade E2E tests
         env:
           PGS_E2E_IMAGE: pg_trickle_upgrade_e2e:latest
           PGS_UPGRADE_FROM: ${{ matrix.from }}
           PGS_UPGRADE_TO: ${{ matrix.to }}
         run: |
-          cargo nextest run --profile ci --test e2e_upgrade_tests --run-ignored all
+          cargo nextest run --profile ci --test e2e_upgrade_tests --run-ignored all \
+            -E 'not test(test_upgrade_v0111_stale_grouped_window_requires_reinitialize)'
+
+      - name: Test v0.111.0 stale grouped-window recovery
+        if: matrix.from == '0.108.3'
+        env:
+          PGS_E2E_IMAGE: pg_trickle_upgrade_e2e:latest
+          PGS_UPGRADE_FROM: ${{ matrix.from }}
+          PGS_UPGRADE_TO: ${{ matrix.to }}
+        run: |
+          cargo nextest run --profile ci --test e2e_upgrade_tests --run-ignored all \
+            --no-tests fail --retries 0 \
+            -E 'test(test_upgrade_v0111_stale_grouped_window_requires_reinitialize)'
 
   # ── Benchmark regression gate ───────────────────────────────────────────
   # Compare each benchmark target with three interleaved baseline/candidate

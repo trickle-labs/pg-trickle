@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuites name="nextest-run" tests="6" skipped="0" failures="0" errors="0" uuid="e4cbd65d-9fba-4481-9771-9929ae5feb48" timestamp="2027-01-02T13:17:49.791+00:00" time="27.372">
+    <testsuite name="pg_trickle::e2e_drain_mode_tests" tests="6" skipped="0" errors="0" failures="0">
+        <testcase name="test_drain_buffer_accumulates_during_drain" classname="pg_trickle::e2e_drain_mode_tests" timestamp="2027-01-02T13:17:49.792+00:00" time="5.871"/>
+        <testcase name="test_drain_idle_returns_true" classname="pg_trickle::e2e_drain_mode_tests" timestamp="2027-01-02T13:17:55.662+00:00" time="3.992"/>
+        <testcase name="test_drain_is_drained_when_idle" classname="pg_trickle::e2e_drain_mode_tests" timestamp="2027-01-02T13:17:59.654+00:00" time="4.562"/>
+        <testcase name="test_drain_resume_catches_up" classname="pg_trickle::e2e_drain_mode_tests" timestamp="2027-01-02T13:18:04.217+00:00" time="4.455"/>
+        <testcase name="test_drain_timeout_returns_false_or_true" classname="pg_trickle::e2e_drain_mode_tests" timestamp="2027-01-02T13:18:08.672+00:00" time="3.473"/>
+        <testcase name="test_drain_under_workload" classname="pg_trickle::e2e_drain_mode_tests" timestamp="2027-01-02T13:18:12.146+00:00" time="5.018"/>
+    </testsuite>
+</testsuites>

@@ -1,0 +1,138 @@
+{
+  "schema": "pg-trickle-test-invocation-v1",
+  "invocation_id": "0002-shard-1-isolated-e2e_dag_autorefresh_tests-a32d8732",
+  "seq": 2,
+  "label": "shard-1-isolated-e2e_dag_autorefresh_tests",
+  "runner": "nextest",
+  "run_id": "53301460350",
+  "run_attempt": "1",
+  "commit_sha": "db9937b91bccc10d61cece42dd98b3fe477b61ea",
+  "job_name": "e2e-sensitive-gate",
+  "command": [
+    "cargo",
+    "nextest",
+    "run",
+    "--profile",
+    "ci",
+    "--test",
+    "e2e_dag_autorefresh_tests",
+    "--test-threads",
+    "1",
+    "--retries",
+    "0",
+    "-E",
+    "not test(/^e2e::oracle::/) & not test(/^dvm_fuzz::/)"
+  ],
+  "exit_code": 0,
+  "status": "ok",
+  "error": null,
+  "expected_targets": [],
+  "expected_cases": [],
+  "missing_expected_cases": [],
+  "allow_zero_tests": false,
+  "attempt": 1,
+  "junit_file": "0002-shard-1-isolated-e2e_dag_autorefresh_tests-a32d8732.junit.xml",
+  "junit_sha256": "f7802fe3b5f38147b4a29b20fc507634d59bd9e4c7d2d1d257b8c12d4071b198",
+  "counts": {
+    "tests": 9,
+    "passed": 9,
+    "failed": 0,
+    "errors": 0,
+    "skipped": 0,
+    "flaky_reruns": 0
+  },
+  "observed_cases": [
+    {
+      "id": "e2e_dag_autorefresh_tests::test_autorefresh_3_layer_cascade",
+      "classname": "pg_trickle::e2e_dag_autorefresh_tests",
+      "name": "test_autorefresh_3_layer_cascade",
+      "status": "passed",
+      "time": 8.863,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_dag_autorefresh_tests::test_autorefresh_calculated_schedule",
+      "classname": "pg_trickle::e2e_dag_autorefresh_tests",
+      "name": "test_autorefresh_calculated_schedule",
+      "status": "passed",
+      "time": 6.133,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_dag_autorefresh_tests::test_autorefresh_create_commit_after_catalog_rebuild_converges",
+      "classname": "pg_trickle::e2e_dag_autorefresh_tests",
+      "name": "test_autorefresh_create_commit_after_catalog_rebuild_converges",
+      "status": "passed",
+      "time": 18.4,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_dag_autorefresh_tests::test_autorefresh_diamond_cascade",
+      "classname": "pg_trickle::e2e_dag_autorefresh_tests",
+      "name": "test_autorefresh_diamond_cascade",
+      "status": "passed",
+      "time": 19.85,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_dag_autorefresh_tests::test_autorefresh_diamond_with_view_branch",
+      "classname": "pg_trickle::e2e_dag_autorefresh_tests",
+      "name": "test_autorefresh_diamond_with_view_branch",
+      "status": "passed",
+      "time": 8.837,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_dag_autorefresh_tests::test_autorefresh_no_spurious_3_layer",
+      "classname": "pg_trickle::e2e_dag_autorefresh_tests",
+      "name": "test_autorefresh_no_spurious_3_layer",
+      "status": "passed",
+      "time": 7.214,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_dag_autorefresh_tests::test_autorefresh_staggered_schedules",
+      "classname": "pg_trickle::e2e_dag_autorefresh_tests",
+      "name": "test_autorefresh_staggered_schedules",
+      "status": "passed",
+      "time": 8.675,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_dag_autorefresh_tests::test_autorefresh_view_upstream_chain",
+      "classname": "pg_trickle::e2e_dag_autorefresh_tests",
+      "name": "test_autorefresh_view_upstream_chain",
+      "status": "passed",
+      "time": 6.043,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_dag_autorefresh_tests::test_prop_autorefresh_no_spurious_changes",
+      "classname": "pg_trickle::e2e_dag_autorefresh_tests",
+      "name": "test_prop_autorefresh_no_spurious_changes",
+      "status": "passed",
+      "time": 23.575,
+      "attempts": [
+        "passed"
+      ]
+    }
+  ],
+  "started_at": "2027-01-02T14:03:35.123855+00:00",
+  "completed_at": "2027-01-02T14:05:27.816649+00:00"
+}

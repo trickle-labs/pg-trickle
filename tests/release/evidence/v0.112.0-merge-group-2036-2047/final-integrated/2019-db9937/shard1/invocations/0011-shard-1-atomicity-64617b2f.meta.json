@@ -1,0 +1,278 @@
+{
+  "schema": "pg-trickle-test-invocation-v1",
+  "invocation_id": "0011-shard-1-atomicity-64617b2f",
+  "seq": 11,
+  "label": "shard-1-atomicity",
+  "runner": "nextest",
+  "run_id": "53301460350",
+  "run_attempt": "1",
+  "commit_sha": "db9937b91bccc10d61cece42dd98b3fe477b61ea",
+  "job_name": "e2e-sensitive-gate",
+  "command": [
+    "cargo",
+    "nextest",
+    "run",
+    "--profile",
+    "ci",
+    "--test",
+    "e2e_refresh_atomicity_tests",
+    "--test-threads",
+    "1",
+    "--retries",
+    "0",
+    "-E",
+    "not test(/^e2e::oracle::/) & not test(/^dvm_fuzz::/)"
+  ],
+  "exit_code": 0,
+  "status": "ok",
+  "error": null,
+  "expected_targets": [],
+  "expected_cases": [],
+  "missing_expected_cases": [],
+  "allow_zero_tests": false,
+  "attempt": 1,
+  "junit_file": "0011-shard-1-atomicity-64617b2f.junit.xml",
+  "junit_sha256": "e0854a5e268db22a0594817caafabda824d890becd1a558c0a4d5663cb75d4ca",
+  "counts": {
+    "tests": 23,
+    "passed": 23,
+    "failed": 0,
+    "errors": 0,
+    "skipped": 0,
+    "flaky_reruns": 0
+  },
+  "observed_cases": [
+    {
+      "id": "e2e_refresh_atomicity_tests::test_join_endpoint_fence_witnesses_writer_blocking_and_next_cut",
+      "classname": "pg_trickle::e2e_refresh_atomicity_tests",
+      "name": "test_join_endpoint_fence_witnesses_writer_blocking_and_next_cut",
+      "status": "passed",
+      "time": 3.802,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_refresh_atomicity_tests::test_pause_scheduler_drains_inline_refresh_until_commit",
+      "classname": "pg_trickle::e2e_refresh_atomicity_tests",
+      "name": "test_pause_scheduler_drains_inline_refresh_until_commit",
+      "status": "passed",
+      "time": 14.353,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_refresh_atomicity_tests::test_refresh_after_apply_failure_rolls_back",
+      "classname": "pg_trickle::e2e_refresh_atomicity_tests",
+      "name": "test_refresh_after_apply_failure_rolls_back",
+      "status": "passed",
+      "time": 5.856,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_refresh_atomicity_tests::test_refresh_auxiliary_state_failure_rolls_back",
+      "classname": "pg_trickle::e2e_refresh_atomicity_tests",
+      "name": "test_refresh_auxiliary_state_failure_rolls_back",
+      "status": "passed",
+      "time": 3.185,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_refresh_atomicity_tests::test_refresh_caller_rollback_preserves_committed_state",
+      "classname": "pg_trickle::e2e_refresh_atomicity_tests",
+      "name": "test_refresh_caller_rollback_preserves_committed_state",
+      "status": "passed",
+      "time": 3.306,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_refresh_atomicity_tests::test_refresh_concurrent_writer_preserves_next_batch",
+      "classname": "pg_trickle::e2e_refresh_atomicity_tests",
+      "name": "test_refresh_concurrent_writer_preserves_next_batch",
+      "status": "passed",
+      "time": 3.209,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_refresh_atomicity_tests::test_refresh_downstream_capture_failure_rolls_back_and_retries",
+      "classname": "pg_trickle::e2e_refresh_atomicity_tests",
+      "name": "test_refresh_downstream_capture_failure_rolls_back_and_retries",
+      "status": "passed",
+      "time": 3.599,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_refresh_atomicity_tests::test_refresh_early_progress_control_is_detected",
+      "classname": "pg_trickle::e2e_refresh_atomicity_tests",
+      "name": "test_refresh_early_progress_control_is_detected",
+      "status": "passed",
+      "time": 4.097,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_refresh_atomicity_tests::test_refresh_finalization_failure_rolls_back",
+      "classname": "pg_trickle::e2e_refresh_atomicity_tests",
+      "name": "test_refresh_finalization_failure_rolls_back",
+      "status": "passed",
+      "time": 5.766,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_refresh_atomicity_tests::test_refresh_manual_ignores_cdc_index_vacuum_lock_and_catches_up",
+      "classname": "pg_trickle::e2e_refresh_atomicity_tests",
+      "name": "test_refresh_manual_ignores_cdc_index_vacuum_lock_and_catches_up",
+      "status": "passed",
+      "time": 108.169,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_refresh_atomicity_tests::test_refresh_nonfinite_aggregate_keeps_later_writer_for_next_cut",
+      "classname": "pg_trickle::e2e_refresh_atomicity_tests",
+      "name": "test_refresh_nonfinite_aggregate_keeps_later_writer_for_next_cut",
+      "status": "passed",
+      "time": 3.206,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_refresh_atomicity_tests::test_refresh_partial_finalization_control_is_detected",
+      "classname": "pg_trickle::e2e_refresh_atomicity_tests",
+      "name": "test_refresh_partial_finalization_control_is_detected",
+      "status": "passed",
+      "time": 4.248,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_refresh_atomicity_tests::test_refresh_prepared_writer_fences_shared_consumers_across_restart",
+      "classname": "pg_trickle::e2e_refresh_atomicity_tests",
+      "name": "test_refresh_prepared_writer_fences_shared_consumers_across_restart",
+      "status": "passed",
+      "time": 13.995,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_refresh_atomicity_tests::test_refresh_savepoint_rollback_preserves_outer_transaction",
+      "classname": "pg_trickle::e2e_refresh_atomicity_tests",
+      "name": "test_refresh_savepoint_rollback_preserves_outer_transaction",
+      "status": "passed",
+      "time": 3.241,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_refresh_atomicity_tests::test_refresh_seeded_shared_consumers_survive_restart",
+      "classname": "pg_trickle::e2e_refresh_atomicity_tests",
+      "name": "test_refresh_seeded_shared_consumers_survive_restart",
+      "status": "passed",
+      "time": 4.643,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_refresh_atomicity_tests::test_refresh_two_callers_publish_one_consistent_result",
+      "classname": "pg_trickle::e2e_refresh_atomicity_tests",
+      "name": "test_refresh_two_callers_publish_one_consistent_result",
+      "status": "passed",
+      "time": 3.238,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_refresh_atomicity_tests::test_scheduler_downstream_capture_failure_preserves_checkpoint",
+      "classname": "pg_trickle::e2e_refresh_atomicity_tests",
+      "name": "test_scheduler_downstream_capture_failure_preserves_checkpoint",
+      "status": "passed",
+      "time": 4.928,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_refresh_atomicity_tests::test_scheduler_pause_drain_protects_transitive_immediate_descendant",
+      "classname": "pg_trickle::e2e_refresh_atomicity_tests",
+      "name": "test_scheduler_pause_drain_protects_transitive_immediate_descendant",
+      "status": "passed",
+      "time": 7.894,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_refresh_atomicity_tests::test_scheduler_pause_drain_waits_for_witnessed_inline_refresh",
+      "classname": "pg_trickle::e2e_refresh_atomicity_tests",
+      "name": "test_scheduler_pause_drain_waits_for_witnessed_inline_refresh",
+      "status": "passed",
+      "time": 7.788,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_refresh_atomicity_tests::test_scheduler_pause_rejects_dispatch_queued_after_pause_returns",
+      "classname": "pg_trickle::e2e_refresh_atomicity_tests",
+      "name": "test_scheduler_pause_rejects_dispatch_queued_after_pause_returns",
+      "status": "passed",
+      "time": 6.476,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_refresh_atomicity_tests::test_scheduler_repeatable_read_job_rechecks_pause_before_refresh",
+      "classname": "pg_trickle::e2e_refresh_atomicity_tests",
+      "name": "test_scheduler_repeatable_read_job_rechecks_pause_before_refresh",
+      "status": "passed",
+      "time": 6.492,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_refresh_atomicity_tests::test_snapshot_during_witnessed_cancel_keeps_committed_rows_and_frontier",
+      "classname": "pg_trickle::e2e_refresh_atomicity_tests",
+      "name": "test_snapshot_during_witnessed_cancel_keeps_committed_rows_and_frontier",
+      "status": "passed",
+      "time": 3.481,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_refresh_atomicity_tests::test_snapshot_metadata_and_rows_match_a_concurrent_refresh",
+      "classname": "pg_trickle::e2e_refresh_atomicity_tests",
+      "name": "test_snapshot_metadata_and_rows_match_a_concurrent_refresh",
+      "status": "passed",
+      "time": 5.414,
+      "attempts": [
+        "passed"
+      ]
+    }
+  ],
+  "started_at": "2027-01-02T14:13:06.215252+00:00",
+  "completed_at": "2027-01-02T14:17:02.686118+00:00"
+}

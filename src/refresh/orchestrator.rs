@@ -526,7 +526,7 @@ mod tests {
              SELECT $1, now(), now() - interval '1 minute',
                     now() - interval '1 minute' + interval '20 milliseconds',
                     'DIFFERENTIAL', 'COMPLETED', 1, 10, 'delete_insert', false
-               FROM generate_series(1, 10)",
+               FROM generate_series(1, 5000)",
             "INSERT INTO pgtrickle.pgt_refresh_history
                 (pgt_id, data_timestamp, start_time, end_time, action, status,
                  rows_inserted, delta_row_count, merge_strategy_used, was_full_fallback)
@@ -548,6 +548,21 @@ mod tests {
             (avg_full_ms - 180.0).abs() < 0.01,
             "expected recent effective FULL average, got {avg_full_ms}"
         );
+        assert!((avg_diff_ms - 2.0).abs() < 0.01, "{avg_diff_ms}");
+        assert_eq!(sample_count, 10);
+
+        // The newest effective FULL by refresh_id started before the reset.
+        // Five older IDs still qualify beyond the long differential run.
+        Spi::run_with_args(
+            "UPDATE pgtrickle.pgt_refresh_summary
+                SET stats_reset_at = now() - interval '10 minutes'
+              WHERE pgt_id = $1",
+            &[pgt_id.into()],
+        )
+        .expect("reset statistics window");
+        update_cost_model_summary_for_st(pgt_id).expect("refresh summary after reset");
+        let (avg_full_ms, avg_diff_ms, sample_count) = read_cost_summary(pgt_id);
+        assert!((avg_full_ms - 100.0).abs() < 0.01, "{avg_full_ms}");
         assert!((avg_diff_ms - 2.0).abs() < 0.01, "{avg_diff_ms}");
         assert_eq!(sample_count, 10);
 
