@@ -1485,7 +1485,13 @@ pub(crate) fn wrap_bound_delta(
         ));
     };
     for span in [before, after] {
-        crate::dvm::check_no_remaining_placeholders_for(span, "wrap_bound_delta", &["__PGS_"])?;
+        // Upstream stream-table LSN markers contain a lowercase `pgt_` segment.
+        // Check those families explicitly as well as the uppercase markers.
+        crate::dvm::check_no_remaining_placeholders_for(
+            span,
+            "wrap_bound_delta",
+            &["__PGS_", "__PGS_PREV_LSN_pgt_", "__PGS_NEW_LSN_pgt_"],
+        )?;
     }
     Ok([before, bound, after].concat())
 }
