@@ -29195,6 +29195,18 @@
       "observed_light_s": null,
       "observed_full_s": null
     },
+    "e2e_upgrade_tests::test_fresh_batch_token_index": {
+      "allocation": "full_only",
+      "features": "pg18",
+      "harness": "custom E2E container (shared_preload_libraries + logical WAL + bgworker)",
+      "risk_surface": "fresh install catalog index",
+      "assertion": "Fresh install includes valid primary key without redundant secondary index",
+      "isolation": "parallel",
+      "dual_reason": null,
+      "cfg_note": null,
+      "observed_light_s": null,
+      "observed_full_s": null
+    },
     "e2e_upgrade_tests::test_upgrade_ann_epoch_handles_old_catalog_and_rollback": {
       "allocation": "scheduled_only",
       "features": "pg18",
@@ -29333,6 +29345,18 @@
       "harness": "e2e-nightly",
       "risk_surface": "Heavyweight fuzzing, TPC-H/benchmark scale, chaos, or long-running metamorphic checks",
       "assertion": "Extended corpus/metamorphic/scale SLA and convergence oracle",
+      "isolation": "scheduled",
+      "dual_reason": null,
+      "cfg_note": "#[ignore]",
+      "observed_light_s": null,
+      "observed_full_s": null
+    },
+    "e2e_upgrade_tests::test_upgrade_removes_only_original_batch_token_index": {
+      "allocation": "scheduled_only",
+      "features": "pg18",
+      "harness": "e2e-nightly",
+      "risk_surface": "published historical upgrade migration",
+      "assertion": "Upgrade preserves primary index OID and customized or independent index definitions",
       "isolation": "scheduled",
       "dual_reason": null,
       "cfg_note": "#[ignore]",
