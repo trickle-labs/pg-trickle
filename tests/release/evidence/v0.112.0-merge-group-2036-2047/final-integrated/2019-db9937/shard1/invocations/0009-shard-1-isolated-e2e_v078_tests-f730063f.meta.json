@@ -1,0 +1,98 @@
+{
+  "schema": "pg-trickle-test-invocation-v1",
+  "invocation_id": "0009-shard-1-isolated-e2e_v078_tests-f730063f",
+  "seq": 9,
+  "label": "shard-1-isolated-e2e_v078_tests",
+  "runner": "nextest",
+  "run_id": "53301460350",
+  "run_attempt": "1",
+  "commit_sha": "db9937b91bccc10d61cece42dd98b3fe477b61ea",
+  "job_name": "e2e-sensitive-gate",
+  "command": [
+    "cargo",
+    "nextest",
+    "run",
+    "--profile",
+    "ci",
+    "--test",
+    "e2e_v078_tests",
+    "--test-threads",
+    "1",
+    "--retries",
+    "0",
+    "-E",
+    "not test(/^e2e::oracle::/) & not test(/^dvm_fuzz::/)"
+  ],
+  "exit_code": 0,
+  "status": "ok",
+  "error": null,
+  "expected_targets": [],
+  "expected_cases": [],
+  "missing_expected_cases": [],
+  "allow_zero_tests": false,
+  "attempt": 1,
+  "junit_file": "0009-shard-1-isolated-e2e_v078_tests-f730063f.junit.xml",
+  "junit_sha256": "642e657cb7a87f586f953f25c67700069077fc6c8cc2fa97919e41f34bc1bc2a",
+  "counts": {
+    "tests": 5,
+    "passed": 5,
+    "failed": 0,
+    "errors": 0,
+    "skipped": 0,
+    "flaky_reruns": 0
+  },
+  "observed_cases": [
+    {
+      "id": "e2e_v078_tests::test_dvm1_case_in_list_append_only_differential",
+      "classname": "pg_trickle::e2e_v078_tests",
+      "name": "test_dvm1_case_in_list_append_only_differential",
+      "status": "passed",
+      "time": 3.329,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_v078_tests::test_dvm1_case_in_list_mutable_full_fallback",
+      "classname": "pg_trickle::e2e_v078_tests",
+      "name": "test_dvm1_case_in_list_mutable_full_fallback",
+      "status": "passed",
+      "time": 3.187,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_v078_tests::test_dvm2_correlated_aggregate_cte_rewrite",
+      "classname": "pg_trickle::e2e_v078_tests",
+      "name": "test_dvm2_correlated_aggregate_cte_rewrite",
+      "status": "passed",
+      "time": 3.232,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_v078_tests::test_p2_complexity_class_backfill",
+      "classname": "pg_trickle::e2e_v078_tests",
+      "name": "test_p2_complexity_class_backfill",
+      "status": "passed",
+      "time": 3.236,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_v078_tests::test_p4_placeholder_cache_correctness",
+      "classname": "pg_trickle::e2e_v078_tests",
+      "name": "test_p4_placeholder_cache_correctness",
+      "status": "passed",
+      "time": 3.352,
+      "attempts": [
+        "passed"
+      ]
+    }
+  ],
+  "started_at": "2027-01-02T14:11:57.140640+00:00",
+  "completed_at": "2027-01-02T14:12:17.845946+00:00"
+}

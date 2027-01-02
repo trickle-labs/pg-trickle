@@ -1499,28 +1499,28 @@ pub(super) fn parallel_dispatch_tick(
         .filter_map(|(&uid, us)| us.inflight_job_id.map(|jid| (uid, jid)))
         .collect();
 
+    // Decode the entire poll before changing any unit. A failed batch must
+    // never look like vanished jobs or release capacity for a partial result.
+    let ids = inflight_ids.iter().map(|&(_, id)| id).collect();
+    let jobs = match SchedulerJob::poll_by_ids(ids) {
+        Ok(jobs) => jobs,
+        Err(e) => {
+            warning!("pg_trickle: parallel dispatch — job poll failed: {}", e);
+            return;
+        }
+    };
+    // Preserve the original unit order independently of the database row order.
     for (unit_id, job_id) in inflight_ids {
-        let job = match SchedulerJob::get_by_id(job_id) {
-            Ok(Some(j)) => j,
-            Ok(None) => {
-                warning!(
-                    "pg_trickle: parallel dispatch — job {} vanished, treating as failure",
-                    job_id,
-                );
-                if let Some(us) = state.unit_states.get_mut(&unit_id) {
-                    us.inflight_job_id = None;
-                }
-                state.per_db_inflight = state.per_db_inflight.saturating_sub(1);
-                continue;
+        let Some(job) = jobs.get(&job_id) else {
+            warning!(
+                "pg_trickle: parallel dispatch — job {} vanished, treating as failure",
+                job_id,
+            );
+            if let Some(us) = state.unit_states.get_mut(&unit_id) {
+                us.inflight_job_id = None;
             }
-            Err(e) => {
-                warning!(
-                    "pg_trickle: parallel dispatch — error polling job {}: {}",
-                    job_id,
-                    e,
-                );
-                continue; // Try again next tick
-            }
+            state.per_db_inflight = state.per_db_inflight.saturating_sub(1);
+            continue;
         };
 
         if !job.status.is_terminal() {
@@ -1617,16 +1617,16 @@ pub(super) fn parallel_dispatch_tick(
 
                 // Older jobs and other failure paths still need this safety net.
                 // An atomically recorded failure may already have been resumed.
-                if job.status == JobStatus::PermanentFailed && !job.member_failure_recorded {
+                if let Some(failure) = &job.failure {
                     // PERF-5: O(1) lookup via unit_by_id.
                     let unit = eu_dag.unit_by_id(unit_id);
                     if let Some(unit) = unit {
-                        let error_detail = job
+                        let error_detail = failure
                             .outcome_detail
                             .as_deref()
                             .unwrap_or("Refresh failed permanently");
                         for &pgt_id in &unit.member_pgt_ids {
-                            let Some(generation) = job.generation_for_member(pgt_id) else {
+                            let Some(generation) = failure.generation_for_member(pgt_id) else {
                                 warning!(
                                     "pg_trickle: failed job {} lacks recovery fence for member {}",
                                     job_id,
