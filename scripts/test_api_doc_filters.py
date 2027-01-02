@@ -20,6 +20,43 @@ PHASE0_TEST_FUNCTIONS = {
 
 
 class ApiDocFilterTests(unittest.TestCase):
+    def test_named_boolean_guc_defaults_are_cataloged(self) -> None:
+        source = '''
+pub(crate) const TEST_DEFAULT: bool = false;
+
+/// Test setting.
+pub static PGS_TEST: GucSetting<bool> = GucSetting::<bool>::new(TEST_DEFAULT);
+
+fn register() {
+    GucRegistry::define_bool_guc(
+        c"pg_trickle.test",
+        c"Test setting",
+        c"Test setting",
+        &PGS_TEST,
+        GucContext::Sighup,
+        GucFlags::default(),
+    );
+}
+'''
+        with tempfile.TemporaryDirectory(dir=gen_catalogs.REPO_ROOT) as directory:
+            config_dir = Path(directory) / "config"
+            config_dir.mkdir()
+            (config_dir / "test.rs").write_text(source, encoding="utf-8")
+            gucs = gen_catalogs.extract_gucs(config_dir)
+
+        self.assertEqual(
+            [
+                {
+                    "static": "PGS_TEST",
+                    "name": "pg_trickle.test",
+                    "type": "bool",
+                    "default": "false",
+                    "description": "Test setting.",
+                }
+            ],
+            gucs,
+        )
+
     def test_worker_error_probes_are_not_public_api(self) -> None:
         names = {
             "e2e_rethrow_handled_error",

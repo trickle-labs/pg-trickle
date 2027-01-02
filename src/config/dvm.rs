@@ -357,8 +357,11 @@ pub static PGS_AGG_DIFF_CARDINALITY_THRESHOLD: GucSetting<i32> = GucSetting::<i3
 /// large SQL strings to the server log.
 pub static PGS_LOG_DELTA_SQL: GucSetting<bool> = GucSetting::<bool>::new(false);
 
+pub(crate) const LOG_REFRESH_PROFILE_DEFAULT: bool = false;
+
 /// Emit detailed differential refresh timings at INFO level (off by default).
-pub static PGS_LOG_REFRESH_PROFILE: GucSetting<bool> = GucSetting::<bool>::new(false);
+pub static PGS_LOG_REFRESH_PROFILE: GucSetting<bool> =
+    GucSetting::<bool>::new(LOG_REFRESH_PROFILE_DEFAULT);
 
 /// COR-23: Emit structured DVM decision traces for correctness runs.
 ///
