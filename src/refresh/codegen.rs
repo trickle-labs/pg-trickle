@@ -1485,7 +1485,13 @@ pub(crate) fn wrap_bound_delta(
         ));
     };
     for span in [before, after] {
-        crate::dvm::check_no_remaining_placeholders_for(span, "wrap_bound_delta", &["__PGS_"])?;
+        // Upstream stream-table LSN markers contain a lowercase `pgt_` segment.
+        // Check those families explicitly as well as the uppercase markers.
+        crate::dvm::check_no_remaining_placeholders_for(
+            span,
+            "wrap_bound_delta",
+            &["__PGS_", "__PGS_PREV_LSN_pgt_", "__PGS_NEW_LSN_pgt_"],
+        )?;
     }
     Ok([before, bound, after].concat())
 }
@@ -2857,6 +2863,62 @@ mod tests {
             f.set_base_source(oid, lsn.to_string(), "2026-01-01T00:00:00Z".to_string());
         }
         f
+    }
+
+    #[test]
+    fn bind_shared_delta_once_per_execution() {
+        let delta = "__PGS_PREV_LSN_1__ __PGS_NEW_LSN_1__ __PGS_PREV_LSN_1__";
+        let using = format!("({delta})");
+        let merge = format!("USING {using} AS d ON __PGT_PART_PRED__");
+        for lsn in ["0/A", "0/B"] {
+            let prev = make_frontier(&[(1, lsn)]);
+            let new = make_frontier(&[(1, "0/C")]);
+            let bound = resolve_lsn_placeholders(delta, &[1], &prev, &new, &HashSet::new())
+                .expect("complete base window");
+            let statement = wrap_bound_delta(&merge, delta, &bound).unwrap();
+            let source = wrap_bound_delta(&using, delta, &bound).unwrap();
+            let expected = format!("{lsn} 0/C {lsn}");
+            assert_eq!(
+                statement,
+                format!("USING ({expected}) AS d ON __PGT_PART_PRED__")
+            );
+            assert_eq!(source, format!("({expected})"));
+            assert_eq!(bound, expected);
+        }
+    }
+
+    #[test]
+    fn prune_only_exact_ranges_alongside_other_frontiers() {
+        let mut prev = make_frontier(&[(1, "0/A"), (10, "0/B")]);
+        let mut new = make_frontier(&[(1, "0/C"), (10, "0/D")]);
+        prev.set_stream_source(1, "0/E".into(), String::new());
+        new.set_stream_source(1, "0/F".into(), String::new());
+        let sql = "c.lsn > '__PGS_PREV_LSN_1__'::pg_lsn AND c.lsn <= '__PGS_NEW_LSN_1__'::pg_lsn \
+                   __PGS_PREV_LSN_1__ __PGS_NEW_LSN_1__ __PGS_NEW_LSN_10__ __PGS_PREV_LSN_10__ \
+                   __PGS_PREV_LSN_pgt_1__ __PGS_NEW_LSN_pgt_1__";
+        let zero = HashSet::from([1]);
+        let actual = resolve_lsn_placeholders(sql, &[1, 10], &prev, &new, &zero)
+            .expect("mixed complete windows");
+        assert_eq!(
+            actual,
+            "FALSE /* B3-1: zero-change source pruned */ 0/A 0/C 0/D 0/B 0/E 0/F"
+        );
+    }
+
+    #[test]
+    fn reject_incomplete_windows_in_delta_or_wrapper() {
+        let f = Frontier::new();
+        let bind = |sql: &str| resolve_lsn_placeholders(sql, &[1], &f, &f, &HashSet::new());
+        for token in [
+            "__PGS_PREV_LSN_1__",
+            "__PGS_NEW_LSN_1__",
+            "__PGS_PREV_LSN_pgt_1__",
+            "__PGS_NEW_LSN_pgt_1__",
+        ] {
+            assert!(bind(token).is_err());
+            let merge = format!("USING (SELECT 1) AS d ON {token}");
+            assert!(wrap_bound_delta(&merge, "SELECT 1", "SELECT 1").is_err());
+        }
     }
 
     #[test]
