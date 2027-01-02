@@ -716,6 +716,43 @@ async fn run_update_to_null_case(mode: &str) {
         cdc_mode(&db, &source).await.as_deref(),
         Some(expected_mode.as_str())
     );
+    if mode == "wal" {
+        // The scheduler is still paused for both consumers. Inspect a key
+        // move and single-image changes from one transaction before cleanup.
+        let mut tx = db.pool.begin().await.unwrap();
+        for sql in [
+            format!("UPDATE {source} SET id = 2, value = 'moved-key' WHERE id = 1"),
+            format!("INSERT INTO {source} VALUES (3, 'temporary')"),
+            format!("DELETE FROM {source} WHERE id = 3"),
+        ] {
+            sqlx::query(AssertSqlSafe(sql))
+                .execute(&mut *tx)
+                .await
+                .unwrap();
+        }
+        let moved_xid: String = sqlx::query_scalar("SELECT pg_current_xact_id()::xid::text")
+            .fetch_one(&mut *tx)
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+        wait_for_receipt(&db.pool, oid, "ACKNOWLEDGED", "moved-key").await;
+        let images: (String, bool, bool) = sqlx::query_as(AssertSqlSafe(format!(
+            "SELECT string_agg(action::text || id::text, ',' ORDER BY change_id), \
+                    bool_and(source_commit_at IS NOT DISTINCT FROM \
+                        CASE WHEN current_setting('track_commit_timestamp') = 'on' \
+                             THEN pg_xact_commit_timestamp(source_xid) END), \
+                    count(DISTINCT lsn) = 1 \
+             FROM {buffer} WHERE source_xid::text = $1 AND action <> 'S'"
+        )))
+        .bind(moved_xid)
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
+        assert_eq!(images, ("D1,I2,I3,D3".into(), true, true));
+        db.refresh_st(&stream).await;
+        assert_eq!(exact_diff(&db.pool, &stream, &source).await, 0);
+        wait_for_cdc_mode(&db, &source, "WAL").await;
+    }
     eprintln!(
         "[Q1172] capture={expected_mode} xid={xid} result={actual:?} refresh=DIFFERENTIAL parity=exact"
     );
@@ -927,6 +964,21 @@ async fn test_wal_receipt_commit_order_preserves_late_old_lsn_transaction() {
     )
     .await;
     wait_for_exact(&fixture.db.pool, &fixture.stream, &fixture.journal).await;
+    // Final row parity alone would also pass if we replayed these independent
+    // inserts in LSN order. Check the actual inversion in durable receipt order.
+    let order: Vec<(bool, bool)> = sqlx::query_as(
+        "SELECT data LIKE '%early-new-lsn%', \
+                coalesce(lsn < lag(lsn) OVER (ORDER BY receipt_id), false) \
+         FROM pgtrickle.pgt_wal_receipts \
+         WHERE source_relid = $1 AND source_change AND status = 'ACKNOWLEDGED' \
+           AND (data LIKE '%early-new-lsn%' OR data LIKE '%late-old-lsn%') \
+         ORDER BY receipt_id",
+    )
+    .bind(fixture.oid)
+    .fetch_all(&fixture.db.pool)
+    .await
+    .unwrap();
+    assert_eq!(order, [(true, false), (false, true)]);
     // Receipt acknowledgement may precede completion of the asynchronous
     // TRIGGER-to-WAL handoff. Verify eventual WAL mode rather than sampling
     // the transient state at the exact moment the data converges.
@@ -962,7 +1014,8 @@ async fn test_wal_receipt_small_limits_preserve_complete_transactions() {
         let mut tx = fixture.db.pool.begin().await.unwrap();
         for table in [&fixture.source, &fixture.journal] {
             sqlx::query(AssertSqlSafe(format!(
-                "INSERT INTO public.{table} SELECT id, $3 FROM generate_series($1::int, $2::int) id"
+                "INSERT INTO public.{table} SELECT id, $3 \
+                 FROM generate_series($1::int, $2::int) id ORDER BY id"
             )))
             .bind(2 + cycle as i32 * 52)
             .bind(53 + cycle as i32 * 52)
@@ -990,17 +1043,127 @@ async fn test_wal_receipt_small_limits_preserve_complete_transactions() {
                 String::from_utf8_lossy(&logs.stderr)
             );
         }
-        let (messages, pending, commits): (i64, i64, i64) = sqlx::query_as(
-            "SELECT count(*), count(*) FILTER (WHERE status <> 'ACKNOWLEDGED'), \
-             count(*) FILTER (WHERE data LIKE 'COMMIT %') \
-             FROM pgtrickle.pgt_wal_receipts WHERE source_relid = $1 AND source_xid::text = $2",
+        let receipts: Vec<(i64, String, String, bool, String, String)> = sqlx::query_as(
+            "SELECT receipt_id, status, source_xid::text, source_change, data, lsn::text
+             FROM pgtrickle.pgt_wal_receipts \
+             WHERE source_relid = $1 AND source_xid::text = $2 ORDER BY receipt_id",
         )
         .bind(fixture.oid)
-        .bind(xid)
+        .bind(&xid)
+        .fetch_all(&fixture.db.pool)
+        .await
+        .unwrap();
+        assert_eq!(receipts.len(), 106, "limit={limit}: complete transaction");
+        assert!(
+            receipts.windows(2).all(|pair| pair[0].0 < pair[1].0),
+            "limit={limit}: receipt identities must remain ordered"
+        );
+        assert!(
+            receipts.iter().all(|receipt| receipt.1 == "ACKNOWLEDGED"),
+            "limit={limit}: transaction has unacknowledged receipts"
+        );
+        assert!(
+            receipts.iter().all(|receipt| receipt.2 == xid),
+            "limit={limit}: transaction XID changed"
+        );
+        let lsn_ordered: bool = sqlx::query_scalar(
+            "SELECT COALESCE(bool_and(lsn >= previous_lsn), true)
+             FROM (
+                 SELECT lsn, lag(lsn) OVER (ORDER BY receipt_id) AS previous_lsn
+                 FROM pgtrickle.pgt_wal_receipts
+                 WHERE source_relid = $1 AND source_xid::text = $2
+             ) ordered_receipts",
+        )
+        .bind(fixture.oid)
+        .bind(&xid)
         .fetch_one(&fixture.db.pool)
         .await
         .unwrap();
-        assert_eq!((messages, pending, commits), (106, 0, 1), "limit={limit}");
+        assert!(
+            lsn_ordered,
+            "limit={limit}: WAL receipt LSN order regressed"
+        );
+        let (safe_progress, progress_state): (bool, String) = sqlx::query_as(
+            "WITH observed AS (
+                 SELECT d.slot_name::text AS slot_name,
+                        ct.receipt_high_water_lsn::text AS receipt_high_water_lsn,
+                        ct.acknowledged_high_water_lsn::text AS acknowledged_high_water_lsn,
+                        ct.last_consumed_lsn::text AS last_consumed_lsn,
+                        d.decoder_confirmed_lsn::text AS decoder_confirmed_lsn,
+                        s.confirmed_flush_lsn::text AS confirmed_flush_lsn
+                 FROM pgtrickle.pgt_change_tracking ct
+                 JOIN pgtrickle.pgt_dependencies d
+                   ON d.source_relid = ct.source_relid AND d.cdc_mode = 'WAL'
+                 LEFT JOIN pg_replication_slots s ON s.slot_name = d.slot_name
+                 WHERE ct.source_relid = $1
+             ), transaction_receipts AS (
+                 SELECT max(r.lsn) AS max_receipt_lsn
+                 FROM pgtrickle.pgt_wal_receipts r
+                 WHERE r.source_relid = $1 AND r.source_xid::text = $3
+             )
+             SELECT EXISTS (
+                 SELECT 1 FROM observed o CROSS JOIN transaction_receipts t
+                 WHERE o.slot_name = $2
+                   AND o.receipt_high_water_lsn::pg_lsn >= t.max_receipt_lsn
+                   AND o.acknowledged_high_water_lsn::pg_lsn >= t.max_receipt_lsn
+                   AND o.acknowledged_high_water_lsn::pg_lsn <= o.receipt_high_water_lsn::pg_lsn
+                   AND o.last_consumed_lsn = o.acknowledged_high_water_lsn
+                   AND o.decoder_confirmed_lsn::pg_lsn >= t.max_receipt_lsn
+                   AND o.confirmed_flush_lsn::pg_lsn >= o.decoder_confirmed_lsn::pg_lsn
+                   AND o.confirmed_flush_lsn::pg_lsn >= o.acknowledged_high_water_lsn::pg_lsn
+             ),
+             COALESCE((
+                 SELECT jsonb_build_object(
+                     'slot_name', o.slot_name,
+                     'receipt_high_water_lsn', o.receipt_high_water_lsn,
+                     'acknowledged_high_water_lsn', o.acknowledged_high_water_lsn,
+                     'last_consumed_lsn', o.last_consumed_lsn,
+                     'decoder_confirmed_lsn', o.decoder_confirmed_lsn,
+                     'confirmed_flush_lsn', o.confirmed_flush_lsn,
+                     'transaction_max_receipt_lsn', t.max_receipt_lsn::text
+                 )::text
+                 FROM observed o CROSS JOIN transaction_receipts t
+             ), '{}')",
+        )
+        .bind(fixture.oid)
+        .bind(&fixture.slot)
+        .bind(&xid)
+        .fetch_one(&fixture.db.pool)
+        .await
+        .unwrap();
+        assert!(
+            safe_progress,
+            "limit={limit}: XID {xid} on slot {} must be completely received and acknowledged without checked progress outrunning durable receipt visibility; observed={progress_state}",
+            fixture.slot,
+        );
+        assert!(receipts[0].4.starts_with(&format!("BEGIN {xid}")));
+        assert!(!receipts[0].3, "BEGIN is not a source row change");
+        for (offset, receipt) in receipts[1..53].iter().enumerate() {
+            let id = 2 + cycle as i32 * 52 + offset as i32;
+            assert!(receipt.3, "limit={limit}: source row {id} was redacted");
+            assert_eq!(
+                receipt.4,
+                format!(
+                    "table public.{}: INSERT: id[integer]:{id} value[text]:'{token}'",
+                    fixture.source
+                ),
+                "limit={limit}: source receipt order or payload changed"
+            );
+        }
+        for (offset, receipt) in receipts[53..105].iter().enumerate() {
+            let ordinal = offset + 54;
+            assert!(!receipt.3, "limit={limit}: journal WAL must be non-source");
+            assert_eq!(
+                receipt.4,
+                format!("pgtrickle:non-source:{xid}:{ordinal}"),
+                "limit={limit}: non-source receipt order changed"
+            );
+        }
+        assert!(!receipts[105].3, "COMMIT is not a source row change");
+        assert!(
+            receipts[105].4.starts_with(&format!("COMMIT {xid}")),
+            "limit={limit}: transaction COMMIT boundary is missing or belongs to another XID"
+        );
         let reinitialized: bool = fixture.db.query_scalar(&format!(
             "SELECT EXISTS(SELECT 1 FROM pgtrickle.pgt_refresh_history \
              WHERE refresh_id > {before} AND (action IN ('FULL', 'REINITIALIZE') OR was_full_fallback))"
@@ -1008,6 +1171,10 @@ async fn test_wal_receipt_small_limits_preserve_complete_transactions() {
         assert!(
             !reinitialized,
             "limit={limit}: fallback cannot qualify receipt batching"
+        );
+        eprintln!(
+            "[F3] limit={limit} source_oid={} slot={} xid={xid} receipts={receipts:?} progress={progress_state}",
+            fixture.oid, fixture.slot
         );
     }
 }

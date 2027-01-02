@@ -64,12 +64,7 @@ struct PgServer {
 
 impl PgServer {
     async fn start(name: &str, network: &str) -> Self {
-        let configured_image =
-            std::env::var("PGS_E2E_IMAGE").unwrap_or_else(|_| "pg_trickle_e2e:latest".into());
-        let (image, tag) = configured_image
-            .split_once(':')
-            .map(|(image, tag)| (image.to_string(), tag.to_string()))
-            .unwrap_or_else(|| (configured_image, "latest".into()));
+        let (image, tag) = e2e::image::configured();
         let mut command = tokio::process::Command::new("docker");
         command.args([
             "run",

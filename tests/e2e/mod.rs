@@ -33,6 +33,9 @@ mod light;
 #[cfg(feature = "light-e2e")]
 pub use light::E2eDb;
 
+#[cfg_attr(feature = "light-e2e", allow(dead_code))]
+#[path = "../common/e2e_image.rs"]
+pub mod image;
 pub mod oracle;
 pub mod property_support;
 pub mod timescaledb;
@@ -53,10 +56,6 @@ use testcontainers::{
     runners::AsyncRunner,
 };
 
-#[cfg(not(feature = "light-e2e"))]
-const IMAGE_NAME: &str = "pg_trickle_e2e";
-#[cfg(not(feature = "light-e2e"))]
-const IMAGE_TAG: &str = "latest";
 const POSTGRES_INIT_COMPLETE_LOG: &str = "PostgreSQL init process complete; ready for start up.";
 
 // The ordinary ready log can come from the temporary initdb postmaster.
@@ -195,21 +194,6 @@ async fn drop_database_if_exists(admin_cs: &str, db_name: &str) {
         }
     }
     pool.close().await;
-}
-
-#[cfg(not(feature = "light-e2e"))]
-fn e2e_image() -> (String, String) {
-    match std::env::var("PGS_E2E_IMAGE") {
-        Ok(val) if !val.is_empty() => {
-            // Split "name:tag" — default to "latest" if no colon
-            if let Some((name, tag)) = val.split_once(':') {
-                (name.to_string(), tag.to_string())
-            } else {
-                (val, "latest".to_string())
-            }
-        }
-        _ => (IMAGE_NAME.to_string(), IMAGE_TAG.to_string()),
-    }
 }
 
 #[cfg(not(feature = "light-e2e"))]
@@ -717,7 +701,7 @@ async fn shared_container() -> &'static SharedContainer {
                 };
             }
 
-            let (img_name, img_tag) = e2e_image();
+            let (img_name, img_tag) = image::configured();
             assert_docker_image_exists(&img_name, &img_tag).await;
             let run_id = std::env::var("PGT_E2E_RUN_ID").ok();
             // ASan is leak-checked at runtime, so wait for its final TCP listener.
@@ -1034,8 +1018,7 @@ impl E2eDb {
     /// - 256 MB shared memory (`--shm-size`)
     /// - PostgreSQL tuning: `work_mem`, `effective_cache_size`,
     ///   `synchronous_commit = off`, `max_wal_size`
-    /// - `log_min_messages = info` so `[PGS_PROFILE]` lines appear
-    ///   in the container log
+    /// - Differential refresh profiles at INFO level in the container log
     ///
     /// For CPU pinning (further reduces variance), run the benchmark
     /// with Docker CPU constraints externally:
@@ -1095,7 +1078,7 @@ impl E2eDb {
         isolation: IsolationLevel,
         extra_postgres_args: Option<&[&str]>,
     ) -> Self {
-        let (img_name, img_tag) = e2e_image();
+        let (img_name, img_tag) = image::configured();
         assert_docker_image_exists(&img_name, &img_tag).await;
         let run_id = std::env::var("PGT_E2E_RUN_ID").ok();
         let ready = if img_name.contains("_asan") {
@@ -1162,7 +1145,7 @@ impl E2eDb {
 
     /// Internal: start a bench-specific container with SHM and PG tuning.
     async fn new_with_db_bench(db_name: &str) -> Self {
-        let (img_name, img_tag) = e2e_image();
+        let (img_name, img_tag) = image::configured();
         assert_docker_image_exists(&img_name, &img_tag).await;
         let run_id = std::env::var("PGT_E2E_RUN_ID").ok();
         let mut image = GenericImage::new(img_name, img_tag)
@@ -1252,7 +1235,9 @@ impl E2eDb {
             .await;
         db.execute("ALTER SYSTEM SET autovacuum_vacuum_cost_limit = '1000'")
             .await;
-        // Enable INFO logging so [PGS_PROFILE] lines appear in server stderr
+        // Benchmark readers parse both [PGS_PROFILE] and [PGS_VECTOR_AGG].
+        db.execute("ALTER SYSTEM SET pg_trickle.log_refresh_profile = on")
+            .await;
         db.execute("ALTER SYSTEM SET log_min_messages = 'info'")
             .await;
         // Raise the scheduler tick interval to its maximum so the background
@@ -1262,6 +1247,8 @@ impl E2eDb {
         db.execute("ALTER SYSTEM SET pg_trickle.scheduler_interval_ms = '60000'")
             .await;
         db.reload_config_and_wait().await;
+        db.wait_for_setting("pg_trickle.log_refresh_profile", "on")
+            .await;
 
         db
     }

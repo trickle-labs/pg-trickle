@@ -3046,19 +3046,21 @@ fn has_stream_table_source_changes(st: &StreamTableMeta) -> bool {
             // CALCULATED downstreams stall indefinitely because they never
             // detect the "upstream refreshed" signal.
             //
-            // Compare `last_refresh_at` timestamps: if the upstream has
-            // refreshed more recently than we have, we should re-evaluate.
-            // A NoData run on our side advances our own `last_refresh_at`
-            // past the upstream's, preventing re-triggering until the
-            // upstream refreshes again.
+            // A differential apply can consume input without writing output.
+            // In that case last_refresh_at is only a liveness signal. Preserve
+            // the FULL refresh fallback above, including for empty captures.
             let upstream_refreshed_since = Spi::get_one::<bool>(&format!(
                 "SELECT EXISTS ( \
                    SELECT 1 \
                    FROM pgtrickle.pgt_stream_tables upstream \
                    JOIN pgtrickle.pgt_stream_tables us ON us.pgt_id = {my_id} \
                    WHERE upstream.pgt_relid = {up_relid}::oid \
-                     AND upstream.last_refresh_at \
-                         > COALESCE(us.last_refresh_at, '-infinity'::timestamptz) \
+                     AND CASE WHEN upstream.effective_refresh_mode = 'DIFFERENTIAL' \
+                         THEN upstream.data_timestamp > COALESCE(\
+                             us.last_refresh_at, us.data_timestamp, '-infinity'::timestamptz) \
+                         ELSE upstream.last_refresh_at > COALESCE(\
+                             us.last_refresh_at, '-infinity'::timestamptz) \
+                         END \
                  )",
                 my_id = st.pgt_id,
                 up_relid = dep.source_relid.to_u32(),
