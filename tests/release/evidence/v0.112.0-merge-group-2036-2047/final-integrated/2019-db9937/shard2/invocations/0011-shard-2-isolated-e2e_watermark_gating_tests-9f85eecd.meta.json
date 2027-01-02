@@ -1,0 +1,118 @@
+{
+  "schema": "pg-trickle-test-invocation-v1",
+  "invocation_id": "0011-shard-2-isolated-e2e_watermark_gating_tests-9f85eecd",
+  "seq": 11,
+  "label": "shard-2-isolated-e2e_watermark_gating_tests",
+  "runner": "nextest",
+  "run_id": "53301460350",
+  "run_attempt": "1",
+  "commit_sha": "db9937b91bccc10d61cece42dd98b3fe477b61ea",
+  "job_name": "e2e-sensitive-gate",
+  "command": [
+    "cargo",
+    "nextest",
+    "run",
+    "--profile",
+    "ci",
+    "--test",
+    "e2e_watermark_gating_tests",
+    "--test-threads",
+    "1",
+    "--retries",
+    "0",
+    "-E",
+    "(test(=test_advance_watermark_idempotent) | test(=test_advance_watermark_stores_wal_lsn) | test(=test_scheduler_respects_tolerance) | test(=test_scheduler_resumes_after_watermark_alignment) | test(=test_scheduler_resumes_after_watermark_unstuck) | test(=test_scheduler_skips_misaligned_watermark) | test(=test_scheduler_skips_stuck_watermark)) & not test(/^e2e::oracle::/) & not test(/^dvm_fuzz::/)"
+  ],
+  "exit_code": 0,
+  "status": "ok",
+  "error": null,
+  "expected_targets": [],
+  "expected_cases": [],
+  "missing_expected_cases": [],
+  "allow_zero_tests": false,
+  "attempt": 1,
+  "junit_file": "0011-shard-2-isolated-e2e_watermark_gating_tests-9f85eecd.junit.xml",
+  "junit_sha256": "a8858607b80b2efae705b61daf7ba09ca821a6880af31e349e6f9015ff21cfb0",
+  "counts": {
+    "tests": 7,
+    "passed": 7,
+    "failed": 0,
+    "errors": 0,
+    "skipped": 0,
+    "flaky_reruns": 0
+  },
+  "observed_cases": [
+    {
+      "id": "e2e_watermark_gating_tests::test_advance_watermark_idempotent",
+      "classname": "pg_trickle::e2e_watermark_gating_tests",
+      "name": "test_advance_watermark_idempotent",
+      "status": "passed",
+      "time": 3.591,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_watermark_gating_tests::test_advance_watermark_stores_wal_lsn",
+      "classname": "pg_trickle::e2e_watermark_gating_tests",
+      "name": "test_advance_watermark_stores_wal_lsn",
+      "status": "passed",
+      "time": 2.734,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_watermark_gating_tests::test_scheduler_respects_tolerance",
+      "classname": "pg_trickle::e2e_watermark_gating_tests",
+      "name": "test_scheduler_respects_tolerance",
+      "status": "passed",
+      "time": 4.811,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_watermark_gating_tests::test_scheduler_resumes_after_watermark_alignment",
+      "classname": "pg_trickle::e2e_watermark_gating_tests",
+      "name": "test_scheduler_resumes_after_watermark_alignment",
+      "status": "passed",
+      "time": 5.844,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_watermark_gating_tests::test_scheduler_resumes_after_watermark_unstuck",
+      "classname": "pg_trickle::e2e_watermark_gating_tests",
+      "name": "test_scheduler_resumes_after_watermark_unstuck",
+      "status": "passed",
+      "time": 6.88,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_watermark_gating_tests::test_scheduler_skips_misaligned_watermark",
+      "classname": "pg_trickle::e2e_watermark_gating_tests",
+      "name": "test_scheduler_skips_misaligned_watermark",
+      "status": "passed",
+      "time": 5.76,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_watermark_gating_tests::test_scheduler_skips_stuck_watermark",
+      "classname": "pg_trickle::e2e_watermark_gating_tests",
+      "name": "test_scheduler_skips_stuck_watermark",
+      "status": "passed",
+      "time": 6.84,
+      "attempts": [
+        "passed"
+      ]
+    }
+  ],
+  "started_at": "2027-01-02T13:58:03.909705+00:00",
+  "completed_at": "2027-01-02T13:58:44.299083+00:00"
+}

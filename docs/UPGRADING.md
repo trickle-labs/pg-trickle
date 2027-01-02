@@ -78,6 +78,18 @@ WHERE n.nspname = 'pgtrickle_changes'
 
 An empty result means the old notifying function bodies are gone.
 
+## Pending FULL history index (unreleased)
+
+The next migration adds `idx_hist_pgt_completed_full` to find the latest
+five completed FULL samples per stream. It includes differential refreshes
+that used the FULL strategy. Statistics resets, history retention and the
+fallback estimate are unchanged.
+
+Allow time for a scan of `pgtrickle.pgt_refresh_history` during the upgrade.
+The regular index build blocks writes to that table until commit. Quiesce
+refreshes before upgrading and budget disk space and WAL for the index.
+The migration stays in `sql/deferred/` while the package targets 0.111.0.
+
 ## 0.110.0 to 0.111.0 (qualified upgrade path)
 
 The v0.111.0 qualification confirms that its active migration file

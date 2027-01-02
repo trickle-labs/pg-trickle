@@ -1,0 +1,358 @@
+{
+  "schema": "pg-trickle-test-invocation-v1",
+  "invocation_id": "0006-shard-1-isolated-e2e_mixed_scheduling_tests-f1def2ca",
+  "seq": 6,
+  "label": "shard-1-isolated-e2e_mixed_scheduling_tests",
+  "runner": "nextest",
+  "run_id": "53301460350",
+  "run_attempt": "1",
+  "commit_sha": "db9937b91bccc10d61cece42dd98b3fe477b61ea",
+  "job_name": "e2e-sensitive-gate",
+  "command": [
+    "cargo",
+    "nextest",
+    "run",
+    "--profile",
+    "ci",
+    "--test",
+    "e2e_mixed_scheduling_tests",
+    "--test-threads",
+    "1",
+    "--retries",
+    "0",
+    "-E",
+    "not test(/^e2e::oracle::/) & not test(/^dvm_fuzz::/)"
+  ],
+  "exit_code": 0,
+  "status": "ok",
+  "error": null,
+  "expected_targets": [],
+  "expected_cases": [],
+  "missing_expected_cases": [],
+  "allow_zero_tests": false,
+  "attempt": 1,
+  "junit_file": "0006-shard-1-isolated-e2e_mixed_scheduling_tests-f1def2ca.junit.xml",
+  "junit_sha256": "abb70530cb5213484b821cce2437882a2a8259958fff7ec4563f6826f0a4a2ea",
+  "counts": {
+    "tests": 31,
+    "passed": 31,
+    "failed": 0,
+    "errors": 0,
+    "skipped": 0,
+    "flaky_reruns": 0
+  },
+  "observed_cases": [
+    {
+      "id": "e2e_mixed_scheduling_tests::test_mixed_sched_diamond_view_branch_manual",
+      "classname": "pg_trickle::e2e_mixed_scheduling_tests",
+      "name": "test_mixed_sched_diamond_view_branch_manual",
+      "status": "passed",
+      "time": 7.151,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_mixed_scheduling_tests::test_mixed_sched_diamond_view_branch_parallel",
+      "classname": "pg_trickle::e2e_mixed_scheduling_tests",
+      "name": "test_mixed_sched_diamond_view_branch_parallel",
+      "status": "passed",
+      "time": 8.389,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_mixed_scheduling_tests::test_mixed_sched_diamond_view_branch_serial",
+      "classname": "pg_trickle::e2e_mixed_scheduling_tests",
+      "name": "test_mixed_sched_diamond_view_branch_serial",
+      "status": "passed",
+      "time": 8.5,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_mixed_scheduling_tests::test_mixed_sched_midstream_view_chain_manual",
+      "classname": "pg_trickle::e2e_mixed_scheduling_tests",
+      "name": "test_mixed_sched_midstream_view_chain_manual",
+      "status": "passed",
+      "time": 3.373,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_mixed_scheduling_tests::test_mixed_sched_midstream_view_chain_parallel",
+      "classname": "pg_trickle::e2e_mixed_scheduling_tests",
+      "name": "test_mixed_sched_midstream_view_chain_parallel",
+      "status": "passed",
+      "time": 4.821,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_mixed_scheduling_tests::test_mixed_sched_midstream_view_chain_serial",
+      "classname": "pg_trickle::e2e_mixed_scheduling_tests",
+      "name": "test_mixed_sched_midstream_view_chain_serial",
+      "status": "passed",
+      "time": 4.847,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_mixed_scheduling_tests::test_mixed_sched_multi_schema_manual",
+      "classname": "pg_trickle::e2e_mixed_scheduling_tests",
+      "name": "test_mixed_sched_multi_schema_manual",
+      "status": "passed",
+      "time": 3.247,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_mixed_scheduling_tests::test_mixed_sched_multi_schema_parallel",
+      "classname": "pg_trickle::e2e_mixed_scheduling_tests",
+      "name": "test_mixed_sched_multi_schema_parallel",
+      "status": "passed",
+      "time": 4.877,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_mixed_scheduling_tests::test_mixed_sched_multi_schema_serial",
+      "classname": "pg_trickle::e2e_mixed_scheduling_tests",
+      "name": "test_mixed_sched_multi_schema_serial",
+      "status": "passed",
+      "time": 4.788,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_mixed_scheduling_tests::test_mixed_sched_multiple_views_joined_manual",
+      "classname": "pg_trickle::e2e_mixed_scheduling_tests",
+      "name": "test_mixed_sched_multiple_views_joined_manual",
+      "status": "passed",
+      "time": 3.327,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_mixed_scheduling_tests::test_mixed_sched_multiple_views_joined_parallel",
+      "classname": "pg_trickle::e2e_mixed_scheduling_tests",
+      "name": "test_mixed_sched_multiple_views_joined_parallel",
+      "status": "passed",
+      "time": 5.98,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_mixed_scheduling_tests::test_mixed_sched_multiple_views_joined_serial",
+      "classname": "pg_trickle::e2e_mixed_scheduling_tests",
+      "name": "test_mixed_sched_multiple_views_joined_serial",
+      "status": "passed",
+      "time": 5.905,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_mixed_scheduling_tests::test_mixed_sched_nested_views_chain_manual",
+      "classname": "pg_trickle::e2e_mixed_scheduling_tests",
+      "name": "test_mixed_sched_nested_views_chain_manual",
+      "status": "passed",
+      "time": 3.225,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_mixed_scheduling_tests::test_mixed_sched_nested_views_chain_parallel",
+      "classname": "pg_trickle::e2e_mixed_scheduling_tests",
+      "name": "test_mixed_sched_nested_views_chain_parallel",
+      "status": "passed",
+      "time": 4.728,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_mixed_scheduling_tests::test_mixed_sched_nested_views_chain_serial",
+      "classname": "pg_trickle::e2e_mixed_scheduling_tests",
+      "name": "test_mixed_sched_nested_views_chain_serial",
+      "status": "passed",
+      "time": 4.864,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_mixed_scheduling_tests::test_mixed_sched_parallel_sts_same_view_manual",
+      "classname": "pg_trickle::e2e_mixed_scheduling_tests",
+      "name": "test_mixed_sched_parallel_sts_same_view_manual",
+      "status": "passed",
+      "time": 3.472,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_mixed_scheduling_tests::test_mixed_sched_parallel_sts_same_view_parallel",
+      "classname": "pg_trickle::e2e_mixed_scheduling_tests",
+      "name": "test_mixed_sched_parallel_sts_same_view_parallel",
+      "status": "passed",
+      "time": 5.034,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_mixed_scheduling_tests::test_mixed_sched_parallel_sts_same_view_serial",
+      "classname": "pg_trickle::e2e_mixed_scheduling_tests",
+      "name": "test_mixed_sched_parallel_sts_same_view_serial",
+      "status": "passed",
+      "time": 5.036,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_mixed_scheduling_tests::test_mixed_sched_three_layer_chain_manual",
+      "classname": "pg_trickle::e2e_mixed_scheduling_tests",
+      "name": "test_mixed_sched_three_layer_chain_manual",
+      "status": "passed",
+      "time": 3.33,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_mixed_scheduling_tests::test_mixed_sched_three_layer_chain_parallel",
+      "classname": "pg_trickle::e2e_mixed_scheduling_tests",
+      "name": "test_mixed_sched_three_layer_chain_parallel",
+      "status": "passed",
+      "time": 6.144,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_mixed_scheduling_tests::test_mixed_sched_three_layer_chain_serial",
+      "classname": "pg_trickle::e2e_mixed_scheduling_tests",
+      "name": "test_mixed_sched_three_layer_chain_serial",
+      "status": "passed",
+      "time": 5.983,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_mixed_scheduling_tests::test_mixed_sched_transaction_atomicity_manual",
+      "classname": "pg_trickle::e2e_mixed_scheduling_tests",
+      "name": "test_mixed_sched_transaction_atomicity_manual",
+      "status": "passed",
+      "time": 3.274,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_mixed_scheduling_tests::test_mixed_sched_transaction_atomicity_parallel",
+      "classname": "pg_trickle::e2e_mixed_scheduling_tests",
+      "name": "test_mixed_sched_transaction_atomicity_parallel",
+      "status": "passed",
+      "time": 4.866,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_mixed_scheduling_tests::test_mixed_sched_transaction_atomicity_serial",
+      "classname": "pg_trickle::e2e_mixed_scheduling_tests",
+      "name": "test_mixed_sched_transaction_atomicity_serial",
+      "status": "passed",
+      "time": 4.902,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_mixed_scheduling_tests::test_mixed_sched_truncate_propagation_manual",
+      "classname": "pg_trickle::e2e_mixed_scheduling_tests",
+      "name": "test_mixed_sched_truncate_propagation_manual",
+      "status": "passed",
+      "time": 3.319,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_mixed_scheduling_tests::test_mixed_sched_truncate_propagation_parallel",
+      "classname": "pg_trickle::e2e_mixed_scheduling_tests",
+      "name": "test_mixed_sched_truncate_propagation_parallel",
+      "status": "passed",
+      "time": 6.004,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_mixed_scheduling_tests::test_mixed_sched_truncate_propagation_serial",
+      "classname": "pg_trickle::e2e_mixed_scheduling_tests",
+      "name": "test_mixed_sched_truncate_propagation_serial",
+      "status": "passed",
+      "time": 6.041,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_mixed_scheduling_tests::test_mixed_sched_view_upstream_differential_manual",
+      "classname": "pg_trickle::e2e_mixed_scheduling_tests",
+      "name": "test_mixed_sched_view_upstream_differential_manual",
+      "status": "passed",
+      "time": 3.364,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_mixed_scheduling_tests::test_mixed_sched_view_upstream_differential_parallel",
+      "classname": "pg_trickle::e2e_mixed_scheduling_tests",
+      "name": "test_mixed_sched_view_upstream_differential_parallel",
+      "status": "passed",
+      "time": 7.27,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_mixed_scheduling_tests::test_mixed_sched_view_upstream_differential_serial",
+      "classname": "pg_trickle::e2e_mixed_scheduling_tests",
+      "name": "test_mixed_sched_view_upstream_differential_serial",
+      "status": "passed",
+      "time": 7.16,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_mixed_scheduling_tests::test_scheduler_wait_observes_results_without_manual_fallback",
+      "classname": "pg_trickle::e2e_mixed_scheduling_tests",
+      "name": "test_scheduler_wait_observes_results_without_manual_fallback",
+      "status": "passed",
+      "time": 4.221,
+      "attempts": [
+        "passed"
+      ]
+    }
+  ],
+  "started_at": "2027-01-02T14:08:43.978338+00:00",
+  "completed_at": "2027-01-02T14:11:26.223296+00:00"
+}

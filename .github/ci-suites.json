@@ -28103,6 +28103,18 @@
       "observed_light_s": null,
       "observed_full_s": null
     },
+    "e2e_timescaledb_tests::test_timescaledb_legacy_buffer_without_capture_relid_recovers_on_refresh": {
+      "allocation": "scheduled_only",
+      "features": "pg18",
+      "harness": "real TimescaleDB 2.31.2, 2.32.1, and 2.32.3 (PG 18.7) E2E images / release qualification",
+      "risk_surface": "Legacy v0.110.0 hypertable change buffers lacking capture_relid refreshed immediately after extension upgrade without manual rebuild_cdc_triggers()",
+      "assertion": "No undefined-column failure, protected REINITIALIZE for both consumers with independent frontiers, NULL provenance preserved on historical rows, subsequent DIFFERENTIAL resumes, contradictory capture_relid type fails closed",
+      "isolation": "dedicated_instance",
+      "dual_reason": null,
+      "cfg_note": "#[ignore]",
+      "observed_light_s": null,
+      "observed_full_s": null
+    },
     "e2e_timescaledb_recovery_tests::test_timescaledb_transient_historical_chunk_no_ghost_row": {
       "allocation": "scheduled_only",
       "features": "pg18",
