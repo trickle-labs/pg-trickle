@@ -82,10 +82,38 @@ ensure_stub() {
     fi
 }
 
+# With GNU ld 2.44 on Linux arm64, --unresolved-symbols=ignore-all can
+# leave the standalone executable without a dynamic relocation for a backend
+# call. Preloading the stub cannot repair a missing relocation (#1874).
+# Prefer rustc's bundled LLD only for native GNU arm64 unit builds. Cargo
+# combines these target flags with the repository's cfg(target_os="linux")
+# flags. Respect an explicit toolchain choice, including empty overrides.
+configure_unit_linker() {
+    local target=aarch64-unknown-linux-gnu
+    local compiler="${RUSTC:-rustc}" lld_dir
+    [[ "$OS" == Linux && "$(uname -m)" == aarch64 ]] || return 0
+    [[ "${CARGO_BUILD_TARGET:-$target}" == "$target" ]] || return 0
+    if [[ -n "${RUSTFLAGS+x}${CARGO_ENCODED_RUSTFLAGS+x}${CARGO_BUILD_RUSTFLAGS+x}" ||
+          -n "${CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUSTFLAGS+x}${CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER+x}" ]]; then
+        return 0
+    fi
+    if ! "$compiler" -vV | grep -Fxq "host: $target"; then
+        return 0
+    fi
+    lld_dir="$("$compiler" --print sysroot)/lib/rustlib/$target/bin/gcc-ld"
+    if [[ ! -x "$lld_dir/ld.lld" || "$lld_dir" == *[[:space:]]* ]]; then
+        echo "Bundled LLD unavailable for unit tests; using the default linker (see INSTALL.md)." >&2
+        return 0
+    fi
+    echo "Using $lld_dir/ld.lld for Linux arm64 unit tests"
+    export CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUSTFLAGS="-Clink-arg=-B$lld_dir -Clink-arg=-fuse-ld=lld"
+}
+
 # ── Main ──────────────────────────────────────────────────────────────────
 cd "$PROJECT_DIR"
 
 ensure_stub
+configure_unit_linker
 
 # Unit tests are pure Rust and complete in a few seconds.  Run them in one
 # thread because pgrx's test stubs reject concurrent PostgreSQL FFI access.

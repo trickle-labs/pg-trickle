@@ -2590,6 +2590,94 @@ pub fn build_base_table_key_exprs(op: &OpTree, alias: &str) -> Vec<String> {
     }
 }
 
+/// Restrict the old right and unchanged left inputs of a semi/anti join.
+/// Only mandatory equalities are safe. In particular, the null-aware OR
+/// introduced for NOT IN must not restrict either snapshot to changed keys.
+pub(super) fn membership_key_filters(
+    condition: &Expr,
+    left: &OpTree,
+    right: &OpTree,
+    delta_left: &str,
+    delta_right: &str,
+) -> (String, String) {
+    // Keep the column names independent of the aliases in each SELECT.
+    // Require the same built-in type so UNION ALL cannot coerce the keys.
+    let column = |expr: &Expr| {
+        let Expr::ColumnRef {
+            table_alias: Some(alias),
+            column_name,
+        } = expr
+        else {
+            return None;
+        };
+        let source = match (
+            has_source_alias(left, alias),
+            has_source_alias(right, alias),
+        ) {
+            (true, false) => left,
+            (false, true) => right,
+            _ => return None,
+        };
+        let oid = leaf_column_type(source, alias, column_name)?;
+        if oid >= pgrx::pg_sys::FirstNormalObjectId {
+            return None;
+        }
+        match rewrite_expr_for_join(expr, left, "dl", right, "dr") {
+            Expr::ColumnRef {
+                table_alias: Some(side),
+                column_name,
+            } => Some((side, column_name, oid)),
+            _ => None,
+        }
+    };
+
+    let mut keys = Vec::new();
+    let mut terms = vec![condition];
+    while let Some(term) = terms.pop() {
+        let Expr::BinaryOp { op, left, right } = term else {
+            continue;
+        };
+        if op.eq_ignore_ascii_case("AND") {
+            terms.push(right);
+            terms.push(left);
+        } else if op == "="
+            && let (Some((a, x, tx)), Some((b, y, ty))) = (column(left), column(right))
+            && tx == ty
+        {
+            match (a.as_str(), b.as_str()) {
+                ("dl", "dr") => keys.push((x, y)),
+                ("dr", "dl") => keys.push((y, x)),
+                _ => {}
+            }
+        }
+    }
+    if keys.is_empty() {
+        return (String::new(), String::new());
+    }
+
+    let columns = |alias: &str, left_side: bool| {
+        keys.iter()
+            .map(|(l, r)| {
+                let name = quote_ident(if left_side { l } else { r });
+                format!("{}.{name}", quote_ident(alias))
+            })
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    let right_key = columns(right.alias(), false);
+    let left_key = columns("__left_current", true);
+    let dl = columns("dl", true);
+    let dr = columns("dr", false);
+    // Keep composite keys together. Separate IN lists admit cross-products.
+    (
+        format!(
+            " WHERE ({right_key}) IN (SELECT {dl} FROM {delta_left} dl \
+             UNION ALL SELECT {dr} FROM {delta_right} dr)"
+        ),
+        format!(" WHERE ({left_key}) IN (SELECT {dr} FROM {delta_right} dr)"),
+    )
+}
+
 /// Extract equi-join key pairs from a condition, with column references
 /// rewritten for the given aliases using the same disambiguation logic
 /// as [`rewrite_join_condition`].

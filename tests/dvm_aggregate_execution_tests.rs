@@ -13,11 +13,88 @@ mod join_plan;
 mod lifecycle;
 #[path = "../src/dvm/operators/nonfinite.rs"]
 mod nonfinite;
+#[path = "../src/refresh/merge/saturation.rs"]
+mod saturation;
 
 use common::TestDb;
 use pg_trickle::dvm::DiffContext;
 use pg_trickle::dvm::parser::{AggExpr, AggFunc, Column, Expr, OpTree, SortExpr};
+use pg_trickle::sql_builder;
 use pg_trickle::version::Frontier;
+
+#[tokio::test]
+async fn test_auto_saturation_probe_bounds_visible_rows() {
+    let db = TestDb::new().await;
+    db.execute("CREATE UNLOGGED TABLE probe_groups (g int) WITH (autovacuum_enabled = false)")
+        .await;
+    let oid = db
+        .query_scalar::<i32>("SELECT 'probe_groups'::regclass::oid::int")
+        .await as u32;
+    let probe = |changes| {
+        saturation::probe_sql(changes, "GROUP BY g", "public", "probe_groups", oid).unwrap()
+    };
+    let stats = "SELECT reltuples::bigint FROM pg_class WHERE oid = 'probe_groups'::regclass";
+    assert!(db.query_scalar::<i64>(stats).await < 0);
+    assert_eq!(db.query_scalar::<i64>(&probe(10)).await, 0);
+    db.execute("ANALYZE probe_groups").await;
+    let mut previous: i64 = 0;
+    for groups in [9, 10, 11, 999, 1000, 1001, 1_000_000] {
+        db.execute(&format!(
+            "INSERT INTO probe_groups SELECT generate_series({previous} + 1, {groups})"
+        ))
+        .await;
+        previous = groups;
+        assert!(db.query_scalar::<i64>(stats).await <= 0);
+        for changes in [10, 1000, i64::MAX] {
+            let seen = db.query_scalar::<i64>(&probe(changes)).await;
+            assert_eq!(seen, groups.min(changes.saturating_add(1)));
+            assert_eq!(
+                (saturation::MIN_GROUPS..=changes).contains(&seen),
+                (10..=changes).contains(&groups)
+            );
+        }
+    }
+
+    // Check work inside the aggregate, not just the single COUNT result row.
+    fn target_scan(plan: &serde_json::Value) -> Option<&serde_json::Value> {
+        if plan["Relation Name"] == "probe_groups" {
+            return Some(plan);
+        }
+        plan["Plans"].as_array()?.iter().find_map(target_scan)
+    }
+
+    let mut tx = db.pool.begin().await.unwrap();
+    sqlx::query("SET LOCAL max_parallel_workers_per_gather = 0")
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    for changes in [10, 1000, i64::MAX] {
+        let sql = probe(changes);
+        let plan: serde_json::Value = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            "EXPLAIN (ANALYZE, BUFFERS, TIMING OFF, FORMAT JSON) {sql}"
+        )))
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+        let scan = target_scan(&plan[0]["Plan"]).expect("missing group scan");
+        let rows = scan["Actual Rows"].as_f64().unwrap();
+        assert_eq!(scan["Actual Loops"].as_f64(), Some(1.0));
+        assert_eq!(rows, previous.min(changes.saturating_add(1)) as f64);
+        eprintln!(
+            "AUTO groups={previous} changes={changes} rows={rows} hits={} reads={} time_ms={}",
+            scan["Shared Hit Blocks"], scan["Shared Read Blocks"], plan[0]["Execution Time"]
+        );
+    }
+
+    tx.commit().await.unwrap();
+
+    // Preserve the positive estimate even if the physical count has since changed.
+    db.execute("ANALYZE probe_groups").await;
+    let estimate = db.query_scalar::<i64>(stats).await;
+    assert!(estimate > 1000);
+    db.execute("INSERT INTO probe_groups VALUES (0)").await;
+    assert_eq!(db.query_scalar::<i64>(&probe(10)).await, estimate);
+}
 
 #[tokio::test]
 async fn test_semantic_sql_controls_reject_predicate_count_payload_and_join_mutants() {

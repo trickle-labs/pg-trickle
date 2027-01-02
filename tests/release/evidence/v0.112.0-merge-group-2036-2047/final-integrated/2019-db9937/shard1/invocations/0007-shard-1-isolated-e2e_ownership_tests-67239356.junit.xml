@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuites name="nextest-run" tests="2" skipped="0" failures="0" errors="0" uuid="cf986156-ad96-416a-830f-60463584dd85" timestamp="2027-01-02T14:11:31.079+00:00" time="13.138">
+    <testsuite name="pg_trickle::e2e_ownership_tests" tests="2" skipped="0" errors="0" failures="0">
+        <testcase name="test_scheduled_full_refresh_non_superuser_owner_with_downstream" classname="pg_trickle::e2e_ownership_tests" timestamp="2027-01-02T14:11:31.080+00:00" time="6.409"/>
+        <testcase name="test_scheduled_union_refresh_without_private_catalog_grants" classname="pg_trickle::e2e_ownership_tests" timestamp="2027-01-02T14:11:37.489+00:00" time="6.729"/>
+    </testsuite>
+</testsuites>

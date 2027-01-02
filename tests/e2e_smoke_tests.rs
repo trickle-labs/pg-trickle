@@ -11,6 +11,32 @@ use e2e::E2eDb;
 
 // ── Container & Extension Loading ──────────────────────────────────────────
 
+#[test]
+fn test_container_start_error_preserves_first_failure() {
+    for detail in [
+        "Docker HTTP 500: failed to bind host port 0.0.0.0:59227/tcp: address already in use",
+        "Bind for 0.0.0.0:59247 failed: port is already allocated",
+        "Ports are not available: exposing port TCP 0.0.0.0:59274",
+    ] {
+        let message = e2e::container_start_error("shared", detail);
+        assert!(message.contains("could not publish the host port"));
+        assert!(!message.contains("image"));
+        assert!(message.ends_with(detail));
+    }
+
+    let missing = "Docker HTTP 404: No such image: pg_trickle_e2e:task";
+    let message = e2e::container_start_error("dedicated", missing);
+    assert!(message.contains("Docker image missing"));
+    assert!(message.ends_with(missing));
+
+    let other = "Docker HTTP 500: mount denied";
+    let message = e2e::container_start_error("bench", other);
+    assert_eq!(
+        message,
+        format!("bench: Container startup failed.\n{other}")
+    );
+}
+
 #[tokio::test]
 async fn test_container_starts_with_extension_image() {
     let db = E2eDb::new().await;
@@ -22,6 +48,21 @@ async fn test_container_starts_with_extension_image() {
         "Expected PostgreSQL 18, got: {}",
         version
     );
+}
+
+#[test]
+fn test_image_reference_preserves_registry_port() {
+    let remote = "registry.example:5000/pg-trickle/e2e";
+    for (reference, name, tag) in [
+        ("pg_trickle_e2e", "pg_trickle_e2e", "latest"),
+        ("pg_trickle_e2e:task", "pg_trickle_e2e", "task"),
+        (remote, remote, "latest"),
+        ("registry.example:5000/pg-trickle/e2e:task", remote, "task"),
+    ] {
+        let (actual_name, actual_tag) = e2e::image::parse(reference);
+        assert_eq!(actual_name, name, "{reference}");
+        assert_eq!(actual_tag, tag, "{reference}");
+    }
 }
 
 #[tokio::test]
@@ -375,4 +416,45 @@ fn test_shared_sql_guard_rejects_cluster_global_alter_system() {
     assert!(!e2e::is_cluster_global_sql(
         "SELECT pgtrickle.refresh_stream_table('st_a')"
     ));
+}
+
+#[tokio::test]
+async fn test_graph_shared_source_keeps_sibling_contracts_and_one_boundary() {
+    let db = E2eDb::new().await.with_extension().await;
+    db.execute("CREATE TABLE graph_src (id int PRIMARY KEY, a int, b int)")
+        .await;
+    for col in ["a", "b"] {
+        db.execute(&format!(
+            "SELECT pgtrickle.create_stream_table(
+                name => 'graph_{col}', query => 'SELECT id, {col} FROM public.graph_src',
+                schedule => '1m', refresh_mode => 'DIFFERENTIAL',
+                orchestration_mode => 'EXTERNAL')"
+        ))
+        .await;
+    }
+    let roots = "ARRAY['public.graph_a'::regclass, 'public.graph_b'::regclass]";
+    let reverse = "ARRAY['public.graph_b'::regclass, 'public.graph_a'::regclass]";
+    let stable: bool = db
+        .query_scalar(&format!(
+            "SELECT x.graph_digest = y.graph_digest AND x.contract = y.contract
+             FROM pgtrickle.graph_contract({roots}) x, pgtrickle.graph_contract({reverse}) y"
+        ))
+        .await;
+    assert!(stable);
+    db.execute("INSERT INTO graph_src VALUES (1, 11, 22)").await;
+    for _ in 0..2 {
+        let proven: bool = db
+            .query_scalar(&format!(
+                "SELECT jsonb_array_length(r.source_boundary->'sources') = 1
+                    AND r.source_boundary #>> '{{sources,0,completeness}}' = 'PROVEN'
+                 FROM pgtrickle.graph_contract({roots}) c
+                 CROSS JOIN LATERAL pgtrickle.refresh_graph_strict({roots}, c.graph_digest) r"
+            ))
+            .await;
+        assert!(proven);
+        db.assert_st_matches_query("graph_a", "SELECT id, a FROM graph_src")
+            .await;
+        db.assert_st_matches_query("graph_b", "SELECT id, b FROM graph_src")
+            .await;
+    }
 }

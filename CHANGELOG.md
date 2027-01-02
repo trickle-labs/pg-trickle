@@ -167,19 +167,35 @@ follows [Semantic Versioning](https://semver.org/) (see
 
 ### Changed
 
+- **Avoid counting every group during small AUTO refreshes.** With fewer than ten changes, pg_trickle skips the group count. When statistics are missing for larger batches, it stops counting as soon as it finds more groups than changes.
+
+- **Choose when to see detailed refresh timings.** Differential refreshes now omit detailed profiling messages by default. Tools that read `[PGS_PROFILE]` or `[PGS_VECTOR_AGG]` can [enable profiling](docs/CONFIGURATION.md#pg_tricklelog_refresh_profile) with `SET pg_trickle.log_refresh_profile = on`. Manual refresh completion messages and refresh history are unchanged.
+
 - **Keep TimescaleDB refreshes current through chunk changes.** For stream tables over hypertables (tables split into time-based chunks), pg_trickle checks that new chunk rows were captured before marking a refresh complete. Healthy chunk rollover stays incremental; populated attachment, removal, or uncertain capture triggers a protected rebuild from current source data. Broader compression lifecycle, conversion, and restore coverage remains under qualification.
 
 - **Filter NULLs in TimescaleDB histograms.** A NULL reading can change bins when the scan order changes. Stream definitions now require `histogram(v, 0, 100, 4) FILTER (WHERE v IS NOT NULL)` or the same filter with your column and bounds. Review and rebuild affected definitions before trusting stored counts. See the [time-series SQL checks](docs/integrations/timescaledb-compatibility.md#time-series-sql-qualification-1665).
 
 ### Fixed
 
+- **Suspend IMMEDIATE streams after native inheritance changes.** Adding or removing an inherited child now suspends affected IMMEDIATE stream tables and requires `resume_stream_table` to rebuild safely, so a manual refresh cannot certify stale source membership ([#1888](https://github.com/trickle-labs/pg-trickle/issues/1888)).
+
+- **Preserve duplicate TopK winners.** Keyless rankings now add and remove individual copies when equal values cross the cutoff. Refresh counts and downstream consumers see the same changes.
+
+- **Count each freshness sample once.** Repeated scheduler checks could erase progress toward a breach or raise an alert too soon. Breach and recovery decisions now count distinct settled refreshes even when the scheduler checks several times between them ([#1918](https://github.com/trickle-labs/pg-trickle/issues/1918)).
+
 - **Keep outer join counts accurate when both tables change.** A refresh could double-count or drop rows when a key gained its first match or lost its last match while another row with that key arrived. Grouped queries now distinguish keys with the same name and aggregate aliases that reuse a key name. Compare existing results with the original query and [reinitialize](docs/SQL_REFERENCE.md#pgtricklereinitialize_stream_table) affected streams only if the source still contains the required history.
 
 - **See when a differential refresh rebuilt the whole table.** The refresh message now reports a full fallback when the engine switches to a full refresh internally.
 
+- **Avoid unnecessary full refreshes after one disk spill.** With spill detection enabled, the inline scheduler now counts temporary blocks written during each MERGE. Earlier spills no longer count toward later clean refreshes ([#1942](https://github.com/trickle-labs/pg-trickle/issues/1942)).
+
+- **Avoid false change notifications.** When a differential refresh processes changes that cancel out and writes no rows, it can now advance its input position without changing the data timestamp, waking dependent streams or sending an outbox summary.
+
 - **Restore health checks for dashboards.** `pgtrickle.health_summary()` now reports the oldest refresh age in seconds and returns NULL when no table has refreshed. This also fixes a missing-column error in the bundled Prometheus query.
 
-- **Refresh grouped expressions by their SELECT alias.** Differential refresh now resolves grouping aliases and keeps aggregate state through HAVING filters on projected groups. It also rescans groups after changes to NULL inputs and recognizes global user-defined aggregates by their resolved calls ([#1665](https://github.com/trickle-labs/pg-trickle/issues/1665)).
+- **See which refreshes recheck MIN and MAX.** Vector refresh profiles now count groups requested for rechecking after deletions and separate finalization from target writes. Log readers should accept `rescan_ms=unavailable` when the check shares a SQL statement ([#1967](https://github.com/trickle-labs/pg-trickle/issues/1967)).
+
+- **Refresh grouped expressions by their SELECT alias.** Differential refresh now resolves grouping aliases and keeps aggregate state through HAVING filters on projected groups. It also rescans groups after changes to NULL inputs and recognizes global user-defined aggregates by their resolved calls ([#1665](https://github.com/trickle-labs/pg-trickle/issues/1665)). Already-stored v0.111.0 grouped-window results can remain stale after installing the fix; follow the [upgrade recovery procedure](docs/UPGRADING.md#existing-stale-grouped-window-results-from-v01110-issue-1881) and reinitialize only when current source data is sufficient to rebuild them.
 
 - **Prevent backend aborts on off-main-thread entry into preloaded executor and utility hooks.** Extensions such as `pg_duckdb` and `pg_ducklake` invoke PostgreSQL's executor from serialized worker threads. The preloaded `ExecutorRun`, `ExecutorFinish`, and `ProcessUtility` hooks now use `#[pg_guard(unsafe_entry_thread)]` to avoid the known `#[pg_guard]` active-thread abort, and share write-window tracking across threads in the backend. Full interoperability with `pg_duckdb` and `pg_ducklake` has not yet been tested end-to-end with those extensions installed ([#1819](https://github.com/trickle-labs/pg-trickle/issues/1819)).
 
