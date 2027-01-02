@@ -1,0 +1,95 @@
+    Blocking waiting for file lock on package cache
+    Blocking waiting for file lock on package cache
+    Blocking waiting for file lock on package cache
+warning: pgrx-pg-sys@0.18.0: In file included from /Users/grove/projects/pg-trickle-pr1889/target/debug/build/pgrx-pg-sys/2e08ef2c0f164459/out/pgrx-cshim.c:15:
+warning: pgrx-pg-sys@0.18.0: In file included from /Users/grove/projects/pg-trickle-pr1889/target/debug/build/pgrx-pg-sys/2e08ef2c0f164459/out/pgrx-cshim-static-pg18.c:1:
+warning: pgrx-pg-sys@0.18.0: In file included from /Users/grove/projects/pg-trickle-pr1889/vendor/pgrx-pg-sys/include/pg18.h:14:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/funcapi.h:21:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/executor/executor.h:17:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/executor/execdesc.h:18:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/nodes/execnodes.h:32:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/access/tupconvert.h:20:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/executor/tuptable.h:18:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/access/htup_details.h:21:
+warning: pgrx-pg-sys@0.18.0: /opt/homebrew/include/postgresql@18/server/storage/bufpage.h:329:44: warning: unused parameter 'page' [-Wunused-parameter]
+warning: pgrx-pg-sys@0.18.0:   329 | PageValidateSpecialPointer(const PageData *page)
+warning: pgrx-pg-sys@0.18.0:       |                                            ^
+warning: pgrx-pg-sys@0.18.0: In file included from /Users/grove/projects/pg-trickle-pr1889/target/debug/build/pgrx-pg-sys/2e08ef2c0f164459/out/pgrx-cshim.c:15:
+warning: pgrx-pg-sys@0.18.0: In file included from /Users/grove/projects/pg-trickle-pr1889/target/debug/build/pgrx-pg-sys/2e08ef2c0f164459/out/pgrx-cshim-static-pg18.c:1:
+warning: pgrx-pg-sys@0.18.0: In file included from /Users/grove/projects/pg-trickle-pr1889/vendor/pgrx-pg-sys/include/pg18.h:14:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/funcapi.h:21:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/executor/executor.h:17:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/executor/execdesc.h:18:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/nodes/execnodes.h:35:
+warning: pgrx-pg-sys@0.18.0: /opt/homebrew/include/postgresql@18/server/lib/ilist.h:537:29: warning: unused parameter 'head' [-Wunused-parameter]
+warning: pgrx-pg-sys@0.18.0:   537 | dlist_next_node(dlist_head *head, dlist_node *node)
+warning: pgrx-pg-sys@0.18.0:       |                             ^
+warning: pgrx-pg-sys@0.18.0: /opt/homebrew/include/postgresql@18/server/lib/ilist.h:547:29: warning: unused parameter 'head' [-Wunused-parameter]
+warning: pgrx-pg-sys@0.18.0:   547 | dlist_prev_node(dlist_head *head, dlist_node *node)
+warning: pgrx-pg-sys@0.18.0:       |                             ^
+warning: pgrx-pg-sys@0.18.0: /opt/homebrew/include/postgresql@18/server/lib/ilist.h:1054:29: warning: unused parameter 'head' [-Wunused-parameter]
+warning: pgrx-pg-sys@0.18.0:  1054 | slist_next_node(slist_head *head, slist_node *node)
+warning: pgrx-pg-sys@0.18.0:       |                             ^
+warning: pgrx-pg-sys@0.18.0: In file included from /Users/grove/projects/pg-trickle-pr1889/target/debug/build/pgrx-pg-sys/2e08ef2c0f164459/out/pgrx-cshim.c:15:
+warning: pgrx-pg-sys@0.18.0: In file included from /Users/grove/projects/pg-trickle-pr1889/target/debug/build/pgrx-pg-sys/2e08ef2c0f164459/out/pgrx-cshim-static-pg18.c:1:
+warning: pgrx-pg-sys@0.18.0: In file included from /Users/grove/projects/pg-trickle-pr1889/vendor/pgrx-pg-sys/include/pg18.h:25:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/access/heapam.h:23:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/access/tableam.h:24:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/storage/read_stream.h:17:
+warning: pgrx-pg-sys@0.18.0: /opt/homebrew/include/postgresql@18/server/storage/bufmgr.h:406:26: warning: unused parameter 'buffer' [-Wunused-parameter]
+warning: pgrx-pg-sys@0.18.0:   406 | BufferGetPageSize(Buffer buffer)
+warning: pgrx-pg-sys@0.18.0:       |                          ^
+warning: pgrx-pg-sys@0.18.0: 5 warnings generated.
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.71s
+     Running tests/e2e_refresh_atomicity_tests.rs (target/debug/build/pg_trickle/1659a58552f3ccbb/out/e2e_refresh_atomicity_tests-1659a58552f3ccbb)
+
+running 14 tests
+test test_refresh_after_apply_failure_rolls_back ... ok
+test test_refresh_auxiliary_state_failure_rolls_back ... ok
+test test_refresh_caller_rollback_preserves_committed_state ... ok
+test test_refresh_concurrent_writer_preserves_next_batch ... ok
+test test_refresh_downstream_capture_failure_rolls_back_and_retries ... ok
+test test_refresh_early_progress_control_is_detected ... ok
+test test_refresh_finalization_failure_rolls_back ... ok
+test test_refresh_manual_ignores_cdc_index_vacuum_lock_and_catches_up ... ok
+test test_refresh_nonfinite_aggregate_keeps_later_writer_for_next_cut ... ok
+test test_refresh_partial_finalization_control_is_detected ... ok
+test test_refresh_prepared_writer_fences_shared_consumers_across_restart ... PGT_BOUNDARY_SEED=20261226
+BEGIN;
+        UPDATE facts SET bucket=2, amount=14 WHERE id=1;
+        SAVEPOINT s; DELETE FROM facts; ROLLBACK TO s;
+        DELETE FROM facts WHERE id=3;
+        INSERT INTO facts VALUES(5,2,14); COMMIT
+fast input_boundary: INSERT INTO facts VALUES(6,1,NULL),(7,2,14)
+earlier writer: CommitBeforeRestart
+PGT_BOUNDARY_SEED=20261226
+BEGIN;
+        UPDATE facts SET bucket=2, amount=14 WHERE id=1;
+        SAVEPOINT s; DELETE FROM facts; ROLLBACK TO s;
+        DELETE FROM facts WHERE id=3;
+        INSERT INTO facts VALUES(5,2,14); COMMIT
+fast input_boundary: INSERT INTO facts VALUES(6,1,NULL),(7,2,14)
+earlier writer: CommitAfterRestart
+PGT_BOUNDARY_SEED=20261226
+BEGIN;
+        UPDATE facts SET bucket=2, amount=14 WHERE id=1;
+        SAVEPOINT s; DELETE FROM facts; ROLLBACK TO s;
+        DELETE FROM facts WHERE id=3;
+        INSERT INTO facts VALUES(5,2,14); COMMIT
+fast input_boundary: INSERT INTO facts VALUES(6,1,NULL),(7,2,14)
+earlier writer: RollbackAfterRestart
+ok
+test test_refresh_savepoint_rollback_preserves_outer_transaction ... ok
+test test_refresh_seeded_shared_consumers_survive_restart ... PGT_BOUNDARY_SEED=20261226
+BEGIN;
+        UPDATE facts SET bucket=2, amount=14 WHERE id=1;
+        SAVEPOINT s; DELETE FROM facts; ROLLBACK TO s;
+        DELETE FROM facts WHERE id=3;
+        INSERT INTO facts VALUES(5,2,14); COMMIT
+fast input_boundary: INSERT INTO facts VALUES(6,1,NULL),(7,2,14)
+earlier writer: NoPreparedWriter
+ok
+test test_refresh_two_callers_publish_one_consistent_result ... ok
+
+test result: ok. 14 passed; 0 failed; 0 ignored; 0 measured; 12 filtered out; finished in 181.61s
+

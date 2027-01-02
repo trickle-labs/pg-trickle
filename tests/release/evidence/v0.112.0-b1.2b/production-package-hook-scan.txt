@@ -1,0 +1,17 @@
+Command: cargo pgrx package --no-default-features --features pg18
+Source: test-source 4ad1e07138f6cbd7e597eb85e34a8c272db4a98f
+Runtime source: 6f35de6 (package version 0.111.0)
+Package library: /private/tmp/pgtrickle-b12b-production-package-4ad1e07/opt/homebrew/lib/postgresql@18/pg_trickle.dylib
+Library SHA-256: 37590325c1ed0c3f0243cb575908c402488c26a3dfaa6003b379c744b99ecc89
+Architecture: Mach-O arm64
+
+Scan: rg -a -n for all four feature-gated B1.2 SQL functions on the generated SQL and shared library:
+  hypertable_proof_test
+  hypertable_retention_candidate_test
+  hypertable_trim_baseline_test
+  hypertable_trim_reconcile_test
+Result: zero matches. All four feature-gated B1.2 SQL test functions are absent from the normal package.
+
+The existing general pg_trickle.test_chaos_for_table and
+pg_trickle.test_chaos_phase GUC strings remain in the normal package. This
+qualification does not claim those existing GUCs are excluded.

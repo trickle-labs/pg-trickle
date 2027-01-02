@@ -472,6 +472,9 @@ pub(crate) fn execute_full_refresh_target(
 /// for the minimum frontier across *all* STs that share each source OID, so
 /// rows that another ST still needs are never deleted.
 pub fn post_full_refresh_cleanup(st: &StreamTableMeta) {
+    if let Some(message) = crate::refresh::test_atomicity_barrier(st, "before_cdc_cleanup", 1) {
+        pgrx::error!("{message}");
+    }
     let change_schema = crate::config::pg_trickle_change_buffer_schema().replace('"', "\"\"");
     let deps = crate::catalog::StDependency::get_for_st(st.pgt_id).unwrap_or_default();
     let source_oids: Vec<u32> = deps
@@ -496,6 +499,9 @@ pub fn post_full_refresh_cleanup(st: &StreamTableMeta) {
     // depending on the same upstream ST) have not yet processed.
     // ST change buffer cleanup happens only in the differential refresh
     // path where the delta SQL actually reads from the change buffer.
+    if let Some(message) = crate::refresh::test_atomicity_barrier(st, "after_cdc_cleanup", 1) {
+        pgrx::error!("{message}");
+    }
 }
 
 /// Poll all FOREIGN_TABLE and MATVIEW dependencies before selecting a new

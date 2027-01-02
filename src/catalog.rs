@@ -3117,9 +3117,37 @@ pub(crate) enum DescendantTopologyStatus {
 /// Outcome of reconciling source descendant topology for a stream table.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum DescendantReconcileOutcome {
-    NoActionNeeded,
-    RequiresReinitialize,
+    NoActionNeeded(Option<serde_json::Value>),
+    RequiresReinitialize(Option<serde_json::Value>),
     Suspended(String),
+}
+
+#[cfg(not(test))]
+fn protected_hypertable_trim_evidence(
+    st: &StreamTableMeta,
+    deps: &[StDependency],
+) -> Result<Option<serde_json::Value>, PgTrickleError> {
+    let mut evidence = Vec::new();
+    for dep in deps.iter().filter(|dep| {
+        dep.source_type == "TABLE"
+            && dep
+                .column_snapshot
+                .as_ref()
+                .is_some_and(|snapshot| snapshot.get("hypertable_trim_baseline").is_some())
+    }) {
+        let Some(value) = protected_hypertable_trim_check(st, dep.source_relid)? else {
+            return Err(PgTrickleError::InvalidArgument(format!(
+                "hypertable TRIM baseline disappeared for source {} during protected reconciliation",
+                dep.source_relid.to_u32()
+            )));
+        };
+        evidence.push(value);
+    }
+    Ok(match evidence.len() {
+        0 => None,
+        1 => evidence.pop(),
+        _ => Some(serde_json::Value::Array(evidence)),
+    })
 }
 
 /// Compute `(removed_oids, added_oids)` between saved and live sorted descendant OID lists.
@@ -3335,6 +3363,35 @@ fn has_pending_hypertable_discontinuity(
     .map(|pending| pending.unwrap_or(false))
 }
 
+/// Detect pending CDC writes captured from a chunk that was already removed
+/// before this consumer ever recorded it in `column_snapshot`.
+#[cfg(not(test))]
+fn has_pending_removed_hypertable_capture(
+    source_relid: pg_sys::Oid,
+    base_lsn: &str,
+) -> Result<bool, PgTrickleError> {
+    let change_schema = crate::config::pg_trickle_change_buffer_schema();
+    let buffer = crate::cdc::buffer_qualified_name_for_oid(&change_schema, source_relid);
+    let mut live_oids = current_hypertable_chunk_oids(source_relid)?;
+    live_oids.push(source_relid.to_u32());
+    live_oids.sort_unstable();
+    live_oids.dedup();
+    let live_oids: Vec<i64> = live_oids.into_iter().map(i64::from).collect();
+    // nosemgrep: rust.spi.get_one_with_args.dynamic-format — the qualified buffer name is built from the configured schema and source OID; values stay bound.
+    Spi::get_one_with_args::<bool>(
+        &format!(
+            "SELECT EXISTS (SELECT 1 FROM {buffer} \
+             WHERE lsn > $1::pg_catalog.pg_lsn \
+               AND action IN ('I', 'U', 'D') \
+               AND capture_relid IS NOT NULL \
+               AND NOT (capture_relid = ANY($2::oid[])))"
+        ),
+        &[base_lsn.into(), live_oids.into()],
+    )
+    .map_err(|e| PgTrickleError::SpiError(e.to_string()))
+    .map(|pending| pending.unwrap_or(false))
+}
+
 #[cfg(not(test))]
 fn added_hypertable_chunks_match_capture(
     source_relid: pg_sys::Oid,
@@ -3412,6 +3469,7 @@ pub(crate) fn partition_snapshot_changed(pgt_id: i64) -> Result<bool, PgTrickleE
                 .unwrap_or_else(|| "0/0".into());
             if !crate::cdc::hypertable_capture_triggers_healthy(dep.source_relid)?
                 || has_pending_hypertable_discontinuity(dep.source_relid, &base_lsn)?
+                || has_pending_removed_hypertable_capture(dep.source_relid, &base_lsn)?
             {
                 return Ok(true);
             }
@@ -3524,6 +3582,10 @@ pub(crate) fn reconcile_source_descendants(
         }
     }
 
+    if let Some(message) = crate::refresh::test_atomicity_barrier(&st, "after_protection", 1) {
+        return Err(PgTrickleError::TestAtomicityFailpoint(message));
+    }
+
     let mut invalidated: Vec<(pg_sys::Oid, Vec<u32>, bool, bool)> = Vec::new();
     let mut chunk_additions_only: Vec<pg_sys::Oid> = Vec::new();
 
@@ -3555,9 +3617,12 @@ pub(crate) fn reconcile_source_descendants(
             // column until `rebuild_cdc_trigger()` runs below.
             let pending_marker = triggers_healthy
                 && has_pending_hypertable_discontinuity(dep.source_relid, &base_lsn)?;
+            let pending_removed_chunk = triggers_healthy
+                && has_pending_removed_hypertable_capture(dep.source_relid, &base_lsn)?;
             continuity_proven = capture_version_ready
                 && triggers_healthy
                 && !pending_marker
+                && !pending_removed_chunk
                 && (!st.is_populated || st.frontier.is_some());
             if continuity_proven && !observation.added_oids.is_empty() {
                 continuity_proven = added_hypertable_chunks_match_capture(
@@ -3602,7 +3667,12 @@ pub(crate) fn reconcile_source_descendants(
                 store_column_snapshot_for_pgt_id(pgt_id, source_relid)?;
             }
         }
-        return Ok(DescendantReconcileOutcome::NoActionNeeded);
+        let trim_evidence = if st.needs_reinit {
+            protected_hypertable_trim_evidence(&st, &deps)?
+        } else {
+            None
+        };
+        return Ok(DescendantReconcileOutcome::NoActionNeeded(trim_evidence));
     }
 
     for (source_relid, removed_oids, needs_cdc_rebuild, wal_on_hypertable) in &invalidated {
@@ -3729,14 +3799,17 @@ pub(crate) fn reconcile_source_descendants(
         return Ok(DescendantReconcileOutcome::Suspended(detail));
     }
 
-    Ok(DescendantReconcileOutcome::RequiresReinitialize)
+    let trim_evidence = protected_hypertable_trim_evidence(&st, &deps)?;
+    Ok(DescendantReconcileOutcome::RequiresReinitialize(
+        trim_evidence,
+    ))
 }
 
 #[cfg(test)]
 pub(crate) fn reconcile_source_descendants(
     _pgt_id: i64,
 ) -> Result<DescendantReconcileOutcome, PgTrickleError> {
-    Ok(DescendantReconcileOutcome::NoActionNeeded)
+    Ok(DescendantReconcileOutcome::NoActionNeeded(None))
 }
 
 /// Promote durable `column_snapshot` baselines after a protected FULL
@@ -3745,6 +3818,8 @@ pub(crate) fn reconcile_source_descendants(
 /// does not trigger repeated reinitializations on subsequent refreshes.
 #[cfg(not(test))]
 pub(crate) fn promote_descendant_snapshots_after_reinit(pgt_id: i64) -> Result<(), PgTrickleError> {
+    let st = StreamTableMeta::get_by_id(pgt_id)?
+        .ok_or_else(|| PgTrickleError::NotFound(format!("stream table {pgt_id}")))?;
     for dep in StDependency::get_for_st(pgt_id)? {
         if dep.source_type != "TABLE" {
             continue;
@@ -3764,8 +3839,157 @@ pub(crate) fn promote_descendant_snapshots_after_reinit(pgt_id: i64) -> Result<(
         {
             store_column_snapshot_for_pgt_id(pgt_id, dep.source_relid)?;
         }
+        if dep.source_type == "TABLE"
+            && dep
+                .column_snapshot
+                .as_ref()
+                .is_some_and(|snapshot| snapshot.get("hypertable_trim_baseline").is_some())
+        {
+            let previous = get_hypertable_trim_baseline(pgt_id, dep.source_relid)
+                .map_err(|error| {
+                    PgTrickleError::InternalError(format!(
+                        "failed to read hypertable TRIM baseline after recovery: {error}"
+                    ))
+                })?
+                .ok_or_else(|| {
+                    PgTrickleError::InvalidArgument(
+                        "hypertable TRIM baseline disappeared during protected recovery".into(),
+                    )
+                })?;
+            let query_hash = compute_defining_query_hash(&st.defining_query);
+            if previous.source_oid != dep.source_relid.to_u32() || previous.query_hash != query_hash
+            {
+                return Err(PgTrickleError::InvalidArgument(
+                    "hypertable TRIM source or grouping query changed during protected recovery"
+                        .into(),
+                ));
+            }
+            // Do not promote TRIM metadata after an ordinary live-source rebuild.
+            let proof = protected_hypertable_trim_check(&st, dep.source_relid)?;
+            if proof
+                .as_ref()
+                .and_then(|evidence| evidence.pointer("/group_proof/status"))
+                .and_then(serde_json::Value::as_str)
+                != Some("qualified")
+            {
+                continue;
+            }
+            let (baseline, _) = crate::refresh::with_stream_owner(&st, || {
+                let (_, layout, _) =
+                    crate::dvm::retention::hypertable::backend::observe_current_protected(
+                        dep.source_relid,
+                        &st.defining_query,
+                    )?;
+                Ok((layout.topology_baseline(query_hash, previous.cutoff), ()))
+            })
+            .map_err(|error| {
+                PgTrickleError::InternalError(format!(
+                    "failed to observe protected hypertable TRIM baseline after recovery: {error}"
+                ))
+            })?;
+            if let Some(message) =
+                crate::refresh::test_atomicity_barrier(&st, "before_baseline_promotion", 1)
+            {
+                return Err(PgTrickleError::TestAtomicityFailpoint(message));
+            }
+            store_hypertable_trim_baseline(pgt_id, dep.source_relid, &baseline).map_err(
+                |error| {
+                    PgTrickleError::InternalError(format!(
+                        "failed to promote hypertable TRIM baseline after recovery: {error}"
+                    ))
+                },
+            )?;
+            if let Some(message) =
+                crate::refresh::test_atomicity_barrier(&st, "after_baseline_promotion", 1)
+            {
+                return Err(PgTrickleError::TestAtomicityFailpoint(message));
+            }
+        }
     }
     Ok(())
+}
+
+/// Revalidate an enabled internal hypertable TRIM baseline under the source locks
+/// already held by `reconcile_source_descendants`.
+#[cfg(not(test))]
+pub(crate) fn protected_hypertable_trim_check(
+    st: &StreamTableMeta,
+    source_oid: pg_sys::Oid,
+) -> Result<Option<serde_json::Value>, PgTrickleError> {
+    let Some(baseline) = get_hypertable_trim_baseline(st.pgt_id, source_oid)? else {
+        return Ok(None);
+    };
+    let query_hash = compute_defining_query_hash(&st.defining_query);
+    let (members, layout, group) = crate::refresh::with_stream_owner(st, || {
+        crate::dvm::retention::hypertable::backend::observe_current_protected(
+            source_oid,
+            &st.defining_query,
+        )
+    })?;
+    let current = layout.topology_baseline(query_hash, baseline.cutoff);
+    let comparison = layout.compare(&baseline, query_hash);
+    let (added, removed, changed, proof, changed_topology) = match comparison {
+        Ok(delta) => {
+            let proof = layout.prove_removed_groups(group, baseline.cutoff, &delta);
+            let changed_topology =
+                !delta.added.is_empty() || !delta.removed.is_empty() || !delta.changed.is_empty();
+            (
+                serde_json::json!(delta.added),
+                serde_json::to_value(&delta.removed)
+                    .map_err(|e| PgTrickleError::InternalError(e.to_string()))?,
+                serde_json::json!(delta.changed),
+                match proof {
+                    Ok(proof) => serde_json::json!({
+                        "status": "qualified",
+                        "removed_members": proof.removed.len(),
+                        "covered_ranges": proof.covered_ranges,
+                    }),
+                    Err(error) => serde_json::json!({
+                        "status": "incomplete",
+                        "reason": format!("{error:?}"),
+                    }),
+                },
+                changed_topology,
+            )
+        }
+        Err(error) => (
+            serde_json::json!([]),
+            serde_json::json!([]),
+            serde_json::json!([]),
+            serde_json::json!({"status": "incomplete", "reason": format!("{error:?}")}),
+            true,
+        ),
+    };
+    let evidence = serde_json::json!({
+        "source_oid": source_oid.to_u32(),
+        "baseline_members": baseline.members.len(),
+        "current_members": members.len(),
+        "current_member_oids": members,
+        "previous_ranges": baseline.members,
+        "current_ranges": current.members,
+        "cutoff": baseline.cutoff,
+        "added": added,
+        "removed": removed,
+        "changed": changed,
+        "group_proof": proof,
+        "protection": "PR 2 source-root ACCESS SHARE and parent-first topology SHARE UPDATE EXCLUSIVE locks remain held; capture-function FOR SHARE follows the existing CDC mode",
+        "transaction_isolation": "READ COMMITTED",
+        "strategy": "PROTECTED_REINITIALIZE",
+        "strategy_reason": if changed_topology {
+            "logical membership changed after the previous result; source removal has no pre-removal CDC catch-up witness"
+        } else {
+            "the existing source or capture recovery gate selected a protected reinitialization"
+        },
+    });
+    Ok(Some(evidence))
+}
+
+#[cfg(test)]
+pub(crate) fn protected_hypertable_trim_check(
+    _st: &StreamTableMeta,
+    _source_oid: pg_sys::Oid,
+) -> Result<Option<serde_json::Value>, PgTrickleError> {
+    Ok(None)
 }
 
 #[cfg(test)]
@@ -3822,7 +4046,10 @@ pub fn store_column_snapshot_for_pgt_id(
                                         column_snapshot->'partition_retention', true) \
                ELSE $1 END) \
                || CASE WHEN column_snapshot->>'partition_auto_disabled' = 'true' \
-                  THEN pg_catalog.jsonb_build_object('partition_auto_disabled', true) ELSE '{}'::jsonb END, \
+                  THEN pg_catalog.jsonb_build_object('partition_auto_disabled', true) ELSE '{}'::jsonb END \
+               || CASE WHEN column_snapshot ? 'hypertable_trim_baseline' \
+                  THEN pg_catalog.jsonb_build_object('hypertable_trim_baseline', \
+                       column_snapshot->'hypertable_trim_baseline') ELSE '{}'::jsonb END, \
              schema_fingerprint = $2 \
          WHERE pgt_id = $3 AND source_relid = $4",
         &[
@@ -3833,6 +4060,89 @@ pub fn store_column_snapshot_for_pgt_id(
         ],
     )
     .map_err(|e| PgTrickleError::SpiError(format!("Failed to store column snapshot: {e}")))
+}
+
+/// Store a per-consumer hypertable topology baseline with the refresh state.
+#[cfg(not(test))]
+pub(crate) fn store_hypertable_trim_baseline(
+    pgt_id: i64,
+    source_oid: pg_sys::Oid,
+    baseline: &crate::dvm::retention::hypertable::TopologyBaseline,
+) -> Result<(), PgTrickleError> {
+    let value = pgrx::JsonB(
+        serde_json::to_value(baseline)
+            .map_err(|e| PgTrickleError::InternalError(format!("serialize TRIM baseline: {e}")))?,
+    );
+    let updated = Spi::connect_mut(|client| {
+        let mut rows = client
+            .update(
+                "UPDATE pgtrickle.pgt_dependencies \
+                 SET column_snapshot = pg_catalog.jsonb_set(COALESCE(column_snapshot, '{}'::jsonb), \
+                     '{hypertable_trim_baseline}', $3, true) \
+                 WHERE pgt_id = $1 AND source_relid = $2 \
+                 RETURNING pgt_id",
+                None,
+                &[pgt_id.into(), source_oid.into(), value.into()],
+            )
+            .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
+        Ok(rows.next().is_some())
+    })?;
+    if !updated {
+        return Err(PgTrickleError::NotFound(format!(
+            "hypertable TRIM baseline dependency {pgt_id}/{}",
+            source_oid.to_u32()
+        )));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+pub(crate) fn store_hypertable_trim_baseline(
+    _pgt_id: i64,
+    _source_oid: pg_sys::Oid,
+    _baseline: &crate::dvm::retention::hypertable::TopologyBaseline,
+) -> Result<(), PgTrickleError> {
+    Ok(())
+}
+
+/// Read the optional per-consumer baseline without treating absence as empty membership.
+#[cfg(not(test))]
+pub(crate) fn get_hypertable_trim_baseline(
+    pgt_id: i64,
+    source_oid: pg_sys::Oid,
+) -> Result<Option<crate::dvm::retention::hypertable::TopologyBaseline>, PgTrickleError> {
+    let value = Spi::connect(|client| {
+        let mut rows = client
+            .select(
+                "SELECT column_snapshot->'hypertable_trim_baseline' \
+                 FROM pgtrickle.pgt_dependencies WHERE pgt_id = $1 AND source_relid = $2 \
+                   AND column_snapshot ? 'hypertable_trim_baseline'",
+                None,
+                &[pgt_id.into(), source_oid.into()],
+            )
+            .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
+        let Some(row) = rows.next() else {
+            return Ok(None);
+        };
+        row.get::<pgrx::JsonB>(1)
+            .map(|value| value.map(|value| value.0))
+            .map_err(|e| PgTrickleError::SpiError(e.to_string()))
+    })?;
+    value
+        .map(|value| {
+            serde_json::from_value(value).map_err(|e| {
+                PgTrickleError::InvalidArgument(format!("invalid hypertable TRIM baseline: {e}"))
+            })
+        })
+        .transpose()
+}
+
+#[cfg(test)]
+pub(crate) fn get_hypertable_trim_baseline(
+    _pgt_id: i64,
+    _source_oid: pg_sys::Oid,
+) -> Result<Option<crate::dvm::retention::hypertable::TopologyBaseline>, PgTrickleError> {
+    Ok(None)
 }
 
 /// Test-only stub.

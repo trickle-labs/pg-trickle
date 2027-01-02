@@ -3969,8 +3969,25 @@ fn execute_scheduled_refresh(
     // event hook that might have been missed around backup/restore or internal
     // chunk drop/detach. Never downgrade a failed topology check to NO_DATA.
     match crate::catalog::reconcile_source_descendants(st.pgt_id) {
-        Ok(crate::catalog::DescendantReconcileOutcome::NoActionNeeded) => {}
-        Ok(crate::catalog::DescendantReconcileOutcome::RequiresReinitialize) => {
+        Ok(crate::catalog::DescendantReconcileOutcome::NoActionNeeded(trim_evidence)) => {
+            if let Some(evidence) = trim_evidence {
+                log!(
+                    "pg_trickle: protected hypertable TRIM recovery selected for {}.{}; sources={} strategy=PROTECTED_REINITIALIZE",
+                    st.pgt_schema,
+                    st.pgt_name,
+                    evidence.as_array().map_or(1, Vec::len)
+                );
+            }
+        }
+        Ok(crate::catalog::DescendantReconcileOutcome::RequiresReinitialize(trim_evidence)) => {
+            if let Some(evidence) = trim_evidence {
+                log!(
+                    "pg_trickle: protected hypertable TRIM recovery selected for {}.{}; sources={} strategy=PROTECTED_REINITIALIZE reason=topology_or_capture_invalidated",
+                    st.pgt_schema,
+                    st.pgt_name,
+                    evidence.as_array().map_or(1, Vec::len)
+                );
+            }
             if let Err(e) = StreamTableMeta::mark_for_reinitialize(st.pgt_id) {
                 pgrx::warning!("pg_trickle: cannot recover partition/chunk ancestry: {e}");
                 return RefreshOutcome::RetryableFailure;

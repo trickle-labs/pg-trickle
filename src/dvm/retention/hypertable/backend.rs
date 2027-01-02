@@ -110,6 +110,16 @@ pub(crate) fn inspect(
     query: &str,
     cut: RetentionBound,
 ) -> Result<AlignedPrefix, PgTrickleError> {
+    let (layout, group) = observe_layout(source, members, query)?;
+    let proof = |e: Rejection| invalid(&format!("source {source:?}: {e:?}"));
+    layout.analyze(group, cut).map_err(proof)
+}
+
+fn observe_layout(
+    source: pg_sys::Oid,
+    members: &[u32],
+    query: &str,
+) -> Result<(Layout, super::Group), PgTrickleError> {
     let spi = |e: pgrx::spi::Error| PgTrickleError::SpiError(format!("hypertable {source:?}: {e}"));
     let proof = |e: Rejection| invalid(&format!("source {source:?}: {e:?}"));
     let layout = super::super::with_retention_guc_scope(|| {
@@ -147,7 +157,27 @@ pub(crate) fn inspect(
                 .map_err(proof)?
         }
     };
-    layout.analyze(group, cut).map_err(proof)
+    Ok((layout, group))
+}
+
+/// Read typed logical ranges after the caller has established topology protection.
+pub(crate) fn observe_current_protected(
+    source: pg_sys::Oid,
+    query: &str,
+) -> Result<(Vec<u32>, Layout, super::Group), PgTrickleError> {
+    let read_committed = Spi::get_one::<bool>(
+        "SELECT pg_catalog.current_setting('transaction_isolation') = 'read committed'",
+    )
+    .map_err(|error| PgTrickleError::SpiError(error.to_string()))?
+    .unwrap_or(false);
+    if !read_committed {
+        return Err(invalid(
+            "protected hypertable reconciliation requires READ COMMITTED",
+        ));
+    }
+    let members = crate::catalog::current_hypertable_chunk_oids(source)?;
+    let (layout, group) = observe_layout(source, &members, query)?;
+    Ok((members, layout, group))
 }
 
 /// Build a candidate from the same current logical membership used by CDC
@@ -212,4 +242,76 @@ fn hypertable_retention_candidate_test(pgt_id: i64, cutoff: pgrx::JsonB) -> Stri
         ))
     })();
     result.unwrap_or_else(|error| format!("rejected: {error}"))
+}
+
+/// Install only the internal per-consumer topology baseline used by Stage B1 tests.
+#[cfg(feature = "e2e-unsafe-test-hooks")]
+#[pgrx::pg_extern(schema = "pgtrickle")]
+fn hypertable_trim_baseline_test(pgt_id: i64, cutoff: pgrx::JsonB) -> String {
+    let result = (|| -> Result<String, PgTrickleError> {
+        let cutoff: RetentionBound = serde_json::from_value(cutoff.0)
+            .map_err(|error| invalid(&format!("invalid test cutoff: {error}")))?;
+        crate::api::alter::lock_alter_target(pgt_id)?;
+        let st = crate::catalog::StreamTableMeta::get_by_id(pgt_id)?
+            .ok_or_else(|| PgTrickleError::NotFound(format!("stream table {pgt_id}")))?;
+        let source = crate::dvm::retention::retention_source(&st)?;
+        if !crate::cdc::is_timescaledb_hypertable(source)? {
+            return Err(invalid("baseline test requires an authentic hypertable"));
+        }
+        if !matches!(
+            crate::catalog::reconcile_source_descendants(pgt_id)?,
+            crate::catalog::DescendantReconcileOutcome::NoActionNeeded(_)
+        ) {
+            return Err(invalid("result must be current before baseline capture"));
+        }
+        let query_hash = crate::catalog::compute_defining_query_hash(&st.defining_query);
+        let baseline = crate::refresh::with_stream_owner(&st, || {
+            let (_, layout, group) = observe_current_protected(source, &st.defining_query)?;
+            layout.analyze(group, cutoff).map_err(|error| {
+                invalid(&format!(
+                    "cutoff is not a complete current group boundary: {error:?}"
+                ))
+            })?;
+            Ok(layout.topology_baseline(query_hash, cutoff))
+        })?;
+        crate::catalog::store_hypertable_trim_baseline(pgt_id, source, &baseline)?;
+        Ok(format!(
+            "baseline source={} hypertable={} dimension={} members={}",
+            baseline.source_oid,
+            baseline.hypertable_id,
+            baseline.dimension_id,
+            baseline.members.len()
+        ))
+    })();
+    result.unwrap_or_else(|error| format!("rejected: {error}"))
+}
+
+/// Execute the ordinary protected refresh path and return its Stage B1 evidence.
+#[cfg(feature = "e2e-unsafe-test-hooks")]
+#[pgrx::pg_extern(schema = "pgtrickle")]
+fn hypertable_trim_reconcile_test(pgt_id: i64) -> pgrx::JsonB {
+    let result = (|| -> Result<serde_json::Value, PgTrickleError> {
+        crate::api::alter::lock_alter_target(pgt_id)?;
+        let st = crate::catalog::StreamTableMeta::get_by_id(pgt_id)?
+            .ok_or_else(|| PgTrickleError::NotFound(format!("stream table {pgt_id}")))?;
+        let source_oids = crate::api::refresh_ops::get_source_oids_for_manual_refresh(pgt_id)?;
+        let refreshed =
+            crate::refresh::with_refresh_context(crate::refresh::RefreshContext::manual(), || {
+                crate::api::refresh_ops::execute_manual_refresh(
+                    &st,
+                    &st.pgt_schema,
+                    &st.pgt_name,
+                    &source_oids,
+                )
+            })?;
+        Ok(serde_json::json!({
+            "action": refreshed.action,
+            "history_action": format!("{:?}", refreshed.history_action),
+            "trim_reconciliation": refreshed.trim_reconciliation,
+        }))
+    })();
+    match result {
+        Ok(value) => pgrx::JsonB(value),
+        Err(error) => pgrx::error!("hypertable protected TRIM test: {error}"),
+    }
 }

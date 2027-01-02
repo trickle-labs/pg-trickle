@@ -1,0 +1,314 @@
+pkg_0_110_0_so_sha256=7655a1644737c6dd4a7c2e709edd94b170014a30ec78b7009cce344cad4d827e
+pkg_cand_0_111_0_so_sha256=7c0eff0d3999be87d42514c95c5c4f3f3a4ea728b77b718e7bb595782de1248d
+=== ORDERING: A (ts_then_pgt) ===
+CREATE DATABASE
+CREATE EXTENSION
+INFO:  pg_trickle extension loaded; checking for orphaned catalog entries to restore...
+WARNING:  Failed to automatically restore stream tables: invalid argument: pgtrickle.restore_stream_tables() is disabled: logical restore requires protected reinitialization/reconciliation of stream-table storage, dependencies, CDC state, frontiers, and ownership before refreshes may resume
+CREATE EXTENSION
+           ?column?            
+-------------------------------
+ start_versions=2.31.2/0.110.0
+(1 row)
+
+CREATE SCHEMA
+CREATE TABLE
+ create_hypertable 
+-------------------
+ (1,t)
+(1 row)
+
+INSERT 0 2
+WARNING:  pg_trickle: DIFFERENTIAL mode with group-rescan aggregates [s]. These aggregates re-scan affected groups from source data on each refresh. This is correct but may be slower than algebraic aggregates (COUNT, SUM, AVG). Use FULL mode if group-rescan performance is unacceptable, or replace with algebraic alternatives where possible.
+WARNING:  [pg_trickle] SOURCE_IDENTITY_INADEQUATE: Source table ord.events has no PRIMARY KEY; change identity falls back to content hashing. HINT: Add a stable PRIMARY KEY or suitable replica identity for reliable, faster maintenance.
+NOTICE:  publication "pgtrickle_cdc_f04109aa2dff3ac5" does not exist, skipping
+INFO:  Stream table ord.cons_a created (pgt_id=1, mode=DIFFERENTIAL, initialized=true)
+ create_stream_table 
+---------------------
+ 
+(1 row)
+
+WARNING:  pg_trickle: DIFFERENTIAL mode with group-rescan aggregates [s]. These aggregates re-scan affected groups from source data on each refresh. This is correct but may be slower than algebraic aggregates (COUNT, SUM, AVG). Use FULL mode if group-rescan performance is unacceptable, or replace with algebraic alternatives where possible.
+WARNING:  [pg_trickle] SOURCE_IDENTITY_INADEQUATE: Source table ord.events has no PRIMARY KEY; change identity falls back to content hashing. HINT: Add a stable PRIMARY KEY or suitable replica identity for reliable, faster maintenance.
+NOTICE:  publication "pgtrickle_cdc_f04109aa2dff3ac5" does not exist, skipping
+INFO:  Stream table ord.cons_b created (pgt_id=2, mode=DIFFERENTIAL, initialized=true)
+ create_stream_table 
+---------------------
+ 
+(1 row)
+
+INFO:  Stream table ord.downstream created (pgt_id=3, mode=DIFFERENTIAL, initialized=true)
+ create_stream_table 
+---------------------
+ 
+(1 row)
+
+INSERT 0 1
+NOTICE:  table "__pgt_cdc_1_19731" does not exist, skipping
+NOTICE:  table "__pgt_delta_1" does not exist, skipping
+NOTICE:  table "__pgt_pre_1" does not exist, skipping
+INFO:  [PGS_PROFILE] explicit_dml: materialize=6.48ms delete=1.21ms(0) update=0.78ms(1) insert=0.17ms(0) for ord.cons_a
+INFO:  [PGS_PROFILE] decision=5.72ms generate+build=4.26ms merge_exec=33.92ms cleanup_enqueue=0.38ms total=44.29ms affected=1 phantom_cleanup=0 delta_est=1 mode=INCR path=cache_miss hints=none strategy=explicit_dml
+INFO:  Stream table ord.cons_a refreshed (DIFFERENTIAL: +1 -0)
+ refresh_stream_table 
+----------------------
+ 
+(1 row)
+
+INFO:  pg_trickle: function public.time_bucket(interval,timestamp without time zone) changed, marking 2 stream table(s) for reinit
+INFO:  pg_trickle: function public.time_bucket(interval,timestamp with time zone) changed, marking 2 stream table(s) for reinit
+INFO:  pg_trickle: function public.time_bucket(interval,pg_catalog.date) changed, marking 2 stream table(s) for reinit
+INFO:  pg_trickle: function public.time_bucket(interval,pg_catalog.uuid) changed, marking 2 stream table(s) for reinit
+INFO:  pg_trickle: function public.time_bucket(interval,timestamp without time zone,timestamp without time zone) changed, marking 2 stream table(s) for reinit
+INFO:  pg_trickle: function public.time_bucket(interval,timestamp with time zone,timestamp with time zone) changed, marking 2 stream table(s) for reinit
+INFO:  pg_trickle: function public.time_bucket(interval,pg_catalog.date,pg_catalog.date) changed, marking 2 stream table(s) for reinit
+INFO:  pg_trickle: function public.time_bucket(interval,pg_catalog.uuid,timestamp with time zone) changed, marking 2 stream table(s) for reinit
+INFO:  pg_trickle: function public.time_bucket(interval,timestamp without time zone,interval) changed, marking 2 stream table(s) for reinit
+INFO:  pg_trickle: function public.time_bucket(interval,timestamp with time zone,interval) changed, marking 2 stream table(s) for reinit
+INFO:  pg_trickle: function public.time_bucket(interval,pg_catalog.date,interval) changed, marking 2 stream table(s) for reinit
+INFO:  pg_trickle: function public.time_bucket(interval,pg_catalog.uuid,interval) changed, marking 2 stream table(s) for reinit
+INFO:  pg_trickle: function public.time_bucket(interval,timestamp with time zone,pg_catalog.text,timestamp with time zone,interval) changed, marking 2 stream table(s) for reinit
+INFO:  pg_trickle: function public.time_bucket(interval,pg_catalog.uuid,pg_catalog.text,timestamp with time zone,interval) changed, marking 2 stream table(s) for reinit
+INFO:  pg_trickle: function public.time_bucket(smallint,smallint) changed, marking 2 stream table(s) for reinit
+INFO:  pg_trickle: function public.time_bucket(integer,integer) changed, marking 2 stream table(s) for reinit
+INFO:  pg_trickle: function public.time_bucket(bigint,bigint) changed, marking 2 stream table(s) for reinit
+INFO:  pg_trickle: function public.time_bucket(smallint,smallint,smallint) changed, marking 2 stream table(s) for reinit
+INFO:  pg_trickle: function public.time_bucket(integer,integer,integer) changed, marking 2 stream table(s) for reinit
+INFO:  pg_trickle: function public.time_bucket(bigint,bigint,bigint) changed, marking 2 stream table(s) for reinit
+ALTER EXTENSION
+          ?column?           
+-----------------------------
+ mid_versions=2.32.3/0.110.0
+(1 row)
+
+ALTER EXTENSION
+NOTICE:  trigger "pg_trickle_cdc_ins_f04109aa2dff3ac5" for relation "ord.events" does not exist, skipping
+NOTICE:  trigger "pg_trickle_cdc_upd_f04109aa2dff3ac5" for relation "ord.events" does not exist, skipping
+NOTICE:  trigger "pg_trickle_cdc_del_f04109aa2dff3ac5" for relation "ord.events" does not exist, skipping
+NOTICE:  trigger "pg_trickle_cdc_19731" for relation "ord.events" does not exist, skipping
+NOTICE:  trigger "pg_trickle_cdc_ins_19731" for relation "ord.events" does not exist, skipping
+NOTICE:  trigger "pg_trickle_cdc_upd_19731" for relation "ord.events" does not exist, skipping
+NOTICE:  trigger "pg_trickle_cdc_del_19731" for relation "ord.events" does not exist, skipping
+ rebuild_cdc_triggers 
+----------------------
+ done
+(1 row)
+
+          ?column?           
+-----------------------------
+ end_versions=2.32.3/0.111.0
+(1 row)
+
+         ?column?         
+--------------------------
+ legacy_baselines_count=0
+(1 row)
+
+INFO:  Stream table ord.cons_a: needs_reinit is set, performing FULL reinitialization
+NOTICE:  schema "pg_temp" does not exist, skipping
+INFO:  Stream table ord.cons_a refreshed (FULL)
+ refresh_stream_table 
+----------------------
+ 
+(1 row)
+
+INFO:  Stream table ord.cons_b: needs_reinit is set, performing FULL reinitialization
+INFO:  Stream table ord.cons_b refreshed (FULL)
+ refresh_stream_table 
+----------------------
+ 
+(1 row)
+
+INFO:  Stream table ord.downstream: needs_reinit is set, performing FULL reinitialization
+INFO:  Stream table ord.downstream refreshed (FULL)
+ refresh_stream_table 
+----------------------
+ 
+(1 row)
+
+INSERT 0 1
+NOTICE:  table "__pgt_cdc_1_19731" does not exist, skipping
+NOTICE:  table "__pgt_delta_1" does not exist, skipping
+NOTICE:  table "__pgt_pre_1" does not exist, skipping
+INFO:  Stream table ord.cons_a refreshed (DIFFERENTIAL: +1 -0)
+ refresh_stream_table 
+----------------------
+ 
+(1 row)
+
+NOTICE:  table "__pgt_cdc_2_19731" does not exist, skipping
+INFO:  Stream table ord.cons_b refreshed (DIFFERENTIAL: +1 -0)
+ refresh_stream_table 
+----------------------
+ 
+(1 row)
+
+NOTICE:  table "__pgt_cdc_3_19757" does not exist, skipping
+NOTICE:  table "__pgt_delta_3" does not exist, skipping
+INFO:  Stream table ord.downstream refreshed (DIFFERENTIAL: +2 -0)
+ refresh_stream_table 
+----------------------
+ 
+(1 row)
+
+                      ?column?                       
+-----------------------------------------------------
+ oracle_mismatch=0 downstream_mismatch=0 result=PASS
+(1 row)
+
+=== ORDERING: B (pgt_then_ts) ===
+CREATE DATABASE
+CREATE EXTENSION
+INFO:  pg_trickle extension loaded; checking for orphaned catalog entries to restore...
+WARNING:  Failed to automatically restore stream tables: invalid argument: pgtrickle.restore_stream_tables() is disabled: logical restore requires protected reinitialization/reconciliation of stream-table storage, dependencies, CDC state, frontiers, and ownership before refreshes may resume
+CREATE EXTENSION
+           ?column?            
+-------------------------------
+ start_versions=2.31.2/0.110.0
+(1 row)
+
+CREATE SCHEMA
+CREATE TABLE
+ create_hypertable 
+-------------------
+ (1,t)
+(1 row)
+
+INSERT 0 2
+WARNING:  pg_trickle: DIFFERENTIAL mode with group-rescan aggregates [s]. These aggregates re-scan affected groups from source data on each refresh. This is correct but may be slower than algebraic aggregates (COUNT, SUM, AVG). Use FULL mode if group-rescan performance is unacceptable, or replace with algebraic alternatives where possible.
+WARNING:  [pg_trickle] SOURCE_IDENTITY_INADEQUATE: Source table ord.events has no PRIMARY KEY; change identity falls back to content hashing. HINT: Add a stable PRIMARY KEY or suitable replica identity for reliable, faster maintenance.
+NOTICE:  publication "pgtrickle_cdc_f04109aa2dff3ac5" does not exist, skipping
+INFO:  Stream table ord.cons_a created (pgt_id=1, mode=DIFFERENTIAL, initialized=true)
+ create_stream_table 
+---------------------
+ 
+(1 row)
+
+WARNING:  pg_trickle: DIFFERENTIAL mode with group-rescan aggregates [s]. These aggregates re-scan affected groups from source data on each refresh. This is correct but may be slower than algebraic aggregates (COUNT, SUM, AVG). Use FULL mode if group-rescan performance is unacceptable, or replace with algebraic alternatives where possible.
+WARNING:  [pg_trickle] SOURCE_IDENTITY_INADEQUATE: Source table ord.events has no PRIMARY KEY; change identity falls back to content hashing. HINT: Add a stable PRIMARY KEY or suitable replica identity for reliable, faster maintenance.
+NOTICE:  publication "pgtrickle_cdc_f04109aa2dff3ac5" does not exist, skipping
+INFO:  Stream table ord.cons_b created (pgt_id=2, mode=DIFFERENTIAL, initialized=true)
+ create_stream_table 
+---------------------
+ 
+(1 row)
+
+INFO:  Stream table ord.downstream created (pgt_id=3, mode=DIFFERENTIAL, initialized=true)
+ create_stream_table 
+---------------------
+ 
+(1 row)
+
+INSERT 0 1
+NOTICE:  table "__pgt_cdc_1_19731" does not exist, skipping
+NOTICE:  table "__pgt_delta_1" does not exist, skipping
+NOTICE:  table "__pgt_pre_1" does not exist, skipping
+INFO:  [PGS_PROFILE] explicit_dml: materialize=6.75ms delete=1.18ms(0) update=0.78ms(1) insert=0.16ms(0) for ord.cons_a
+INFO:  [PGS_PROFILE] decision=5.67ms generate+build=4.57ms merge_exec=33.78ms cleanup_enqueue=0.36ms total=44.38ms affected=1 phantom_cleanup=0 delta_est=1 mode=INCR path=cache_miss hints=none strategy=explicit_dml
+INFO:  Stream table ord.cons_a refreshed (DIFFERENTIAL: +1 -0)
+ refresh_stream_table 
+----------------------
+ 
+(1 row)
+
+ALTER EXTENSION
+NOTICE:  trigger "pg_trickle_cdc_ins_f04109aa2dff3ac5" for relation "ord.events" does not exist, skipping
+NOTICE:  trigger "pg_trickle_cdc_upd_f04109aa2dff3ac5" for relation "ord.events" does not exist, skipping
+NOTICE:  trigger "pg_trickle_cdc_del_f04109aa2dff3ac5" for relation "ord.events" does not exist, skipping
+NOTICE:  trigger "pg_trickle_cdc_19731" for relation "ord.events" does not exist, skipping
+NOTICE:  trigger "pg_trickle_cdc_ins_19731" for relation "ord.events" does not exist, skipping
+NOTICE:  trigger "pg_trickle_cdc_upd_19731" for relation "ord.events" does not exist, skipping
+NOTICE:  trigger "pg_trickle_cdc_del_19731" for relation "ord.events" does not exist, skipping
+ rebuild_cdc_triggers 
+----------------------
+ done
+(1 row)
+
+          ?column?           
+-----------------------------
+ mid_versions=2.31.2/0.111.0
+(1 row)
+
+INFO:  pg_trickle: function public.time_bucket(interval,timestamp without time zone) changed, marking 2 stream table(s) for reinit
+INFO:  pg_trickle: function public.time_bucket(interval,timestamp with time zone) changed, marking 2 stream table(s) for reinit
+INFO:  pg_trickle: function public.time_bucket(interval,pg_catalog.date) changed, marking 2 stream table(s) for reinit
+INFO:  pg_trickle: function public.time_bucket(interval,pg_catalog.uuid) changed, marking 2 stream table(s) for reinit
+INFO:  pg_trickle: function public.time_bucket(interval,timestamp without time zone,timestamp without time zone) changed, marking 2 stream table(s) for reinit
+INFO:  pg_trickle: function public.time_bucket(interval,timestamp with time zone,timestamp with time zone) changed, marking 2 stream table(s) for reinit
+INFO:  pg_trickle: function public.time_bucket(interval,pg_catalog.date,pg_catalog.date) changed, marking 2 stream table(s) for reinit
+INFO:  pg_trickle: function public.time_bucket(interval,pg_catalog.uuid,timestamp with time zone) changed, marking 2 stream table(s) for reinit
+INFO:  pg_trickle: function public.time_bucket(interval,timestamp without time zone,interval) changed, marking 2 stream table(s) for reinit
+INFO:  pg_trickle: function public.time_bucket(interval,timestamp with time zone,interval) changed, marking 2 stream table(s) for reinit
+INFO:  pg_trickle: function public.time_bucket(interval,pg_catalog.date,interval) changed, marking 2 stream table(s) for reinit
+INFO:  pg_trickle: function public.time_bucket(interval,pg_catalog.uuid,interval) changed, marking 2 stream table(s) for reinit
+INFO:  pg_trickle: function public.time_bucket(interval,timestamp with time zone,pg_catalog.text,timestamp with time zone,interval) changed, marking 2 stream table(s) for reinit
+INFO:  pg_trickle: function public.time_bucket(interval,pg_catalog.uuid,pg_catalog.text,timestamp with time zone,interval) changed, marking 2 stream table(s) for reinit
+INFO:  pg_trickle: function public.time_bucket(smallint,smallint) changed, marking 2 stream table(s) for reinit
+INFO:  pg_trickle: function public.time_bucket(integer,integer) changed, marking 2 stream table(s) for reinit
+INFO:  pg_trickle: function public.time_bucket(bigint,bigint) changed, marking 2 stream table(s) for reinit
+INFO:  pg_trickle: function public.time_bucket(smallint,smallint,smallint) changed, marking 2 stream table(s) for reinit
+INFO:  pg_trickle: function public.time_bucket(integer,integer,integer) changed, marking 2 stream table(s) for reinit
+INFO:  pg_trickle: function public.time_bucket(bigint,bigint,bigint) changed, marking 2 stream table(s) for reinit
+ALTER EXTENSION
+          ?column?           
+-----------------------------
+ end_versions=2.32.3/0.111.0
+(1 row)
+
+         ?column?         
+--------------------------
+ legacy_baselines_count=0
+(1 row)
+
+INFO:  Stream table ord.cons_a: needs_reinit is set, performing FULL reinitialization
+NOTICE:  schema "pg_temp" does not exist, skipping
+INFO:  Stream table ord.cons_a refreshed (FULL)
+ refresh_stream_table 
+----------------------
+ 
+(1 row)
+
+INFO:  Stream table ord.cons_b: needs_reinit is set, performing FULL reinitialization
+INFO:  Stream table ord.cons_b refreshed (FULL)
+ refresh_stream_table 
+----------------------
+ 
+(1 row)
+
+INFO:  Stream table ord.downstream: needs_reinit is set, performing FULL reinitialization
+INFO:  Stream table ord.downstream refreshed (FULL)
+ refresh_stream_table 
+----------------------
+ 
+(1 row)
+
+INSERT 0 1
+NOTICE:  table "__pgt_cdc_1_19731" does not exist, skipping
+NOTICE:  table "__pgt_delta_1" does not exist, skipping
+NOTICE:  table "__pgt_pre_1" does not exist, skipping
+INFO:  Stream table ord.cons_a refreshed (DIFFERENTIAL: +1 -0)
+ refresh_stream_table 
+----------------------
+ 
+(1 row)
+
+NOTICE:  table "__pgt_cdc_2_19731" does not exist, skipping
+INFO:  Stream table ord.cons_b refreshed (DIFFERENTIAL: +1 -0)
+ refresh_stream_table 
+----------------------
+ 
+(1 row)
+
+NOTICE:  table "__pgt_cdc_3_19757" does not exist, skipping
+NOTICE:  table "__pgt_delta_3" does not exist, skipping
+INFO:  Stream table ord.downstream refreshed (DIFFERENTIAL: +2 -0)
+ refresh_stream_table 
+----------------------
+ 
+(1 row)
+
+                      ?column?                       
+-----------------------------------------------------
+ oracle_mismatch=0 downstream_mismatch=0 result=PASS
+(1 row)
+

@@ -1,0 +1,120 @@
+warning: pgrx-pg-sys@0.18.0: In file included from /private/tmp/pg-trickle4-pr1889/target/debug/build/pgrx-pg-sys/2e08ef2c0f164459/out/pgrx-cshim.c:15:
+warning: pgrx-pg-sys@0.18.0: In file included from /private/tmp/pg-trickle4-pr1889/target/debug/build/pgrx-pg-sys/2e08ef2c0f164459/out/pgrx-cshim-static-pg18.c:1:
+warning: pgrx-pg-sys@0.18.0: In file included from /private/tmp/pg-trickle4-pr1889/vendor/pgrx-pg-sys/include/pg18.h:14:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/funcapi.h:21:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/executor/executor.h:17:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/executor/execdesc.h:18:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/nodes/execnodes.h:32:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/access/tupconvert.h:20:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/executor/tuptable.h:18:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/access/htup_details.h:21:
+warning: pgrx-pg-sys@0.18.0: /opt/homebrew/include/postgresql@18/server/storage/bufpage.h:329:44: warning: unused parameter 'page' [-Wunused-parameter]
+warning: pgrx-pg-sys@0.18.0:   329 | PageValidateSpecialPointer(const PageData *page)
+warning: pgrx-pg-sys@0.18.0:       |                                            ^
+warning: pgrx-pg-sys@0.18.0: In file included from /private/tmp/pg-trickle4-pr1889/target/debug/build/pgrx-pg-sys/2e08ef2c0f164459/out/pgrx-cshim.c:15:
+warning: pgrx-pg-sys@0.18.0: In file included from /private/tmp/pg-trickle4-pr1889/target/debug/build/pgrx-pg-sys/2e08ef2c0f164459/out/pgrx-cshim-static-pg18.c:1:
+warning: pgrx-pg-sys@0.18.0: In file included from /private/tmp/pg-trickle4-pr1889/vendor/pgrx-pg-sys/include/pg18.h:14:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/funcapi.h:21:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/executor/executor.h:17:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/executor/execdesc.h:18:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/nodes/execnodes.h:35:
+warning: pgrx-pg-sys@0.18.0: /opt/homebrew/include/postgresql@18/server/lib/ilist.h:537:29: warning: unused parameter 'head' [-Wunused-parameter]
+warning: pgrx-pg-sys@0.18.0:   537 | dlist_next_node(dlist_head *head, dlist_node *node)
+warning: pgrx-pg-sys@0.18.0:       |                             ^
+warning: pgrx-pg-sys@0.18.0: /opt/homebrew/include/postgresql@18/server/lib/ilist.h:547:29: warning: unused parameter 'head' [-Wunused-parameter]
+warning: pgrx-pg-sys@0.18.0:   547 | dlist_prev_node(dlist_head *head, dlist_node *node)
+warning: pgrx-pg-sys@0.18.0:       |                             ^
+warning: pgrx-pg-sys@0.18.0: /opt/homebrew/include/postgresql@18/server/lib/ilist.h:1054:29: warning: unused parameter 'head' [-Wunused-parameter]
+warning: pgrx-pg-sys@0.18.0:  1054 | slist_next_node(slist_head *head, slist_node *node)
+warning: pgrx-pg-sys@0.18.0:       |                             ^
+warning: pgrx-pg-sys@0.18.0: In file included from /private/tmp/pg-trickle4-pr1889/target/debug/build/pgrx-pg-sys/2e08ef2c0f164459/out/pgrx-cshim.c:15:
+warning: pgrx-pg-sys@0.18.0: In file included from /private/tmp/pg-trickle4-pr1889/target/debug/build/pgrx-pg-sys/2e08ef2c0f164459/out/pgrx-cshim-static-pg18.c:1:
+warning: pgrx-pg-sys@0.18.0: In file included from /private/tmp/pg-trickle4-pr1889/vendor/pgrx-pg-sys/include/pg18.h:25:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/access/heapam.h:23:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/access/tableam.h:24:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/storage/read_stream.h:17:
+warning: pgrx-pg-sys@0.18.0: /opt/homebrew/include/postgresql@18/server/storage/bufmgr.h:406:26: warning: unused parameter 'buffer' [-Wunused-parameter]
+warning: pgrx-pg-sys@0.18.0:   406 | BufferGetPageSize(Buffer buffer)
+warning: pgrx-pg-sys@0.18.0:       |                          ^
+warning: pgrx-pg-sys@0.18.0: 5 warnings generated.
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.34s
+────────────
+ Nextest run ID 2e2f5291-5c38-4c93-b6fc-330a372da709 with nextest profile: default
+    Starting 9 tests across 1 binary (101 tests skipped)
+       START [         ] (1/9) pg_trickle::e2e_partition_tests test_retention_1498_original_scale_benchmark
+
+running 1 test
+RETENTION_1498_BENCHMARK rows=50000 drop_seconds=0.949343 ordinary_refresh_seconds=0.921713
+RETENTION_1498_BENCHMARK rows=100000 drop_seconds=1.782962 ordinary_refresh_seconds=1.753059
+test test_retention_1498_original_scale_benchmark ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 109 filtered out; finished in 16.95s
+
+        PASS [  16.966s] (1/9) pg_trickle::e2e_partition_tests test_retention_1498_original_scale_benchmark
+       START [         ] (2/9) pg_trickle::e2e_partition_tests test_retention_catchup_uses_set_oriented_delta_generation
+
+running 1 test
+test test_retention_catchup_uses_set_oriented_delta_generation ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 109 filtered out; finished in 2.02s
+
+        PASS [   2.036s] (2/9) pg_trickle::e2e_partition_tests test_retention_catchup_uses_set_oriented_delta_generation
+       START [         ] (3/9) pg_trickle::e2e_partition_tests test_retention_concurrent_retain_recovers_pending_after_restart
+
+running 1 test
+E2E connect attempt 1/30: error communicating with database: Connection reset by peer (os error 54)
+test test_retention_concurrent_retain_recovers_pending_after_restart ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 109 filtered out; finished in 3.02s
+
+        PASS [   3.043s] (3/9) pg_trickle::e2e_partition_tests test_retention_concurrent_retain_recovers_pending_after_restart
+       START [         ] (4/9) pg_trickle::e2e_partition_tests test_retention_rejects_array_group_identity
+
+running 1 test
+test test_retention_rejects_array_group_identity ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 109 filtered out; finished in 1.43s
+
+        PASS [   1.445s] (4/9) pg_trickle::e2e_partition_tests test_retention_rejects_array_group_identity
+       START [         ] (5/9) pg_trickle::e2e_partition_tests test_retention_rejects_inexact_floating_sum
+
+running 1 test
+test test_retention_rejects_inexact_floating_sum ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 109 filtered out; finished in 2.09s
+
+        PASS [   2.105s] (5/9) pg_trickle::e2e_partition_tests test_retention_rejects_inexact_floating_sum
+       START [         ] (6/9) pg_trickle::e2e_partition_tests test_retention_rejects_nondeterministic_group_collations
+
+running 1 test
+test test_retention_rejects_nondeterministic_group_collations ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 109 filtered out; finished in 1.99s
+
+        PASS [   2.017s] (6/9) pg_trickle::e2e_partition_tests test_retention_rejects_nondeterministic_group_collations
+       START [         ] (7/9) pg_trickle::e2e_partition_tests test_retention_scoped_capture_preserves_duplicate_occurrences
+
+running 1 test
+test test_retention_scoped_capture_preserves_duplicate_occurrences ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 109 filtered out; finished in 1.61s
+
+        PASS [   1.629s] (7/9) pg_trickle::e2e_partition_tests test_retention_scoped_capture_preserves_duplicate_occurrences
+       START [         ] (8/9) pg_trickle::e2e_partition_tests test_retention_scoped_dml_distinguishes_partition_ctids
+
+running 1 test
+test test_retention_scoped_dml_distinguishes_partition_ctids ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 109 filtered out; finished in 1.49s
+
+        PASS [   1.505s] (8/9) pg_trickle::e2e_partition_tests test_retention_scoped_dml_distinguishes_partition_ctids
+       START [         ] (9/9) pg_trickle::e2e_partition_tests test_retention_scoped_dml_preserves_duplicate_multiplicity
+
+running 1 test
+test test_retention_scoped_dml_preserves_duplicate_multiplicity ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 109 filtered out; finished in 1.48s
+
+        PASS [   1.496s] (9/9) pg_trickle::e2e_partition_tests test_retention_scoped_dml_preserves_duplicate_multiplicity
+────────────
+     Summary [  32.244s] 9 tests run: 9 passed, 101 skipped

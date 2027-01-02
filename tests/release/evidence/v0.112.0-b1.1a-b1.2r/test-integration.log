@@ -1,0 +1,206 @@
+./scripts/run_integration_tests.sh cargo nextest run --test catalog_tests --test catalog_compat_tests --test extension_tests --test monitoring_tests --test smoke_tests --test resilience_tests --test scenario_tests --test workflow_tests --test property_tests
+Starting shared integration PostgreSQL 18.6-alpine container (run=int-66002-1798886340)...
+Shared integration container bf70ef3ba123 ready on port 62237
+warning: pgrx-pg-sys@0.18.0: In file included from /Users/grove/projects/pg-trickle-pr1889/target/debug/build/pgrx-pg-sys/2e08ef2c0f164459/out/pgrx-cshim.c:15:
+warning: pgrx-pg-sys@0.18.0: In file included from /Users/grove/projects/pg-trickle-pr1889/target/debug/build/pgrx-pg-sys/2e08ef2c0f164459/out/pgrx-cshim-static-pg18.c:1:
+warning: pgrx-pg-sys@0.18.0: In file included from /Users/grove/projects/pg-trickle-pr1889/vendor/pgrx-pg-sys/include/pg18.h:14:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/funcapi.h:21:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/executor/executor.h:17:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/executor/execdesc.h:18:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/nodes/execnodes.h:32:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/access/tupconvert.h:20:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/executor/tuptable.h:18:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/access/htup_details.h:21:
+warning: pgrx-pg-sys@0.18.0: /opt/homebrew/include/postgresql@18/server/storage/bufpage.h:329:44: warning: unused parameter 'page' [-Wunused-parameter]
+warning: pgrx-pg-sys@0.18.0:   329 | PageValidateSpecialPointer(const PageData *page)
+warning: pgrx-pg-sys@0.18.0:       |                                            ^
+warning: pgrx-pg-sys@0.18.0: In file included from /Users/grove/projects/pg-trickle-pr1889/target/debug/build/pgrx-pg-sys/2e08ef2c0f164459/out/pgrx-cshim.c:15:
+warning: pgrx-pg-sys@0.18.0: In file included from /Users/grove/projects/pg-trickle-pr1889/target/debug/build/pgrx-pg-sys/2e08ef2c0f164459/out/pgrx-cshim-static-pg18.c:1:
+warning: pgrx-pg-sys@0.18.0: In file included from /Users/grove/projects/pg-trickle-pr1889/vendor/pgrx-pg-sys/include/pg18.h:14:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/funcapi.h:21:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/executor/executor.h:17:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/executor/execdesc.h:18:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/nodes/execnodes.h:35:
+warning: pgrx-pg-sys@0.18.0: /opt/homebrew/include/postgresql@18/server/lib/ilist.h:537:29: warning: unused parameter 'head' [-Wunused-parameter]
+warning: pgrx-pg-sys@0.18.0:   537 | dlist_next_node(dlist_head *head, dlist_node *node)
+warning: pgrx-pg-sys@0.18.0:       |                             ^
+warning: pgrx-pg-sys@0.18.0: /opt/homebrew/include/postgresql@18/server/lib/ilist.h:547:29: warning: unused parameter 'head' [-Wunused-parameter]
+warning: pgrx-pg-sys@0.18.0:   547 | dlist_prev_node(dlist_head *head, dlist_node *node)
+warning: pgrx-pg-sys@0.18.0:       |                             ^
+warning: pgrx-pg-sys@0.18.0: /opt/homebrew/include/postgresql@18/server/lib/ilist.h:1054:29: warning: unused parameter 'head' [-Wunused-parameter]
+warning: pgrx-pg-sys@0.18.0:  1054 | slist_next_node(slist_head *head, slist_node *node)
+warning: pgrx-pg-sys@0.18.0:       |                             ^
+warning: pgrx-pg-sys@0.18.0: In file included from /Users/grove/projects/pg-trickle-pr1889/target/debug/build/pgrx-pg-sys/2e08ef2c0f164459/out/pgrx-cshim.c:15:
+warning: pgrx-pg-sys@0.18.0: In file included from /Users/grove/projects/pg-trickle-pr1889/target/debug/build/pgrx-pg-sys/2e08ef2c0f164459/out/pgrx-cshim-static-pg18.c:1:
+warning: pgrx-pg-sys@0.18.0: In file included from /Users/grove/projects/pg-trickle-pr1889/vendor/pgrx-pg-sys/include/pg18.h:25:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/access/heapam.h:23:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/access/tableam.h:24:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/storage/read_stream.h:17:
+warning: pgrx-pg-sys@0.18.0: /opt/homebrew/include/postgresql@18/server/storage/bufmgr.h:406:26: warning: unused parameter 'buffer' [-Wunused-parameter]
+warning: pgrx-pg-sys@0.18.0:   406 | BufferGetPageSize(Buffer buffer)
+warning: pgrx-pg-sys@0.18.0:       |                          ^
+warning: pgrx-pg-sys@0.18.0: 5 warnings generated.
+   Compiling pg_trickle v0.111.0 (/Users/grove/projects/pg-trickle-pr1889)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 6.78s
+────────────
+ Nextest run ID d42c0793-de6d-4497-8178-3467ff84d0d6 with nextest profile: default
+    Starting 156 tests across 9 binaries
+        PASS [   0.020s] (  1/156) pg_trickle::catalog_compat_tests test_catalog_ddl_no_phantom_tables
+        PASS [   0.028s] (  2/156) pg_trickle::catalog_compat_tests test_catalog_ddl_no_phantom_columns
+        PASS [   1.434s] (  3/156) pg_trickle::catalog_compat_tests test_array_length_bigint_cast_comparison
+        PASS [   1.522s] (  4/156) pg_trickle::catalog_compat_tests test_nspname_via_search_path_resolution
+        PASS [   1.503s] (  5/156) pg_trickle::catalog_compat_tests test_pg_get_viewdef_cte_view
+        PASS [   1.524s] (  6/156) pg_trickle::catalog_compat_tests test_nspname_text_cast_works
+        PASS [   1.526s] (  7/156) pg_trickle::catalog_compat_tests test_array_length_returns_int4
+        PASS [   1.530s] (  8/156) pg_trickle::catalog_compat_tests test_nspname_lookup_for_nonexistent_relation_returns_empty
+        PASS [   1.531s] (  9/156) pg_trickle::catalog_compat_tests test_advisory_lock_roundtrip
+        PASS [   1.542s] ( 10/156) pg_trickle::catalog_compat_tests test_pg_available_extensions_shape
+        PASS [   1.542s] ( 11/156) pg_trickle::catalog_compat_tests test_pg_get_viewdef_complex_view
+        PASS [   1.660s] ( 12/156) pg_trickle::catalog_compat_tests test_pg_get_viewdef_returns_trimmed_definition
+        PASS [   1.475s] ( 13/156) pg_trickle::catalog_compat_tests test_pg_proc_volatility_column_values
+        PASS [   1.478s] ( 14/156) pg_trickle::catalog_compat_tests test_relkind_for_partitioned_table
+        PASS [   1.474s] ( 15/156) pg_trickle::catalog_compat_tests test_relkind_for_view
+        PASS [   1.474s] ( 16/156) pg_trickle::catalog_compat_tests test_union_all_grouping_sets_manual_rewrite_pattern
+        PASS [   1.485s] ( 17/156) pg_trickle::catalog_compat_tests test_relkind_for_materialized_view
+        PASS [   1.468s] ( 18/156) pg_trickle::catalog_compat_tests test_union_all_requires_matching_column_count
+        PASS [   1.494s] ( 19/156) pg_trickle::catalog_compat_tests test_relkind_for_regular_table
+        PASS [   1.506s] ( 20/156) pg_trickle::catalog_compat_tests test_relkind_for_partitioned_index
+        PASS [   1.907s] ( 21/156) pg_trickle::catalog_tests test_catalog_schemas_created
+        PASS [   1.981s] ( 22/156) pg_trickle::catalog_tests test_catalog_tables_exist
+        PASS [   1.916s] ( 23/156) pg_trickle::catalog_tests test_change_buffer_table_schema
+        PASS [   1.822s] ( 24/156) pg_trickle::catalog_tests test_multiple_sts_sharing_source
+        PASS [   1.828s] ( 25/156) pg_trickle::catalog_tests test_dependency_insertion_and_cascade_delete
+        PASS [   1.830s] ( 26/156) pg_trickle::catalog_tests test_change_tracking_crud
+        PASS [   1.828s] ( 27/156) pg_trickle::catalog_tests test_insert_stream_table
+        PASS [   1.814s] ( 28/156) pg_trickle::catalog_tests test_pg_stat_stream_tables_stale_null_when_never_refreshed
+        PASS [   1.835s] ( 29/156) pg_trickle::catalog_tests test_pg_stat_stream_tables_nodata_not_stale
+        PASS [   1.998s] ( 30/156) pg_trickle::catalog_tests test_pg_stat_stream_tables_stale_true_when_overdue
+        PASS [   1.684s] ( 31/156) pg_trickle::catalog_tests test_quick_health_stale_count_uses_last_refresh_at
+        PASS [   1.625s] ( 32/156) pg_trickle::catalog_tests test_quick_health_status_ok_when_no_stale_tables
+        PASS [   1.449s] ( 33/156) pg_trickle::catalog_tests test_refresh_history_action_check_constraint
+        PASS [   1.451s] ( 34/156) pg_trickle::catalog_tests test_refresh_mode_check_constraint
+        PASS [   1.451s] ( 35/156) pg_trickle::catalog_tests test_quick_health_status_warning_when_stale
+        PASS [   1.452s] ( 36/156) pg_trickle::catalog_tests test_refresh_history_recording
+        PASS [   1.454s] ( 37/156) pg_trickle::catalog_tests test_stale_false_when_last_refresh_at_is_recent
+        PASS [   1.456s] ( 38/156) pg_trickle::catalog_tests test_scheduler_poll_returns_only_pending_failure_payloads
+        PASS [   1.522s] ( 39/156) pg_trickle::catalog_tests test_stale_null_when_last_refresh_at_is_null
+        PASS [   1.338s] ( 40/156) pg_trickle::catalog_tests test_stale_null_without_schedule
+        PASS [   1.232s] ( 41/156) pg_trickle::catalog_tests test_staleness_uses_last_refresh_at_not_data_timestamp
+        PASS [   1.207s] ( 42/156) pg_trickle::catalog_tests test_status_check_constraint
+        PASS [   2.204s] ( 43/156) pg_trickle::catalog_tests test_stream_tables_info_view_exists
+        PASS [   2.237s] ( 44/156) pg_trickle::extension_tests test_all_catalog_objects_exist
+        PASS [   2.254s] ( 45/156) pg_trickle::catalog_tests test_stream_tables_info_view
+        PASS [   2.243s] ( 46/156) pg_trickle::catalog_tests test_unique_name_constraint
+        PASS [   2.152s] ( 47/156) pg_trickle::extension_tests test_pg_hashtext_works_in_container
+        PASS [   2.247s] ( 48/156) pg_trickle::extension_tests test_frontier_jsonb_column
+        PASS [   2.265s] ( 49/156) pg_trickle::catalog_tests test_status_transitions
+        PASS [   0.024s] ( 50/156) pg_trickle::extension_tests test_xxhash_deterministic
+        PASS [   2.177s] ( 51/156) pg_trickle::extension_tests test_pg_lsn_type_works
+        PASS [   2.131s] ( 52/156) pg_trickle::extension_tests test_pg_trickle_schema_exists
+        PASS [   2.138s] ( 53/156) pg_trickle::extension_tests test_refresh_history_column_types
+        PASS [   1.726s] ( 54/156) pg_trickle::monitoring_tests test_notify_pg_trickle_alert
+        PASS [   1.751s] ( 55/156) pg_trickle::monitoring_tests test_freshness_metrics_decode_breach_seconds_as_float8
+        PASS [   1.795s] ( 56/156) pg_trickle::extension_tests test_stream_tables_column_types
+        PASS [   1.576s] ( 57/156) pg_trickle::monitoring_tests test_staleness_calculation
+        PASS [   1.754s] ( 58/156) pg_trickle::monitoring_tests test_monitoring_empty_state
+        PASS [   1.735s] ( 59/156) pg_trickle::monitoring_tests test_refresh_stats_aggregation
+        PASS [   1.734s] ( 60/156) pg_trickle::monitoring_tests test_stale_flag
+        PASS [   1.765s] ( 61/156) pg_trickle::extension_tests test_stream_tables_columns
+        PASS [   1.765s] ( 62/156) pg_trickle::monitoring_tests test_full_stats_lateral_join
+        PASS [   0.017s] ( 63/156) pg_trickle::property_tests prop_condensation_order_no_back_edges
+        PASS [   0.016s] ( 64/156) pg_trickle::property_tests prop_dag_acyclic_topological_order_respects_edges
+        PASS [   0.018s] ( 65/156) pg_trickle::property_tests prop_canonical_period_is_48_power_of_2
+        PASS [   0.019s] ( 66/156) pg_trickle::property_tests prop_canonical_period_within_bounds
+        PASS [   0.023s] ( 67/156) pg_trickle::property_tests prop_agg_func_sql_name_nonempty
+        PASS [   0.028s] ( 68/156) pg_trickle::property_tests prop_avg_is_algebraic
+        PASS [   0.012s] ( 69/156) pg_trickle::property_tests prop_dag_calculated_schedule_resolution
+        PASS [   0.012s] ( 70/156) pg_trickle::property_tests prop_dag_base_table_edges
+        PASS [   0.012s] ( 71/156) pg_trickle::property_tests prop_dag_empty_is_acyclic
+        PASS [   0.014s] ( 72/156) pg_trickle::property_tests prop_dag_cycle_detected
+        PASS [   0.034s] ( 73/156) pg_trickle::property_tests prop_col_list_contains_all_columns
+        PASS [   0.013s] ( 74/156) pg_trickle::property_tests prop_dag_linear_chain_order
+        PASS [   0.012s] ( 75/156) pg_trickle::property_tests prop_dag_single_node_no_cycle
+        PASS [   0.014s] ( 76/156) pg_trickle::property_tests prop_diamond_policy_fastest_is_identity
+        PASS [   0.022s] ( 77/156) pg_trickle::property_tests prop_dag_random_topological_order_respects_edges
+        PASS [   0.022s] ( 78/156) pg_trickle::property_tests prop_dag_scc_partition_contains_all_nodes
+        PASS [   0.015s] ( 79/156) pg_trickle::property_tests prop_diamond_policy_slowest_dominates
+        PASS [   0.013s] ( 80/156) pg_trickle::property_tests prop_diamond_policy_stricter_commutative
+        PASS [   0.014s] ( 81/156) pg_trickle::property_tests prop_diamond_policy_stricter_idempotent
+        PASS [   0.015s] ( 82/156) pg_trickle::property_tests prop_diamond_policy_stricter_associative
+        PASS [   0.016s] ( 83/156) pg_trickle::property_tests prop_frontier_is_empty
+        PASS [   0.065s] ( 84/156) pg_trickle::property_tests prop_dag_fuzz_cycle_and_topological_sort
+        PASS [   0.022s] ( 85/156) pg_trickle::property_tests prop_distinct_stddev_not_algebraic
+        PASS [   0.028s] ( 86/156) pg_trickle::property_tests prop_expr_to_sql_deterministic
+        PASS [   0.028s] ( 87/156) pg_trickle::property_tests prop_frontier_merge_monotonic
+        PASS [   0.011s] ( 88/156) pg_trickle::property_tests prop_hash_null_encoding_distinct
+        PASS [   0.013s] ( 89/156) pg_trickle::property_tests prop_hash_determinism
+        PASS [   0.016s] ( 90/156) pg_trickle::property_tests prop_frontier_set_get_roundtrip
+        PASS [   0.010s] ( 91/156) pg_trickle::property_tests prop_hash_separator_distinguishes
+        PASS [   0.010s] ( 92/156) pg_trickle::property_tests prop_independent_nodes_produce_single_level
+        PASS [   0.011s] ( 93/156) pg_trickle::property_tests prop_linear_chain_produces_n_levels
+        PASS [   0.042s] ( 94/156) pg_trickle::property_tests prop_frontier_json_roundtrip
+        PASS [   0.016s] ( 95/156) pg_trickle::property_tests prop_lsn_antisymmetric
+        PASS [   0.015s] ( 96/156) pg_trickle::property_tests prop_lsn_reflexive
+        PASS [   0.015s] ( 97/156) pg_trickle::property_tests prop_lsn_trichotomy
+        PASS [   0.017s] ( 98/156) pg_trickle::property_tests prop_lsn_gte_consistent
+        PASS [   0.020s] ( 99/156) pg_trickle::property_tests prop_min_max_delta_uses_matching_function
+        PASS [   0.020s] (100/156) pg_trickle::property_tests prop_min_max_merge_uses_correct_function
+        PASS [   0.017s] (101/156) pg_trickle::property_tests prop_pgt_status_roundtrip
+        PASS [   0.022s] (102/156) pg_trickle::property_tests prop_min_max_rescan_guard_direction
+        PASS [   0.029s] (103/156) pg_trickle::property_tests prop_quota_base_under_high_load
+        PASS [   0.027s] (104/156) pg_trickle::property_tests prop_quota_burst_gte_base_when_spare
+        PASS [   0.032s] (105/156) pg_trickle::property_tests prop_quota_always_at_least_one
+        PASS [   0.036s] (106/156) pg_trickle::property_tests prop_prefixed_col_list_has_prefix
+        PASS [   0.012s] (107/156) pg_trickle::property_tests prop_scc_partition_covers_all_st_nodes
+        PASS [   0.032s] (108/156) pg_trickle::property_tests prop_quota_disabled_returns_fallback
+        PASS [   0.015s] (109/156) pg_trickle::property_tests prop_refresh_mode_roundtrip
+        PASS [   0.034s] (110/156) pg_trickle::property_tests prop_quote_ident_roundtrip
+        PASS [   0.013s] (111/156) pg_trickle::property_tests prop_self_loop_is_cyclic_scc
+        PASS [   0.023s] (112/156) pg_trickle::property_tests prop_stddev_var_is_algebraic
+        PASS [   0.049s] (113/156) pg_trickle::property_tests prop_quote_ident_wraps_in_double_quotes
+        PASS [   0.208s] (114/156) pg_trickle::property_tests prop_calculated_schedule_within_downstream_bounds
+        PASS [   2.007s] (115/156) pg_trickle::monitoring_tests test_refresh_history_by_name
+        PASS [   0.104s] (116/156) pg_trickle::property_tests prop_sla3_consistent_pressure_converges
+        PASS [   0.149s] (117/156) pg_trickle::property_tests prop_sla3_tier_no_oscillation
+        PASS [   0.264s] (118/156) pg_trickle::property_tests prop_multi_source_branch_order
+        PASS [   0.277s] (119/156) pg_trickle::property_tests prop_remove_node_cleans_up_edges
+        PASS [   0.272s] (120/156) pg_trickle::property_tests prop_sla3_tier_bounded
+        PASS [   1.007s] (121/156) pg_trickle::property_tests prop_topological_levels_consistent_with_order
+        PASS [   1.721s] (122/156) pg_trickle::resilience_tests test_advisory_lock_mechanism
+        PASS [   1.682s] (123/156) pg_trickle::resilience_tests test_crash_recovery_does_not_suspend_stream_table
+        PASS [   1.979s] (124/156) pg_trickle::monitoring_tests test_stream_tables_info_view
+        PASS [   1.739s] (125/156) pg_trickle::resilience_tests test_crash_recovery_covers_all_stream_tables
+        PASS [   1.549s] (126/156) pg_trickle::resilience_tests test_error_count_resets_on_success
+        PASS [   1.669s] (127/156) pg_trickle::resilience_tests test_crash_recovery_marks_running_as_failed
+        PASS [   1.531s] (128/156) pg_trickle::resilience_tests test_error_escalation_to_suspension
+        PASS [   1.542s] (129/156) pg_trickle::resilience_tests test_error_escalation_exact_threshold
+        PASS [   1.651s] (130/156) pg_trickle::resilience_tests test_crash_recovery_no_stale_running_records
+        PASS [   1.291s] (131/156) pg_trickle::resilience_tests test_error_handling_independent_per_st
+        PASS [   1.392s] (132/156) pg_trickle::scenario_tests test_scenario_aggregate_st
+        PASS [   1.436s] (133/156) pg_trickle::resilience_tests test_needs_reinit_lifecycle
+        PASS [   1.423s] (134/156) pg_trickle::scenario_tests test_scenario_filtered_st
+        PASS [   1.390s] (135/156) pg_trickle::scenario_tests test_scenario_refresh_after_delete
+        PASS [   1.426s] (136/156) pg_trickle::resilience_tests test_suspended_to_active_recovery
+        PASS [   1.434s] (137/156) pg_trickle::resilience_tests test_refresh_history_status_transitions
+        PASS [   1.438s] (138/156) pg_trickle::scenario_tests test_scenario_create_and_full_refresh
+        PASS [   1.537s] (139/156) pg_trickle::scenario_tests test_scenario_join_st
+        PASS [   1.543s] (140/156) pg_trickle::scenario_tests test_scenario_no_data_refresh
+        PASS [   0.026s] (141/156) pg_trickle::smoke_tests test_integration_sql_guard_rejects_alter_system
+        PASS [   1.060s] (142/156) pg_trickle::scenario_tests test_scenario_refresh_after_insert
+        PASS [   1.523s] (143/156) pg_trickle::smoke_tests test_infra_container_connects_to_postgres
+        PASS [   1.554s] (144/156) pg_trickle::scenario_tests test_scenario_st_info_view
+        PASS [   1.339s] (145/156) pg_trickle::workflow_tests test_workflow_cdc_changes_tracked_in_buffer
+        PASS [   1.556s] (146/156) pg_trickle::smoke_tests test_infra_basic_crud_works
+        PASS [   1.403s] (147/156) pg_trickle::workflow_tests test_scheduler_job_lifecycle_queued_to_succeeded
+        PASS [   1.547s] (148/156) pg_trickle::smoke_tests test_infra_schema_creation_works
+        PASS [   1.388s] (149/156) pg_trickle::workflow_tests test_scheduler_job_lifecycle_retryable_failure
+        PASS [   1.589s] (150/156) pg_trickle::scenario_tests test_scenario_refresh_after_update
+        PASS [   1.585s] (151/156) pg_trickle::scenario_tests test_scenario_refresh_history
+        PASS [   1.841s] (152/156) pg_trickle::smoke_tests test_integration_shared_db_isolation_and_failure_cleanup
+        PASS [   0.873s] (153/156) pg_trickle::workflow_tests test_workflow_chained_sts_dependency_dag
+        PASS [   0.854s] (154/156) pg_trickle::workflow_tests test_workflow_error_escalation_suspends_st
+        PASS [   0.891s] (155/156) pg_trickle::workflow_tests test_workflow_full_refresh_lifecycle
+        PASS [   0.900s] (156/156) pg_trickle::workflow_tests test_workflow_st_drop_cascade
+────────────
+     Summary [  16.138s] 156 tests run: 156 passed, 0 skipped
+Cleaning up integration containers for run int-66002-1798886340

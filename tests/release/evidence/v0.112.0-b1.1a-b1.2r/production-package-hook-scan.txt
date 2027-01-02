@@ -1,0 +1,6 @@
+=== Normal package hook scan (target/release/pg_trickle-pg18) ===
+hypertable_proof_test sql_hits=0 dylib_hits=0
+hypertable_retention_candidate_test sql_hits=0 dylib_hits=0
+hypertable_trim_baseline_test sql_hits=0 dylib_hits=0
+hypertable_trim_reconcile_test sql_hits=0 dylib_hits=0
+acd0a3fc8bb41014ff8b8f516d80eb9300594101a69d778f7d08977fc503d2e1  target/release/pg_trickle-pg18/opt/homebrew/lib/postgresql@18/pg_trickle.dylib

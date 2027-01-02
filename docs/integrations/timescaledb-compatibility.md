@@ -401,16 +401,22 @@ TimescaleDB TRIM, RETAIN and automatic delete-with-source remain disabled.
 Successful split, merge, compression or conversion qualification does not
 establish historical retention safety.
 
-The PR 3C handoff to Stage B1 (#1889) is limited to ordinary lifecycle/SQL
-compatibility: complete-group bucket-aligned removal, partial-group non-aligned
-removal, late historical writes, populated reattachment, two consumers at
-different frontiers, pending CDC, exact downstream propagation, and persisted
-SQL/function identity through restart and logical restore. The shared restore
-path and TimescaleDB hooks are reusable infrastructure. No PR 3C case executes
-the Stage B1 retention-specific per-consumer baseline or action-boundary
-protocol; ordinary recovery does not prove that retention-enabled state
-survives restart or restore. Stage B1 owns those retention proofs, while Stage
-B2 owns public admission and activation.
+PR #1891 merged as `f437d76dc7d88d138dc7aa374224337092db7961`, and its
+documentation follow-up #1926 merged as `6c35629b5b12483951c35813137dd472082f9b5c`.
+Its 254-case compatibility result and six retained SQL/lifecycle composition
+cases establish general time-series SQL and recovery behavior. They do not
+execute the Stage B1 per-consumer retention baseline or protected action-boundary
+protocol, and ordinary recovery does not prove retention state through restart
+or restore. Stage B1 retains those retention-specific obligations; Stage B2
+owns public admission and activation.
+
+The earlier B1.2a candidate passed its integrated test once on each of the six
+PostgreSQL 18.7 / TimescaleDB version and architecture configurations, but only
+20/35 logical cases were fully qualified. It established rollback for all ten
+failure boundaries; each retry was rolled back before commit, so no per-fault
+committed retry or following maintenance was qualified. The canonical A/B
+polarity and four ordering cases also remained incomplete. See the
+[revision-bound B1.2a evidence](../../tests/release/evidence/v0.112.0-b1.2a/RESULTS.md).
 
 The logical restore witness backs up the entire database while a compressed
 hypertable has pending CDC. Before restore it removes pg_trickle from the
@@ -788,14 +794,12 @@ same logical members and aligned expired ranges as the analytical fixture.
 The adapter takes no topology, writer or consumer fence and cannot authorize a
 cut. The test hook exists only in builds with `e2e-unsafe-test-hooks`.
 
-The exact current TRIM contract remains source-driven. A qualifying source
-removal deletes output groups whose typed key is in the removed half-open
-range `[lower, upper)`, after pending source CDC is caught up under protection;
-downstream changes use the existing retention path. The API does not remove
-source data. If a removal cannot be proved, existing recovery rebuilds from
-the remaining live source. An omitted cutoff keeps the existing
-source-removal-driven behavior; a supplied cutoff admits only a wholly expired
-range. This contract does not preserve rows after source removal.
+TRIM is source-driven: pg_trickle accounts for source contributions after an
+independent source removal. It does not remove source data or schedule cleanup.
+Ordinary current-source refresh, explicit retention-aware TRIM and historical
+RETAIN remain separate contracts. A live-source FULL rebuild is exact only for
+current-source state; it cannot reconstruct rows already removed from the
+source and does not implement RETAIN.
 
 `set_stream_table_partition_retention` and
 `create_stream_table_with_retention` still reject every hypertable. The
@@ -803,26 +807,338 @@ validator reports the disabled capability explicitly, and negative tests
 check that rejected creation leaves no stream table or retention state.
 Hypertable RETAIN and automatic delete-with-source remain disabled.
 
-Stage B remains blocked. PRs #1889 (Stage B1) and #1890 (native inheritance
-invalidation) are open on base `2e377eebfa3f510d3ffde0b08761b8f6b8f101f1`;
-PR #1891 is the open PR 3C composition candidate. None has enabled public
-hypertable TRIM or RETAIN. The ordinary lifecycle and recovery witnesses in
-PR #1891 do not qualify Stage B1's per-consumer retention baseline or
-action-boundary protection, and they do not show retention-enabled state
-surviving operational recovery. Compression-triggered consumer reinitialization
-and native-topology integration remain separately tracked. No existing result
-proves a TimescaleDB membership change is protected by native declarative
-partition locks.
+#### PR 5b Stage B1: protected reconciliation infrastructure
 
-Before Stage B, the owning work must establish and test a lock order for
-stream consumers, source writes and TimescaleDB topology changes; re-read
-source identity, logical membership, typed ranges, query identity and cutoff
-under those locks; check capture continuity and independent consumer
-frontiers; and prove exact results and rollback behavior on installed
-TimescaleDB. Background policies, `drop_chunks()`, detach, reattachment,
-compression transitions, restore and upgrades remain outside any TRIM support
-claim until their specific operations are covered. RETAIN additionally needs
-PR 6's independent pre-removal history and sealing proof.
+The internal path compares an optional per-consumer topology baseline with
+current logical chunk membership after PR 2's source and topology locks are
+acquired. The baseline stores source, hypertable, dimension, grouping-query
+and typed range identity in the existing dependency JSON; it is not a new
+catalog column or a public retention setting. Missing or malformed baseline
+metadata cannot authorize an incremental removal. Ordinary protected recovery
+and retention certification are separate outcomes. The retention-specific
+baseline is promoted in the result-state transaction only when protected
+evidence is qualified; a normal FULL rebuild does not by itself certify or
+replace that baseline.
+
+Protected reads require READ COMMITTED. The reused PR 2 order pins source
+roots in ACCESS SHARE, takes source-root and descendant SHARE UPDATE EXCLUSIVE
+topology locks parent-first, then takes FOR SHARE locks on capture functions.
+These locks remain held through refresh commit. The existing refresh path also
+holds source SHARE locks: an INSERT's RowExclusive request is blocked until
+commit, then its CDC row is written normally. The topology SHARE UPDATE
+EXCLUSIVE mode alone is DML-compatible, but the complete refresh protocol is
+not. The reader rechecks trusted TimescaleDB identity, logical member OIDs,
+typed ranges, grouping identity and cutoff after the locks. A Stage A candidate
+remains an observation and is not reused as an execution token.
+
+This protocol is reused from PR 2. A new installed-extension witness adds
+bounded `pg_stat_activity`/`pg_locks` barriers for one source INSERT and one
+TimescaleDB `drop_chunks()` during protected action transactions. It observes
+the source root holding ACCESS SHARE, SHARE and SHARE UPDATE EXCLUSIVE; the
+INSERT waits on the protected backend requesting RowExclusiveLock, and one CDC
+row is present after commit. A separate `drop_chunks()` waits on the protected
+backend requesting AccessExclusiveLock on a catalog-named logical chunk in the
+source's `pg_inherits` tree, then completes after commit. The test asserts the
+lock mode and target, not just the existence of a pending lock. The protected
+backend also asserts it holds the source-root ShareLock, and the blocked INSERT
+asserts RowExclusiveLock on the source root or a logical chunk. This establishes
+those two interleavings on the tested configurations; it is not a complete
+experimental qualification of topology/capture concurrency.
+
+The only currently selected internal strategy after logical removal is the
+existing protected FULL reinitialization from surviving live source data.
+The typed removed-range and complete-group proof is recorded, but it does not
+select incremental deletion because source-driven removal has no pre-removal
+CDC catch-up witness. Each consumer keeps its own baseline and reinitializes
+independently. A rebuild from surviving rows is not generally equivalent to a
+cutoff-defined TRIM result: each eligible case needs an independent oracle
+that incorporates cutoff, grouping and alignment semantics. Retention baseline
+promotion requires qualified protected evidence; ordinary recovery cannot
+promote it. The proof is constructed in the shared
+`reconcile_source_descendants` path after topology and capture-function locks,
+so both manual refresh and scheduler-triggered reinitialization use the same
+check. An ordinary source refresh without retention metadata continues to use
+the existing topology and CDC recovery path without typed-range work.
+
+The removed-group proof also requires every current logical range to start at
+or after the cutoff. A surviving range before the cutoff could still contain
+an expired contribution even when all removed ranges are individually complete
+and aligned. Such a topology is reported as `ExpiredRangeRemains`; protected
+FULL reconstruction may still recover the stream to live-source state, but
+does not receive TRIM certification. This is conservative when a surviving
+chunk is empty because range metadata alone cannot prove that. The regression
+case removes only the first of three daily chunks with a March 3 cutoff and
+checks the live-source result against an independent cutoff-filtered oracle.
+
+`test_timescaledb_protected_trim_reconciliation` is a test-hook-only installed
+extension witness allocated to the separate ASAN qualification lane. The
+pre-reconciliation runtime source
+`6257eb3c874d07e7bc48bba5e991b3325d133446` passed one selected witness on
+AMD64 for PostgreSQL 18.7 with TimescaleDB 2.31.2, 2.32.1 and 2.32.3 (one
+selected test passed and 13 tests in the file were filtered in each run).
+This is historical candidate evidence, not the reconciled result.
+
+The original witness records distinct two-member and three-member consumer
+baselines, observes a candidate before independent `drop_chunks()`, then
+reads previous and current typed ranges and cutoff under the protected refresh
+path. The fast consumer receives an incomplete group proof and reinitializes;
+the slow consumer receives a complete group proof but also reinitializes
+because source-driven removal has no pre-removal CDC catch-up witness. A
+consumer without prior metadata reinitializes without inferring removed
+ranges. Before this reconciliation, result comparison used current live-source
+equality only; that was insufficient to certify cutoff semantics.
+
+For the reconciled candidate, runtime source is
+`9a4ba317caa2d61dfaebf49b90a00a808786341d`, cutoff-oracle test source is
+`67f450660666749f7899f28b01d38ebe66900866`, and the examined base is
+`2e377eebfa3f510d3ffde0b08761b8f6b8f101f1` (merged PR #1884). On an ARM64
+host and linux/arm64 PostgreSQL 18.7 containers, the updated test passed once
+on each of TimescaleDB 2.31.2, 2.32.1 and 2.32.3. Thirteen other tests in the
+binary were not selected; each selected case used zero retries. Each run used a task-scoped image and the
+`e2e-unsafe-test-hooks` feature; exact image IDs, installed-library and SQL
+hashes, pinned upstream image digests, nextest run IDs and raw logs are in
+[the Stage B1 evidence record](../../tests/release/evidence/v0.112.0-stageb1-arm64-67f450/README.md).
+
+The strengthened lock/DML test source is
+`baee8e8b54f3af7fd85d76548845df4625cfee53`. It ran once with zero retries
+on ARM64 PostgreSQL 18.7 / TimescaleDB 2.31.2, 2.32.1 and 2.32.3; one test
+passed and 13 tests in the binary were not selected for each configuration.
+Raw stdout includes the observed lock modes and both bounded waits in the
+[lock evidence record](../../tests/release/evidence/v0.112.0-stageb1-locks-baee8e8/README.md).
+
+The same record includes a separate normal ARM64 package build from the
+runtime source with no test-hook feature. It installed and loaded on
+PostgreSQL 18.7; the extension SQL had no TRIM test-hook names and pg_proc
+contained zero functions with test in their names. This verifies hook
+exclusion for that normal package only, not frozen release-package
+qualification.
+
+The test now freezes an independent reference table before source removal. It
+groups rows at or after the declared TIMESTAMPTZ cutoff by one-hour
+`time_bucket` and compares each consumer with that result as well as the
+post-removal live source. For this exact fixture, the slow consumer with a
+prior baseline and complete-group removed range is qualified protected
+reconciliation. The fast consumer with incomplete group evidence and the
+consumer without a prior baseline are protected recovery without retention
+certification. The test also checks that full transaction rollback leaves
+result rows and the frontier unchanged, and that a later live-range insert is
+maintained differentially. Incremental TRIM is not selected. These results do
+not establish equivalence for other cutoffs, query shapes, removal layouts or
+late-write patterns.
+
+The strengthened lock witness also freezes a nonempty March 3 reference and
+an empty March 4 reference before their respective external removals. It
+compares each protected result with the applicable cutoff reference in both
+directions. This verifies the observed removals against cutoff semantics for
+this fixture, including a group that must remain and a later group that must
+expire.
+
+Candidate `803bb1f0ef790fe0887531fdc8b603e5d5b70c1b` adds a regression for
+retention-baseline isolation. The March 2/March 3 `ExpiredRangeRemains` case
+still recovers from current source data, but its per-consumer retention
+baseline is asserted unchanged. Inspection had found that protected FULL
+reinitialization could otherwise promote retention metadata even when only
+ordinary recovery had succeeded. Promotion now requires qualified protected
+evidence. The exact candidate's installed-extension witness passed once with
+zero retries on AMD64 and ARM64, PostgreSQL 18.7, and TimescaleDB 2.31.2,
+2.32.1 and 2.32.3 (six selected runs, one test passed per run, 13 sibling
+tests filtered in each run). The package used the test-hook feature and is a
+development package, not release-package qualification. Image IDs, package
+hashes, commands and raw logs are in the [B1 foundations evidence
+record](../../tests/release/evidence/v0.112.0-stageb1-foundations-803bb1f/README.md).
+
+The exact-release package workflow on current PR head
+`aedb884da3dc12e971fd725e91b3a580158dd374`, run
+[52472738157](https://github.com/trickle-labs/pg-trickle/actions/runs/52472738157),
+also passed 31/31 selected cases for PostgreSQL 18.7 / TimescaleDB 2.32.3 on
+each architecture and 6/6 native PostgreSQL controls on each architecture
+(74/74 total; zero failures, skips, exclusions or retries). Its ordinary
+lifecycle inventory includes attachment, split/merge, rollover, columnstore,
+capture replacement and autonomous retention/columnstore policy witnesses.
+The retained policy artifact shows autonomous TimescaleDB jobs succeeded,
+consumer frontiers differed, and pending CDC remained for the slow consumer.
+This adjacent general lifecycle evidence does not prove those operations
+interleaving with B1 protected action-boundary revalidation, or exact shared
+CDC cleanup by change identity. Package digests, installed-library hashes,
+image IDs, container IDs and qualification JSON are retained as workflow
+artifacts and summarized in the [B1 foundations evidence
+record](../../tests/release/evidence/v0.112.0-stageb1-foundations-803bb1f/README.md).
+
+The B1.0–B1.2 paragraph above records the earlier B1.2a checkpoint: its six
+feature-hook runs repeated one cutoff/lock fixture, and its B1.2 transactional
+cases were incomplete. That status is superseded for the fixed B1.2 inventory
+by the B1.2b evidence below. Broader attachment/reattachment, split/merge,
+compression, autonomous-policy and capture-function interleavings remain
+B1.1a work, alongside B1.0, B1.3–B1.6. The narrow B1.2 review below does not
+claim a complete foundational review. Keep PR #1889 draft and all public
+hypertable retention capabilities disabled.
+
+Independent review found a false-qualification case where partial source
+removal left a complete but still-expired logical range. The current proof
+fails closed for that topology. The unit counterexample and installed-path
+oracle witness are bound to candidate `29b3f0167868396d65e2f19a05aa921634245720`;
+the three ARM64 PostgreSQL 18.7 / TimescaleDB runs and package identity are in
+the [cutoff-rejection evidence record](../../tests/release/evidence/v0.112.0-stageb1-cutofffix-29b3f01-arm64/README.md).
+
+The candidate also passed the selected native PostgreSQL retention regression
+set (33/33) on ARM64 after rerunning nine tests whose first attempts failed
+before assertions because the dedicated-container platform was unspecified.
+The original and corrected reports are retained in the same evidence record;
+native retention cases outside that selected set are still unqualified.
+
+Attachment/reattachment, split/merge, compression transitions, policy
+execution, capture-function replacement, a competing consumer, scheduler
+execution, lock timeout and cancellation, CDC-buffer cleanup across independent
+consumer frontiers, downstream propagation, late historical writes, savepoint
+rollback, injected failures, retention-specific restart/restore/upgrade,
+restricted-role coverage, B1-specific AMD64 witnesses and the full
+Stage B1 scenario matrix remain unqualified. Independent read-only review identified
+the surviving-expired-range counterexample, and candidate
+`29b3f0167868396d65e2f19a05aa921634245720` now rejects it; the follow-up review
+found no remaining false acceptance in the reviewed cutoff guard. This was a
+narrow code/test review, not full Stage B1 qualification or GitHub review
+approval. The earlier review of the strengthened test source `baee8e8...` also
+found no material issue in its lock and cutoff assertions. Lint exits
+successfully and Rust clippy passes, but the C build
+emits five unused-parameter warnings in installed PostgreSQL 18 headers, so
+the required zero-warning gate is unresolved. Public hypertable TRIM,
+hypertable RETAIN, automatic delete-with-source and managed source removal
+remain disabled.
+
+The general light-E2E fallback `PGT_DISABLE_NEXTEST=1 PGT_EXTENSION_DIR=target/light-e2e/pg_trickle-pg18 just test-light-e2e-fast` passed 1,776 tests across 94 targets, with 0 failures and 15 ignored, using the source-bound ARM64 package on the stock PostgreSQL 18.6 harness. The default nextest launcher failed before test execution because macOS Bash with `set -u` rejected expansion of an empty `capture_args` array. The successful fallback is general native E2E evidence; it does not replace the PostgreSQL 18.7 / TimescaleDB matrix or the outstanding lock and lifecycle witnesses above.
+
+Hosted general compatibility evidence for candidate head
+96e7a4dbd0fc54513f8aebb902b8235abd0295d6 passed on both architectures.
+Tier A run [52409644715](https://github.com/trickle-labs/pg-trickle/actions/runs/52409644715)
+passed 74/74; Tier B run
+[52411727161](https://github.com/trickle-labs/pg-trickle/actions/runs/52411727161)
+passed 198/198 with zero failures, skips, retries or exclusions. Tier B
+included 31 cases for each TimescaleDB 2.31.2, 2.32.1 and 2.32.3 configuration
+on AMD64 and ARM64, plus six native PostgreSQL controls per architecture; both
+2.31.2-to-2.32.3 upgrade orders passed on each architecture. Installed
+pg_trickle.so hashes were 73e65d916098000670f6f4078a1affed43cfe86cad6fdeaac49cda4be4d65d06
+(AMD64) and b2d03a45a8308a202f032965180165194fefca30a040e3f66d3c9c4932dcb9ab
+(ARM64). Companion pgvector run
+[52413250698](https://github.com/trickle-labs/pg-trickle/actions/runs/52413250698)
+passed 83 cases for 0.8.7 and 84 for 1.0.0. Manual full CI run
+[52411838577](https://github.com/trickle-labs/pg-trickle/actions/runs/52411838577)
+was still running its broad E2E job at the last check. These runs establish
+general compatibility only; they do not replace the outstanding Stage B1
+retention-specific lock, consumer, failure, persistence, privilege or
+performance witnesses.
+
+### B1.2b transactional safety qualification (2026-12-30)
+
+The fixed 35-case B1.2 inventory is executed and fully passed on the final
+reconciled test source: PostgreSQL 18.7 with TimescaleDB 2.31.2, 2.32.1 and
+2.32.3 on AMD64 and ARM64. Each cell runs one installed-extension test and
+asserts all 35 logical witnesses, for 210/210 case/configuration outcomes.
+The inner counts are T1 5/5, T2 7/7, T3 10/10, T4 8/8 and T5 5/5. The raw
+outputs, per-fault retry ledger and package/image identities are in the
+[B1.2b evidence record](../../tests/release/evidence/v0.112.0-b1.2b/RESULTS.md).
+
+Reconciliation started from the previous Stage B1 base at
+`2e377eebfa3f510d3ffde0b08761b8f6b8f101f1` and examined current main
+`a4825352c394928c1aaf1d0569b1655a1988ebd0`. It preserves PR #1891's merged
+aggregate, refresh, CDC, recovery, upgrade-order and CI-suite changes at
+`f437d76dc7d88d138dc7aa374224337092db7961`, and the status/documentation
+corrections from #1926 at `6c35629b5b12483951c35813137dd472082f9b5c`. The
+merged ANN upgrade witness #1893 is present as main commit `2a69b644`; PR #1890
+remains open and its topology work is separate. No B1.2 production behavior
+correction was needed. The test-only trace records actual protected recovery
+dispositions, frontiers, baselines, logical CDC ownership, rollback snapshots,
+committed retries and later maintenance.
+
+The canonical O2 mapping is A=`trim_fast` (advanced), B=`trim_slow` (lagging);
+the test asserts IDs and frontier ordering before protected reconciliation.
+T2 covers reverse creation order, lagging-first recovery, the two-consumer
+March 2/March 3 `ExpiredRangeRemains` counterexample, and independent slow
+maintenance around A's aborted transaction. All ten failpoints now have a
+separate rollback observation, a new-transaction retry that commits, an
+independently observed durable snapshot, and a committed subsequent maintenance
+sequence. Ordinary FULL recovery in the cutoff counterexample still retains
+the expired contribution, fails the independent cutoff oracle, and leaves the
+retention baseline unpromoted.
+
+The relevant PR 3C regressions passed on both architectures: lifecycle rollups
+survive restart and the merged MIN/MAX/HAVING visible-group rescan correction
+passes. B1.2 continues to use the canonical strategy helper, accepting valid
+APPEND_ONLY differential execution and checking effective mode, actual
+strategy and protected recovery separately. General PR 3C's 254/254 matrix and
+47/47 upgrade cases remain revision-bound prerequisite evidence; they are not
+counted toward the 210 retention-specific B1.2 outcomes.
+
+Selected native PostgreSQL 18.7 controls cover shared CDC/frontier ownership,
+the 54-case retention/downstream regression selection and the 14-case refresh
+atomicity selection on both architectures. The normal package built without
+`e2e-unsafe-test-hooks` contains none of the test-only SQL functions. This is
+development-package qualification (`0.111.0`), not frozen v0.112.0 release
+package qualification.
+
+The 35-case B1.2 witness inventory is fully passed, but the milestone remains
+**Partial** until the repository's required zero-warning lint gate has a
+passing run or a repository-prescribed disposition: local `just lint` exits 0
+with five unused-parameter warnings from installed PostgreSQL 18 headers. The
+read-only independent test review found no blocking findings; it is not a
+formal GitHub approval. PR #1889 remains draft. Public hypertable TRIM,
+RETAIN, incremental TRIM, historical reconstruction, automatic delete-with-
+source and managed source removal remain disabled. B1.1a is the next Stage B1
+handoff; B1.0a and B1.3–B1.6 remain open.
+
+### Stage B2 activation gate
+
+Stage B2 must obtain current-candidate evidence for each applicable item below
+before admitting even a narrow hypertable TRIM configuration:
+
+| Gate | Required evidence |
+|---|---|
+| Exact TRIM contract | Document the existing source-driven behavior and qualify ordinary refresh, explicit TRIM maintenance and recovery separately. |
+| Source identity | Verify authentic extension-owned hypertable identity, source OID and trusted metadata under protection. |
+| Supported layout | Admit only the explicit one-dimensional DATE/TIMESTAMP/TIMESTAMPTZ subset with qualified raw-key or fixed-width bucket grouping. |
+| Previous baseline | Establish sufficient committed per-consumer topology and typed ranges; absent metadata cannot be promoted from current observations. |
+| Current membership | Read authoritative logical membership under the execution fence; distinguish additions, removals, changes, replacement and physical-only changes. |
+| Group alignment | Prove typed half-open removed ranges, cutoff semantics, complete groups and no overlap with surviving ranges. |
+| Execution protection | Record real TimescaleDB lock modes, ordering, lifetime, isolation and allowed/blocked operations for each admitted case. |
+| Revalidation | Show stale observations cannot authorize execution after membership, range, query or identity changes. |
+| Capture safety | Preserve capture-function identity, continuity, pending CDC and source-level invalidation guarantees. |
+| Consumer safety | Verify distinct consumer baselines/frontiers, slow-consumer buffers, downstream propagation and committed frontier movement. |
+| Exact result | Compare complete multisets for every selected incremental or protected-recovery path, including late data and empty results. |
+| Lifecycle operations | Use applicable PR 3A witnesses; explicitly reject any unqualified remove, detach, attach, replacement, conversion or policy operation. |
+| Operational recovery | Add retention-state restart, scheduler resumption, restore and upgrade witnesses to the general PR 3B evidence. |
+| SQL composition | Use PR 3C function and lifecycle witnesses for every admitted aggregate and grouping expression. |
+| Privileges | Exercise supported owner and restricted-role contexts, authorization and spoofed/missing metadata behavior. |
+| Negative controls | Keep unsupported layouts, RETAIN, automatic delete-with-source and failed creation/configuration rejected without partial state. |
+| Persistence | Qualify baseline/query identity through restart, restore and each supported upgrade order before storing public configuration. |
+| Native compatibility | Preserve native PostgreSQL RANGE TRIM/RETAIN, typed-bound, alignment, detach/attach and recovery behavior. |
+| Compatibility matrix | Run the exact candidate on PostgreSQL 18.7 with TimescaleDB 2.31.2, 2.32.1 and 2.32.3, native controls, AMD64 and ARM64. |
+| Documentation | Publish the exact supported subset, role requirements, recovery limits and explicitly excluded operations. |
+| Performance | Report range acquisition, comparison, lock wait/hold, consumer and recovery costs; preserve PR #1885 findings without inventing budgets. |
+| Review | Satisfy required independent review and record owner decisions for any remaining scope boundary. |
+| RETAIN boundary | Keep RETAIN disabled until PR 6 proves pre-removal catch-up, durable sealing, late-write handling and historical restoration. |
+
+PR #1886 (3A), #1884 (3B), and #1891 (3C) are merged. Their general lifecycle,
+recovery, and SQL composition evidence remains distinct from this retention
+qualification. PR #1926 records the completed 3C status and preserves the
+Stage B1 and B2 boundaries. PR #1893's ANN upgrade witness is also integrated
+in current main; it changes no ANN runtime behavior and adds no retention
+qualification. PR #1890's native inheritance correction is now merged in main
+(`3e66fc9f`) and reconciled into PR #1889 with zero conflicts; native-inheritance
+qualification remains distinct from TimescaleDB TRIM qualification.
+Stage B1.0a semantic equivalence, typed boundary (`DATE`, `TIMESTAMP`,
+`TIMESTAMPTZ`, DST), exact aggregate, `ExpiredRangeRemains`, and baseline
+identity witnesses are recorded in
+`tests/release/evidence/v0.112.0-b1.0a/RESULTS.md` (6/6 configurations, 48/48
+logical witness groups passed; public hypertable retention remains disabled).
+Stage B1.3 retention-specific lifecycle and SQL composition development
+qualification is recorded in `tests/release/evidence/v0.112.0-b1.3/RESULTS.md`
+(6/6 configurations, 14/14 witness groups = 84/84 outcomes passed on `58e9365a`
+hook images, zero failures/retries/skips; marked **Partial** pending merged
+PR #2071 reconciliation and final integrated Stage B1 requalification).
+PR #1885's bounded performance investigation remains the baseline; this Stage
+B1 candidate did not measure typed-range acquisition, comparison, lock
+wait/hold, consumer coordination, or recovery costs, and no Stage B1 cost
+budget is claimed. Compression, populated reattachment, restore and upgrade do
+not gain TRIM support from this infrastructure alone.
 
 The release matrix runs `test_timescaledb_retention_dimensions` and
 `test_timescaledb_retention_alignment`. They execute the same catalog SQL
@@ -834,31 +1150,29 @@ chunks. These are samples without a budget. Separately run
 test binary and image for the SPI and analyzed-tree adapter. Never use that
 feature for exact-package evidence.
 
-Before a later activation PR can change `set_policy`, automatic admission or
-`prepare_retention_cut`:
+The separate RETAIN track needs atomic pre-removal catch-up and durable
+sealing, live/sealed overlap and late-write enforcement (including gaps),
+protection against bypass by policy jobs or direct DDL, crash and restore tests
+and an independent historical oracle. A live rebuild cannot recreate lost
+rows. Stage B1's current-source recovery is not evidence for those guarantees.
 
-1. Obtain fresh source and complete logical member identities from #1662.
-   Disregard formatted snapshot timestamps. Invoke `backend::inspect`
-   under `with_stream_owner` with the stored definition and path. Recheck
-   query identity, aggregate eligibility, storage and collations separately.
-2. Fence topology, writers and every consumer, then revalidate the entire
-   prefix immediately before acting. Preserve CDC continuity and independent
-   frontiers. Recover under protection or suspend on uncertainty. Never
-   substitute a single member into the native detach protocol.
-3. Extend the routing and grouping fixtures to compare actual TRIM with
-   the live-source multiset through rollover, moves, attach, zero-DML
-   removal, concurrent writes, rollback and recovery. Require PR 3 evidence
-   for split, merge, replacement, compression policies, recompression,
-   conversion, restore and upgrades.
-4. PR 6 needs atomic pre-removal catch-up and durable sealing, live/sealed
-   overlap and late-write enforcement (including gaps), protection against
-   bypass by policy jobs or direct DDL, crash and restore tests and an
-   independent historical oracle. A live rebuild cannot recreate lost rows.
+### PR 6 handoff from Stage B1
+
+PR 6 can reuse the trusted hypertable identity and typed logical-range reader,
+the parent-first topology lock order, capture-function integrity checks,
+per-consumer baseline representation, grouping-expression identity and
+complete-group alignment proof. It must independently establish a protected
+pre-removal catch-up for every consumer, prevent irreversible deletion before
+historical sealing, persist sealed historical coverage, reject late writes and
+reattachment that overlap sealed groups, verify retained results against an
+independent historical oracle, and preserve sealed state through restore and
+upgrade. None of those historical guarantees is established by Stage B1.
 
 ## Scope boundary
 
-This SQL qualification does not add hypertable lifecycle handling, TRIM or RETAIN support, new SQL APIs, a scheduler, a CDC
-engine, or a mandatory TimescaleDB dependency. Continuous aggregates, Toolkit
-state, and hypertable output storage remain outside this qualification.
+This SQL qualification and Stage B1 do not add public hypertable TRIM or
+RETAIN support, new public SQL APIs, a scheduler, a CDC engine, or a mandatory
+TimescaleDB dependency. Continuous aggregates, Toolkit state, and hypertable
+output storage remain outside this qualification.
 Historical v0.109.0 qualification records remain unchanged and are not evidence
 for v0.112.0.

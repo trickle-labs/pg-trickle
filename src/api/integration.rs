@@ -1101,8 +1101,8 @@ pub fn refresh_graph_strict(
         // source locks, preserving topology-recovery lock ordering.
         for (_, meta) in &mut member_ids {
             match crate::catalog::reconcile_source_descendants(meta.pgt_id)? {
-                crate::catalog::DescendantReconcileOutcome::NoActionNeeded => {}
-                crate::catalog::DescendantReconcileOutcome::RequiresReinitialize => {
+                crate::catalog::DescendantReconcileOutcome::NoActionNeeded(_) => {}
+                crate::catalog::DescendantReconcileOutcome::RequiresReinitialize(_) => {
                     StreamTableMeta::mark_for_reinitialize(meta.pgt_id)?;
                     meta.needs_reinit = true;
                 }

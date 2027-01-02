@@ -1,0 +1,8 @@
+python3 scripts/gen_catalogs.py --check
+Extracting GUC definitions from src/config …
+  Found 168 GUC statics.
+Extracting SQL functions from src/ (pgrx SQL output not found) …
+  Found 200 #[pg_extern] functions.
+  OK: docs/GUC_CATALOG.md
+  OK: docs/SQL_API_CATALOG.md
+  Quality gate: 187 function(s) — all return types valid.

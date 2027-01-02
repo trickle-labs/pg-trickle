@@ -28,6 +28,7 @@ pub(crate) struct ManualRefreshResult {
     pub(crate) rows_inserted: i64,
     pub(crate) rows_updated: i64,
     pub(crate) rows_deleted: i64,
+    pub(crate) trim_reconciliation: Option<serde_json::Value>,
 }
 
 /// Whether the requested manual operation needs a whole-query FULL refresh.
@@ -382,16 +383,26 @@ pub(crate) fn execute_manual_refresh(
     // missed. A retention catch-up runs inside the prepared detach protocol:
     // the snapshot is intentionally updated only after that cut completes.
     let mut checked = st.clone();
+    let mut trim_reconciliation = None;
     if !refresh::is_retention_catchup() && refresh::current_graph_refresh_id().is_none() {
+        if let Some(message) = refresh::test_atomicity_barrier(st, "before_protection", 1) {
+            return Err(PgTrickleError::TestAtomicityFailpoint(message));
+        }
         match crate::catalog::reconcile_source_descendants(st.pgt_id)? {
-            crate::catalog::DescendantReconcileOutcome::NoActionNeeded => {}
-            crate::catalog::DescendantReconcileOutcome::RequiresReinitialize => {
+            crate::catalog::DescendantReconcileOutcome::NoActionNeeded(evidence) => {
+                trim_reconciliation = evidence;
+            }
+            crate::catalog::DescendantReconcileOutcome::RequiresReinitialize(evidence) => {
                 StreamTableMeta::mark_for_reinitialize(st.pgt_id)?;
                 checked.needs_reinit = true;
+                trim_reconciliation = evidence;
             }
             crate::catalog::DescendantReconcileOutcome::Suspended(reason) => {
                 return Err(PgTrickleError::InvalidArgument(reason));
             }
+        }
+        if let Some(message) = refresh::test_atomicity_barrier(st, "after_revalidation", 1) {
+            return Err(PgTrickleError::TestAtomicityFailpoint(message));
         }
     }
     let st = &checked;
@@ -636,6 +647,7 @@ pub(crate) fn execute_manual_refresh(
         rows_inserted,
         rows_updated: rows_updated_for_result,
         rows_deleted,
+        trim_reconciliation,
     })
 }
 
@@ -1060,7 +1072,11 @@ fn execute_manual_full_refresh_target(
     };
     refresh::with_stream_owner(st, || {
         Spi::run(&replacement_sql) // nosemgrep: rust.spi.run.dynamic-format — buffer name is catalog-derived.
-            .map_err(|e| PgTrickleError::SpiError(e.to_string()))
+            .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
+        if let Some(message) = refresh::test_atomicity_barrier(st, "during_reconstruction", 1) {
+            return Err(PgTrickleError::TestAtomicityFailpoint(message));
+        }
+        Ok(())
     })?;
 
     // For aggregate/distinct STs in DIFFERENTIAL mode, inject COUNT(*)

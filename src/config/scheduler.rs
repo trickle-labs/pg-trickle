@@ -527,7 +527,11 @@ pub static PGS_TEST_CHAOS_FOR_TABLE: GucSetting<Option<std::ffi::CString>> =
 /// TEST-MODE only. Selects the refresh, snapshot, or WAL receipt phase used by
 /// `test_chaos_for_table`. Refresh phases are `before_apply` (default),
 /// `input_boundary`, `bounded_stage_batch`, `bounded_stage_spill`, `after_apply`,
-/// `during_finalize`, `before_downstream_capture`,
+/// `during_finalize`, `before_downstream_capture`, `before_protection`,
+/// `after_protection`, `after_revalidation`, `during_reconstruction`,
+/// `before_cdc_cleanup`, `after_cdc_cleanup`, `before_baseline_promotion`, and
+/// `after_baseline_promotion`,
+/// and `after_frontier_store`,
 /// `control_early_progress`, and `control_partial_finalization`. WAL phases
 /// are `before_receipt`, `before_replay`, `before_ack`, `after_slot_advance`,
 /// `before_slot_retirement`, `after_slot_retirement`, `slot_retirement_kept`,
@@ -1360,6 +1364,9 @@ pub fn register_scheduler_gucs() {
         c"TEST-MODE: select a refresh, snapshot, or WAL receipt phase.",
         c"Used with pg_trickle.test_chaos_for_table. Supported values are \
           before_apply, input_boundary, after_apply, during_finalize, \
+          before_protection, after_protection, after_revalidation, during_reconstruction, \
+          before_cdc_cleanup, after_cdc_cleanup, before_baseline_promotion, after_baseline_promotion, \
+          and after_frontier_store, \
           control_early_progress, control_partial_finalization, control_partial_output_capture, \
           before_receipt, before_replay, before_ack, after_slot_advance, \
           before_slot_retirement, after_slot_retirement, slot_retirement_kept, \

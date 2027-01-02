@@ -1031,6 +1031,24 @@ pub(crate) fn test_atomicity_barrier(
         "bounded_source_probed" => 7,
         "bounded_stage_batch" => 8,
         "bounded_stage_spill" => 9,
+        #[cfg(feature = "e2e-unsafe-test-hooks")]
+        "before_protection" => 10,
+        #[cfg(feature = "e2e-unsafe-test-hooks")]
+        "after_protection" => 11,
+        #[cfg(feature = "e2e-unsafe-test-hooks")]
+        "after_revalidation" => 12,
+        #[cfg(feature = "e2e-unsafe-test-hooks")]
+        "during_reconstruction" => 13,
+        #[cfg(feature = "e2e-unsafe-test-hooks")]
+        "before_cdc_cleanup" => 14,
+        #[cfg(feature = "e2e-unsafe-test-hooks")]
+        "after_cdc_cleanup" => 15,
+        #[cfg(feature = "e2e-unsafe-test-hooks")]
+        "before_baseline_promotion" => 16,
+        #[cfg(feature = "e2e-unsafe-test-hooks")]
+        "after_baseline_promotion" => 17,
+        #[cfg(feature = "e2e-unsafe-test-hooks")]
+        "after_frontier_store" => 18,
         "shadow_preparing" => 101,
         "shadow_after_pin" => 102,
         "shadow_building" => 103,
@@ -1065,12 +1083,25 @@ pub(crate) fn test_atomicity_barrier(
     ) {
         pgrx::error!("PGT_TEST_BARRIER_FAILED phase={} error={}", phase, error);
     }
-    if !control_at_finalize
-        && matches!(
+    let failure_phase = matches!(
+        phase,
+        "after_apply" | "during_finalize" | "before_downstream_capture"
+    );
+    #[cfg(feature = "e2e-unsafe-test-hooks")]
+    let failure_phase = failure_phase
+        || matches!(
             phase,
-            "after_apply" | "during_finalize" | "before_downstream_capture"
-        )
-    {
+            "before_protection"
+                | "after_protection"
+                | "after_revalidation"
+                | "during_reconstruction"
+                | "before_cdc_cleanup"
+                | "after_cdc_cleanup"
+                | "before_baseline_promotion"
+                | "after_baseline_promotion"
+                | "after_frontier_store"
+        );
+    if !control_at_finalize && failure_phase {
         let backend_pid = Spi::get_one::<i32>("SELECT pg_backend_pid()")
             .ok()
             .flatten()
@@ -1111,6 +1142,9 @@ pub fn finalize_success(
     }
 
     StreamTableMeta::store_frontier(st.pgt_id, &execution.frontier)?;
+    if let Some(message) = test_atomicity_barrier(st, "after_frontier_store", rows_changed) {
+        return Err(PgTrickleError::TestAtomicityFailpoint(message));
+    }
     if execution.data_changed {
         StreamTableMeta::update_after_refresh(
             st.pgt_id,
