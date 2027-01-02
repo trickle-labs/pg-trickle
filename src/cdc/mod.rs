@@ -3500,6 +3500,7 @@ pub(crate) fn hypertable_capture_triggers_healthy(
     let buffer_ready = Spi::get_one_with_args::<bool>(
         "SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_attribute \
          WHERE attrelid = $1::pg_catalog.regclass AND attname = 'capture_relid' \
+           AND atttypid = 'pg_catalog.oid'::pg_catalog.regtype \
            AND attnum > 0 AND NOT attisdropped)",
         &[buffer.as_str().into()],
     )
