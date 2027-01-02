@@ -55,6 +55,30 @@ Complete transcript: `ts-upgrade-edges-arm64.log` (bound to `b11a-58e9365a-arm64
 
 Each edge started with a rowstore + compressed chunk (`convert_to_columnstore`), two consumers with independent `hypertable_trim_baseline` cutoffs (`2024-03-03` / `2024-03-04`), pending committed CDC at distinct frontiers, persisted `time_bucket()` SQL, and a downstream stream table.
 
+## TimescaleDB upgrade edges on reused PostgreSQL 18.7 data directory (O5 — AMD64, added in B1.5)
+
+Complete transcript: `ts-upgrade-edges-amd64.log` (bound to `b11a-58e9365a-amd64-*`, `0.111.0` dev package).
+
+| Upgrade edge | Intermediate versions | Baselines preserved | Post-upgrade diff | Downstream | Result |
+|---|---|---:|---|---|---:|
+| `2.31.2 → 2.32.1` | `2.32.1/0.111.0` | `true` | `DIFFERENTIAL` | `mismatch=0` | **PASS** |
+| `2.32.1 → 2.32.3` | `2.32.3/0.111.0` | `true` | `DIFFERENTIAL` | `mismatch=0` | **PASS** |
+| `2.31.2 → 2.32.3` | `2.32.3/0.111.0` | `true` | `DIFFERENTIAL` | `mismatch=0` | **PASS** |
+| `2.31.2 → 2.32.1 → 2.32.3` | `2.32.1/0.111.0`, `2.32.3/0.111.0` | `true` (both steps) | `DIFFERENTIAL` | `mismatch=0` | **PASS** |
+
+## Both extension upgrade orderings (O6 — AMD64, published `0.110.0` → `0.111.0` dev candidate, added in B1.5)
+
+Complete transcript: `pgt-ts-extension-orderings-amd64.log`.
+- Published `0.110.0` `pg_trickle.so` SHA-256: `7655a1644737c6dd4a7c2e709edd94b170014a30ec78b7009cce344cad4d827e`
+- Candidate `0.111.0` (`58e9365a`) `pg_trickle.so` SHA-256: `7c0eff0d3999be87d42514c95c5c4f3f3a4ea728b77b718e7bb595782de1248d`
+
+| Ordering | Transition | `legacy_baselines_count` | Oracle / downstream | Result |
+|---|---|---:|---|---|
+| A (`ts_then_pgt`) | `2.31.2/0.110.0 → 2.32.3/0.110.0 → 2.32.3/0.111.0` (+ `rebuild_cdc_triggers()`) | `0` | `0 / 0` | **PASS** |
+| B (`pgt_then_ts`) | `2.31.2/0.110.0 → 2.31.2/0.111.0` (+ `rebuild_cdc_triggers()`) `→ 2.32.3/0.111.0` | `0` | `0 / 0` | **PASS** |
+
+**Upgrade finding preserved (`pgt-ts-extension-ordering-A-pre-rebuild-error.log`)**: Calling `pgtrickle.refresh_stream_table()` on a pre-upgrade `0.110.0` hypertable consumer immediately after `ALTER EXTENSION pg_trickle UPDATE TO '0.111.0'` without first running `pgtrickle.rebuild_cdc_triggers()` fails with `ERROR: column "capture_relid" does not exist` because `src/catalog.rs:3358` queries `capture_relid` on the legacy change buffer before `rebuild_cdc_triggers()` adds it.
+
 ## Repository checks
 
 - `cargo fmt --all -- --check`: **PASS**
