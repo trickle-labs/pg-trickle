@@ -1,0 +1,54 @@
+{"container": "pgtrickle-generation-20000-36705cba48e0"}
+{"quiet_ms": 5890.391}
+{"receipt": "ga", "ticket": 1, "build": 1, "job": 2, "generation": 1}
+{"bootstrap_ms": 18425.126, "builds": [[1, "COMPLETED", 126, 128, 11, 6, 10517, 7354, 1, 0, 11, 1, null, 8, 0, null]], "heads": {"17639": "0/A394D58", "17707": "0/1AD07A50"}, "frontier": {"17639": {"lsn": "0/42DA0967", "snapshot_ts": "1797577649Z"}, "17707": {"lsn": "0/42DA0967", "snapshot_ts": "1797577649Z"}}, "db": 665630399}
+{"name": "silver", "frontier": {"pgt_1": {"lsn": "0/0", "snapshot_ts": "1797577650Z"}}}
+{"name": "gold", "frontier": {"pgt_1": {"lsn": "0/0", "snapshot_ts": "1797577650Z"}}}
+{"identity": ["0305000000020301800000010c01030100ff00ff00ff0104018000ff00ff00ff00ff00ff00ff01ff0000ff", "0305000000020301800000010c01030100ff00ff00ff0104018000ff00ff00ff00ff00ff00ff01ff0000ff"]}
+{"exact": "bootstrap", "heads": {"17639": "0/A394D58", "17707": "0/1AD07A50"}, "frontiers": {"engine": {"17639": {"lsn": "0/42DA0967", "snapshot_ts": "1797577649Z"}, "17707": {"lsn": "0/42DA0967", "snapshot_ts": "1797577649Z"}}, "silver": {"pgt_1": {"lsn": "0/0", "snapshot_ts": "1797577650Z"}}, "gold": {"pgt_1": {"lsn": "0/0", "snapshot_ts": "1797577650Z"}}}, "db": 677205695}
+{"receipt": "ga", "ticket": 2, "build": 2, "job": 40, "generation": 2}
+{"cycle": 2, "consumer": "silver", "cut": "0/70A38B20", "elapsed_ms": 493.49}
+{"cycle": 2, "consumer": "gold", "cut": "0/70A38B20", "elapsed_ms": 1795.742}
+{"exact": 2, "heads": {"17639": "0/5A4C40C0", "17707": "0/5A4E6FF0"}, "frontiers": {"engine": {"17639": {"lsn": "0/709C9CDF", "snapshot_ts": "1797577678Z"}, "17707": {"lsn": "0/709C9CDF", "snapshot_ts": "1797577678Z"}}, "silver": {"pgt_1": {"lsn": "0/70A38B20", "snapshot_ts": "1797577688Z"}}, "gold": {"pgt_1": {"lsn": "0/70A38B20", "snapshot_ts": "1797577688Z"}}}, "db": 895653567}
+{"held_ms": 7775.017, "locks": [[580, "AccessShareLock", true]], "jobs": [[531, 2000, "RETRYABLE_FAILED"], [534, 2028, "RETRYABLE_FAILED"], [538, 2050, "RETRYABLE_FAILED"], [529, 1996, "RETRYABLE_FAILED"]]}
+{"cycle": 1, "parent_ms": 17579.455, "after_release_ms": 9800.562}
+{"cycle": 1, "signed": [["D", 2], ["I", 2]]}
+{"cycle": "diff-1", "consumer": "silver", "cut": "0/771CA2D8", "elapsed_ms": 17898.605}
+{"cycle": "diff-1", "consumer": "gold", "cut": "0/771CA2D8", "elapsed_ms": 17914.652}
+{"exact": "diff-1", "heads": {"17639": "0/7548D038", "17707": "0/75499410"}, "frontiers": {"engine": {"17639": {"lsn": "0/7548D038", "snapshot_ts": "1797577866Z"}, "17707": {"lsn": "0/75499410", "snapshot_ts": "1797577866Z"}}, "silver": {"pgt_1": {"lsn": "0/771CA2D8", "snapshot_ts": "1797577866Z"}}, "gold": {"pgt_1": {"lsn": "0/771CA2D8", "snapshot_ts": "1797577866Z"}}}, "db": 682104511}
+{"cycle": 1, "history": [["engine", "DIFFERENTIAL", false], ["gold", "DIFFERENTIAL", false], ["silver", "DIFFERENTIAL", false]]}
+{"cycle": 2, "parent_ms": 1311.653, "after_release_ms": 1311.667}
+{"cycle": 2, "signed": [["D", 2], ["I", 2]]}
+{"cycle": "diff-2", "consumer": "silver", "cut": "0/774F0C90", "elapsed_ms": 1620.558}
+{"cycle": "diff-2", "consumer": "gold", "cut": "0/774F0C90", "elapsed_ms": 1621.588}
+{"exact": "diff-2", "heads": {"17639": "0/7743CE60", "17707": "0/77444228"}, "frontiers": {"engine": {"17639": {"lsn": "0/7743CE60", "snapshot_ts": "1797577877Z"}, "17707": {"lsn": "0/77444228", "snapshot_ts": "1797577877Z"}}, "silver": {"pgt_1": {"lsn": "0/774F0C90", "snapshot_ts": "1797577878Z"}}, "gold": {"pgt_1": {"lsn": "0/774F0C90", "snapshot_ts": "1797577878Z"}}}, "db": 680220351}
+{"cycle": 2, "history": [["engine", "DIFFERENTIAL", false], ["gold", "DIFFERENTIAL", false], ["silver", "DIFFERENTIAL", false]]}
+{"cycle": 3, "parent_ms": 591.055, "after_release_ms": 591.061}
+{"cycle": 3, "signed": [["D", 2], ["I", 2]]}
+{"cycle": "diff-3", "consumer": "silver", "cut": "0/77660360", "elapsed_ms": 920.396}
+{"cycle": "diff-3", "consumer": "gold", "cut": "0/77660360", "elapsed_ms": 921.289}
+{"exact": "diff-3", "heads": {"17639": "0/775E0840", "17707": "0/775E7BE8"}, "frontiers": {"engine": {"17639": {"lsn": "0/775E0840", "snapshot_ts": "1797577887Z"}, "17707": {"lsn": "0/775E7BE8", "snapshot_ts": "1797577887Z"}}, "silver": {"pgt_1": {"lsn": "0/77660360", "snapshot_ts": "1797577887Z"}}, "gold": {"pgt_1": {"lsn": "0/77660360", "snapshot_ts": "1797577887Z"}}}, "db": 680400575}
+{"cycle": 3, "history": [["engine", "DIFFERENTIAL", false], ["gold", "DIFFERENTIAL", false], ["silver", "DIFFERENTIAL", false]]}
+{"cycle": 4, "parent_ms": 526.09, "after_release_ms": 526.101}
+{"cycle": 4, "signed": [["D", 2], ["I", 2]]}
+{"cycle": "diff-4", "consumer": "silver", "cut": "0/777D7C40", "elapsed_ms": 843.748}
+{"cycle": "diff-4", "consumer": "gold", "cut": "0/777D7C40", "elapsed_ms": 844.768}
+{"exact": "diff-4", "heads": {"17639": "0/77752D98", "17707": "0/7775A4B0"}, "frontiers": {"engine": {"17639": {"lsn": "0/77752D98", "snapshot_ts": "1797577897Z"}, "17707": {"lsn": "0/7775A4B0", "snapshot_ts": "1797577897Z"}}, "silver": {"pgt_1": {"lsn": "0/777D7C40", "snapshot_ts": "1797577897Z"}}, "gold": {"pgt_1": {"lsn": "0/777D7C40", "snapshot_ts": "1797577897Z"}}}, "db": 680539839}
+{"cycle": 4, "history": [["engine", "DIFFERENTIAL", false], ["gold", "DIFFERENTIAL", false], ["silver", "DIFFERENTIAL", false]]}
+{"cycle": 5, "parent_ms": 1616.304, "after_release_ms": 1616.314}
+{"cycle": 5, "signed": [["D", 2], ["I", 2]]}
+{"cycle": "diff-5", "consumer": "silver", "cut": "0/77961020", "elapsed_ms": 1913.968}
+{"cycle": "diff-5", "consumer": "gold", "cut": "0/77961020", "elapsed_ms": 1932.931}
+{"exact": "diff-5", "heads": {"17639": "0/778C8508", "17707": "0/778CF8B0"}, "frontiers": {"engine": {"17639": {"lsn": "0/778C8508", "snapshot_ts": "1797577908Z"}, "17707": {"lsn": "0/778CF8B0", "snapshot_ts": "1797577908Z"}}, "silver": {"pgt_1": {"lsn": "0/77961020", "snapshot_ts": "1797577908Z"}}, "gold": {"pgt_1": {"lsn": "0/77961020", "snapshot_ts": "1797577908Z"}}}, "db": 680466111}
+{"cycle": 5, "history": [["engine", "DIFFERENTIAL", false], ["gold", "DIFFERENTIAL", false], ["silver", "DIFFERENTIAL", false]]}
+{"wal": 1976991008, "builds": [[1, "COMPLETED", 126, 128, 11, 6, 10517, 7354, 1, 0, 11, 1, null, 8, 0, null], [2, "COMPLETED", 297, 298, 12, 7, 10326, 7918, 1, 0, 12, 8206, null, 8, 1, null]]}
+{"receipt": "ga", "ticket": 3, "build": 3, "job": 704, "generation": 3}
+{"capacity": true, "retained": 2, "db": 898217663}
+{"inventory": "registered_build", "owned_bytes": 897908736, "unaccounted": [], "zero_unmapped_count": 24, "db_bytes": 898070207, "wal_dir": 1073741824}
+{"crash_build": 5, "leaf": 4426705, "marker": 4426722, "builds": [[1, "COMPLETED", 126, 128, 11, 6, 10517, 7354, 1, 0, 11, 1, null, 8, 0, null], [2, "COMPLETED", 297, 298, 12, 7, 10326, 7918, 1, 0, 12, 8206, null, 8, 1, null], [3, "COMPLETED", 2623, 2625, 10, 6, 9794, 7227, 1, 0, 10, 7820, null, 8, 1, null], [5, "BUILDING", 2836, 2837, 11, null, null, null, 0, 0, null, null, null, null, null, null]]}
+{"receipt": "ga", "ticket": 4, "build": 37, "job": 746, "generation": 5}
+{"inventory": "registered_recovery", "owned_bytes": 897826816, "unaccounted": [], "zero_unmapped_count": 0, "db_bytes": 897988287, "wal_dir": 1073741824}
+{"recovered": [37, 746, 5], "builds": [[1, "COMPLETED", 126, 128, 11, 6, 10517, 7354, 1, 0, 11, 1, null, 8, 0, null], [2, "COMPLETED", 297, 298, 12, 7, 10326, 7918, 1, 0, 12, 8206, null, 8, 1, null], [3, "COMPLETED", 2623, 2625, 10, 6, 9794, 7227, 1, 0, 10, 7820, null, 8, 1, null], [5, "ABORTED", 2836, 2837, 11, null, null, null, 0, 0, null, null, null, null, null, null], [37, "COMPLETED", 48, 50, 10, 5, 9627, 7028, 1, 0, 10, 7872, null, 7, 1, null]]}
+{"reconciled": [37, 746, 5], "slots": [[0, 17787, 0], [5, 5309671, 0]]}
+{"inventory": "after_ack", "owned_bytes": 680329216, "unaccounted": [], "zero_unmapped_count": 0, "db_bytes": 680490687, "wal_dir": 1073741824}
+{"exact": "after_ack", "heads": {"17639": "0/77A48B40", "17707": "0/8A5A1928"}, "frontiers": {"engine": {"17639": {"lsn": "0/B3CA98E7", "snapshot_ts": "1797577977Z"}, "17707": {"lsn": "0/B3CA98E7", "snapshot_ts": "1797577977Z"}}, "silver": {"pgt_1": {"lsn": "0/B638D878", "snapshot_ts": "1797577987Z"}}, "gold": {"pgt_1": {"lsn": "0/B638D878", "snapshot_ts": "1797577987Z"}}}, "db": 680539839}

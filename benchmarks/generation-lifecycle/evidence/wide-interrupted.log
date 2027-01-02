@@ -1,0 +1,82 @@
+{"pg": "PostgreSQL 18.7 (Debian 18.7-1.pgdg12+2) on x86_64-pc-linux-gnu, compiled by gcc (Debian 12.2.0-14+deb12u1) 12.2.0, 64-bit", "extension": "0.109.0", "n": 20000, "preload": "pg_trickle", "durability": "logged"}
+{"buffer": "pgtrickle_changes.changes_pgt_1", "frontier": ["{\"sources\": {\"17634\": {\"lsn\": \"0/12665D28\", \"snapshot_ts\": \"1797531229Z\"}, \"457754\": {\"lsn\": \"0/12665D28\", \"snapshot_ts\": \"1797531229Z\"}}, \"data_timestamp\": \"1797531229Z\"}", 1], "child": ["{\"sources\": {\"pgt_1\": {\"lsn\": \"0/0\", \"snapshot_ts\": \"1797531230Z\"}}, \"data_timestamp\": \"1797531230Z\"}", 2]}
+{"storage": "baseline", "db": 682636991, "wal_dir": 922746880, "unmapped": 0, "relations": [["changes_pgt_1", 32768], ["engine", 215621632], ["gold_a", 10715136], ["gold_b", 10715136], ["l0", 217587712]]}
+{"storage": "index-cancel", "db": 682669759, "wal_dir": 1073741824, "unmapped": 0, "relations": [["changes_pgt_1", 32768], ["engine", 215621632], ["gold_a", 10715136], ["gold_b", 10715136], ["l0", 217587712]]}
+{"storage": "index-restart", "db": 682620607, "wal_dir": 1073741824, "unmapped": 0, "relations": [["changes_pgt_1", 32768], ["engine", 215621632], ["gold_a", 10715136], ["gold_b", 10715136], ["l0", 217587712]]}
+{"storage": "publish-cancel", "db": 682948287, "wal_dir": 1073741824, "unmapped": 0, "relations": [["changes_pgt_1", 147456], ["engine", 215621632], ["gold_a", 10715136], ["gold_b", 10715136], ["l0", 217587712]]}
+{"storage": "publish-restart", "db": 898741951, "wal_dir": 1073741824, "unmapped": 215531520, "relations": [["changes_pgt_1", 229376], ["engine", 215621632], ["gold_a", 10715136], ["gold_b", 10715136], ["l0", 217587712]]}
+{"fail_closed": "unmapped storage after interrupted private FULL"}
+{"pg": "PostgreSQL 18.7 (Debian 18.7-1.pgdg12+2) on x86_64-pc-linux-gnu, compiled by gcc (Debian 12.2.0-14+deb12u1) 12.2.0, 64-bit", "extension": "0.109.0", "n": 20000, "preload": "pg_trickle", "durability": "logged"}
+{"buffer": "pgtrickle_changes.changes_pgt_1", "frontier": ["{\"sources\": {\"17634\": {\"lsn\": \"0/12663760\", \"snapshot_ts\": \"1797531372Z\"}, \"457754\": {\"lsn\": \"0/12663760\", \"snapshot_ts\": \"1797531372Z\"}}, \"data_timestamp\": \"1797531372Z\"}", 1], "child": ["{\"sources\": {\"pgt_1\": {\"lsn\": \"0/0\", \"snapshot_ts\": \"1797531372Z\"}}, \"data_timestamp\": \"1797531372Z\"}", 2]}
+{"storage": "baseline", "db": 682636991, "wal_dir": 922746880, "unmapped": 0, "relations": [["changes_pgt_1", 32768], ["engine", 215621632], ["gold_a", 10715136], ["gold_b", 10715136], ["l0", 217587712]]}
+{"reader": "prepared", "overall": {"n": 8001, "p95": 1.874, "p99": 3.755, "maximum": 16.93, "at_least_50ms": 0}, "refresh": {"n": 7979, "p95": 1.864, "p99": 3.755, "maximum": 16.93, "at_least_50ms": 0}}
+{"reader": "scan", "overall": {"n": 2136, "p95": 12.666, "p99": 13.96, "maximum": 31.912, "at_least_50ms": 0}, "refresh": {"n": 2130, "p95": 12.66, "p99": 13.911, "maximum": 28.851, "at_least_50ms": 0}}
+{"locked_full_cdc_ms": 23454.928, "indexed_copy_ms": 5622.384, "attach_ms": 3.679, "pointer_ms": 1.813, "precommit_ms": 29089.035, "frontier": ["{\"sources\": {\"17634\": {\"lsn\": \"0/4BA7C260\", \"snapshot_ts\": \"1797531396Z\"}, \"457754\": {\"lsn\": \"0/4BA7C260\", \"snapshot_ts\": \"1797531396Z\"}}, \"data_timestamp\": \"1797531396Z\"}", 4], "db_bytes": 1330512399, "reserve_ms": 11.483, "index_ms": 5.47, "commit_ms": 47.841, "transaction_ms": 29138.155, "complete_ms": 29155.108, "writer_ms": 29061.924, "wal_interval": 617367888}
+{"storage": "published", "db": 900743695, "wal_dir": 1073741824, "unmapped": 0, "relations": [["changes_pgt_1", 147456], ["engine", 215621632], ["gold_a", 10723328], ["gold_b", 10723328], ["l0", 217595904], ["l1", 217587712]]}
+{"cycle": 0, "child": "gold_a", "ms": 50.857, "wal_interval": 174912, "frontier": ["{\"sources\": {\"pgt_1\": {\"lsn\": \"0/4BA77780\", \"snapshot_ts\": \"1797531450Z\"}}, \"data_timestamp\": \"1797531450Z\"}", 5]}
+{"paused": "gold_b", "frontier": ["{\"sources\": {\"pgt_1\": {\"lsn\": \"0/0\", \"snapshot_ts\": \"1797531373Z\"}}, \"data_timestamp\": \"1797531373Z\"}", 3]}
+{"detach_ms": 5.98}
+{"storage": "retire-cancel", "db": 901772991, "wal_dir": 1073741824, "unmapped": 0, "relations": [["changes_pgt_1", 147456], ["engine", 215629824], ["gold_a", 10723328], ["gold_b", 10723328], ["l0", 217595904], ["l1", 217587712]]}
+{"storage": "retire-restart", "db": 901732031, "wal_dir": 1073741824, "unmapped": 0, "relations": [["changes_pgt_1", 147456], ["engine", 215629824], ["gold_a", 10723328], ["gold_b", 10723328], ["l0", 217595904], ["l1", 217587712]]}
+{"retire_ms": 65.595}
+{"cycle": 1, "engine_ms": 224.109, "serving_apply_commit_ms": 7.724, "signed_oracle_ms": 7781.683, "transaction_ms": 8016.962, "wal_interval": 1297144, "frontier": ["{\"sources\": {\"17634\": {\"lsn\": \"0/72E2B7A8\", \"snapshot_ts\": \"1797531521Z\"}, \"457754\": {\"lsn\": \"0/72E3C540\", \"snapshot_ts\": \"1797531521Z\"}}, \"data_timestamp\": \"1797531521Z\"}", 38]}
+{"cycle": 1, "child": "gold_a", "ms": 42.299, "wal_interval": 193880, "frontier": ["{\"sources\": {\"pgt_1\": {\"lsn\": \"0/72F2CBB8\", \"snapshot_ts\": \"1797531546Z\"}}, \"data_timestamp\": \"1797531546Z\"}", 39]}
+{"cycle": 1, "child": "gold_b", "ms": 32.642, "wal_interval": 194464, "frontier": ["{\"sources\": {\"pgt_1\": {\"lsn\": \"0/72F2CBB8\", \"snapshot_ts\": \"1797531546Z\"}}, \"data_timestamp\": \"1797531546Z\"}", 40]}
+{"cycle": 2, "engine_ms": 77.943, "serving_apply_commit_ms": 6.806, "signed_oracle_ms": 7722.678, "transaction_ms": 7810.208, "wal_interval": 727016, "frontier": ["{\"sources\": {\"17634\": {\"lsn\": \"0/72FEB808\", \"snapshot_ts\": \"1797531546Z\"}, \"457754\": {\"lsn\": \"0/72FF4A20\", \"snapshot_ts\": \"1797531546Z\"}}, \"data_timestamp\": \"1797531546Z\"}", 41]}
+{"cycle": 2, "child": "gold_a", "ms": 29.847, "wal_interval": 220824, "frontier": ["{\"sources\": {\"pgt_1\": {\"lsn\": \"0/7306F668\", \"snapshot_ts\": \"1797531571Z\"}}, \"data_timestamp\": \"1797531571Z\"}", 42]}
+{"cycle": 2, "child": "gold_b", "ms": 26.375, "wal_interval": 143480, "frontier": ["{\"sources\": {\"pgt_1\": {\"lsn\": \"0/7306F668\", \"snapshot_ts\": \"1797531571Z\"}}, \"data_timestamp\": \"1797531571Z\"}", 43]}
+{"cycle": 3, "engine_ms": 68.599, "serving_apply_commit_ms": 6.006, "signed_oracle_ms": 7731.245, "transaction_ms": 7808.371, "wal_interval": 698736, "frontier": ["{\"sources\": {\"17634\": {\"lsn\": \"0/7C941628\", \"snapshot_ts\": \"1797531571Z\"}, \"457754\": {\"lsn\": \"0/7C948800\", \"snapshot_ts\": \"1797531571Z\"}}, \"data_timestamp\": \"1797531571Z\"}", 44]}
+Traceback (most recent call last):
+  File "/private/tmp/pgtrickle-installed-generation/benchmarks/generation-lifecycle/experiment.py", line 766, in main
+    differential(c, cycle)
+  File "/private/tmp/pgtrickle-installed-generation/benchmarks/generation-lifecycle/experiment.py", line 707, in differential
+    check_parent(c)
+  File "/private/tmp/pgtrickle-installed-generation/benchmarks/generation-lifecycle/experiment.py", line 330, in check_parent
+    equal(
+  File "/private/tmp/pgtrickle-installed-generation/benchmarks/generation-lifecycle/experiment.py", line 316, in equal
+    assert one(
+           ^^^^
+  File "/private/tmp/pgtrickle-installed-generation/benchmarks/generation-lifecycle/experiment.py", line 55, in one
+    return c.execute(sql).fetchone()[0]
+           ^^^^^^^^^^^^^^
+  File "/private/tmp/shadow-publication.6AEc5y/env/lib/python3.12/site-packages/psycopg/connection.py", line 316, in execute
+    raise ex.with_traceback(None)
+psycopg.OperationalError: consuming input failed: server closed the connection unexpectedly
+	This probably means the server terminated abnormally
+	before or while processing the request.
+
+During handling of the above exception, another exception occurred:
+
+Traceback (most recent call last):
+  File "/private/tmp/shadow-publication.6AEc5y/env/lib/python3.12/site-packages/docker/api/client.py", line 275, in _raise_for_status
+    response.raise_for_status()
+  File "/private/tmp/shadow-publication.6AEc5y/env/lib/python3.12/site-packages/requests/models.py", line 1167, in raise_for_status
+    raise HTTPError(http_error_msg, response=self)
+requests.exceptions.HTTPError: 409 Client Error: Conflict for url: http+docker://localhost/v1.57/containers/f8f60d349743e2ff894054644973a0390370ce8c3787c2a23f530ae24e49504c?v=True&link=False&force=True
+
+The above exception was the direct cause of the following exception:
+
+Traceback (most recent call last):
+  File "/private/tmp/pgtrickle-installed-generation/benchmarks/generation-lifecycle/experiment.py", line 773, in <module>
+    main()
+  File "/private/tmp/pgtrickle-installed-generation/benchmarks/generation-lifecycle/experiment.py", line 751, in main
+    with box_for_run() as box:
+         ^^^^^^^^^^^^^
+  File "/private/tmp/shadow-publication.6AEc5y/env/lib/python3.12/site-packages/testcontainers/core/container.py", line 307, in __exit__
+    self.stop()
+  File "/private/tmp/shadow-publication.6AEc5y/env/lib/python3.12/site-packages/testcontainers/core/container.py", line 294, in stop
+    self._container.remove(force=force, v=delete_volume)
+  File "/private/tmp/shadow-publication.6AEc5y/env/lib/python3.12/site-packages/docker/models/containers.py", line 368, in remove
+    return self.client.api.remove_container(self.id, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/private/tmp/shadow-publication.6AEc5y/env/lib/python3.12/site-packages/docker/utils/decorators.py", line 19, in wrapped
+    return f(self, resource_id, *args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/private/tmp/shadow-publication.6AEc5y/env/lib/python3.12/site-packages/docker/api/container.py", line 1037, in remove_container
+    self._raise_for_status(res)
+  File "/private/tmp/shadow-publication.6AEc5y/env/lib/python3.12/site-packages/docker/api/client.py", line 277, in _raise_for_status
+    raise create_api_error_from_http_exception(e) from e
+          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/private/tmp/shadow-publication.6AEc5y/env/lib/python3.12/site-packages/docker/errors.py", line 39, in create_api_error_from_http_exception
+    raise cls(e, response=response, explanation=explanation) from e
+docker.errors.APIError: 409 Client Error for http+docker://localhost/v1.57/containers/f8f60d349743e2ff894054644973a0390370ce8c3787c2a23f530ae24e49504c?v=True&link=False&force=True: Conflict ("removal of container f8f60d349743e2ff894054644973a0390370ce8c3787c2a23f530ae24e49504c is already in progress")

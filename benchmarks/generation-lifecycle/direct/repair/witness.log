@@ -1,0 +1,13 @@
+2026-12-18 07:49:36.756365+00|8192|1|2026-12-18 07:49:36.047696+00
+2621|8494|14085|2026-12-18 07:47:21.414097+00|client backend|ClientRead|SELECT count(*) FROM ga.source
+4957|22567|12|2026-12-18 07:49:36.694742+00|client backend||select clock_timestamp(),pg_relation_size('ga.w1'),n_dead_tup,last_autovacuum fr
+2581|8737|13842|2026-12-18 07:47:22.950516+00|autovacuum worker|VacuumDelay|autovacuum: VACUUM ANALYZE ga.__pgt_shadow_1_2
+856|3160|19419|2026-12-18 07:46:04.788736+00|autovacuum worker|VacuumDelay|autovacuum: VACUUM ANALYZE ga.__pgt_shadow_1_1
+4932|22550|29|2026-12-18 07:49:36.43202+00|autovacuum worker|VacuumDelay|autovacuum: VACUUM pgtrickle_changes.changes_caa86fd912fee5a4
+4828|22537|42|2026-12-18 07:49:36.314519+00|autovacuum worker|VacuumDelay|autovacuum: VACUUM pg_toast.pg_toast_17798
+4956|22567|12|2026-12-18 07:49:36.68689+00|pg_trickle refresh worker||
+2581|ga.__pgt_shadow_1_2|computing statistics|6499|6499
+856|ga.__pgt_shadow_1_1|computing statistics|5000|5000
+0|
+1|
+2|

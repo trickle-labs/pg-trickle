@@ -1,0 +1,14 @@
+{"directory": "repair/registered-1797579840471843000"}
+{"container": "pgtrickle-generation-20000-948f01a0dd0f"}
+{"image": "sha256:d5b187198927d1398102322de4509009ddfd9523abaa41ce2441c9b9420245e1", "pg": "18.7 (Debian 18.7-1.pgdg12+2)", "workers": "2", "locked": "locked"}
+{"gate": 110, "before": [1, 17787, 0, 805306368, 1], "db": 18052799}
+{"inventory": "restart-110", "owned_bytes": 17842176, "unaccounted": [], "zero_unmapped_count": 0, "db_bytes": 18003647, "wal_dir": 33554432}
+{"gate": 110, "before": [1, 17787, 0, 805306368, 1], "db": 18003647}
+{"inventory": "restart-110", "owned_bytes": 17842176, "unaccounted": [], "zero_unmapped_count": 0, "db_bytes": 18003647, "wal_dir": 33554432}
+{"gate": 103, "before": [1, 42215, 42232, 805306368], "db": 20362943}
+{"inventory": "restart-103", "owned_bytes": 17891328, "unaccounted": [], "zero_unmapped_count": 0, "db_bytes": 18052799, "wal_dir": 33554432}
+{"gate": 103, "before": [100, 50407, 50424, 805306368], "db": 20371135}
+{"inventory": "restart-103", "owned_bytes": 17924096, "unaccounted": [], "zero_unmapped_count": 0, "db_bytes": 18085567, "wal_dir": 33554432}
+{"receipt": "ga", "ticket": 1, "build": 133, "job": 133, "generation": 3}
+{"inventory": "registered_recovered", "owned_bytes": 21069824, "unaccounted": [], "zero_unmapped_count": 0, "db_bytes": 21231295, "wal_dir": 33554432}
+{"receipt": [133, 133, 3], "builds": [[1, "ABORTED", 27, 45, 11, null, null, null, 0, 0, null, null, null, null, null, null], [100, "ABORTED", 43, 45, 10, null, null, null, 0, 0, null, null, null, null, null, null], [133, "COMPLETED", 44, 45, 10, 6, 108, 44, 1, 0, 8, 1, null, 5, 0, null]]}

@@ -1,0 +1,241 @@
+--- scheduled.rs
++++ scheduled.rs
+@@ -8,8 +8,8 @@
+ use std::cell::Cell;
+ use std::panic::AssertUnwindSafe;
+
+-const RESERVE: i64 = 16 * 1024 * 1024;
+-const CAP: i64 = 64 * 1024 * 1024;
++const RESERVE: i64 = 768 * 1024 * 1024;
++const CAP: i64 = 3 * 1024 * 1024 * 1024;
+
+ thread_local! {
+     static JOB: Cell<Option<(i64, i64, i64)>> = const { Cell::new(None) };
+@@ -104,17 +104,21 @@
+         }
+         Ok::<_, PgTrickleError>(())
+     }))?;
++    let locking = Cell::new(false);
+     match std::panic::catch_unwind(AssertUnwindSafe(|| {
+         shadow_build::shadow_transaction(AssertUnwindSafe(|| {
+-            maintain(&schemas[0], job.root_pgt_id)
++            maintain(&schemas[0], job.root_pgt_id, &locking)
+         }))
+     })) {
+         Ok(result) => result?,
+-        Err(_) => {
++        Err(payload) => {
+             shadow_build::abort_current_transaction_cleanly();
+-            return Err(defer(
+-                "generation retirement deferred by relation lock or SQL error",
+-            ));
++            let (message, sqlstate) = shadow_build::extract_panic_error(&payload);
++            pgrx::log!("generation-test retirement failure state={sqlstate:?} message={message}");
++            if !locking.get() || sqlstate.as_deref() != Some("55P03") {
++                return Err(defer("generation retirement failed"));
++            }
++            pgrx::log!("generation-test reclamation deferred, rechecking differential admission");
+         }
+     }
+     let action = BackgroundWorker::transaction(AssertUnwindSafe(|| {
+@@ -132,7 +136,23 @@
+         if st.needs_reinit {
+             return Err(defer("managed engine reinitialization is unsupported"));
+         }
+-        let Some(request) = pending(&st.pgt_schema)? else {
++        validate_binding(&st.pgt_schema)?;
++        let lease = Spi::get_one::<bool>(&format!(
++            "SELECT EXISTS(SELECT FROM pgtrickle.pgt_scheduler_jobs
++             WHERE job_id={} AND root_pgt_id={} AND status='RUNNING'
++             AND worker_pid=pg_backend_pid() AND worker_slot_generation={worker_generation})",
++             job.job_id, st.pgt_id)).map_err(spi_error)?;
++        if lease != Some(true) {
++            return Err(defer("generation dispatch lease changed"));
++        }
++        let pending = pending(&st.pgt_schema)?;
++        let full = Spi::get_one::<bool>(&format!(
++            "SELECT count(*)>=2 FROM {}.slots WHERE g>0", st.pgt_schema
++        )).map_err(spi_error)? != Some(false);
++        if full && pending.is_some() {
++            pgrx::log!("generation-test FULL deferred at slot limit, preserving pending request");
++        }
++        let Some(request) = pending.filter(|_| !full && !locking.get()) else {
+             if Spi::get_one::<bool>(&format!("SELECT g=0 FROM {}.root", st.pgt_schema))
+                 .map_err(spi_error)?
+                 != Some(false)
+@@ -147,6 +167,28 @@
+         return Ok(false);
+     };
+     JOB.with(|current| current.set(Some((request, job.job_id, worker_generation))));
++    let reserved = shadow_build::shadow_transaction(AssertUnwindSafe(|| {
++        Spi::run("SELECT pg_advisory_xact_lock(1346841682,1519)").map_err(spi_error)?;
++        check_capacity(&st)?;
++        let anchor = st.pgt_relid.to_u32();
++        let id = st.pgt_id;
++        let intent = Spi::get_one::<i64>(&format!(
++            "WITH reservation AS (INSERT INTO ga.intent(singleton,request,anchor,root,charge,build)
++             SELECT true,{request},{anchor},g,{RESERVE},
++                    nextval(pg_get_serial_sequence('pgtrickle.pgt_shadow_builds','build_id'))
++             FROM ga.root WHERE singleton
++             ON CONFLICT(singleton) DO UPDATE SET charge=ga.intent.charge
++             WHERE ga.intent.request={request} AND ga.intent.root=excluded.root
++               AND ga.intent.anchor={anchor} AND ga.intent.charge={RESERVE}
++               AND NOT EXISTS(SELECT FROM pgtrickle.pgt_shadow_builds b
++                   WHERE b.pgt_id={id} AND b.build_id=ga.intent.build)
++             RETURNING build) SELECT (SELECT build FROM reservation)"
++        )).map_err(spi_error)?;
++        intent.ok_or_else(|| defer("allocation intent changed"))
++    }))?;
++    BackgroundWorker::transaction(AssertUnwindSafe(|| {
++        Spi::run("SELECT pg_advisory_xact_lock(7701,110)").map_err(spi_error)
++    }))?;
+     let mut ctx = match shadow_build::prepare_shadow_build(
+         st.pgt_id,
+         ShadowTriggerKind::ScheduledFull,
+@@ -155,7 +197,7 @@
+             "scheduled generation request",
+         ),
+         false,
+-        None,
++        Some(reserved),
+     )? {
+         Ok(ctx) => ctx,
+         Err(why) => return Err(defer(&format!("generation eligibility changed: {why:?}"))),
+@@ -164,6 +206,12 @@
+         shadow_build::execute_snapshot_fencing_and_bulk_build(&mut ctx, &st)?;
+         shadow_build::execute_shadow_indexing(&mut ctx, &st)?;
+         shadow_catchup::execute_shadow_catchup(&mut ctx, &st)?;
++        BackgroundWorker::transaction(AssertUnwindSafe(|| {
++            Spi::run("SELECT pg_advisory_xact_lock(7701,111)").map_err(spi_error)
++        }))?;
++        if BackgroundWorker::transaction(AssertUnwindSafe(shadow_control))? {
++            return Err(defer("measurement-only shadow control cannot publish"));
++        }
+         shadow_cutover::execute_shadow_diff_staging(&mut ctx)?;
+         shadow_cutover::execute_shadow_cutover_and_retire(
+             &mut ctx,
+@@ -208,8 +256,39 @@
+                     (SELECT charge FROM ga.slots UNION ALL SELECT charge FROM gb.slots) s)<{CAP}"
+     ))
+     .map_err(spi_error)?;
+-    if room != Some(true) || !scoped_files_clean()? {
++    if st.pgt_schema != "ga" || room != Some(true) || !scoped_files_clean()? {
+         return Err(defer("generation capacity or file reconciliation blocked"));
++    }
++    Ok(())
++}
++
++pub(crate) fn shadow_control() -> Result<bool, PgTrickleError> {
++    Spi::get_one::<bool>("SELECT current_setting('bench.path',true)='shadow'")
++        .map(|mode| mode == Some(true)).map_err(spi_error)
++}
++
++pub(crate) fn claim(st: &StreamTableMeta, build: i64) -> Result<(), PgTrickleError> {
++    check_capacity(st)?;
++    let Some((request, job, worker)) = JOB.with(Cell::get) else {
++        return Err(defer("allocation lease missing"));
++    };
++    if !crate::api::scheduler_control::admit_scheduler_targets(&[st.pgt_id]) {
++        return Err(defer("allocation target paused"));
++    }
++    let claim = Spi::get_one::<i64>(&format!(
++        "WITH lease AS (
++           SELECT j.job_id FROM pgtrickle.pgt_scheduler_jobs j
++           WHERE j.job_id={job} AND j.status='RUNNING' AND j.worker_pid=pg_backend_pid()
++             AND j.worker_slot_generation={worker} AND j.root_pgt_id={id}
++           FOR UPDATE NOWAIT
++         ), claimed AS (
++         DELETE FROM ga.intent a USING ga.root r, ga.requests q, lease
++         WHERE a.build={build} AND a.request={request} AND a.charge={RESERVE}
++           AND a.anchor={} AND r.g=a.root AND q.id=a.request AND q.build_id IS NULL
++           AND lease.job_id={job}
++         RETURNING a.build) SELECT (SELECT build FROM claimed)", st.pgt_relid.to_u32(), id=st.pgt_id)).map_err(spi_error)?;
++    if claim != Some(build) {
++        return Err(defer("allocation ownership changed"));
+     }
+     Ok(())
+ }
+@@ -235,15 +314,18 @@
+     let leaf_name = crate::sql_builder::qualified(schema, leaf_name);
+     // Index files become catalog-owned before bulk writes, outside either
+     // source fence. Ordinary incremental index maintenance covers the build.
+-    for index in [
+-        "pgtrickle.row_probe_v1(__pgt_row_id)",
+-        "id",
+-        "grp",
+-        "amount",
+-        "payload",
+-    ] {
++    let indexes = if schema == "ga" {
++        ["pgtrickle.row_probe_v1(__pgt_row_id)", "satz_id", "fa_nr_src, erst_ae_dat", "kto_nr, satz_art", "ingested_at"]
++    } else {
++        ["pgtrickle.row_probe_v1(__pgt_row_id)", "id", "grp", "amount", "payload"]
++    };
++    if !shadow_control()? {
++    for index in indexes {
+         Spi::run(&format!("CREATE INDEX ON {leaf_name} ({index})")).map_err(spi_error)?;
+     }
++    }
++    // Test barrier leaves allocation uncommitted while a crash is injected.
++    Spi::run("SELECT pg_advisory_xact_lock(7701,109)").map_err(spi_error)?;
+     Spi::run(&format!(
+         "ALTER TABLE {leaf_name} ADD COLUMN g int DEFAULT {generation} NOT NULL, ADD CHECK (g={generation});
+          CREATE TABLE {schema}.w{generation} (pin int) WITH (
+@@ -341,7 +423,7 @@
+
+ /// Run after the native abandoned-build reaper. Each attempt is an isolated
+ /// transaction from the coordinator; lock misses defer without queueing DDL.
+-fn maintain(schema: &str, pgt_id: i64) -> Result<(), PgTrickleError> {
++fn maintain(schema: &str, pgt_id: i64, locking: &Cell<bool>) -> Result<(), PgTrickleError> {
+     if !matches!(schema, "ga" | "gb") {
+         return Ok(());
+     }
+@@ -401,10 +483,13 @@
+             .map_err(spi_error)?
+                 == Some(0)
+             {
++                pgrx::log!("generation-test retirement lock witness-nudge {witness}");
++                locking.set(true);
+                 Spi::run(&format!(
+                     "LOCK TABLE {witness} IN SHARE ROW EXCLUSIVE MODE NOWAIT"
+                 ))
+                 .map_err(spi_error)?;
++                locking.set(false);
+                 let nudged = Spi::get_one::<i32>(&format!(
+                     "UPDATE {schema}.slots SET vacuum_nudged_at=clock_timestamp()
+                      WHERE g={g} AND pg_relation_size(marker)>0
+@@ -421,10 +506,13 @@
+             }
+             continue;
+         }
++        pgrx::log!("generation-test retirement lock witness-exclusive {witness}");
++        locking.set(true);
+         Spi::run(&format!(
+             "LOCK TABLE {witness} IN ACCESS EXCLUSIVE MODE NOWAIT"
+         ))
+         .map_err(spi_error)?;
++        locking.set(false);
+         if state == "COMPLETED" {
+             if Spi::get_one::<bool>(&format!("SELECT pg_relation_size('{witness}')=0"))
+                 .map_err(spi_error)?
+@@ -436,14 +524,20 @@
+                 return Err(defer("retirement leaf missing"));
+             };
+             let qualified = crate::sql_builder::qualified(schema, &name);
++            pgrx::log!("generation-test retirement lock parent-exclusive {schema}.generations");
++            locking.set(true);
+             Spi::run(&format!(
+                 "LOCK TABLE ONLY {schema}.generations IN ACCESS EXCLUSIVE MODE NOWAIT"
+             ))
+             .map_err(spi_error)?;
++            locking.set(false);
++            pgrx::log!("generation-test retirement lock leaf-exclusive {qualified}");
++            locking.set(true);
+             Spi::run(&format!(
+                 "LOCK TABLE ONLY {qualified} IN ACCESS EXCLUSIVE MODE NOWAIT"
+             ))
+             .map_err(spi_error)?;
++            locking.set(false);
+             if Spi::get_one::<bool>(&format!(
+                 "SELECT EXISTS(SELECT FROM {schema}.slots s
+                     JOIN {schema}.root r ON r.singleton AND r.g<>s.g

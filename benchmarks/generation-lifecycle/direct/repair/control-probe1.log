@@ -1,0 +1,7 @@
+{"directory": "repair/shadow-1797578894990567000"}
+{"container": "pgtrickle-generation-20000-967f1b24d490"}
+{"image": "sha256:236e42e688421fb68888890ef87733a7c57bfd7d55d67c8c3bfe2561bd427c14", "pg": "18.7 (Debian 18.7-1.pgdg12+2)", "workers": "2", "locked": "locked"}
+{"quiet_ms": 6378.863}
+{"path": "shadow", "builds": [[1, "STAGING_DIFF", 175, 177, 10, 6, 247, 56, 1, 400, 528, null, null, null, null, null]], "db": 34404031}
+{"indexes": [["CREATE INDEX __pgt_shadow_1_1_row_id_idx ON ga.__pgt_shadow_1_1 USING btree (pgtrickle.row_probe_v1(__pgt_row_id))"], ["CREATE INDEX __pgt_si_1_1_0 ON ga.__pgt_shadow_1_1 USING btree (satz_id)"], ["CREATE INDEX __pgt_si_1_1_1 ON ga.__pgt_shadow_1_1 USING btree (fa_nr_src, erst_ae_dat)"], ["CREATE INDEX __pgt_si_1_1_2 ON ga.__pgt_shadow_1_1 USING btree (kto_nr, satz_art)"], ["CREATE INDEX __pgt_si_1_1_3 ON ga.__pgt_shadow_1_1 USING btree (ingested_at)"]], "heads": {"17639": "0/32A36D0", "17707": "0/357E578"}, "frontier": {"sources": {"17639": {"lsn": "0/038F55F7", "snapshot_ts": "1797578906Z"}, "17707": {"lsn": "0/038F55F7", "snapshot_ts": "1797578906Z"}}, "data_timestamp": "1797578906Z"}}
+{"exact": true}

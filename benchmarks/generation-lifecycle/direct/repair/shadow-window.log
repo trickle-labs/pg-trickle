@@ -1,0 +1,13 @@
+{"directory": "repair/shadow-1797578915903485000"}
+{"container": "pgtrickle-generation-20000-3e3de4a1375c"}
+{"image": "sha256:236e42e688421fb68888890ef87733a7c57bfd7d55d67c8c3bfe2561bd427c14", "pg": "18.7 (Debian 18.7-1.pgdg12+2)", "workers": "2", "locked": "locked"}
+{"quiet_ms": 5552.293}
+{"writer": 623, "batch": 0, "t": 248032.577375708, "ms": 736.768}
+{"writer": 624, "batch": 0, "t": 248032.577551166, "ms": 736.888}
+{"writer": 624, "batch": 1, "t": 248038.3205855, "ms": 634.393}
+{"writer": 623, "batch": 1, "t": 248038.320405083, "ms": 634.741}
+{"writer": 623, "batch": 2, "t": 248043.956190041, "ms": 699.988}
+{"writer": 624, "batch": 2, "t": 248043.955646916, "ms": 701.739}
+{"path": "shadow", "builds": [[1, "STAGING_DIFF", 475, 477, 10, 6, 22236, 7734, 1, 11988, 51565, null, null, null, null, null]], "db": 873436863}
+{"indexes": [["CREATE INDEX __pgt_shadow_1_1_row_id_idx ON ga.__pgt_shadow_1_1 USING btree (pgtrickle.row_probe_v1(__pgt_row_id))"], ["CREATE INDEX __pgt_si_1_1_0 ON ga.__pgt_shadow_1_1 USING btree (satz_id)"], ["CREATE INDEX __pgt_si_1_1_1 ON ga.__pgt_shadow_1_1 USING btree (fa_nr_src, erst_ae_dat)"], ["CREATE INDEX __pgt_si_1_1_2 ON ga.__pgt_shadow_1_1 USING btree (kto_nr, satz_art)"], ["CREATE INDEX __pgt_si_1_1_3 ON ga.__pgt_shadow_1_1 USING btree (ingested_at)"]], "heads": {"17639": "0/4EABEB40", "17707": "0/4EAB0080"}, "frontier": {"sources": {"17639": {"lsn": "0/514F2E8F", "snapshot_ts": "1797578979Z"}, "17707": {"lsn": "0/514F2E8F", "snapshot_ts": "1797578979Z"}}, "data_timestamp": "1797578979Z"}}
+{"exact": true}

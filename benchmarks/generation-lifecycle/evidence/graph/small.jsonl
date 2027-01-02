@@ -1,0 +1,39 @@
+{"container": "pgtrickle-generation-100-330d9fb8b132"}
+{"pg": "PostgreSQL 18.7 (Debian 18.7-1.pgdg12+2) on x86_64-pc-linux-gnu, compiled by gcc (Debian 12.2.0-14+deb12u1) 12.2.0, 64-bit", "n": 20, "locked": "locked"}
+{"inventory": "graph_admission", "owned_bytes": 11476992, "unaccounted": [], "zero_unmapped_count": 0, "db_bytes": 11638463, "wal_dir": 33554432}
+{"full": "ga", "generation": 1, "writer_callback_ms": 0.005, "ms": 563.358, "wal_bytes": 811232, "db_bytes": 11835071}
+{"inventory": "graph_admission", "owned_bytes": 11673600, "unaccounted": [], "zero_unmapped_count": 0, "db_bytes": 11835071, "wal_dir": 33554432}
+{"full": "gb", "generation": 1, "writer_callback_ms": 0.001, "ms": 580.222, "wal_bytes": 431840, "db_bytes": 12031679}
+{"dependencies": [["combined", 17664, "STREAM_TABLE"], ["combined", 17785, "STREAM_TABLE"], ["grouped", 17664, "STREAM_TABLE"], ["joined", 17664, "STREAM_TABLE"], ["joined", 17785, "STREAM_TABLE"], ["unique_payloads", 17664, "STREAM_TABLE"]]}
+{"diff": "ga.engine", "ms": 104.218, "wal_bytes": 230024}
+{"diff": "gb.engine", "ms": 46.295, "wal_bytes": 145792}
+{"rollback_checked": "joined", "rejection": "PGT_TEST_FAILPOINT_REACHED"}
+{"rollback_checked": "joined", "rejection": "cannot fall back to FULL"}
+{"diff": "public.joined", "ms": 44.142, "wal_bytes": 106224}
+{"diff": "public.unique_payloads", "ms": 28.85, "wal_bytes": 67088}
+{"diff": "ga.engine", "ms": 46.168, "wal_bytes": 142952}
+{"diff": "public.grouped", "ms": 340.314, "wal_bytes": 202240}
+{"post_frontier_reconstruction": true, "child_lsn": "0/1FFC3D0", "current_head": "0/2089D38"}
+{"diff": "public.grouped", "ms": 40.851, "wal_bytes": 49960}
+{"inventory": "graph_admission", "owned_bytes": 12574720, "unaccounted": [], "zero_unmapped_count": 0, "db_bytes": 12760767, "wal_dir": 33554432}
+{"concurrent_child_refresh": "deferred"}
+{"full": "ga", "generation": 2, "writer_callback_ms": 65.382, "ms": 904.667, "wal_bytes": 531256, "db_bytes": 12916415}
+{"retained_generation": 1, "next_generation": 2}
+{"inventory": "graph_admission", "owned_bytes": 12763136, "unaccounted": [], "zero_unmapped_count": 0, "db_bytes": 12949183, "wal_dir": 33554432}
+{"full": "gb", "generation": 2, "writer_callback_ms": 59.128, "ms": 689.687, "wal_bytes": 514760, "db_bytes": 13096639}
+{"rollback_checked": "joined", "rejection": "lacks SELECT"}
+{"rollback_checked": "combined", "rejection": "generation selector requires EXECUTE"}
+{"diff": "public.joined", "ms": 51.452, "wal_bytes": 122624}
+{"diff": "public.grouped", "ms": 39.988, "wal_bytes": 53240}
+{"diff": "public.unique_payloads", "ms": 31.925, "wal_bytes": 66736}
+{"diff": "public.combined", "ms": 42.684, "wal_bytes": 121928}
+{"diff": "ga.engine", "ms": 61.889, "wal_bytes": 165424}
+{"reinitialized": "joined", "refresh_id": 27}
+{"diff": "ga.engine", "ms": 62.176, "wal_bytes": 142816}
+{"diff": "gb.engine", "ms": 63.026, "wal_bytes": 148856}
+{"diff": "public.joined", "ms": 67.055, "wal_bytes": 104064}
+{"diff": "public.grouped", "ms": 44.082, "wal_bytes": 41072}
+{"diff": "public.unique_payloads", "ms": 33.694, "wal_bytes": 74208}
+{"diff": "public.combined", "ms": 41.779, "wal_bytes": 100136}
+{"inventory": "graph_retired", "owned_bytes": 12943360, "unaccounted": [], "zero_unmapped_count": 0, "db_bytes": 13129407, "wal_dir": 33554432}
+{"passed": true}

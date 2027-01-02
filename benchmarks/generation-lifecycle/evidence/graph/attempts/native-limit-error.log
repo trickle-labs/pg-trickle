@@ -1,0 +1,87 @@
+{"container": "pgtrickle-generation-100-04eefb5614b0"}
+{"pg": "PostgreSQL 18.7 (Debian 18.7-1.pgdg12+2) on x86_64-pc-linux-gnu, compiled by gcc (Debian 12.2.0-14+deb12u1) 12.2.0, 64-bit", "n": 20, "locked": "locked"}
+{"inventory": "graph_admission", "owned_bytes": 11468800, "unaccounted": [], "zero_unmapped_count": 0, "db_bytes": 11630271, "wal_dir": 33554432}
+{"full": "ga", "generation": 1, "ms": 630.776, "wal_bytes": 853584, "db_bytes": 11867839}
+{"inventory": "graph_admission", "owned_bytes": 11706368, "unaccounted": [], "zero_unmapped_count": 0, "db_bytes": 11867839, "wal_dir": 33554432}
+{"full": "gb", "generation": 1, "ms": 576.194, "wal_bytes": 441760, "db_bytes": 12064447}
+
+/usr/local/bin/docker-entrypoint.sh: running /docker-entrypoint-initdb.d/00-create-pg-trickle.sql
+CREATE EXTENSION
+
+
+2026-12-17 21:08:18.660 UTC [37] LOG:  received fast shutdown request
+2026-12-17 21:08:18.662 UTC [37] LOG:  aborting any active transactions
+waiting for server to shut down....2026-12-17 21:08:18.669 UTC [37] LOG:  background worker "logical replication launcher" (PID 47) exited with exit code 1
+2026-12-17 21:08:18.752 UTC [41] LOG:  shutting down
+2026-12-17 21:08:18.754 UTC [41] LOG:  checkpoint starting: shutdown immediate
+2026-12-17 21:08:18.870 UTC [41] LOG:  checkpoint complete: wrote 433 buffers (2.6%), wrote 4 SLRU buffers; 0 WAL file(s) added, 0 removed, 0 recycled; write=0.013 s, sync=0.097 s, total=0.117 s; sync files=303, longest=0.005 s, average=0.001 s; distance=4354 kB, estimate=4354 kB; lsn=0/1C7BA00, redo lsn=0/1C7BA00
+2026-12-17 21:08:18.890 UTC [37] LOG:  database system is shut down
+ done
+server stopped
+
+PostgreSQL init process complete; ready for start up.
+
+2026-12-17 21:08:19.039 UTC [1] LOG:  pg_trickle: initialized (shared_preload_libraries)
+2026-12-17 21:08:19.079 UTC [1] LOG:  starting PostgreSQL 18.7 (Debian 18.7-1.pgdg12+2) on x86_64-pc-linux-gnu, compiled by gcc (Debian 12.2.0-14+deb12u1) 12.2.0, 64-bit
+2026-12-17 21:08:19.082 UTC [1] LOG:  listening on IPv4 address "0.0.0.0", port 5432
+2026-12-17 21:08:19.082 UTC [1] LOG:  listening on IPv6 address "::", port 5432
+2026-12-17 21:08:19.084 UTC [1] LOG:  listening on Unix socket "/var/run/postgresql/.s.PGSQL.5432"
+2026-12-17 21:08:19.094 UTC [62] LOG:  database system was shut down at 2026-12-17 21:08:18 UTC
+2026-12-17 21:08:19.123 UTC [1] LOG:  database system is ready to accept connections
+2026-12-17 21:08:19.717 UTC [68] LOG:  pg_trickle: pre-warmed delta+MERGE cache for ga.engine
+2026-12-17 21:08:19.717 UTC [68] STATEMENT:  SELECT pgtrickle.create_stream_table($1,$2,'1h',$3,cdc_mode=>'TRIGGER')
+2026-12-17 21:08:19.724 UTC [68] LOG:  pg_trickle: pause_scheduler: node 'ga.engine' (pgt_id=1) marked as paused
+2026-12-17 21:08:19.724 UTC [68] STATEMENT:  SELECT pgtrickle.pause_scheduler(ARRAY[$1])
+2026-12-17 21:08:19.815 UTC [68] LOG:  pg_trickle: pre-warmed delta+MERGE cache for gb.engine
+2026-12-17 21:08:19.815 UTC [68] STATEMENT:  SELECT pgtrickle.create_stream_table($1,$2,'1h',$3,cdc_mode=>'TRIGGER')
+2026-12-17 21:08:19.818 UTC [68] LOG:  pg_trickle: pause_scheduler: node 'gb.engine' (pgt_id=2) marked as paused
+2026-12-17 21:08:19.818 UTC [68] STATEMENT:  SELECT pgtrickle.pause_scheduler(ARRAY[$1])
+2026-12-17 21:08:19.837 UTC [60] LOG:  checkpoint starting: immediate force wait
+2026-12-17 21:08:19.879 UTC [60] LOG:  checkpoint complete: wrote 282 buffers (1.7%), wrote 4 SLRU buffers; 0 WAL file(s) added, 0 removed, 0 recycled; write=0.011 s, sync=0.026 s, total=0.042 s; sync files=148, longest=0.004 s, average=0.001 s; distance=1644 kB, estimate=1644 kB; lsn=0/1E16D30, redo lsn=0/1E16CD8
+2026-12-17 21:08:19.880 UTC [60] LOG:  checkpoint starting: immediate force wait
+2026-12-17 21:08:19.883 UTC [60] LOG:  checkpoint complete: wrote 0 buffers (0.0%), wrote 0 SLRU buffers; 0 WAL file(s) added, 0 removed, 0 recycled; write=0.001 s, sync=0.001 s, total=0.004 s; sync files=0, longest=0.000 s, average=0.000 s; distance=0 kB, estimate=1480 kB; lsn=0/1E16E00, redo lsn=0/1E16DA8
+2026-12-17 21:08:19.964 UTC [69] LOG:  manual shadow FULL worker started (db='postgres', pgt_id=1, build_id=1)
+2026-12-17 21:08:20.523 UTC [69] LOG:  pg_trickle: shadow cutover build_id=1 publication_us=0 live_acquire_us=0 hold_before_commit_us=10845 commit_us=795 phase_us=35683
+2026-12-17 21:08:20.537 UTC [60] LOG:  checkpoint starting: immediate force wait
+2026-12-17 21:08:20.556 UTC [60] LOG:  checkpoint complete: wrote 176 buffers (1.1%), wrote 4 SLRU buffers; 0 WAL file(s) added, 0 removed, 0 recycled; write=0.004 s, sync=0.013 s, total=0.019 s; sync files=94, longest=0.003 s, average=0.001 s; distance=894 kB, estimate=1421 kB; lsn=0/1EF6968, redo lsn=0/1EF6910
+2026-12-17 21:08:20.557 UTC [60] LOG:  checkpoint starting: immediate force wait
+2026-12-17 21:08:20.560 UTC [60] LOG:  checkpoint complete: wrote 0 buffers (0.0%), wrote 0 SLRU buffers; 0 WAL file(s) added, 0 removed, 0 recycled; write=0.001 s, sync=0.001 s, total=0.003 s; sync files=0, longest=0.000 s, average=0.000 s; distance=0 kB, estimate=1279 kB; lsn=0/1EF6A38, redo lsn=0/1EF69E0
+2026-12-17 21:08:20.608 UTC [72] LOG:  manual shadow FULL worker started (db='postgres', pgt_id=2, build_id=2)
+2026-12-17 21:08:21.141 UTC [72] LOG:  pg_trickle: shadow cutover build_id=2 publication_us=0 live_acquire_us=0 hold_before_commit_us=9323 commit_us=666 phase_us=38514
+2026-12-17 21:08:21.156 UTC [68] ERROR:  invalid argument: generation anchor cannot be used as an upstream read; use its source view
+2026-12-17 21:08:21.156 UTC [68] HINT:  See docs/SQL_REFERENCE.md for valid parameter values and syntax.
+2026-12-17 21:08:21.156 UTC [68] STATEMENT:  SELECT pgtrickle.create_stream_table('public.invalid_graph',$1,'1h','DIFFERENTIAL')
+2026-12-17 21:08:21.165 UTC [68] ERROR:  invalid argument: unsupported generation graph query: requires a supported DIFFERENTIAL tree
+2026-12-17 21:08:21.165 UTC [68] HINT:  See docs/SQL_REFERENCE.md for valid parameter values and syntax.
+2026-12-17 21:08:21.165 UTC [68] STATEMENT:  SELECT pgtrickle.create_stream_table('public.invalid_graph',$1,'1h','DIFFERENTIAL')
+2026-12-17 21:08:21.170 UTC [68] ERROR:  unsupported operator for DIFFERENTIAL mode: LIMIT is not supported in defining queries without ORDER BY. Use ORDER BY + LIMIT for TopK stream tables, or omit LIMIT to materialize the full result set.
+2026-12-17 21:08:21.170 UTC [68] DETAIL:  pg_trickle_reason_code=UNSUPPORTED_OPERATOR
+	DIFFERENTIAL mode supports SELECT, WHERE, simple JOINs (INNER/LEFT/RIGHT), GROUP BY, HAVING, ORDER BY, and LIMIT. CTEs (WITH …), FULL OUTER JOINs, window functions without a writable equivalent, and certain aggregate forms are not supported.
+2026-12-17 21:08:21.170 UTC [68] HINT:  Use refresh_mode = 'FULL' or refresh_mode = 'AUTO' to handle queries that contain unsupported constructs. AUTO will try DIFFERENTIAL first and fall back to FULL when needed.
+2026-12-17 21:08:21.170 UTC [68] STATEMENT:  SELECT pgtrickle.create_stream_table('public.invalid_graph',$1,'1h','DIFFERENTIAL')
+
+Traceback (most recent call last):
+  File "/private/tmp/pgtrickle-installed-generation/benchmarks/generation-lifecycle/direct/graph.py", line 226, in admissions
+    c.execute(
+  File "/private/tmp/shadow-publication.6AEc5y/env/lib/python3.12/site-packages/psycopg/connection.py", line 316, in execute
+    raise ex.with_traceback(None)
+psycopg.errors.FeatureNotSupported: unsupported operator for DIFFERENTIAL mode: LIMIT is not supported in defining queries without ORDER BY. Use ORDER BY + LIMIT for TopK stream tables, or omit LIMIT to materialize the full result set.
+DETAIL:  pg_trickle_reason_code=UNSUPPORTED_OPERATOR
+DIFFERENTIAL mode supports SELECT, WHERE, simple JOINs (INNER/LEFT/RIGHT), GROUP BY, HAVING, ORDER BY, and LIMIT. CTEs (WITH …), FULL OUTER JOINs, window functions without a writable equivalent, and certain aggregate forms are not supported.
+HINT:  Use refresh_mode = 'FULL' or refresh_mode = 'AUTO' to handle queries that contain unsupported constructs. AUTO will try DIFFERENTIAL first and fall back to FULL when needed.
+
+During handling of the above exception, another exception occurred:
+
+Traceback (most recent call last):
+  File "<string>", line 1, in <module>
+  File "/private/tmp/pgtrickle-installed-generation/benchmarks/generation-lifecycle/direct/graph.py", line 395, in main
+    exercise(box, c)
+  File "/private/tmp/pgtrickle-installed-generation/benchmarks/generation-lifecycle/direct/graph.py", line 323, in exercise
+    admissions(c)
+  File "/private/tmp/pgtrickle-installed-generation/benchmarks/generation-lifecycle/direct/graph.py", line 231, in admissions
+    assert "generation" in str(err), str(err)
+           ^^^^^^^^^^^^^^^^^^^^^^^^
+AssertionError: unsupported operator for DIFFERENTIAL mode: LIMIT is not supported in defining queries without ORDER BY. Use ORDER BY + LIMIT for TopK stream tables, or omit LIMIT to materialize the full result set.
+DETAIL:  pg_trickle_reason_code=UNSUPPORTED_OPERATOR
+DIFFERENTIAL mode supports SELECT, WHERE, simple JOINs (INNER/LEFT/RIGHT), GROUP BY, HAVING, ORDER BY, and LIMIT. CTEs (WITH …), FULL OUTER JOINs, window functions without a writable equivalent, and certain aggregate forms are not supported.
+HINT:  Use refresh_mode = 'FULL' or refresh_mode = 'AUTO' to handle queries that contain unsupported constructs. AUTO will try DIFFERENTIAL first and fall back to FULL when needed.

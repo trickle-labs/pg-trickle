@@ -1,0 +1,34 @@
+{"run": "small-1"}
+{"container": "pgtrickle-generation-100-bb8bfd18f9f2"}
+{"pg": "PostgreSQL 18.7 (Debian 18.7-1.pgdg12+2) on x86_64-pc-linux-gnu, compiled by gcc (Debian 12.2.0-14+deb12u1) 12.2.0, 64-bit", "n": 20, "locked": "locked"}
+{"concurrent_workers": [[1, 71], [2, 72]], "unrelated_progress": true}
+{"receipt": "ga", "ticket": 1, "build": 1, "job": 1, "generation": 1}
+{"receipt": "gb", "ticket": 1, "build": 2, "job": 2, "generation": 1}
+{"guards": "restore, export, manual dispatch, reinit, alter, drop, selector and view DDL"}
+{"receipt": "ga", "ticket": 2, "build": 4, "job": 14, "generation": 2}
+{"receipt": "gb", "ticket": 2, "build": 3, "job": 13, "generation": 2}
+{"prepared_reader_samples": [10, 31], "exact_graph_while_paused": true}
+{"capacity_deferred": true, "retained_generation": 1}
+{"receipt": "ga", "ticket": 3, "build": 34, "job": 34, "generation": 4}
+{"recovered": "abandoned_build", "old_build": 6, "new_build": 34}
+{"receipt": "gb", "ticket": 3, "build": 35, "job": 42, "generation": 3}
+{"recovered": "committed_before_job_ack", "receipt": [35, 42, 3]}
+{"inventory": "scheduled_final", "owned_bytes": 13631488, "unaccounted": [], "zero_unmapped_count": 0, "db_bytes": 13792959, "wal_dir": 33554432}
+{"passed": true, "exact_graph": true, "counts": {"ga": {"full": 3, "differential": 2, "retained": 1}, "gb": {"full": 3, "differential": 2, "retained": 1}}}
+{"run": "small-2"}
+{"container": "pgtrickle-generation-100-dba7d22ac1ae"}
+{"pg": "PostgreSQL 18.7 (Debian 18.7-1.pgdg12+2) on x86_64-pc-linux-gnu, compiled by gcc (Debian 12.2.0-14+deb12u1) 12.2.0, 64-bit", "n": 20, "locked": "locked"}
+{"concurrent_workers": [[1, 71], [2, 72]], "unrelated_progress": true}
+{"receipt": "ga", "ticket": 1, "build": 1, "job": 1, "generation": 1}
+{"receipt": "gb", "ticket": 1, "build": 2, "job": 2, "generation": 1}
+{"guards": "restore, export, manual dispatch, reinit, alter, drop, selector and view DDL"}
+{"receipt": "ga", "ticket": 2, "build": 3, "job": 14, "generation": 2}
+{"receipt": "gb", "ticket": 2, "build": 4, "job": 13, "generation": 2}
+{"prepared_reader_samples": [10, 35], "exact_graph_while_paused": true}
+{"capacity_deferred": true, "retained_generation": 1}
+{"receipt": "ga", "ticket": 3, "build": 34, "job": 36, "generation": 4}
+{"recovered": "abandoned_build", "old_build": 6, "new_build": 34}
+{"receipt": "gb", "ticket": 3, "build": 35, "job": 42, "generation": 3}
+{"recovered": "committed_before_job_ack", "receipt": [35, 42, 3]}
+{"inventory": "scheduled_final", "owned_bytes": 13598720, "unaccounted": [], "zero_unmapped_count": 0, "db_bytes": 13760191, "wal_dir": 33554432}
+{"passed": true, "exact_graph": true, "counts": {"ga": {"full": 3, "differential": 2, "retained": 1}, "gb": {"full": 3, "differential": 2, "retained": 1}}}

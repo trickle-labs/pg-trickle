@@ -1,0 +1,81 @@
+{"container": "pgtrickle-generation-20000-ce242aec64e1"}
+{"quiet_ms": 69365.865}
+{"receipt": "ga", "ticket": 1, "build": 1, "job": 1, "generation": 1}
+{"bootstrap_ms": 17810.458, "builds": [[1, "COMPLETED", 234, 235, 10, 6, 10109, 7136, 1, 0, 10, 1, null, 8, 0, null]], "heads": {"17639": "0/A394CC0", "17707": "0/1AD0FC08"}, "frontier": {"17639": {"lsn": "0/4226AFB7", "snapshot_ts": "1797577038Z"}, "17707": {"lsn": "0/4226AFB7", "snapshot_ts": "1797577038Z"}}, "db": 664123071}
+{"name": "silver", "frontier": {"pgt_1": {"lsn": "0/0", "snapshot_ts": "1797577038Z"}}}
+{"name": "gold", "frontier": {"pgt_1": {"lsn": "0/0", "snapshot_ts": "1797577038Z"}}}
+{"identity": ["0305000000020301800000010c01030100ff00ff00ff0104018000ff00ff00ff00ff00ff00ff01ff0000ff", "0305000000020301800000010c01030100ff00ff00ff0104018000ff00ff00ff00ff00ff00ff01ff0000ff"]}
+{"exact": "bootstrap", "heads": {"17639": "0/A394CC0", "17707": "0/1AD0FC08"}, "frontiers": {"engine": {"17639": {"lsn": "0/4226AFB7", "snapshot_ts": "1797577038Z"}, "17707": {"lsn": "0/4226AFB7", "snapshot_ts": "1797577038Z"}}, "silver": {"pgt_1": {"lsn": "0/0", "snapshot_ts": "1797577038Z"}}, "gold": {"pgt_1": {"lsn": "0/0", "snapshot_ts": "1797577038Z"}}}, "db": 675747519}
+{"quiet_ms": 221550.647}
+{"reader": 1845, "query": "SELECT * FROM gold WHERE fa_nr_src BETWEEN 1 AND 20"}
+{"reader": 1848, "query": "SELECT * FROM ga.source WHERE satz_id=1"}
+{"reader": 1847, "query": "SELECT count(*) FROM silver WHERE satz_id BETWEEN 1 AND 200"}
+{"ordinary": 11, "ms": 1130.941}
+{"writer": 1852, "batch": 0, "t": 246343.35232375, "ms": 994.129}
+{"writer": 1851, "batch": 0, "t": 246343.348336583, "ms": 1062.396}
+{"writer": 1852, "batch": 1, "t": 246349.346702291, "ms": 864.44}
+{"writer": 1851, "batch": 1, "t": 246349.411502583, "ms": 839.526}
+{"ordinary": 12, "ms": 925.546}
+{"t": 246354.87773125, "waiting": [[1842, null, "ExclusiveLock", "advisory", [68], 2, "BUILDING", 1842, 1850]]}
+{"t": 246354.929049333, "waiting": [[1842, null, "ExclusiveLock", "advisory", [68], 2, "BUILDING", 1842, 1850]]}
+{"t": 246354.974347875, "waiting": [[1842, null, "ExclusiveLock", "advisory", [68], 2, "BUILDING", 1842, 1850]]}
+{"t": 246355.02533375, "waiting": [[1842, null, "ExclusiveLock", "advisory", [68], 2, "BUILDING", 1842, 1850]]}
+{"t": 246355.076863416, "waiting": [[1842, null, "ExclusiveLock", "advisory", [68], 2, "BUILDING", 1842, 1850]]}
+{"t": 246355.128083833, "waiting": [[1842, null, "ExclusiveLock", "advisory", [68], 2, "BUILDING", 1842, 1850]]}
+{"t": 246355.171091791, "waiting": [[1842, null, "ExclusiveLock", "advisory", [68], 2, "BUILDING", 1842, 1850]]}
+{"t": 246355.218973583, "waiting": [[1842, null, "ExclusiveLock", "advisory", [68], 2, "BUILDING", 1842, 1850]]}
+{"t": 246355.263392375, "waiting": [[1842, null, "ExclusiveLock", "advisory", [68], 2, "BUILDING", 1842, 1850]]}
+{"t": 246355.3134385, "waiting": [[1842, null, "ExclusiveLock", "advisory", [68], 2, "BUILDING", 1842, 1850]]}
+{"t": 246355.359594958, "waiting": [[1842, null, "ExclusiveLock", "advisory", [68], 2, "BUILDING", 1842, 1850]]}
+{"t": 246355.406182083, "waiting": [[1842, null, "ExclusiveLock", "advisory", [68], 2, "BUILDING", 1842, 1850]]}
+{"t": 246355.459921333, "waiting": [[1842, null, "ExclusiveLock", "advisory", [68], 2, "BUILDING", 1842, 1850]]}
+{"t": 246355.502376666, "waiting": [[1842, null, "ExclusiveLock", "advisory", [68], 2, "BUILDING", 1842, 1850]]}
+{"t": 246355.549999833, "waiting": [[1842, null, "ExclusiveLock", "advisory", [68], 2, "BUILDING", 1842, 1850]]}
+{"t": 246355.596253083, "waiting": [[1842, null, "ExclusiveLock", "advisory", [68], 2, "BUILDING", 1842, 1850]]}
+{"t": 246355.638083458, "waiting": [[1842, null, "ExclusiveLock", "advisory", [68], 2, "BUILDING", 1842, 1850]]}
+{"t": 246355.683591291, "waiting": [[1842, null, "ExclusiveLock", "advisory", [68], 2, "BUILDING", 1842, 1850]]}
+{"t": 246355.7339685, "waiting": [[1842, null, "ExclusiveLock", "advisory", [68], 2, "BUILDING", 1842, 1850]]}
+{"t": 246355.780210666, "waiting": [[1842, null, "ExclusiveLock", "advisory", [68], 2, "BUILDING", 1842, 1850]]}
+{"t": 246355.825016791, "waiting": [[1842, null, "ExclusiveLock", "advisory", [68], 2, "BUILDING", 1842, 1850]]}
+{"t": 246355.871484583, "waiting": [[1842, null, "ExclusiveLock", "advisory", [68], 2, "BUILDING", 1842, 1850]]}
+{"t": 246355.914499875, "waiting": [[1842, null, "ExclusiveLock", "advisory", [68], 2, "BUILDING", 1842, 1850]]}
+{"t": 246355.958637416, "waiting": [[1842, null, "ExclusiveLock", "advisory", [68], 2, "BUILDING", 1842, 1850]]}
+{"writer": 1852, "batch": 2, "t": 246355.216734666, "ms": 752.414}
+{"writer": 1851, "batch": 2, "t": 246355.252889791, "ms": 733.446}
+{"gate": 13093.431, "heads": {"17639": "0/7CB7E350", "17707": "0/7CAD0148"}, "builds": [[1, "COMPLETED", 234, 235, 10, 6, 10109, 7136, 1, 0, 10, 1, null, 8, 0, null], [2, "BUILDING", 1842, 1850, 12, null, null, null, 0, 0, null, null, null, null, null, null]]}
+{"ordinary": 13, "ms": 1167.099}
+{"ordinary": 14, "ms": 1128.786}
+{"ordinary": 15, "ms": 1217.434}
+{"ordinary": 16, "ms": 412.588}
+{"ordinary": 17, "ms": 583.957}
+{"ordinary": 18, "ms": 1065.559}
+{"ordinary": 19, "ms": 1522.813}
+{"ordinary": 20, "ms": 1401.427}
+{"receipt": "ga", "ticket": 2, "build": 2, "job": 674, "generation": 2}
+{"full_ms": 93842.083, "wal": 958334072, "builds": [[1, "COMPLETED", 234, 235, 10, 6, 10109, 7136, 1, 0, 10, 1, null, 8, 0, null], [2, "COMPLETED", 1842, 1850, 12, 7, 12736, 8322, 1, 11988, 57965, 10853, null, 9, null, null]], "db": 1045526207}
+Traceback (most recent call last):
+  File "/private/tmp/gen1739/benchmarks/generation-lifecycle/direct/scheduled_wide.py", line 152, in <module>
+    server.write(box.get_wrapped_container().logs())
+
+  File "/private/tmp/gen1739/benchmarks/generation-lifecycle/direct/scheduled_wide.py", line 145, in main
+    e.log(identity=c.execute("SELECT encode(__pgt_row_id,'hex'),encode(pgtrickle.encode_row_id_v3('SET_KEY',ROW(1,pgtrickle.encode_row_id_v3('SCAN_KEY',ROW(satz_id)))),'hex') FROM ga.source WHERE satz_id=1").fetchone())
+    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/private/tmp/gen1739/benchmarks/generation-lifecycle/direct/wide_load.py", line 111, in campaign
+    writers=[pool.submit(writer,box,b,o) for b,o in [('a',0),('b',10000)]]
+    ^^^^^^^^^^^^^
+  File "/opt/homebrew/Cellar/python@3.15/3.15.3/Frameworks/Python.framework/Versions/3.15/lib/python3.15/concurrent/futures/_base.py", line 454, in result
+    return self.__get_result()
+           ~~~~~~~~~~~~~~~~~^^
+  File "/opt/homebrew/Cellar/python@3.15/3.15.3/Frameworks/Python.framework/Versions/3.15/lib/python3.15/concurrent/futures/_base.py", line 396, in __get_result
+    raise self._exception
+  File "/opt/homebrew/Cellar/python@3.15/3.15.3/Frameworks/Python.framework/Versions/3.15/lib/python3.15/concurrent/futures/thread.py", line 86, in run
+    result = ctx.run(self.task)
+  File "/opt/homebrew/Cellar/python@3.15/3.15.3/Frameworks/Python.framework/Versions/3.15/lib/python3.15/concurrent/futures/thread.py", line 73, in run
+    return fn(*args, **kwargs)
+  File "/private/tmp/gen1739/benchmarks/generation-lifecycle/direct/wide_load.py", line 48, in readers
+  File "/private/tmp/pgtrickle-1739-venv/lib/python3.15/site-packages/psycopg/_connection_info.py", line 179, in backend_pid
+    return self.pgconn.backend_pid
+           ^^^^^^^^^^^^^^^^^^^^^^^
+  File "psycopg_binary/pq/pgconn.pyx", line 260, in psycopg_binary.pq.PGconn.backend_pid.__get__
+  File "psycopg_binary/pq/pgconn.pyx", line 878, in psycopg_binary.pq._call_libpq_int
+psycopg.OperationalError: the connection is closed

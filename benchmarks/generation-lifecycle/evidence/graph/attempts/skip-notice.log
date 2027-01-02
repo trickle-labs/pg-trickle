@@ -1,0 +1,88 @@
+{"container": "pgtrickle-generation-100-6555a4055aa4"}
+{"pg": "PostgreSQL 18.7 (Debian 18.7-1.pgdg12+2) on x86_64-pc-linux-gnu, compiled by gcc (Debian 12.2.0-14+deb12u1) 12.2.0, 64-bit", "n": 20, "locked": "locked"}
+{"inventory": "graph_admission", "owned_bytes": 11476992, "unaccounted": [], "zero_unmapped_count": 0, "db_bytes": 11638463, "wal_dir": 33554432}
+{"full": "ga", "generation": 1, "writer_callback_ms": 0.004, "ms": 591.279, "wal_bytes": 811232, "db_bytes": 11835071}
+{"inventory": "graph_admission", "owned_bytes": 11673600, "unaccounted": [], "zero_unmapped_count": 0, "db_bytes": 11835071, "wal_dir": 33554432}
+{"full": "gb", "generation": 1, "writer_callback_ms": 0.002, "ms": 547.265, "wal_bytes": 429248, "db_bytes": 12031679}
+{"dependencies": [["combined", 17664, "STREAM_TABLE"], ["combined", 17785, "STREAM_TABLE"], ["grouped", 17664, "STREAM_TABLE"], ["joined", 17664, "STREAM_TABLE"], ["joined", 17785, "STREAM_TABLE"], ["unique_payloads", 17664, "STREAM_TABLE"]]}
+{"diff": "ga.engine", "ms": 106.926, "wal_bytes": 230040}
+{"diff": "gb.engine", "ms": 49.438, "wal_bytes": 145808}
+{"rollback_checked": "joined", "rejection": "PGT_TEST_FAILPOINT_REACHED"}
+{"rollback_checked": "joined", "rejection": "cannot fall back to FULL"}
+{"diff": "public.joined", "ms": 45.797, "wal_bytes": 106216}
+{"diff": "public.unique_payloads", "ms": 26.843, "wal_bytes": 67120}
+{"diff": "ga.engine", "ms": 51.067, "wal_bytes": 142928}
+{"diff": "public.grouped", "ms": 347.409, "wal_bytes": 202208}
+{"post_frontier_reconstruction": true, "child_lsn": "0/1FFC3D0", "current_head": "0/2089D70"}
+{"diff": "public.grouped", "ms": 41.178, "wal_bytes": 50008}
+{"inventory": "graph_admission", "owned_bytes": 12574720, "unaccounted": [], "zero_unmapped_count": 0, "db_bytes": 12760767, "wal_dir": 33554432}
+2026-12-17 21:17:06.649 UTC [68] STATEMENT:  SELECT pgtrickle.create_stream_table($1,$2,'1h',$3,cdc_mode=>'TRIGGER')
+2026-12-17 21:17:06.651 UTC [68] LOG:  pg_trickle: pause_scheduler: node 'gb.engine' (pgt_id=2) marked as paused
+2026-12-17 21:17:06.651 UTC [68] STATEMENT:  SELECT pgtrickle.pause_scheduler(ARRAY[$1])
+2026-12-17 21:17:06.667 UTC [60] LOG:  checkpoint starting: immediate force wait
+2026-12-17 21:17:06.720 UTC [60] LOG:  checkpoint complete: wrote 279 buffers (1.7%), wrote 4 SLRU buffers; 0 WAL file(s) added, 0 removed, 0 recycled; write=0.012 s, sync=0.033 s, total=0.052 s; sync files=148, longest=0.008 s, average=0.001 s; distance=1617 kB, estimate=1617 kB; lsn=0/1E19C50, redo lsn=0/1E19BF8
+2026-12-17 21:17:06.721 UTC [60] LOG:  checkpoint starting: immediate force wait
+2026-12-17 21:17:06.726 UTC [60] LOG:  checkpoint complete: wrote 0 buffers (0.0%), wrote 0 SLRU buffers; 0 WAL file(s) added, 0 removed, 0 recycled; write=0.002 s, sync=0.001 s, total=0.006 s; sync files=0, longest=0.000 s, average=0.000 s; distance=0 kB, estimate=1455 kB; lsn=0/1E19D20, redo lsn=0/1E19CC8
+2026-12-17 21:17:06.802 UTC [69] LOG:  manual shadow FULL worker started (db='postgres', pgt_id=1, build_id=1)
+2026-12-17 21:17:07.327 UTC [69] LOG:  pg_trickle: shadow cutover build_id=1 publication_us=0 live_acquire_us=0 hold_before_commit_us=9819 commit_us=523 phase_us=41346
+2026-12-17 21:17:07.339 UTC [60] LOG:  checkpoint starting: immediate force wait
+2026-12-17 21:17:07.363 UTC [60] LOG:  checkpoint complete: wrote 157 buffers (1.0%), wrote 3 SLRU buffers; 0 WAL file(s) added, 0 removed, 0 recycled; write=0.003 s, sync=0.016 s, total=0.024 s; sync files=84, longest=0.004 s, average=0.001 s; distance=835 kB, estimate=1393 kB; lsn=0/1EEAC30, redo lsn=0/1EEABD8
+2026-12-17 21:17:07.364 UTC [60] LOG:  checkpoint starting: immediate force wait
+2026-12-17 21:17:07.366 UTC [60] LOG:  checkpoint complete: wrote 0 buffers (0.0%), wrote 0 SLRU buffers; 0 WAL file(s) added, 0 removed, 0 recycled; write=0.001 s, sync=0.001 s, total=0.003 s; sync files=0, longest=0.000 s, average=0.000 s; distance=0 kB, estimate=1254 kB; lsn=0/1EEAD00, redo lsn=0/1EEACA8
+2026-12-17 21:17:07.419 UTC [72] LOG:  manual shadow FULL worker started (db='postgres', pgt_id=2, build_id=2)
+2026-12-17 21:17:07.919 UTC [72] LOG:  pg_trickle: shadow cutover build_id=2 publication_us=0 live_acquire_us=0 hold_before_commit_us=9240 commit_us=496 phase_us=31836
+2026-12-17 21:17:07.933 UTC [68] ERROR:  invalid argument: generation anchor cannot be used as an upstream read; use its source view
+2026-12-17 21:17:07.933 UTC [68] HINT:  See docs/SQL_REFERENCE.md for valid parameter values and syntax.
+2026-12-17 21:17:07.933 UTC [68] STATEMENT:  SELECT pgtrickle.create_stream_table('public.invalid_graph',$1,'1h','DIFFERENTIAL')
+2026-12-17 21:17:07.942 UTC [68] ERROR:  invalid argument: unsupported generation graph query: requires a supported DIFFERENTIAL tree
+2026-12-17 21:17:07.942 UTC [68] HINT:  See docs/SQL_REFERENCE.md for valid parameter values and syntax.
+2026-12-17 21:17:07.942 UTC [68] STATEMENT:  SELECT pgtrickle.create_stream_table('public.invalid_graph',$1,'1h','DIFFERENTIAL')
+2026-12-17 21:17:07.946 UTC [68] ERROR:  unsupported operator for DIFFERENTIAL mode: LIMIT is not supported in defining queries without ORDER BY. Use ORDER BY + LIMIT for TopK stream tables, or omit LIMIT to materialize the full result set.
+2026-12-17 21:17:07.946 UTC [68] DETAIL:  pg_trickle_reason_code=UNSUPPORTED_OPERATOR
+	DIFFERENTIAL mode supports SELECT, WHERE, simple JOINs (INNER/LEFT/RIGHT), GROUP BY, HAVING, ORDER BY, and LIMIT. CTEs (WITH …), FULL OUTER JOINs, window functions without a writable equivalent, and certain aggregate forms are not supported.
+2026-12-17 21:17:07.946 UTC [68] HINT:  Use refresh_mode = 'FULL' or refresh_mode = 'AUTO' to handle queries that contain unsupported constructs. AUTO will try DIFFERENTIAL first and fall back to FULL when needed.
+2026-12-17 21:17:07.946 UTC [68] STATEMENT:  SELECT pgtrickle.create_stream_table('public.invalid_graph',$1,'1h','DIFFERENTIAL')
+2026-12-17 21:17:07.998 UTC [68] LOG:  pg_trickle: pre-warmed delta+MERGE cache for public.joined
+2026-12-17 21:17:07.998 UTC [68] STATEMENT:  SELECT pgtrickle.create_stream_table($1,$2,'1h',$3,cdc_mode=>'TRIGGER')
+2026-12-17 21:17:08.042 UTC [68] LOG:  pg_trickle: pre-warmed delta+MERGE cache for public.grouped
+2026-12-17 21:17:08.042 UTC [68] STATEMENT:  SELECT pgtrickle.create_stream_table($1,$2,'1h',$3,cdc_mode=>'TRIGGER')
+2026-12-17 21:17:08.073 UTC [68] LOG:  pg_trickle: pre-warmed delta+MERGE cache for public.unique_payloads
+2026-12-17 21:17:08.073 UTC [68] STATEMENT:  SELECT pgtrickle.create_stream_table($1,$2,'1h',$3,cdc_mode=>'TRIGGER')
+2026-12-17 21:17:08.105 UTC [68] LOG:  pg_trickle: pre-warmed delta+MERGE cache for public.combined
+2026-12-17 21:17:08.105 UTC [68] STATEMENT:  SELECT pgtrickle.create_stream_table($1,$2,'1h',$3,cdc_mode=>'TRIGGER')
+2026-12-17 21:17:08.111 UTC [68] ERROR:  invalid argument: physical snapshots are unavailable for a generation anchor
+2026-12-17 21:17:08.111 UTC [68] STATEMENT:  SELECT pgtrickle.snapshot_stream_table('ga.engine')
+2026-12-17 21:17:08.119 UTC [68] LOG:  pg_trickle: pause_scheduler: node 'public.joined' (pgt_id=3) marked as paused
+2026-12-17 21:17:08.119 UTC [68] STATEMENT:  SELECT pgtrickle.pause_scheduler(ARRAY[$1])
+2026-12-17 21:17:08.121 UTC [68] LOG:  pg_trickle: pause_scheduler: node 'public.grouped' (pgt_id=4) marked as paused
+2026-12-17 21:17:08.121 UTC [68] STATEMENT:  SELECT pgtrickle.pause_scheduler(ARRAY[$1])
+2026-12-17 21:17:08.122 UTC [68] LOG:  pg_trickle: pause_scheduler: node 'public.unique_payloads' (pgt_id=5) marked as paused
+2026-12-17 21:17:08.122 UTC [68] STATEMENT:  SELECT pgtrickle.pause_scheduler(ARRAY[$1])
+2026-12-17 21:17:08.123 UTC [68] LOG:  pg_trickle: pause_scheduler: node 'public.combined' (pgt_id=6) marked as paused
+2026-12-17 21:17:08.123 UTC [68] STATEMENT:  SELECT pgtrickle.pause_scheduler(ARRAY[$1])
+2026-12-17 21:17:08.348 UTC [68] ERROR:  PGT_TEST_FAILPOINT_REACHED table=public.joined phase=after_apply backend_pid=68 observed_rows=6
+2026-12-17 21:17:08.348 UTC [68] STATEMENT:  SELECT pgtrickle.refresh_stream_table($1)
+2026-12-17 21:17:08.374 UTC [68] WARNING:  [pg_trickle] Falling back to FULL refresh for public.joined: FORCE_FULL_REFRESH (pg_trickle.force_full_refresh is enabled.)
+2026-12-17 21:17:08.377 UTC [68] ERROR:  invalid argument: generation graph consumer cannot fall back to FULL; use explicit reinitialization
+2026-12-17 21:17:08.377 UTC [68] HINT:  See docs/SQL_REFERENCE.md for valid parameter values and syntax.
+2026-12-17 21:17:08.377 UTC [68] STATEMENT:  SELECT pgtrickle.refresh_stream_table($1)
+2026-12-17 21:17:09.101 UTC [60] LOG:  checkpoint starting: immediate force wait
+2026-12-17 21:17:09.139 UTC [60] LOG:  checkpoint complete: wrote 266 buffers (1.6%), wrote 3 SLRU buffers; 0 WAL file(s) added, 0 removed, 1 recycled; write=0.006 s, sync=0.029 s, total=0.039 s; sync files=165, longest=0.005 s, average=0.001 s; distance=1820 kB, estimate=1820 kB; lsn=0/20B1FB0, redo lsn=0/20B1F58
+2026-12-17 21:17:09.140 UTC [60] LOG:  checkpoint starting: immediate force wait
+2026-12-17 21:17:09.143 UTC [60] LOG:  checkpoint complete: wrote 0 buffers (0.0%), wrote 0 SLRU buffers; 0 WAL file(s) added, 0 removed, 0 recycled; write=0.001 s, sync=0.001 s, total=0.003 s; sync files=0, longest=0.000 s, average=0.000 s; distance=0 kB, estimate=1638 kB; lsn=0/20B2098, redo lsn=0/20B2040
+2026-12-17 21:17:09.192 UTC [78] LOG:  manual shadow FULL worker started (db='postgres', pgt_id=1, build_id=3)
+
+Traceback (most recent call last):
+  File "/private/tmp/pgtrickle-installed-generation/benchmarks/generation-lifecycle/direct/graph.py", line 504, in <module>
+    main()
+  File "/private/tmp/pgtrickle-installed-generation/benchmarks/generation-lifecycle/direct/graph.py", line 492, in main
+    exercise(box, c)
+  File "/private/tmp/pgtrickle-installed-generation/benchmarks/generation-lifecycle/direct/graph.py", line 429, in exercise
+    replace_with_reader(box, c)
+  File "/private/tmp/pgtrickle-installed-generation/benchmarks/generation-lifecycle/direct/graph.py", line 356, in replace_with_reader
+    publish(box, c, "ga", lambda w: mutate(w, "ga", 7), retain, during_commit)
+  File "/private/tmp/pgtrickle-installed-generation/benchmarks/generation-lifecycle/direct/graph.py", line 174, in publish
+    during_commit()
+  File "/private/tmp/pgtrickle-installed-generation/benchmarks/generation-lifecycle/direct/graph.py", line 350, in during_commit
+    raise AssertionError(
+AssertionError: concurrent refresh crossed generation cutover

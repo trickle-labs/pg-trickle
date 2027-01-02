@@ -1,0 +1,2 @@
+testcontainers==4.15.0
+psycopg[binary]==3.3.10

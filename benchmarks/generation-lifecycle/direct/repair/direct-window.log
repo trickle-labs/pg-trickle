@@ -1,0 +1,17 @@
+{"directory": "repair/direct-1797579045403621000"}
+{"container": "pgtrickle-generation-20000-5336ae217846"}
+{"image": "sha256:236e42e688421fb68888890ef87733a7c57bfd7d55d67c8c3bfe2561bd427c14", "pg": "18.7 (Debian 18.7-1.pgdg12+2)", "workers": "2", "locked": "locked"}
+{"quiet_ms": 5834.225}
+{"writer": 623, "batch": 0, "t": 248162.024899333, "ms": 689.659}{"writer": 624, "batch": 0, "t": 248162.024788041, "ms": 689.867}
+
+{"writer": 624, "batch": 1, "t": 248167.723581041, "ms": 624.505}
+{"writer": 623, "batch": 1, "t": 248167.723303166, "ms": 627.269}
+{"writer": 624, "batch": 2, "t": 248173.35106325, "ms": 606.122}
+{"writer": 623, "batch": 2, "t": 248173.360322083, "ms": 606.967}
+{"path": "direct", "builds": [[1, "STAGING_DIFF", 476, 478, 10, 6, 22238, 7487, 1, 11988, 49587, null, null, null, null, null]], "db": 873117375}
+{"indexes": [["CREATE INDEX __pgt_shadow_1_1_row_probe_v1_idx ON ga.__pgt_shadow_1_1 USING btree (pgtrickle.row_probe_v1(__pgt_row_id))"], ["CREATE INDEX __pgt_shadow_1_1_satz_id_idx ON ga.__pgt_shadow_1_1 USING btree (satz_id)"], ["CREATE INDEX __pgt_shadow_1_1_fa_nr_src_erst_ae_dat_idx ON ga.__pgt_shadow_1_1 USING btree (fa_nr_src, erst_ae_dat)"], ["CREATE INDEX __pgt_shadow_1_1_kto_nr_satz_art_idx ON ga.__pgt_shadow_1_1 USING btree (kto_nr, satz_art)"], ["CREATE INDEX __pgt_shadow_1_1_ingested_at_idx ON ga.__pgt_shadow_1_1 USING btree (ingested_at)"]], "heads": {"17639": "0/4EDCD5B0", "17707": "0/4EE3AD80"}, "frontier": {"sources": {"17639": {"lsn": "0/5153D177", "snapshot_ts": "1797579108Z"}, "17707": {"lsn": "0/5153D177", "snapshot_ts": "1797579108Z"}}, "data_timestamp": "1797579108Z"}}
+{"exact": true}
+{"index_count": 0, "ms": 239.701, "wal": 13522100}
+{"index_count": 5, "ms": 248.592, "wal": 13914174}
+{"index_count": 5, "ms": 247.555, "wal": 13914204}
+{"index_count": 0, "ms": 239.92, "wal": 13522100}

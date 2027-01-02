@@ -1,0 +1,29 @@
+{"container": "pgtrickle-generation-100-19963f815b61"}
+{"pg": "PostgreSQL 18.7 (Debian 18.7-1.pgdg12+2) on x86_64-pc-linux-gnu, compiled by gcc (Debian 12.2.0-14+deb12u1) 12.2.0, 64-bit", "extension": "0.109.0", "n": 100, "preload": "pg_trickle", "durability": "logged"}
+{"buffer": "pgtrickle_changes.changes_pgt_1", "frontier": ["{\"sources\": {\"17634\": {\"lsn\": \"0/1DC4BE0\", \"snapshot_ts\": \"1797532815Z\"}, \"17652\": {\"lsn\": \"0/1DC4BE0\", \"snapshot_ts\": \"1797532815Z\"}}, \"data_timestamp\": \"1797532815Z\"}", 1], "child": ["{\"sources\": {\"pgt_1\": {\"lsn\": \"0/0\", \"snapshot_ts\": \"1797532815Z\"}}, \"data_timestamp\": \"1797532815Z\"}", 2]}
+{"storage": "baseline", "db": 11990719, "wal_dir": 33554432, "unmapped": 0, "relations": [["changes_pgt_1", 32768], ["engine", 81920], ["gold_a", 114688], ["gold_b", 114688], ["l0", 147456]]}
+{"inventory": "before", "owned_bytes": 11829248, "unaccounted": [], "zero_unmapped_count": 0, "db_bytes": 11990719, "wal_dir": 33554432}
+{"full": false, "cycle": 0, "new_filenodes": {}, "pointer_and_attach_ms": 70.464}
+{"inventory": "restart", "owned_bytes": 11960320, "unaccounted": [], "zero_unmapped_count": 0, "db_bytes": 12121791, "wal_dir": 33554432}
+{"inventory": "checkpointed", "owned_bytes": 11960320, "unaccounted": [], "zero_unmapped_count": 0, "db_bytes": 12121791, "wal_dir": 33554432}
+{"inventory": "dropped_and_checkpointed", "owned_bytes": 11804672, "unaccounted": [], "zero_unmapped_count": 0, "db_bytes": 11966143, "wal_dir": 33554432}
+{"inventory": "readmission", "owned_bytes": 11804672, "unaccounted": [], "zero_unmapped_count": 0, "db_bytes": 11966143, "wal_dir": 33554432}
+{"inventory": "before", "owned_bytes": 11804672, "unaccounted": [], "zero_unmapped_count": 0, "db_bytes": 11966143, "wal_dir": 33554432}
+{"full": false, "cycle": 1, "new_filenodes": {}, "pointer_and_attach_ms": 72.36}
+{"inventory": "restart", "owned_bytes": 11968512, "unaccounted": [], "zero_unmapped_count": 0, "db_bytes": 12129983, "wal_dir": 33554432}
+{"inventory": "checkpointed", "owned_bytes": 11968512, "unaccounted": [], "zero_unmapped_count": 0, "db_bytes": 12129983, "wal_dir": 33554432}
+{"inventory": "dropped_and_checkpointed", "owned_bytes": 11812864, "unaccounted": [], "zero_unmapped_count": 0, "db_bytes": 11974335, "wal_dir": 33554432}
+{"inventory": "readmission", "owned_bytes": 11812864, "unaccounted": [], "zero_unmapped_count": 0, "db_bytes": 11974335, "wal_dir": 33554432}
+{"inventory": "verified_retry", "owned_bytes": 11812864, "unaccounted": [], "zero_unmapped_count": 0, "db_bytes": 11974335, "wal_dir": 33554432}
+{"container": "pgtrickle-generation-100-9e3e2ee1e3f0"}
+{"pg": "PostgreSQL 18.7 (Debian 18.7-1.pgdg12+2) on x86_64-pc-linux-gnu, compiled by gcc (Debian 12.2.0-14+deb12u1) 12.2.0, 64-bit", "extension": "0.109.0", "n": 100, "preload": "pg_trickle", "durability": "logged"}
+{"buffer": "pgtrickle_changes.changes_pgt_1", "frontier": ["{\"sources\": {\"17634\": {\"lsn\": \"0/1DCB288\", \"snapshot_ts\": \"1797532821Z\"}, \"17652\": {\"lsn\": \"0/1DCB288\", \"snapshot_ts\": \"1797532821Z\"}}, \"data_timestamp\": \"1797532821Z\"}", 1], "child": ["{\"sources\": {\"pgt_1\": {\"lsn\": \"0/0\", \"snapshot_ts\": \"1797532821Z\"}}, \"data_timestamp\": \"1797532821Z\"}", 2]}
+{"storage": "baseline", "db": 11990719, "wal_dir": 33554432, "unmapped": 0, "relations": [["changes_pgt_1", 32768], ["engine", 81920], ["gold_a", 114688], ["gold_b", 114688], ["l0", 147456]]}
+{"inventory": "before", "owned_bytes": 11829248, "unaccounted": [], "zero_unmapped_count": 0, "db_bytes": 11990719, "wal_dir": 33554432}
+{"full": true, "cycle": 0, "new_filenodes": {"base/5/17842": [17677, "engine"], "base/5/17843": [17681, "pg_toast_17677"], "base/5/17844": [17682, "pg_toast_17677_index"], "base/5/17845": [17686, "engine_row_id_idx"], "base/5/t1_17837": [17837, "__pgt_pre_1"], "base/5/t1_17840": [17840, "pg_toast_17837"], "base/5/t1_17841": [17841, "pg_toast_17837_index"]}, "locked_full_cdc_ms": 237.053, "indexed_copy_ms": 1.656, "attach_ms": 6.712, "pointer_ms": 1.864, "precommit_ms": 261.06, "frontier": ["{\"sources\": {\"17634\": {\"lsn\": \"0/1ECAD08\", \"snapshot_ts\": \"1797532821Z\"}, \"17652\": {\"lsn\": \"0/1ECAD08\", \"snapshot_ts\": \"1797532821Z\"}}, \"data_timestamp\": \"1797532821Z\"}", 4], "db_bytes": 12342975}
+{"inventory": "restart", "owned_bytes": 12001280, "unaccounted": [["base/5/17842", 32768, [17677, "engine"]], ["base/5/17842_fsm", 24576, [17677, "engine"]], ["base/5/17844", 8192, [17682, "pg_toast_17677_index"]], ["base/5/17845", 16384, [17686, "engine_row_id_idx"]]], "zero_unmapped_count": 1, "db_bytes": 12244671, "wal_dir": 33554432}
+{"inventory": "checkpointed", "owned_bytes": 12001280, "unaccounted": [["base/5/17842", 32768, [17677, "engine"]], ["base/5/17842_fsm", 24576, [17677, "engine"]], ["base/5/17844", 8192, [17682, "pg_toast_17677_index"]], ["base/5/17845", 16384, [17686, "engine_row_id_idx"]]], "zero_unmapped_count": 1, "db_bytes": 12244671, "wal_dir": 33554432}
+{"inventory": "dropped_and_checkpointed", "owned_bytes": 11845632, "unaccounted": [["base/5/17842", 32768, [17677, "engine"]], ["base/5/17842_fsm", 24576, [17677, "engine"]], ["base/5/17844", 8192, [17682, "pg_toast_17677_index"]], ["base/5/17845", 16384, [17686, "engine_row_id_idx"]]], "zero_unmapped_count": 1, "db_bytes": 12089023, "wal_dir": 33554432}
+{"inventory": "vacuumed", "owned_bytes": 11853824, "unaccounted": [["base/5/17842", 32768, [17677, "engine"]], ["base/5/17842_fsm", 24576, [17677, "engine"]], ["base/5/17844", 8192, [17682, "pg_toast_17677_index"]], ["base/5/17845", 16384, [17686, "engine_row_id_idx"]]], "zero_unmapped_count": 1, "db_bytes": 12097215, "wal_dir": 33554432}
+{"admission": "refused", "detected_bytes": 81920}
+{"passed": true}
