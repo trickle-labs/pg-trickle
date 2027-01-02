@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuites name="nextest-run" tests="1" skipped="0" failures="0" errors="0" uuid="b6f06e85-9505-4655-9c79-41d6e99b9395" timestamp="2027-01-02T13:25:05.947+00:00" time="2.992">
+    <testsuite name="pg_trickle::e2e_v043_tests" tests="1" skipped="0" errors="0" failures="0">
+        <testcase name="test_t_a44_10_insert_correctness" classname="pg_trickle::e2e_v043_tests" timestamp="2027-01-02T13:25:05.948+00:00" time="2.992"/>
+    </testsuite>
+</testsuites>

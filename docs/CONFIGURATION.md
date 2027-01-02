@@ -184,6 +184,7 @@ fixed scenarios. It does not accept SQL, relation names, or catalog values.
     - [pg\_trickle.spill\_threshold\_blocks](#pg_tricklespill_threshold_blocks)
     - [pg\_trickle.spill\_consecutive\_limit](#pg_tricklespill_consecutive_limit)
     - [pg\_trickle.log\_merge\_sql](#pg_tricklelog_merge_sql)
+    - [pg\_trickle.log\_refresh\_profile](#pg_tricklelog_refresh_profile)
   - [Guardrails & Diagnostics](#guardrails--diagnostics)
     - [pg\_trickle.fuse\_default\_ceiling](#pg_tricklefuse_default_ceiling)
     - [pg\_trickle.delta\_amplification\_threshold](#pg_trickledelta_amplification_threshold)
@@ -2177,6 +2178,36 @@ refresh.
 ```sql
 SET pg_trickle.log_merge_sql = true;
 ```
+
+---
+
+### pg_trickle.log_refresh_profile
+
+Enable detailed `INFO` timings for differential refreshes. Clients that parse
+`[PGS_PROFILE]` or `[PGS_VECTOR_AGG]` messages must opt in. Manual completion
+messages, warnings, refresh history and cost estimates remain available
+with profiling off.
+
+| Property | Value |
+|---|---|
+| Type | `boolean` |
+| Default | `false` |
+| Context | `SUSET` (superuser) |
+| Restart required | No |
+
+To profile one manual refresh, run these statements in the same session.
+
+```sql
+BEGIN;
+SET LOCAL pg_trickle.log_refresh_profile = on;
+SELECT pgtrickle.refresh_stream_table('public.order_totals');
+COMMIT;
+```
+
+A session setting does not affect scheduler workers. For scheduled refreshes,
+enable the setting in the server configuration and reload it. To capture the
+messages in server logs, also set `log_min_messages` to `info` or a more
+verbose level. Restore both settings after collecting the timings.
 
 ---
 

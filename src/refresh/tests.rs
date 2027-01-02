@@ -779,71 +779,95 @@ fn test_bind_union_widths_against_literal_sql() {
 
 // ── CachedMergeTemplate tests ──────────────────────────────────────
 
-#[test]
-fn test_merge_template_cache_insert_and_retrieve() {
-    MERGE_TEMPLATE_CACHE.with(|cache| {
-        let mut map = cache.borrow_mut();
-        map.put(
-            42,
-            CachedMergeTemplate {
-                defining_query_hash: 12345,
-                statistics_epoch: "test".into(),
-                planning_version: crate::dvm::planner::TEMPLATE_FORMAT_VERSION,
-                merge_sql_template: "MERGE INTO t ...".into(),
-                source_oids: vec![100, 200],
-                required_bounded_sources: std::collections::HashSet::new(),
-                cleanup_sql_template: "DELETE FROM ...".into(),
-                parameterized_merge_sql: Arc::from(""),
-                trigger_delete_template: Arc::from(""),
-                trigger_update_template: Arc::from(""),
-                trigger_insert_template: Arc::from(""),
-                trigger_using_template: Arc::from(""),
-                delta_sql_template: Arc::from(""),
-                is_all_algebraic: false,
-                is_deduplicated: true,
-            },
-        );
-    });
-
-    let entry = MERGE_TEMPLATE_CACHE.with(|cache| cache.borrow().peek(&42).cloned());
-    assert!(entry.is_some());
-    let entry = entry.unwrap(); // nosemgrep: semgrep.rust.panic-in-sql-path
-    assert_eq!(entry.defining_query_hash, 12345);
-    assert_eq!(entry.source_oids, vec![100, 200]);
-
-    // Cleanup
-    MERGE_TEMPLATE_CACHE.with(|cache| cache.borrow_mut().pop(&42));
+fn merge_entry() -> CachedMergeTemplate {
+    CachedMergeTemplate {
+        defining_query_hash: 12345,
+        statistics_epoch: "test".into(),
+        planning_version: crate::dvm::planner::TEMPLATE_FORMAT_VERSION,
+        merge_sql_template: "MERGE INTO t ...".into(),
+        source_oids: vec![100, 200],
+        required_bounded_sources: std::collections::HashSet::new(),
+        cleanup_sql_template: "DELETE FROM ...".into(),
+        parameterized_merge_sql: Arc::from(""),
+        trigger_delete_template: Arc::from(""),
+        trigger_update_template: Arc::from(""),
+        trigger_insert_template: Arc::from(""),
+        trigger_using_template: Arc::from(""),
+        delta_sql_template: Arc::from(""),
+        is_all_algebraic: false,
+        is_deduplicated: true,
+    }
 }
 
 #[test]
-fn test_invalidate_merge_cache_removes_entry() {
+fn test_merge_template_cache_validated_hits_promote_only_current_entries() {
+    clear_merge_templates();
+    let put = |id| {
+        MERGE_TEMPLATE_CACHE.with(|cache| {
+            let mut cache = cache.borrow_mut();
+            assert!(cache.insert(id, merge_entry(), 2, 0));
+            cache.assert_bytes();
+        });
+    };
+    put(1);
+    put(2);
+    let hit = lookup_merge_template(1, 12345, |_| "test".into()).expect("valid cache hit");
+    assert_eq!(hit.source_oids, vec![100, 200]);
+    assert!(lookup_merge_template(2, 0, |_| unreachable!()).is_none());
+    assert!(lookup_merge_template(2, 12345, |_| "stale".into()).is_none());
+    MERGE_TEMPLATE_CACHE.with(|cache| assert!(cache.borrow().peek(&2).is_some()));
+    put(3);
     MERGE_TEMPLATE_CACHE.with(|cache| {
-        cache.borrow_mut().put(
-            99,
-            CachedMergeTemplate {
-                defining_query_hash: 0,
-                statistics_epoch: "test".into(),
-                planning_version: crate::dvm::planner::TEMPLATE_FORMAT_VERSION,
-                merge_sql_template: Arc::from(""),
-                source_oids: vec![],
-                required_bounded_sources: std::collections::HashSet::new(),
-                cleanup_sql_template: Arc::from(""),
-                parameterized_merge_sql: Arc::from(""),
-                trigger_delete_template: Arc::from(""),
-                trigger_update_template: Arc::from(""),
-                trigger_insert_template: Arc::from(""),
-                trigger_using_template: Arc::from(""),
-                delta_sql_template: Arc::from(""),
-                is_all_algebraic: false,
-                is_deduplicated: true,
-            },
-        );
+        let cache = cache.borrow();
+        assert!(cache.peek(&1).is_some());
+        assert!(cache.peek(&2).is_none());
+        assert!(cache.peek(&3).is_some());
     });
+    invalidate_merge_cache(1);
+    MERGE_TEMPLATE_CACHE.with(|cache| {
+        assert!(cache.borrow().peek(&1).is_none());
+        cache.borrow().assert_bytes();
+    });
+    clear_merge_templates();
+    MERGE_TEMPLATE_CACHE.with(|cache| cache.borrow().assert_bytes());
+}
 
-    invalidate_merge_cache(99);
-
-    let exists = MERGE_TEMPLATE_CACHE.with(|cache| cache.borrow().peek(&99).is_some());
-    assert!(!exists);
+#[test]
+fn test_merge_template_cache_limits_and_replacement() {
+    clear_merge_templates();
+    MERGE_TEMPLATE_CACHE.with(|cache| {
+        let mut cache = cache.borrow_mut();
+        let entry = merge_entry();
+        let size = super::codegen::estimate_cached_merge_template_bytes(&entry);
+        let sized = |extra| CachedMergeTemplate {
+            delta_sql_template: "x".repeat(extra).into(),
+            ..entry.clone()
+        };
+        for id in 1..=3 {
+            assert!(cache.insert(id, sized(0), 0, 0));
+            cache.assert_bytes();
+        }
+        // An equal-size replacement fits exactly, without evicting key 1.
+        assert!(cache.insert(2, sized(0), 0, 3 * size));
+        cache.assert_bytes();
+        assert!(cache.peek(&1).is_some());
+        assert!(!cache.insert(4, sized(3 * size), 0, 3 * size));
+        cache.assert_bytes();
+        assert!(cache.peek(&1).is_some());
+        assert!(cache.peek(&4).is_none());
+        // Evict 1 and 3 to make room. Key 2 is most recent.
+        assert!(cache.insert(4, sized(size), 0, 3 * size));
+        cache.assert_bytes();
+        assert!(cache.peek(&1).is_none());
+        assert!(cache.peek(&3).is_none());
+        assert!(cache.peek(&2).is_some());
+        assert!(cache.insert(4, sized(0), 1, 0));
+        cache.assert_bytes();
+        assert!(cache.peek(&2).is_none());
+        assert!(!cache.insert(4, sized(1), 0, size));
+        cache.assert_bytes();
+        assert!(cache.peek(&4).is_none());
+    });
 }
 
 #[test]

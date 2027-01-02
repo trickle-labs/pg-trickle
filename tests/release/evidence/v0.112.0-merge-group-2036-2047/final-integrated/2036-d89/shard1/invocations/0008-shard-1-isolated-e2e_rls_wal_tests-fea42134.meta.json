@@ -1,0 +1,58 @@
+{
+  "schema": "pg-trickle-test-invocation-v1",
+  "invocation_id": "0008-shard-1-isolated-e2e_rls_wal_tests-fea42134",
+  "seq": 8,
+  "label": "shard-1-isolated-e2e_rls_wal_tests",
+  "runner": "nextest",
+  "run_id": "53295572780",
+  "run_attempt": "1",
+  "commit_sha": "d89cc40980d09176017375eb5b99ece5aa36113e",
+  "job_name": "e2e-sensitive-gate",
+  "command": [
+    "cargo",
+    "nextest",
+    "run",
+    "--profile",
+    "ci",
+    "--test",
+    "e2e_rls_wal_tests",
+    "--test-threads",
+    "1",
+    "--retries",
+    "0",
+    "-E",
+    "not test(/^e2e::oracle::/) & not test(/^dvm_fuzz::/)"
+  ],
+  "exit_code": 0,
+  "status": "ok",
+  "error": null,
+  "expected_targets": [],
+  "expected_cases": [],
+  "missing_expected_cases": [],
+  "allow_zero_tests": false,
+  "attempt": 1,
+  "junit_file": "0008-shard-1-isolated-e2e_rls_wal_tests-fea42134.junit.xml",
+  "junit_sha256": "5417672d97a110c5b286ce7ef7d28d63df76367d4d50a15e99223c9dec749d70",
+  "counts": {
+    "tests": 1,
+    "passed": 1,
+    "failed": 0,
+    "errors": 0,
+    "skipped": 0,
+    "flaky_reruns": 0
+  },
+  "observed_cases": [
+    {
+      "id": "e2e_rls_wal_tests::test_rls_bypassrls_owner_differential_wal_matches_query",
+      "classname": "pg_trickle::e2e_rls_wal_tests",
+      "name": "test_rls_bypassrls_owner_differential_wal_matches_query",
+      "status": "passed",
+      "time": 8.314,
+      "attempts": [
+        "passed"
+      ]
+    }
+  ],
+  "started_at": "2027-01-02T12:51:51.260053+00:00",
+  "completed_at": "2027-01-02T12:52:03.516504+00:00"
+}

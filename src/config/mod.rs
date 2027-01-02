@@ -893,6 +893,11 @@ mod tests {
     }
 
     #[test]
+    fn test_refresh_profile_defaults_to_off() {
+        assert!(!pg_trickle_log_refresh_profile());
+    }
+
+    #[test]
     fn test_adaptive_workers_defaults_to_off() {
         assert!(
             !pg_trickle_adaptive_workers(),
