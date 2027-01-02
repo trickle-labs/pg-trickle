@@ -1,4 +1,6 @@
 -- pg_trickle 0.110.0 -> 0.111.0 upgrade migration
+
+
 -- Indexes depend automatically on their table columns. Check extension
 -- membership on the table and require both original column dependencies.
 -- Serialize the catalog check and DROP with concurrent table/index DDL.

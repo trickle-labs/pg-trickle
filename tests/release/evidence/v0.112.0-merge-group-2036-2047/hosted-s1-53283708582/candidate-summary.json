@@ -1,0 +1,19 @@
+{
+  "image": "sha256:9eb5a44e15668edcf3643c191f85c6fec8ddb37e00c0cc4be73acd084c29b53e",
+  "admissions": 300,
+  "source_rows": 1200,
+  "case_vectors": 300,
+  "future_receipts": 0,
+  "cases_per_minute": 43.32284549821265,
+  "due_p95_seconds": 87.332108,
+  "due_max_seconds": 92.78413,
+  "conservative_used_bytes": 3382217808,
+  "peak_memory_bytes": 1940426752,
+  "raw_harness_exit_code": 1,
+  "throughput_target_cases_per_minute": 60,
+  "qualification_scope": "merge",
+  "owner_approved_acceptance_floor_cases_per_minute": 35,
+  "release_floor_cases_per_minute": 40,
+  "throughput_gate": "owner_approved_35_to_60",
+  "s1_result": "PASS_OWNER_APPROVED_FLOOR"
+}
