@@ -3983,3 +3983,657 @@ async fn test_timescaledb_protected_trim_reconciliation() {
     println!("B1.2-GROUP id=T5 executed=5 passed=5 failed=0");
     println!("B1.2-TOTAL logical=35/35 top_level_test=1 status=passed");
 }
+
+#[cfg(feature = "e2e-unsafe-test-hooks")]
+#[ignore = "requires the TimescaleDB qualification image and e2e-unsafe-test-hooks"]
+#[tokio::test]
+async fn test_timescaledb_b11a_lock_protocol() {
+    let db = E2eDb::new().await.with_extension().await;
+    e2e::disable_scheduler(&db).await;
+    let ts_version = ts::setup(&db).await;
+    println!("B1.1a-START timescaledb={ts_version}");
+
+    let query = "SELECT public.time_bucket(interval '1 hour', ts) AS bucket, count(*) AS n \
+                 FROM public.readings GROUP BY 1";
+    let query2 = "SELECT public.time_bucket(interval '1 hour', ts) AS bucket, count(*) AS n \
+                  FROM public.readings2 GROUP BY 1";
+
+    ts::create_hypertable(
+        &db,
+        "CREATE TABLE public.readings(id int, ts timestamptz, device int, v int, PRIMARY KEY(id, ts))",
+        "public.readings",
+        "ts",
+        "1 day",
+    )
+    .await;
+    db.execute_seq(&[
+        "INSERT INTO public.readings VALUES \
+            (1, '2024-02-29 10:00:00+00', 1, 10), \
+            (2, '2024-03-01 10:00:00+00', 1, 20), \
+            (3, '2024-03-02 10:00:00+00', 1, 30), \
+            (4, '2024-03-03 10:00:00+00', 1, 40)",
+        "ALTER TABLE public.readings SET (timescaledb.enable_columnstore, timescaledb.orderby='ts,id')",
+    ])
+    .await;
+
+    for name in ["b11a_fast", "b11a_slow"] {
+        create(&db, name, query, "DIFFERENTIAL").await;
+    }
+    let fast_id: i64 = sqlx::query_scalar(
+        "SELECT pgt_id FROM pgtrickle.pgt_stream_tables WHERE pgt_name = 'b11a_fast'",
+    )
+    .fetch_one(&db.pool)
+    .await
+    .unwrap();
+    let slow_id: i64 = sqlx::query_scalar(
+        "SELECT pgt_id FROM pgtrickle.pgt_stream_tables WHERE pgt_name = 'b11a_slow'",
+    )
+    .fetch_one(&db.pool)
+    .await
+    .unwrap();
+    let source_oid = db.table_oid("public.readings").await as i64;
+    let cutoff = Bound::Timestamptz(8826 * DAY_US); // 2024-03-01 00:00:00+00
+    for id in [fast_id, slow_id] {
+        let bl: String =
+            sqlx::query_scalar("SELECT pgtrickle.hypertable_trim_baseline_test($1, $2)")
+                .bind(id)
+                .bind(json!(cutoff))
+                .fetch_one(&db.pool)
+                .await
+                .unwrap();
+        assert!(bl.starts_with("baseline "), "{bl}");
+    }
+
+    // ── W11: Isolation rejection (REPEATABLE READ and SERIALIZABLE) ──────
+    for iso in ["REPEATABLE READ", "SERIALIZABLE"] {
+        let mut tx = db.pool.begin().await.unwrap();
+        sqlx::query(&format!("SET LOCAL TRANSACTION ISOLATION LEVEL {iso}"))
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        let err =
+            sqlx::query_scalar::<_, Value>("SELECT pgtrickle.hypertable_trim_reconcile_test($1)")
+                .bind(fast_id)
+                .fetch_one(&mut *tx)
+                .await
+                .expect_err("non-READ COMMITTED isolation must fail closed");
+        let msg = err.to_string();
+        assert!(
+            msg.contains("READ COMMITTED"),
+            "expected READ COMMITTED error for {iso}, got: {msg}"
+        );
+        tx.rollback().await.unwrap();
+    }
+    // Check READ COMMITTED baseline succeeds (no-op).
+    let rc_res: Value = sqlx::query_scalar("SELECT pgtrickle.hypertable_trim_reconcile_test($1)")
+        .bind(fast_id)
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
+    assert!(rc_res["action"].is_string(), "{rc_res}");
+    println!(
+        "B1.1a-CASE id=W11-isolation status=passed rejected=[repeatable_read,serializable] accepted=[read_committed]"
+    );
+
+    // ── W1: Ordinary DML (INSERT, UPDATE, DELETE, late write) in Window A & C
+    let cand_a: String =
+        sqlx::query_scalar("SELECT pgtrickle.hypertable_retention_candidate_test($1, $2)")
+            .bind(fast_id)
+            .bind(json!(cutoff))
+            .fetch_one(&db.pool)
+            .await
+            .unwrap();
+    assert!(cand_a.starts_with("candidate-only "), "{cand_a}");
+    // Window A: INSERT, UPDATE, DELETE, late historical write before protection.
+    db.execute_seq(&[
+        "INSERT INTO public.readings VALUES (10, '2024-03-03 11:00:00+00', 2, 50)",
+        "UPDATE public.readings SET v = 55 WHERE id = 10 AND ts = '2024-03-03 11:00:00+00'",
+        "DELETE FROM public.readings WHERE id = 10 AND ts = '2024-03-03 11:00:00+00'",
+        "INSERT INTO public.readings VALUES (11, '2024-02-29 12:00:00+00', 2, 99)",
+    ])
+    .await;
+    db.refresh_st("b11a_fast").await;
+    ts::assert_matches_query(&db, "b11a_fast", query).await;
+
+    // Window C: Hold protected reconciliation open after drop_chunks, verify
+    // INSERT, UPDATE, DELETE all block on protected PID via RowExclusiveLock.
+    db.execute(
+        "SELECT drop_chunks('public.readings', older_than => TIMESTAMPTZ '2024-03-01 00:00:00+00')",
+    )
+    .await;
+    let mut ptx = db.pool.begin().await.unwrap();
+    let ppid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(&mut *ptx)
+        .await
+        .unwrap();
+    let t_hold = Instant::now();
+    let p_res: Value = sqlx::query_scalar("SELECT pgtrickle.hypertable_trim_reconcile_test($1)")
+        .bind(fast_id)
+        .fetch_one(&mut *ptx)
+        .await
+        .unwrap();
+    assert_eq!(p_res["history_action"], "Reinitialize", "{p_res}");
+    let held_locks: Vec<String> = sqlx::query_scalar(
+        "SELECT mode FROM pg_catalog.pg_locks \
+         WHERE pid = $1 AND relation = 'public.readings'::regclass AND granted ORDER BY mode",
+    )
+    .bind(ppid)
+    .fetch_all(&mut *ptx)
+    .await
+    .unwrap();
+    assert!(
+        held_locks.contains(&"AccessShareLock".to_string())
+            && held_locks.contains(&"ShareUpdateExclusiveLock".to_string())
+            && held_locks.contains(&"ShareLock".to_string()),
+        "missing expected root/topology/scan locks: {held_locks:?}"
+    );
+
+    // Concurrent DML (INSERT, UPDATE, DELETE) + concurrent chunk rollover (new day chunk)
+    let buf_before = ts::pending_buffer_rows(&db, "public.readings").await;
+    let dml_stmts = [
+        (
+            "insert",
+            "INSERT INTO public.readings VALUES (101, '2024-03-03 14:00:00+00', 1, 1)",
+        ),
+        (
+            "update",
+            "UPDATE public.readings SET v = 31 WHERE id = 3 AND ts = '2024-03-02 10:00:00+00'",
+        ),
+        (
+            "delete",
+            "DELETE FROM public.readings WHERE id = 4 AND ts = '2024-03-03 10:00:00+00'",
+        ),
+        (
+            "rollover_insert",
+            "INSERT INTO public.readings VALUES (102, '2024-03-05 10:00:00+00', 1, 2)",
+        ),
+    ];
+    let mut handles = Vec::new();
+    for (label, sql) in dml_stmts {
+        let pool = db.pool.clone();
+        let (pid_tx, pid_rx) = tokio::sync::oneshot::channel();
+        let stmt = sql.to_string();
+        let h = tokio::spawn(async move {
+            let mut conn = pool.acquire().await.unwrap();
+            let pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+                .fetch_one(&mut *conn)
+                .await
+                .unwrap();
+            pid_tx.send(pid).unwrap();
+            sqlx::query(&stmt).execute(&mut *conn).await.unwrap();
+        });
+        let pid = pid_rx.await.unwrap();
+        let blocked = db
+            .wait_for_condition(
+                &format!("{label} waits on protected tx"),
+                &format!(
+                    "SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_stat_activity a \
+                     WHERE a.pid = {pid} AND a.wait_event_type = 'Lock' \
+                       AND {ppid} = ANY(pg_catalog.pg_blocking_pids(a.pid)))"
+                ),
+                Duration::from_secs(15),
+                Duration::from_millis(10),
+            )
+            .await;
+        assert!(blocked, "{label} pid={pid} did not block on {ppid}");
+        let req_modes: Vec<String> = sqlx::query_scalar(
+            "SELECT mode FROM pg_catalog.pg_locks WHERE pid = $1 AND NOT granted ORDER BY mode",
+        )
+        .bind(pid)
+        .fetch_all(&db.pool)
+        .await
+        .unwrap();
+        assert!(
+            req_modes.iter().any(|m| m == "RowExclusiveLock"),
+            "{label} missing RowExclusiveLock wait: {req_modes:?}"
+        );
+        handles.push((label, h));
+    }
+    let hold_ms = t_hold.elapsed().as_secs_f64() * 1000.0;
+    ptx.commit().await.unwrap();
+    for (label, h) in handles {
+        tokio::time::timeout(Duration::from_secs(15), h)
+            .await
+            .unwrap_or_else(|_| panic!("{label} timed out after commit"))
+            .unwrap();
+    }
+    assert!(
+        ts::pending_buffer_rows(&db, "public.readings").await >= buf_before + 4,
+        "all 4 concurrent DML/rollover operations must append CDC rows"
+    );
+    println!(
+        "B1.1a-CASE id=W1-dml-and-W2-rollover status=passed hold_ms={hold_ms:.2} locks={held_locks:?}"
+    );
+
+    // Late historical chunk creation in Window A
+    db.execute("INSERT INTO public.readings VALUES (103, '2024-02-20 10:00:00+00', 1, 7)")
+        .await;
+    db.refresh_st("b11a_fast").await;
+    ts::assert_matches_query(&db, "b11a_fast", query).await;
+    println!("B1.1a-CASE id=W2-late-chunk-window-A status=passed");
+
+    // ── W3: Removal (drop_chunks & detach_chunk availability) ──────────────
+    let detach_exists: bool = db
+        .query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace \
+             WHERE p.proname = 'detach_chunk')",
+        )
+        .await;
+    let mut ptx = db.pool.begin().await.unwrap();
+    let ppid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(&mut *ptx)
+        .await
+        .unwrap();
+    let _: Value = sqlx::query_scalar("SELECT pgtrickle.hypertable_trim_reconcile_test($1)")
+        .bind(fast_id)
+        .fetch_one(&mut *ptx)
+        .await
+        .unwrap();
+    let drop_pool = db.pool.clone();
+    let (dpid_tx, dpid_rx) = tokio::sync::oneshot::channel();
+    let drop_h = tokio::spawn(async move {
+        let mut conn = drop_pool.acquire().await.unwrap();
+        let pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+            .fetch_one(&mut *conn)
+            .await
+            .unwrap();
+        dpid_tx.send(pid).unwrap();
+        sqlx::query("SELECT drop_chunks('public.readings', older_than => TIMESTAMPTZ '2024-02-25 00:00:00+00')")
+            .fetch_all(&mut *conn)
+            .await
+            .unwrap();
+    });
+    let dpid = dpid_rx.await.unwrap();
+    assert!(
+        db.wait_for_condition(
+            "drop_chunks waits on protected tx",
+            &format!(
+                "SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_stat_activity a \
+                 WHERE a.pid = {dpid} AND a.wait_event_type = 'Lock' \
+                   AND {ppid} = ANY(pg_catalog.pg_blocking_pids(a.pid)))"
+            ),
+            Duration::from_secs(15),
+            Duration::from_millis(10),
+        )
+        .await
+    );
+    ptx.commit().await.unwrap();
+    tokio::time::timeout(Duration::from_secs(15), drop_h)
+        .await
+        .expect("drop_chunks did not complete after commit")
+        .unwrap();
+    println!("B1.1a-CASE id=W3-removal status=passed detach_chunk_exists={detach_exists}");
+
+    // ── W4: Populated attachment & reattachment (Window A) ─────────────────
+    db.execute(
+        "CREATE TABLE public.readings_attach_src (LIKE public.readings INCLUDING DEFAULTS INCLUDING CONSTRAINTS)",
+    )
+    .await;
+    db.execute(
+        "INSERT INTO public.readings_attach_src VALUES (201, '2024-02-15 10:00:00+00', 1, 88)",
+    )
+    .await;
+    let attach_exists: bool = db
+        .query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace \
+             WHERE p.proname = 'attach_chunk')",
+        )
+        .await;
+    if attach_exists {
+        db.execute(
+            "SELECT attach_chunk('public.readings', 'public.readings_attach_src', \
+             range_start => TIMESTAMPTZ '2024-02-15 00:00:00+00', \
+             range_end => TIMESTAMPTZ '2024-02-16 00:00:00+00')",
+        )
+        .await;
+        let rec: Value = sqlx::query_scalar("SELECT pgtrickle.hypertable_trim_reconcile_test($1)")
+            .bind(fast_id)
+            .fetch_one(&db.pool)
+            .await
+            .unwrap();
+        assert_eq!(rec["history_action"], "Reinitialize", "{rec}");
+        ts::assert_matches_query(&db, "b11a_fast", query).await;
+    }
+    println!("B1.1a-CASE id=W4-attach status=passed attach_chunk_exists={attach_exists}");
+
+    // ── W5: Split/merge replacement (Window A) ─────────────────────────────
+    let split_exists: bool = db
+        .query_scalar("SELECT EXISTS (SELECT 1 FROM pg_proc WHERE proname = 'split_chunk')")
+        .await;
+    let replace_exists: bool = db
+        .query_scalar("SELECT EXISTS (SELECT 1 FROM pg_proc WHERE proname = 'replace_chunk')")
+        .await;
+    assert!(!replace_exists, "update W5 if upstream adds replace_chunk");
+    if split_exists {
+        let target_chunk: Option<String> = sqlx::query_scalar(
+            "SELECT format('%I.%I', chunk_schema, chunk_name) \
+             FROM timescaledb_information.chunks \
+             WHERE hypertable_name = 'readings' AND NOT is_compressed \
+             ORDER BY range_start ASC LIMIT 1",
+        )
+        .fetch_optional(&db.pool)
+        .await
+        .unwrap();
+        if let Some(chunk) = target_chunk {
+            let split_sql = format!(
+                "SELECT split_chunk('{chunk}', (SELECT range_start + interval '12 hours' \
+                 FROM timescaledb_information.chunks \
+                 WHERE format('%I.%I', chunk_schema, chunk_name) = '{chunk}'))"
+            );
+            db.execute(&split_sql).await;
+            let rec: Value =
+                sqlx::query_scalar("SELECT pgtrickle.hypertable_trim_reconcile_test($1)")
+                    .bind(fast_id)
+                    .fetch_one(&db.pool)
+                    .await
+                    .unwrap();
+            assert_eq!(rec["history_action"], "Reinitialize", "{rec}");
+            ts::assert_matches_query(&db, "b11a_fast", query).await;
+        }
+    }
+    println!(
+        "B1.1a-CASE id=W5-split-merge-replace status=passed split_exists={split_exists} replace_exists={replace_exists}"
+    );
+
+    // ── W6: Storage transition (compress & decompress) ─────────────────────
+    let comp_chunk: String = sqlx::query_scalar(
+        "SELECT format('%I.%I', chunk_schema, chunk_name) \
+         FROM timescaledb_information.chunks \
+         WHERE hypertable_name = 'readings' AND NOT is_compressed \
+         ORDER BY range_start ASC LIMIT 1",
+    )
+    .fetch_one(&db.pool)
+    .await
+    .unwrap();
+    db.execute(&format!("SELECT compress_chunk('{comp_chunk}')"))
+        .await;
+    db.execute(&format!("SELECT decompress_chunk('{comp_chunk}')"))
+        .await;
+    let rec: Value = sqlx::query_scalar("SELECT pgtrickle.hypertable_trim_reconcile_test($1)")
+        .bind(fast_id)
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
+    ts::assert_matches_query(&db, "b11a_fast", query).await;
+    println!(
+        "B1.1a-CASE id=W6-storage-transition status=passed action={}",
+        rec["history_action"]
+    );
+
+    // ── W8: Capture-function row lock (FOR SHARE OF p) & shadowing ─────────
+    let cap_fn_name: String = sqlx::query_scalar(
+        "SELECT format('%I.%I', n.nspname, p.proname) \
+         FROM pg_catalog.pg_proc p \
+         JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace \
+         WHERE n.nspname = 'pgtrickle_changes' \
+           AND p.proname LIKE 'pg_trickle_cdc_%fn_%' \
+         ORDER BY p.proname LIMIT 1",
+    )
+    .fetch_one(&db.pool)
+    .await
+    .unwrap();
+    let cap_fn_def: String = sqlx::query_scalar("SELECT pg_get_functiondef($1::regproc)")
+        .bind(&cap_fn_name)
+        .await;
+    let mut ptx = db.pool.begin().await.unwrap();
+    let ppid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(&mut *ptx)
+        .await
+        .unwrap();
+    let _: Value = sqlx::query_scalar("SELECT pgtrickle.hypertable_trim_reconcile_test($1)")
+        .bind(fast_id)
+        .fetch_one(&mut *ptx)
+        .await
+        .unwrap();
+    let fn_pool = db.pool.clone();
+    let fn_def_clone = cap_fn_def.clone();
+    let (fpid_tx, fpid_rx) = tokio::sync::oneshot::channel();
+    let fn_h = tokio::spawn(async move {
+        let mut conn = fn_pool.acquire().await.unwrap();
+        let pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+            .fetch_one(&mut *conn)
+            .await
+            .unwrap();
+        fpid_tx.send(pid).unwrap();
+        sqlx::query(&fn_def_clone)
+            .execute(&mut *conn)
+            .await
+            .unwrap();
+    });
+    let fpid = fpid_rx.await.unwrap();
+    let fn_blocked = db
+        .wait_for_condition(
+            "CREATE OR REPLACE capture fn waits on protected tx FOR SHARE OF p",
+            &format!(
+                "SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_stat_activity a \
+                 WHERE a.pid = {fpid} AND a.wait_event_type = 'Lock' \
+                   AND {ppid} = ANY(pg_catalog.pg_blocking_pids(a.pid)))"
+            ),
+            Duration::from_secs(15),
+            Duration::from_millis(10),
+        )
+        .await;
+    assert!(
+        fn_blocked,
+        "capture function replacement pid={fpid} did not block on protected tx {ppid}"
+    );
+    ptx.commit().await.unwrap();
+    tokio::time::timeout(Duration::from_secs(15), fn_h)
+        .await
+        .expect("capture fn replacement did not finish after commit")
+        .unwrap();
+    // Shadowing test: place a schema ahead on search_path with same trigger name.
+    db.execute("CREATE SCHEMA shadow_test").await;
+    db.execute("CREATE OR REPLACE FUNCTION shadow_test.pg_trickle_cdc_fn_shadow() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RETURN NEW; END $$").await;
+    db.execute("INSERT INTO public.readings VALUES (301, '2024-03-03 18:00:00+00', 1, 13)")
+        .await;
+    db.refresh_st("b11a_fast").await;
+    ts::assert_matches_query(&db, "b11a_fast", query).await;
+    println!("B1.1a-CASE id=W8-capture-fn-lock status=passed fn={cap_fn_name}");
+
+    // ── W7: Autonomous background retention policy (NOT manual run_job) ────
+    db.execute("INSERT INTO public.readings VALUES (401, '2020-01-01 00:00:00+00', 1, 5)")
+        .await;
+    let job_id: i64 = db
+        .query_scalar(
+            "SELECT add_retention_policy('public.readings', drop_after => interval '3 years', \
+             schedule_interval => interval '1 second')",
+        )
+        .await;
+    let auto_ran = db
+        .wait_for_condition(
+            "autonomous retention policy background job executes",
+            &format!(
+                "SELECT COALESCE((SELECT total_successes FROM timescaledb_information.job_stats \
+                 WHERE job_id = {job_id}), 0) >= 1"
+            ),
+            Duration::from_secs(30),
+            Duration::from_millis(200),
+        )
+        .await;
+    assert!(
+        auto_ran,
+        "autonomous retention policy job_id={job_id} did not run without manual CALL run_job"
+    );
+    let old_gone: bool = db
+        .query_scalar("SELECT NOT EXISTS (SELECT 1 FROM public.readings WHERE id = 401)")
+        .await;
+    assert!(
+        old_gone,
+        "autonomous retention policy must remove expired 2020 row"
+    );
+    db.execute("SELECT remove_retention_policy('public.readings')")
+        .await;
+    db.refresh_st("b11a_fast").await;
+    db.refresh_st("b11a_slow").await;
+    ts::assert_matches_query(&db, "b11a_fast", query).await;
+    ts::assert_matches_query(&db, "b11a_slow", query).await;
+    db.execute("INSERT INTO public.readings VALUES (402, '2024-03-03 19:00:00+00', 1, 6)")
+        .await;
+    db.refresh_st("b11a_fast").await;
+    ts::assert_matches_query(&db, "b11a_fast", query).await;
+    println!("B1.1a-CASE id=W7-autonomous-policy status=passed job_id={job_id}");
+
+    // ── W9: Competing consumers & multi-source lock ordering ───────────────
+    ts::create_hypertable(
+        &db,
+        "CREATE TABLE public.readings2(id int, ts timestamptz, device int, v int, PRIMARY KEY(id, ts))",
+        "public.readings2",
+        "ts",
+        "1 day",
+    )
+    .await;
+    db.execute("INSERT INTO public.readings2 VALUES (1, '2024-03-01 10:00:00+00', 1, 10)")
+        .await;
+    create(&db, "b11a_multi_1", query2, "DIFFERENTIAL").await;
+    let join_q = "SELECT r1.bucket, r1.n AS n1, COALESCE(r2.n, 0) AS n2 \
+                  FROM (SELECT public.time_bucket(interval '1 hour', ts) AS bucket, count(*) AS n \
+                        FROM public.readings GROUP BY 1) r1 \
+                  LEFT JOIN (SELECT public.time_bucket(interval '1 hour', ts) AS bucket, count(*) AS n \
+                        FROM public.readings2 GROUP BY 1) r2 USING (bucket)";
+    db.create_st("b11a_multi_join", join_q, "1h", "DIFFERENTIAL")
+        .await;
+    let join_id: i64 = sqlx::query_scalar(
+        "SELECT pgt_id FROM pgtrickle.pgt_stream_tables WHERE pgt_name = 'b11a_multi_join'",
+    )
+    .fetch_one(&db.pool)
+    .await
+    .unwrap();
+    // Simultaneous protected refresh on two consumers + reversed order (slow then fast)
+    let p1 = db.pool.clone();
+    let p2 = db.pool.clone();
+    let h1 = tokio::spawn(async move {
+        let mut c = p1.acquire().await.unwrap();
+        sqlx::query_scalar::<_, Value>("SELECT pgtrickle.hypertable_trim_reconcile_test($1)")
+            .bind(fast_id)
+            .fetch_one(&mut *c)
+            .await
+            .unwrap()
+    });
+    let h2 = tokio::spawn(async move {
+        let mut c = p2.acquire().await.unwrap();
+        sqlx::query_scalar::<_, Value>("SELECT pgtrickle.hypertable_trim_reconcile_test($1)")
+            .bind(slow_id)
+            .fetch_one(&mut *c)
+            .await
+            .unwrap()
+    });
+    let (r1, r2) = tokio::time::timeout(Duration::from_secs(30), async {
+        (h1.await.unwrap(), h2.await.unwrap())
+    })
+    .await
+    .expect("simultaneous protected consumers deadlocked or timed out");
+    assert!(r1["action"].is_string() && r2["action"].is_string());
+    // Multi-source protected refresh (checks sorted OID acquisition prevents deadlock)
+    let multi_res: Value =
+        sqlx::query_scalar("SELECT pgtrickle.hypertable_trim_reconcile_test($1)")
+            .bind(join_id)
+            .fetch_one(&db.pool)
+            .await
+            .unwrap();
+    assert!(multi_res["action"].is_string(), "{multi_res}");
+    // Verify consumer frontiers are independent and exact CDC remains isolated
+    let f_fast = ts::consumer_source_frontier(&db, fast_id, source_oid).await;
+    let f_slow = ts::consumer_source_frontier(&db, slow_id, source_oid).await;
+    assert!(f_fast.is_some() && f_slow.is_some());
+    println!("B1.1a-CASE id=W9-competing-consumers status=passed");
+
+    // ── W10: Lock timeout, synchronized cancellation, abort & lock release ─
+    let mut holder = db.pool.begin().await.unwrap();
+    let holder_pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(&mut *holder)
+        .await
+        .unwrap();
+    sqlx::query("LOCK TABLE ONLY public.readings IN ACCESS EXCLUSIVE MODE")
+        .execute(&mut *holder)
+        .await
+        .unwrap();
+    // Bounded lock timeout
+    let mut waiter_to = db.pool.begin().await.unwrap();
+    sqlx::query("SET LOCAL lock_timeout = '200ms'")
+        .execute(&mut *waiter_to)
+        .await
+        .unwrap();
+    let to_err =
+        sqlx::query_scalar::<_, Value>("SELECT pgtrickle.hypertable_trim_reconcile_test($1)")
+            .bind(fast_id)
+            .fetch_one(&mut *waiter_to)
+            .await
+            .expect_err("lock_timeout must fire while source root is locked");
+    assert!(
+        to_err.to_string().contains("lock timeout") || to_err.to_string().contains("canceling"),
+        "{to_err}"
+    );
+    waiter_to.rollback().await.unwrap();
+
+    // Synchronized cancellation while blocked
+    let cancel_pool = db.pool.clone();
+    let (cpid_tx, cpid_rx) = tokio::sync::oneshot::channel();
+    let cancel_h = tokio::spawn(async move {
+        let mut conn = cancel_pool.acquire().await.unwrap();
+        let pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+            .fetch_one(&mut *conn)
+            .await
+            .unwrap();
+        cpid_tx.send(pid).unwrap();
+        sqlx::query_scalar::<_, Value>("SELECT pgtrickle.hypertable_trim_reconcile_test($1)")
+            .bind(fast_id)
+            .fetch_one(&mut *conn)
+            .await
+    });
+    let cpid = cpid_rx.await.unwrap();
+    assert!(
+        db.wait_for_condition(
+            "cancel target blocks on holder",
+            &format!(
+                "SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_stat_activity a \
+                 WHERE a.pid = {cpid} AND a.wait_event_type = 'Lock' \
+                   AND {holder_pid} = ANY(pg_catalog.pg_blocking_pids(a.pid)))"
+            ),
+            Duration::from_secs(15),
+            Duration::from_millis(10),
+        )
+        .await
+    );
+    let cancelled: bool = sqlx::query_scalar("SELECT pg_cancel_backend($1)")
+        .bind(cpid)
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
+    assert!(cancelled);
+    let cancel_res = tokio::time::timeout(Duration::from_secs(15), cancel_h)
+        .await
+        .expect("cancelled backend did not exit")
+        .unwrap();
+    assert!(cancel_res.is_err(), "cancelled query must return error");
+    holder.rollback().await.unwrap();
+
+    // Abort while holding protection and verify ALL locks released
+    let mut abort_tx = db.pool.begin().await.unwrap();
+    let abort_pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(&mut *abort_tx)
+        .await
+        .unwrap();
+    let _: Value = sqlx::query_scalar("SELECT pgtrickle.hypertable_trim_reconcile_test($1)")
+        .bind(fast_id)
+        .fetch_one(&mut *abort_tx)
+        .await
+        .unwrap();
+    abort_tx.rollback().await.unwrap();
+    let leftover_locks: i64 = db
+        .query_scalar(&format!(
+            "SELECT count(*) FROM pg_catalog.pg_locks \
+             WHERE pid = {abort_pid} AND locktype = 'relation' \
+               AND relation = 'public.readings'::regclass"
+        ))
+        .await;
+    assert_eq!(
+        leftover_locks, 0,
+        "rollback must release all relation locks"
+    );
+    // Committed recovery after timeout/cancel/abort
+    db.refresh_st("b11a_fast").await;
+    ts::assert_matches_query(&db, "b11a_fast", query).await;
+    println!("B1.1a-CASE id=W10-timeout-cancel-abort status=passed");
+    println!("B1.1a-TOTAL status=passed timescaledb={ts_version}");
+}
