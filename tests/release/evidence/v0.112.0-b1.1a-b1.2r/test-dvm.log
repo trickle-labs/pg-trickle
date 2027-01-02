@@ -1,0 +1,155 @@
+./scripts/run_dvm_integration_tests.sh pg18
+Building libpg_stub.dylib ...
+Starting shared PostgreSQL 18.6-alpine container for DVM integration tests...
+Shared integration container 28f4363c4797 ready on port 61724
+
+═══════════════════════════════════════════════════
+ Running batched DVM suites (11 targets)
+═══════════════════════════════════════════════════
+warning: pgrx-pg-sys@0.18.0: In file included from /Users/grove/projects/pg-trickle-pr1889/target/debug/build/pgrx-pg-sys/2e08ef2c0f164459/out/pgrx-cshim.c:15:
+warning: pgrx-pg-sys@0.18.0: In file included from /Users/grove/projects/pg-trickle-pr1889/target/debug/build/pgrx-pg-sys/2e08ef2c0f164459/out/pgrx-cshim-static-pg18.c:1:
+warning: pgrx-pg-sys@0.18.0: In file included from /Users/grove/projects/pg-trickle-pr1889/vendor/pgrx-pg-sys/include/pg18.h:14:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/funcapi.h:21:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/executor/executor.h:17:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/executor/execdesc.h:18:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/nodes/execnodes.h:32:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/access/tupconvert.h:20:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/executor/tuptable.h:18:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/access/htup_details.h:21:
+warning: pgrx-pg-sys@0.18.0: /opt/homebrew/include/postgresql@18/server/storage/bufpage.h:329:44: warning: unused parameter 'page' [-Wunused-parameter]
+warning: pgrx-pg-sys@0.18.0:   329 | PageValidateSpecialPointer(const PageData *page)
+warning: pgrx-pg-sys@0.18.0:       |                                            ^
+warning: pgrx-pg-sys@0.18.0: In file included from /Users/grove/projects/pg-trickle-pr1889/target/debug/build/pgrx-pg-sys/2e08ef2c0f164459/out/pgrx-cshim.c:15:
+warning: pgrx-pg-sys@0.18.0: In file included from /Users/grove/projects/pg-trickle-pr1889/target/debug/build/pgrx-pg-sys/2e08ef2c0f164459/out/pgrx-cshim-static-pg18.c:1:
+warning: pgrx-pg-sys@0.18.0: In file included from /Users/grove/projects/pg-trickle-pr1889/vendor/pgrx-pg-sys/include/pg18.h:14:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/funcapi.h:21:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/executor/executor.h:17:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/executor/execdesc.h:18:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/nodes/execnodes.h:35:
+warning: pgrx-pg-sys@0.18.0: /opt/homebrew/include/postgresql@18/server/lib/ilist.h:537:29: warning: unused parameter 'head' [-Wunused-parameter]
+warning: pgrx-pg-sys@0.18.0:   537 | dlist_next_node(dlist_head *head, dlist_node *node)
+warning: pgrx-pg-sys@0.18.0:       |                             ^
+warning: pgrx-pg-sys@0.18.0: /opt/homebrew/include/postgresql@18/server/lib/ilist.h:547:29: warning: unused parameter 'head' [-Wunused-parameter]
+warning: pgrx-pg-sys@0.18.0:   547 | dlist_prev_node(dlist_head *head, dlist_node *node)
+warning: pgrx-pg-sys@0.18.0:       |                             ^
+warning: pgrx-pg-sys@0.18.0: /opt/homebrew/include/postgresql@18/server/lib/ilist.h:1054:29: warning: unused parameter 'head' [-Wunused-parameter]
+warning: pgrx-pg-sys@0.18.0:  1054 | slist_next_node(slist_head *head, slist_node *node)
+warning: pgrx-pg-sys@0.18.0:       |                             ^
+warning: pgrx-pg-sys@0.18.0: In file included from /Users/grove/projects/pg-trickle-pr1889/target/debug/build/pgrx-pg-sys/2e08ef2c0f164459/out/pgrx-cshim.c:15:
+warning: pgrx-pg-sys@0.18.0: In file included from /Users/grove/projects/pg-trickle-pr1889/target/debug/build/pgrx-pg-sys/2e08ef2c0f164459/out/pgrx-cshim-static-pg18.c:1:
+warning: pgrx-pg-sys@0.18.0: In file included from /Users/grove/projects/pg-trickle-pr1889/vendor/pgrx-pg-sys/include/pg18.h:25:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/access/heapam.h:23:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/access/tableam.h:24:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/storage/read_stream.h:17:
+warning: pgrx-pg-sys@0.18.0: /opt/homebrew/include/postgresql@18/server/storage/bufmgr.h:406:26: warning: unused parameter 'buffer' [-Wunused-parameter]
+warning: pgrx-pg-sys@0.18.0:   406 | BufferGetPageSize(Buffer buffer)
+warning: pgrx-pg-sys@0.18.0:       |                          ^
+warning: pgrx-pg-sys@0.18.0: 5 warnings generated.
+   Compiling pg_trickle v0.111.0 (/Users/grove/projects/pg-trickle-pr1889)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 12.27s
+────────────
+ Nextest run ID be9b884e-4157-44d5-997f-a9db8c9db9c4 with nextest profile: default
+    Starting 101 tests across 11 binaries
+        PASS [   0.019s] (  1/101) pg_trickle::dvm_aggregate_execution_tests join_plan::tests::admits_bytea_equality_and_rejects_unknown_types
+        PASS [   0.019s] (  2/101) pg_trickle::dvm_aggregate_execution_tests cdc_elision::tests::keyed_action_priority_prefers_the_final_insert_image
+        PASS [   0.019s] (  3/101) pg_trickle::dvm_aggregate_execution_tests cdc_elision::tests::compaction_rejects_missing_identity_shared_consumers_and_truncate_barriers
+        PASS [   0.019s] (  4/101) pg_trickle::dvm_aggregate_execution_tests cdc_elision::tests::unknown_types_and_unequal_images_retain_changes
+        PASS [   0.020s] (  5/101) pg_trickle::dvm_aggregate_execution_tests cdc_elision::tests::fixed_width_cdc_types_skip_binary_serialization
+        PASS [   0.020s] (  6/101) pg_trickle::dvm_aggregate_execution_tests join_plan::tests::rejects_mixed_snapshots_wrong_signs_and_occurrences
+        PASS [   0.020s] (  7/101) pg_trickle::dvm_aggregate_execution_tests cdc_elision::tests::test_cdc_scan_endpoints_require_matching_initial_final_and_event_actions
+        PASS [   0.021s] (  8/101) pg_trickle::dvm_aggregate_execution_tests cdc_elision::tests::compaction_prune_decision_matches_endpoint_sql_for_ranked_rows
+        PASS [   0.021s] (  9/101) pg_trickle::dvm_aggregate_execution_tests cdc_elision::tests::signed_event_weights_match_complete_image_actions
+        PASS [   0.021s] ( 10/101) pg_trickle::dvm_aggregate_execution_tests join_plan::tests::nested_correction_emits_checked_action_polarity
+        PASS [   0.019s] ( 11/101) pg_trickle::dvm_aggregate_execution_tests lifecycle::tests::test_group_plan_separates_rows_arguments_and_global_empty_output
+        PASS [   0.019s] ( 12/101) pg_trickle::dvm_aggregate_execution_tests lifecycle::tests::test_visibility_actions_truth_table_payload_and_absent_groups
+        PASS [   1.457s] ( 13/101) pg_trickle::dvm_aggregate_execution_tests test_cdc_keyed_weight_uses_complete_images_without_scalar_equality
+        PASS [   1.501s] ( 14/101) pg_trickle::dvm_aggregate_execution_tests test_cdc_image_policy_preserves_native_scalar_observations
+        PASS [   1.501s] ( 15/101) pg_trickle::dvm_aggregate_execution_tests test_diff_aggregate_executes_json_object_agg_rescan_update
+        PASS [   1.504s] ( 16/101) pg_trickle::dvm_aggregate_execution_tests test_diff_aggregate_executes_avg_rescan_update
+        PASS [   1.503s] ( 17/101) pg_trickle::dvm_aggregate_execution_tests test_diff_aggregate_executes_count_star_gain_and_loss
+        PASS [   1.506s] ( 18/101) pg_trickle::dvm_aggregate_execution_tests test_cdc_keyed_weight_matches_multiro_image_bag_oracle
+        PASS [   1.505s] ( 19/101) pg_trickle::dvm_aggregate_execution_tests test_diff_aggregate_executes_filtered_count_update
+        PASS [   1.561s] ( 20/101) pg_trickle::dvm_aggregate_execution_tests test_diff_aggregate_executes_jsonb_object_agg_rescan_update
+        PASS [   1.561s] ( 21/101) pg_trickle::dvm_aggregate_execution_tests test_diff_aggregate_executes_jsonb_agg_rescan_update
+        PASS [   1.777s] ( 22/101) pg_trickle::dvm_aggregate_execution_tests test_auto_saturation_probe_bounds_visible_rows
+        PASS [   1.160s] ( 23/101) pg_trickle::dvm_aggregate_execution_tests test_diff_aggregate_executes_max_rescan_on_deleted_extremum
+        PASS [   0.848s] ( 24/101) pg_trickle::dvm_aggregate_execution_tests test_lifecycle_group_and_null_plans_match_postgresql_small_bags
+        PASS [   1.120s] ( 25/101) pg_trickle::dvm_aggregate_execution_tests test_diff_aggregate_executes_mode_rescan_update
+        PASS [   1.120s] ( 26/101) pg_trickle::dvm_aggregate_execution_tests test_diff_aggregate_executes_multi_group_mixed_family
+        PASS [   1.120s] ( 27/101) pg_trickle::dvm_aggregate_execution_tests test_diff_aggregate_executes_percentile_disc_rescan_update
+        PASS [   1.119s] ( 28/101) pg_trickle::dvm_aggregate_execution_tests test_diff_aggregate_executes_string_agg_rescan_update
+        PASS [   1.123s] ( 29/101) pg_trickle::dvm_aggregate_execution_tests test_diff_aggregate_executes_percentile_cont_rescan_update
+        PASS [   1.129s] ( 30/101) pg_trickle::dvm_aggregate_execution_tests test_diff_aggregate_executes_min_rescan_on_deleted_extremum
+        PASS [   1.046s] ( 31/101) pg_trickle::dvm_aggregate_execution_tests test_join_endpoint_sql_preserves_images_retractions_and_bag_duplicates
+        PASS [   0.018s] ( 32/101) pg_trickle::dvm_aggregate_execution_tests test_lifecycle_having_sql_uses_total_truth_tests_and_identity_guards
+        PASS [   1.174s] ( 33/101) pg_trickle::dvm_aggregate_execution_tests test_diff_aggregate_executes_sum_update_with_balanced_delta
+        PASS [   1.125s] ( 34/101) pg_trickle::dvm_aggregate_execution_tests test_lifecycle_visibility_decisions_match_postgresql_bag_differences
+        PASS [   1.126s] ( 35/101) pg_trickle::dvm_aggregate_execution_tests test_semantic_sql_controls_reject_predicate_count_payload_and_join_mutants
+        PASS [   1.125s] ( 36/101) pg_trickle::dvm_full_join_tests test_diff_full_join_ec01_concurrent_left_delete_right_delete
+        PASS [   1.119s] ( 37/101) pg_trickle::dvm_full_join_tests test_diff_full_join_executes_left_insert_with_no_matching_right
+        PASS [   1.130s] ( 38/101) pg_trickle::dvm_full_join_tests test_diff_full_join_executes_left_delete_matched_row
+        PASS [   1.130s] ( 39/101) pg_trickle::dvm_aggregate_execution_tests test_semantic_ternary_partition_and_plan_variation_preserve_bags
+        PASS [   1.175s] ( 40/101) pg_trickle::dvm_full_join_tests test_diff_full_join_executes_left_insert_with_matching_right
+        PASS [   1.227s] ( 41/101) pg_trickle::dvm_aggregate_execution_tests test_nonfinite_aggregate_state_uses_frozen_delta_and_restores_avg_auxiliary
+        PASS [   1.230s] ( 42/101) pg_trickle::dvm_full_join_tests test_diff_full_join_executes_right_delete_unmatched_row
+        PASS [   1.111s] ( 43/101) pg_trickle::dvm_full_join_tests test_diff_full_join_executes_right_insert_with_no_matching_left
+        PASS [   1.167s] ( 44/101) pg_trickle::dvm_join_tests test_diff_inner_join_ec01_left_delete_with_concurrent_right_delete
+        PASS [   1.170s] ( 45/101) pg_trickle::dvm_full_join_tests test_diff_full_join_left_delete_restores_null_padded_right
+        PASS [   1.170s] ( 46/101) pg_trickle::dvm_full_join_tests test_diff_full_join_left_insert_removes_null_padded_right
+        PASS [   1.117s] ( 47/101) pg_trickle::dvm_join_tests test_diff_inner_join_executes_simultaneous_left_and_right_inserts
+        PASS [   1.162s] ( 48/101) pg_trickle::dvm_join_tests test_diff_inner_join_executes_left_insert_for_existing_right
+        PASS [   1.168s] ( 49/101) pg_trickle::dvm_join_tests test_diff_inner_join_executes_left_delete_for_existing_right
+        PASS [   1.171s] ( 50/101) pg_trickle::dvm_join_tests test_diff_inner_join_executes_right_delete_fans_out_to_left
+        PASS [   1.103s] ( 51/101) pg_trickle::dvm_join_tests test_diff_inner_join_right_insert_with_no_matching_left_emits_nothing
+        PASS [   1.187s] ( 52/101) pg_trickle::dvm_join_tests test_diff_inner_join_matches_multiset_oracle_and_rejects_part2_mutant
+        PASS [   1.174s] ( 53/101) pg_trickle::dvm_join_tests test_diff_inner_join_three_table_chain_category_delete_fires_part2
+        PASS [   1.232s] ( 54/101) pg_trickle::dvm_natural_join_tests test_diff_natural_inner_join_employee_delete_emits_d_row
+        PASS [   1.266s] ( 55/101) pg_trickle::dvm_natural_join_tests test_diff_natural_inner_join_employee_insert_matches_department
+        PASS [   1.267s] ( 56/101) pg_trickle::dvm_natural_join_tests test_diff_natural_inner_join_department_delete_fans_out
+        PASS [   1.270s] ( 57/101) pg_trickle::dvm_natural_join_tests test_diff_natural_left_join_employee_insert_with_no_department
+        PASS [   1.274s] ( 58/101) pg_trickle::dvm_natural_join_tests test_diff_natural_full_join_department_insert_with_no_employees
+        PASS [   1.275s] ( 59/101) pg_trickle::dvm_join_tests test_diff_inner_join_three_table_chain_order_insert_fires_part1
+        PASS [   1.312s] ( 60/101) pg_trickle::dvm_nested_full_join_tests test_diff_nested_full_join_outermost_right_insert_unmatched
+        PASS [   1.254s] ( 61/101) pg_trickle::dvm_nested_left_join_tests test_diff_nested_left_join_insert_with_no_dept
+        PASS [   1.269s] ( 62/101) pg_trickle::dvm_nested_left_join_tests test_diff_nested_left_join_innermost_insert_fully_matched
+        PASS [   1.348s] ( 63/101) pg_trickle::dvm_nested_full_join_tests test_diff_nested_full_join_innermost_insert_fully_matched
+        PASS [   1.236s] ( 64/101) pg_trickle::dvm_nested_left_join_tests test_diff_nested_left_join_outermost_delete
+        PASS [   1.221s] ( 65/101) pg_trickle::dvm_nested_natural_join_tests test_diff_nested_natural_join_innermost_insert_fully_matched
+        PASS [   1.214s] ( 66/101) pg_trickle::dvm_outer_join_tests test_diff_left_join_executes_left_delete_matched_row
+        PASS [   1.102s] ( 67/101) pg_trickle::dvm_outer_join_tests test_diff_left_join_executes_left_insert_with_no_matching_right
+        PASS [   1.215s] ( 68/101) pg_trickle::dvm_outer_join_tests test_diff_left_join_ec01_left_delete_with_concurrent_right_delete
+        PASS [   1.214s] ( 69/101) pg_trickle::dvm_outer_join_tests test_diff_left_join_executes_left_delete_unmatched_row
+        PASS [   1.221s] ( 70/101) pg_trickle::dvm_nested_natural_join_tests test_diff_nested_natural_join_outermost_delete
+        PASS [   1.137s] ( 71/101) pg_trickle::dvm_outer_join_tests test_diff_left_join_executes_left_insert_with_matching_right
+        PASS [   1.229s] ( 72/101) pg_trickle::dvm_outer_join_tests test_diff_left_join_right_insert_gains_first_match
+        PASS [   1.266s] ( 73/101) pg_trickle::dvm_outer_join_tests test_diff_left_join_right_delete_loses_last_match
+        PASS [   1.220s] ( 74/101) pg_trickle::dvm_semijoin_antijoin_tests test_diff_anti_join_emits_unmatched_left_insert
+        PASS [   1.208s] ( 75/101) pg_trickle::dvm_semijoin_antijoin_tests test_diff_semi_join_executes_simultaneous_left_and_right_deltas
+        PASS [   1.215s] ( 76/101) pg_trickle::dvm_semijoin_antijoin_tests test_diff_anti_join_null_absence
+        PASS [   1.216s] ( 77/101) pg_trickle::dvm_semijoin_antijoin_tests test_diff_anti_join_executes_simultaneous_left_and_right_deltas
+        PASS [   1.221s] ( 78/101) pg_trickle::dvm_semijoin_antijoin_tests test_diff_anti_join_executes_nested
+        PASS [   1.246s] ( 79/101) pg_trickle::dvm_semijoin_antijoin_tests test_diff_anti_join_executes_match_gain_and_loss
+        PASS [   1.316s] ( 80/101) pg_trickle::dvm_semijoin_antijoin_tests test_diff_semi_join_executes_nested
+        PASS [   1.318s] ( 81/101) pg_trickle::dvm_semijoin_antijoin_tests test_diff_semi_join_executes_match_gain_and_loss
+        PASS [   1.190s] ( 82/101) pg_trickle::dvm_semijoin_antijoin_tests test_diff_semi_join_ignores_unmatched_left_insert
+        PASS [   1.552s] ( 83/101) pg_trickle::dvm_set_multiset_tests test_diff_distinct_multiplicity_transitions_and_negative_control
+        PASS [   1.246s] ( 84/101) pg_trickle::dvm_set_multiset_tests test_diff_intersect_and_except_read_right_branch_duplicate_columns_by_position
+        PASS [   1.260s] ( 85/101) pg_trickle::dvm_set_multiset_tests test_diff_union_all_pk_hidden_behind_duplicate_alias_keeps_distinct_row_ids
+        PASS [   1.154s] ( 86/101) pg_trickle::dvm_window_scalar_subquery_tests test_diff_scalar_subquery_executes_outer_insert_with_current_scalar
+        PASS [   1.263s] ( 87/101) pg_trickle::dvm_set_multiset_tests test_diff_intersect_multi_round_transitions_nulls_and_negative_control
+        PASS [   1.157s] ( 88/101) pg_trickle::dvm_window_scalar_subquery_tests test_diff_scalar_subquery_executes_inner_change_recompute
+        PASS [   1.226s] ( 89/101) pg_trickle::dvm_set_multiset_tests test_diff_union_all_reads_later_branch_columns_by_position
+        PASS [   1.264s] ( 90/101) pg_trickle::dvm_set_multiset_tests test_diff_union_all_preserves_cross_branch_duplicates_and_rejects_prefix_collision_mutant
+        PASS [   1.287s] ( 91/101) pg_trickle::dvm_set_multiset_tests test_diff_except_and_except_all_hidden_state_and_negative_controls
+        PASS [   1.266s] ( 92/101) pg_trickle::dvm_set_multiset_tests test_diff_union_all_reads_later_branch_duplicate_columns_by_position
+        PASS [   1.042s] ( 93/101) pg_trickle::dvm_window_scalar_subquery_tests test_diff_scalar_subquery_executes_shared_source_outer_insert_stable_scalar
+        PASS [   1.004s] ( 94/101) pg_trickle::dvm_window_scalar_subquery_tests test_diff_scalar_subquery_executes_simultaneous_outer_and_inner_change
+        PASS [   0.982s] ( 95/101) pg_trickle::dvm_window_scalar_subquery_tests test_diff_window_executes_partition_local_row_number_recompute
+        PASS [   0.985s] ( 96/101) pg_trickle::dvm_window_scalar_subquery_tests test_diff_scalar_subquery_matches_multiset_oracle_and_rejects_c0_mutant
+        PASS [   0.985s] ( 97/101) pg_trickle::dvm_window_scalar_subquery_tests test_diff_window_exact_partition_and_identity_checks_survive_forced_hash_collisions
+        PASS [   0.983s] ( 98/101) pg_trickle::dvm_window_scalar_subquery_tests test_diff_window_executes_partition_move_recomputes_both_partitions
+        PASS [   0.982s] ( 99/101) pg_trickle::dvm_window_scalar_subquery_tests test_diff_window_executes_unpartitioned_global_recompute
+        PASS [   1.029s] (100/101) pg_trickle::dvm_window_scalar_subquery_tests test_diff_window_executes_frame_sensitive_running_sum_recompute
+        PASS [   1.062s] (101/101) pg_trickle::dvm_window_scalar_subquery_tests test_diff_window_executes_multi_window_expression_recompute
+────────────
+     Summary [  10.980s] 101 tests run: 101 passed, 0 skipped
