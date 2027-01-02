@@ -4810,11 +4810,11 @@ mod tests {
 
     #[pg_test]
     fn test_deparse_string_constants_preserves_value() {
-        for standard_strings in ["on", "off"] {
-            Spi::run(&format!(
-                "SET LOCAL standard_conforming_strings = {standard_strings}"
-            ))
-            .unwrap();
+        for setting in [
+            "SET LOCAL standard_conforming_strings = on",
+            "SET LOCAL standard_conforming_strings = off",
+        ] {
+            Spi::run(setting).unwrap();
             for (source, expected) in [
                 ("SELECT $text$IN ('NO','SE')$text$", "IN ('NO','SE')"),
                 ("SELECT 'O''Brien'", "O'Brien"),
