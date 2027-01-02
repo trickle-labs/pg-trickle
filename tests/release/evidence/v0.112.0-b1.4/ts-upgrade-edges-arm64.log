@@ -1,0 +1,175 @@
+[[31mERROR[0m] - (starship::print): Under a 'dumb' terminal (TERM=dumb).
+=== UPGRADE EDGE: 2.31.2->2.32.1 ===
+INFO:  pg_trickle extension loaded; checking for orphaned catalog entries to restore...
+WARNING:  Failed to automatically restore stream tables: invalid argument: pgtrickle.restore_stream_tables() is disabled: logical restore requires protected reinitialization/reconciliation of stream-table storage, dependencies, CDC state, frontiers, and ownership before refreshes may resume
+start_versions=2.31.2/0.111.0
+WARNING:  [pg_trickle] SOURCE_IDENTITY_INADEQUATE: Source table u.events has no PRIMARY KEY; change identity falls back to content hashing. HINT: Add a stable PRIMARY KEY or suitable replica identity for reliable, faster maintenance.
+NOTICE:  publication "pgtrickle_cdc_485d6e5a86ad1fba" does not exist, skipping
+INFO:  Stream table u.cons_a created (pgt_id=1, mode=DIFFERENTIAL, initialized=true)
+WARNING:  [pg_trickle] SOURCE_IDENTITY_INADEQUATE: Source table u.events has no PRIMARY KEY; change identity falls back to content hashing. HINT: Add a stable PRIMARY KEY or suitable replica identity for reliable, faster maintenance.
+NOTICE:  publication "pgtrickle_cdc_485d6e5a86ad1fba" does not exist, skipping
+INFO:  Stream table u.cons_b created (pgt_id=2, mode=DIFFERENTIAL, initialized=true)
+INFO:  Stream table u.downstream created (pgt_id=3, mode=DIFFERENTIAL, initialized=true)
+WARNING:  poor compression ratio detected for chunk "_hyper_1_1_chunk"'
+DETAIL:  Chunk "_hyper_1_1_chunk" has a poor compression ratio: 0.60. Size before compression: 24576 bytes. Size after compression: 40960 bytes
+HINT:  Changing compression settings for "events" can improve compression rate
+INFO:  Stream table u.cons_a: needs_reinit is set, performing FULL reinitialization
+NOTICE:  table "__pgt_pre_1" does not exist, skipping
+INFO:  Stream table u.cons_a refreshed (FULL)
+INFO:  Stream table u.cons_b: needs_reinit is set, performing FULL reinitialization
+INFO:  Stream table u.cons_b refreshed (FULL)
+NOTICE:  table "__pgt_cdc_1_19761" does not exist, skipping
+NOTICE:  table "__pgt_delta_1" does not exist, skipping
+NOTICE:  table "changes_19896" does not exist, skipping
+INFO:  Stream table u.cons_a refreshed (DIFFERENTIAL: +1 -0)
+step_1_versions=2.32.1/0.111.0
+step_1_baselines_preserved=true
+INFO:  Stream table u.cons_a: needs_reinit is set, performing FULL reinitialization
+NOTICE:  schema "pg_temp" does not exist, skipping
+INFO:  Stream table u.cons_a refreshed (FULL)
+rec_a_status=FULL incomplete ExpiredRangeRemains
+INFO:  Stream table u.cons_b: needs_reinit is set, performing FULL reinitialization
+INFO:  Stream table u.cons_b refreshed (FULL)
+NOTICE:  schema "pg_temp" does not exist, skipping
+NOTICE:  table "__pgt_delta_3" does not exist, skipping
+INFO:  Stream table u.downstream refreshed (DIFFERENTIAL: +2 -0)
+NOTICE:  schema "pg_temp" does not exist, skipping
+NOTICE:  table "__pgt_delta_1" does not exist, skipping
+NOTICE:  table "__pgt_pre_1" does not exist, skipping
+INFO:  Stream table u.cons_a refreshed (DIFFERENTIAL: +1 -0)
+post_upgrade_diff=DIFFERENTIAL
+NOTICE:  schema "pg_temp" does not exist, skipping
+NOTICE:  table "__pgt_delta_3" does not exist, skipping
+INFO:  Stream table u.downstream refreshed (DIFFERENTIAL: +1 -0)
+oracle_mismatch=0 downstream_mismatch=0 result=PASS
+=== UPGRADE EDGE: 2.32.1->2.32.3 ===
+INFO:  pg_trickle extension loaded; checking for orphaned catalog entries to restore...
+WARNING:  Failed to automatically restore stream tables: invalid argument: pgtrickle.restore_stream_tables() is disabled: logical restore requires protected reinitialization/reconciliation of stream-table storage, dependencies, CDC state, frontiers, and ownership before refreshes may resume
+start_versions=2.32.1/0.111.0
+WARNING:  [pg_trickle] SOURCE_IDENTITY_INADEQUATE: Source table u.events has no PRIMARY KEY; change identity falls back to content hashing. HINT: Add a stable PRIMARY KEY or suitable replica identity for reliable, faster maintenance.
+NOTICE:  publication "pgtrickle_cdc_485d6e5a86ad1fba" does not exist, skipping
+INFO:  Stream table u.cons_a created (pgt_id=1, mode=DIFFERENTIAL, initialized=true)
+WARNING:  [pg_trickle] SOURCE_IDENTITY_INADEQUATE: Source table u.events has no PRIMARY KEY; change identity falls back to content hashing. HINT: Add a stable PRIMARY KEY or suitable replica identity for reliable, faster maintenance.
+NOTICE:  publication "pgtrickle_cdc_485d6e5a86ad1fba" does not exist, skipping
+INFO:  Stream table u.cons_b created (pgt_id=2, mode=DIFFERENTIAL, initialized=true)
+INFO:  Stream table u.downstream created (pgt_id=3, mode=DIFFERENTIAL, initialized=true)
+WARNING:  poor compression ratio detected for chunk "_hyper_1_1_chunk"'
+DETAIL:  Chunk "_hyper_1_1_chunk" has a poor compression ratio: 0.60. Size before compression: 24576 bytes. Size after compression: 40960 bytes
+HINT:  Changing compression settings for "events" can improve compression rate
+INFO:  Stream table u.cons_a: needs_reinit is set, performing FULL reinitialization
+NOTICE:  table "__pgt_pre_1" does not exist, skipping
+INFO:  Stream table u.cons_a refreshed (FULL)
+INFO:  Stream table u.cons_b: needs_reinit is set, performing FULL reinitialization
+INFO:  Stream table u.cons_b refreshed (FULL)
+NOTICE:  table "__pgt_cdc_1_19758" does not exist, skipping
+NOTICE:  table "__pgt_delta_1" does not exist, skipping
+NOTICE:  table "changes_19893" does not exist, skipping
+INFO:  Stream table u.cons_a refreshed (DIFFERENTIAL: +1 -0)
+step_1_versions=2.32.3/0.111.0
+step_1_baselines_preserved=true
+INFO:  Stream table u.cons_a: needs_reinit is set, performing FULL reinitialization
+NOTICE:  schema "pg_temp" does not exist, skipping
+INFO:  Stream table u.cons_a refreshed (FULL)
+rec_a_status=FULL incomplete ExpiredRangeRemains
+INFO:  Stream table u.cons_b: needs_reinit is set, performing FULL reinitialization
+INFO:  Stream table u.cons_b refreshed (FULL)
+NOTICE:  schema "pg_temp" does not exist, skipping
+NOTICE:  table "__pgt_delta_3" does not exist, skipping
+INFO:  Stream table u.downstream refreshed (DIFFERENTIAL: +2 -0)
+NOTICE:  schema "pg_temp" does not exist, skipping
+NOTICE:  table "__pgt_delta_1" does not exist, skipping
+NOTICE:  table "__pgt_pre_1" does not exist, skipping
+INFO:  Stream table u.cons_a refreshed (DIFFERENTIAL: +1 -0)
+post_upgrade_diff=DIFFERENTIAL
+NOTICE:  schema "pg_temp" does not exist, skipping
+NOTICE:  table "__pgt_delta_3" does not exist, skipping
+INFO:  Stream table u.downstream refreshed (DIFFERENTIAL: +1 -0)
+oracle_mismatch=0 downstream_mismatch=0 result=PASS
+=== UPGRADE EDGE: 2.31.2->2.32.3 ===
+INFO:  pg_trickle extension loaded; checking for orphaned catalog entries to restore...
+WARNING:  Failed to automatically restore stream tables: invalid argument: pgtrickle.restore_stream_tables() is disabled: logical restore requires protected reinitialization/reconciliation of stream-table storage, dependencies, CDC state, frontiers, and ownership before refreshes may resume
+start_versions=2.31.2/0.111.0
+WARNING:  [pg_trickle] SOURCE_IDENTITY_INADEQUATE: Source table u.events has no PRIMARY KEY; change identity falls back to content hashing. HINT: Add a stable PRIMARY KEY or suitable replica identity for reliable, faster maintenance.
+NOTICE:  publication "pgtrickle_cdc_485d6e5a86ad1fba" does not exist, skipping
+INFO:  Stream table u.cons_a created (pgt_id=1, mode=DIFFERENTIAL, initialized=true)
+WARNING:  [pg_trickle] SOURCE_IDENTITY_INADEQUATE: Source table u.events has no PRIMARY KEY; change identity falls back to content hashing. HINT: Add a stable PRIMARY KEY or suitable replica identity for reliable, faster maintenance.
+NOTICE:  publication "pgtrickle_cdc_485d6e5a86ad1fba" does not exist, skipping
+INFO:  Stream table u.cons_b created (pgt_id=2, mode=DIFFERENTIAL, initialized=true)
+INFO:  Stream table u.downstream created (pgt_id=3, mode=DIFFERENTIAL, initialized=true)
+WARNING:  poor compression ratio detected for chunk "_hyper_1_1_chunk"'
+DETAIL:  Chunk "_hyper_1_1_chunk" has a poor compression ratio: 0.60. Size before compression: 24576 bytes. Size after compression: 40960 bytes
+HINT:  Changing compression settings for "events" can improve compression rate
+INFO:  Stream table u.cons_a: needs_reinit is set, performing FULL reinitialization
+NOTICE:  table "__pgt_pre_1" does not exist, skipping
+INFO:  Stream table u.cons_a refreshed (FULL)
+INFO:  Stream table u.cons_b: needs_reinit is set, performing FULL reinitialization
+INFO:  Stream table u.cons_b refreshed (FULL)
+NOTICE:  table "__pgt_cdc_1_19761" does not exist, skipping
+NOTICE:  table "__pgt_delta_1" does not exist, skipping
+NOTICE:  table "changes_19896" does not exist, skipping
+INFO:  Stream table u.cons_a refreshed (DIFFERENTIAL: +1 -0)
+step_1_versions=2.32.3/0.111.0
+step_1_baselines_preserved=true
+INFO:  Stream table u.cons_a: needs_reinit is set, performing FULL reinitialization
+NOTICE:  schema "pg_temp" does not exist, skipping
+INFO:  Stream table u.cons_a refreshed (FULL)
+rec_a_status=FULL incomplete ExpiredRangeRemains
+INFO:  Stream table u.cons_b: needs_reinit is set, performing FULL reinitialization
+INFO:  Stream table u.cons_b refreshed (FULL)
+NOTICE:  schema "pg_temp" does not exist, skipping
+NOTICE:  table "__pgt_delta_3" does not exist, skipping
+INFO:  Stream table u.downstream refreshed (DIFFERENTIAL: +2 -0)
+NOTICE:  schema "pg_temp" does not exist, skipping
+NOTICE:  table "__pgt_delta_1" does not exist, skipping
+NOTICE:  table "__pgt_pre_1" does not exist, skipping
+INFO:  Stream table u.cons_a refreshed (DIFFERENTIAL: +1 -0)
+post_upgrade_diff=DIFFERENTIAL
+NOTICE:  schema "pg_temp" does not exist, skipping
+NOTICE:  table "__pgt_delta_3" does not exist, skipping
+INFO:  Stream table u.downstream refreshed (DIFFERENTIAL: +1 -0)
+oracle_mismatch=0 downstream_mismatch=0 result=PASS
+=== UPGRADE EDGE: 2.31.2->2.32.1->2.32.3 ===
+INFO:  pg_trickle extension loaded; checking for orphaned catalog entries to restore...
+WARNING:  Failed to automatically restore stream tables: invalid argument: pgtrickle.restore_stream_tables() is disabled: logical restore requires protected reinitialization/reconciliation of stream-table storage, dependencies, CDC state, frontiers, and ownership before refreshes may resume
+start_versions=2.31.2/0.111.0
+WARNING:  [pg_trickle] SOURCE_IDENTITY_INADEQUATE: Source table u.events has no PRIMARY KEY; change identity falls back to content hashing. HINT: Add a stable PRIMARY KEY or suitable replica identity for reliable, faster maintenance.
+NOTICE:  publication "pgtrickle_cdc_485d6e5a86ad1fba" does not exist, skipping
+INFO:  Stream table u.cons_a created (pgt_id=1, mode=DIFFERENTIAL, initialized=true)
+WARNING:  [pg_trickle] SOURCE_IDENTITY_INADEQUATE: Source table u.events has no PRIMARY KEY; change identity falls back to content hashing. HINT: Add a stable PRIMARY KEY or suitable replica identity for reliable, faster maintenance.
+NOTICE:  publication "pgtrickle_cdc_485d6e5a86ad1fba" does not exist, skipping
+INFO:  Stream table u.cons_b created (pgt_id=2, mode=DIFFERENTIAL, initialized=true)
+INFO:  Stream table u.downstream created (pgt_id=3, mode=DIFFERENTIAL, initialized=true)
+WARNING:  poor compression ratio detected for chunk "_hyper_1_1_chunk"'
+DETAIL:  Chunk "_hyper_1_1_chunk" has a poor compression ratio: 0.60. Size before compression: 24576 bytes. Size after compression: 40960 bytes
+HINT:  Changing compression settings for "events" can improve compression rate
+INFO:  Stream table u.cons_a: needs_reinit is set, performing FULL reinitialization
+NOTICE:  table "__pgt_pre_1" does not exist, skipping
+INFO:  Stream table u.cons_a refreshed (FULL)
+INFO:  Stream table u.cons_b: needs_reinit is set, performing FULL reinitialization
+INFO:  Stream table u.cons_b refreshed (FULL)
+NOTICE:  table "__pgt_cdc_1_19761" does not exist, skipping
+NOTICE:  table "__pgt_delta_1" does not exist, skipping
+NOTICE:  table "changes_19896" does not exist, skipping
+INFO:  Stream table u.cons_a refreshed (DIFFERENTIAL: +1 -0)
+step_1_versions=2.32.1/0.111.0
+step_1_baselines_preserved=true
+step_2_versions=2.32.3/0.111.0
+step_2_baselines_preserved=true
+INFO:  Stream table u.cons_a: needs_reinit is set, performing FULL reinitialization
+NOTICE:  schema "pg_temp" does not exist, skipping
+INFO:  Stream table u.cons_a refreshed (FULL)
+rec_a_status=FULL incomplete ExpiredRangeRemains
+INFO:  Stream table u.cons_b: needs_reinit is set, performing FULL reinitialization
+INFO:  Stream table u.cons_b refreshed (FULL)
+NOTICE:  schema "pg_temp" does not exist, skipping
+NOTICE:  table "__pgt_delta_3" does not exist, skipping
+INFO:  Stream table u.downstream refreshed (DIFFERENTIAL: +2 -0)
+NOTICE:  schema "pg_temp" does not exist, skipping
+NOTICE:  table "__pgt_delta_1" does not exist, skipping
+NOTICE:  table "__pgt_pre_1" does not exist, skipping
+INFO:  Stream table u.cons_a refreshed (DIFFERENTIAL: +1 -0)
+post_upgrade_diff=DIFFERENTIAL
+NOTICE:  schema "pg_temp" does not exist, skipping
+NOTICE:  table "__pgt_delta_3" does not exist, skipping
+INFO:  Stream table u.downstream refreshed (DIFFERENTIAL: +1 -0)
+oracle_mismatch=0 downstream_mismatch=0 result=PASS

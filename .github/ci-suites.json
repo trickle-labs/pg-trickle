@@ -28103,6 +28103,42 @@
       "observed_light_s": null,
       "observed_full_s": null
     },
+    "e2e_timescaledb_recovery_tests::test_timescaledb_b14_logical_backup_restore": {
+      "allocation": "asan_only",
+      "features": "pg18,e2e-unsafe-test-hooks",
+      "harness": "PG 18.7 with pinned TimescaleDB and test hooks",
+      "risk_surface": "Stage B1.4 logical backup and OID-shifted restore qualification",
+      "assertion": "Verify OID-shifted hypertable and chunk restore via TimescaleDB pre/post-restore hooks, fail-closed stale source_oid and query_hash, missing legacy metadata, compressed chunks, persisted time_bucket SQL, downstream propagation, and post-restore differential maintenance",
+      "isolation": "per_test_db",
+      "dual_reason": null,
+      "cfg_note": "#[cfg(feature = \"e2e-unsafe-test-hooks\")] #[ignore]",
+      "observed_light_s": null,
+      "observed_full_s": null
+    },
+    "e2e_timescaledb_recovery_tests::test_timescaledb_b14_metadata_and_failures": {
+      "allocation": "asan_only",
+      "features": "pg18,e2e-unsafe-test-hooks",
+      "harness": "PG 18.7 with pinned TimescaleDB and test hooks",
+      "risk_surface": "Stage B1.4 legacy metadata compatibility and operational failure boundaries",
+      "assertion": "Verify absent, malformed, missing-members, stale source_oid, stale dimension_id metadata dispositions, peer CDC preservation, recovery, and differential resumption",
+      "isolation": "per_test_db",
+      "dual_reason": null,
+      "cfg_note": "#[cfg(feature = \"e2e-unsafe-test-hooks\")] #[ignore]",
+      "observed_light_s": null,
+      "observed_full_s": null
+    },
+    "e2e_timescaledb_recovery_tests::test_timescaledb_b14_restart_and_scheduler": {
+      "allocation": "asan_only",
+      "features": "pg18,e2e-unsafe-test-hooks",
+      "harness": "PG 18.7 with pinned TimescaleDB and test hooks",
+      "risk_surface": "Stage B1.4 retention-specific restart and scheduler resumption qualification",
+      "assertion": "Verify R01-R12 durable baseline, missing/stale baseline, pending CDC, divergent consumers, transient chunk drop with autonomous scheduler resumption, rollback before restart, compressed source, downstream propagation, and differential catch-up",
+      "isolation": "per_test_db",
+      "dual_reason": null,
+      "cfg_note": "#[cfg(feature = \"e2e-unsafe-test-hooks\")] #[ignore]",
+      "observed_light_s": null,
+      "observed_full_s": null
+    },
     "e2e_timescaledb_recovery_tests::test_timescaledb_independent_frontiers_survive_recovery_and_restart": {
       "allocation": "scheduled_only",
       "features": "pg18",
