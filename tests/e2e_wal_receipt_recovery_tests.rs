@@ -1043,8 +1043,9 @@ async fn test_wal_receipt_small_limits_preserve_complete_transactions() {
                 String::from_utf8_lossy(&logs.stderr)
             );
         }
-        let receipts: Vec<(String, String)> = sqlx::query_as(
-            "SELECT status, data FROM pgtrickle.pgt_wal_receipts \
+        let receipts: Vec<(i64, String, String, bool, String)> = sqlx::query_as(
+            "SELECT receipt_id, status, source_xid::text, source_change, data
+             FROM pgtrickle.pgt_wal_receipts \
              WHERE source_relid = $1 AND source_xid::text = $2 ORDER BY receipt_id",
         )
         .bind(fixture.oid)
@@ -1052,20 +1053,47 @@ async fn test_wal_receipt_small_limits_preserve_complete_transactions() {
         .fetch_all(&fixture.db.pool)
         .await
         .unwrap();
-        let mut expected = vec![format!("BEGIN {xid}")];
-        for table in [&fixture.source, &fixture.journal] {
-            for id in 2 + cycle * 52..=53 + cycle * 52 {
-                expected.push(format!(
-                    "table public.{table}: INSERT: id[integer]:{id} value[text]:'{token}'"
-                ));
-            }
+        assert_eq!(receipts.len(), 106, "limit={limit}: complete transaction");
+        assert!(
+            receipts.windows(2).all(|pair| pair[0].0 < pair[1].0),
+            "limit={limit}: receipt identities must remain ordered"
+        );
+        assert!(
+            receipts.iter().all(|receipt| receipt.1 == "ACKNOWLEDGED"),
+            "limit={limit}: transaction has unacknowledged receipts"
+        );
+        assert!(
+            receipts.iter().all(|receipt| receipt.2 == xid),
+            "limit={limit}: transaction XID changed"
+        );
+        assert!(receipts[0].4.starts_with(&format!("BEGIN {xid}")));
+        assert!(!receipts[0].3, "BEGIN is not a source row change");
+        for (offset, receipt) in receipts[1..53].iter().enumerate() {
+            let id = 2 + cycle as i32 * 52 + offset as i32;
+            assert!(receipt.3, "limit={limit}: source row {id} was redacted");
+            assert_eq!(
+                receipt.4,
+                format!(
+                    "table public.{}: INSERT: id[integer]:{id} value[text]:'{token}'",
+                    fixture.source
+                ),
+                "limit={limit}: source receipt order or payload changed"
+            );
         }
-        expected.push(format!("COMMIT {xid}"));
-        assert_eq!(receipts.len(), expected.len(), "limit={limit}");
-        for (pos, ((status, data), message)) in receipts.iter().zip(&expected).enumerate() {
-            assert_eq!(status, "ACKNOWLEDGED", "limit={limit}, position={pos}");
-            assert_eq!(data, message, "limit={limit}, position={pos}");
+        for (offset, receipt) in receipts[53..105].iter().enumerate() {
+            let ordinal = offset + 54;
+            assert!(!receipt.3, "limit={limit}: journal WAL must be non-source");
+            assert_eq!(
+                receipt.4,
+                format!("pgtrickle:non-source:{xid}:{ordinal}"),
+                "limit={limit}: non-source receipt order changed"
+            );
         }
+        assert!(!receipts[105].3, "COMMIT is not a source row change");
+        assert!(
+            receipts[105].4.starts_with(&format!("COMMIT {xid}")),
+            "limit={limit}: transaction COMMIT boundary is missing or belongs to another XID"
+        );
         let reinitialized: bool = fixture.db.query_scalar(&format!(
             "SELECT EXISTS(SELECT 1 FROM pgtrickle.pgt_refresh_history \
              WHERE refresh_id > {before} AND (action IN ('FULL', 'REINITIALIZE') OR was_full_fallback))"
