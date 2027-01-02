@@ -854,6 +854,10 @@ async fn test_graph_exact_join_serializes_overlapping_refreshes() {
         .fetch_one(&mut *first)
         .await
         .expect("first backend pid");
+    let first_xid: String = sqlx::query_scalar("SELECT pg_current_xact_id()::text")
+        .fetch_one(&mut *first)
+        .await
+        .expect("first transaction identity");
     let first_id = reference_clients::refresh_graph_without_full(&mut *first, root, &digest).await;
     let first_strategy: String = sqlx::query_scalar(strategy_sql)
         .fetch_one(&mut *first)
@@ -876,14 +880,32 @@ async fn test_graph_exact_join_serializes_overlapping_refreshes() {
         .acquire()
         .await
         .expect("acquire second graph connection");
+    sqlx::query("BEGIN")
+        .execute(&mut *second)
+        .await
+        .expect("begin second graph transaction");
     let second_pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
         .fetch_one(&mut *second)
         .await
         .expect("second backend pid");
+    let second_xid: String = sqlx::query_scalar("SELECT pg_current_xact_id()::text")
+        .fetch_one(&mut *second)
+        .await
+        .expect("second transaction identity");
     let second_digest = digest.clone();
     let mut task = tokio::spawn(async move {
         let result = sqlx::query_as::<_, (i64, String)>("SELECT graph_refresh_id, node_results::text FROM pgtrickle.refresh_graph_strict(ARRAY[$1::regclass], $2::bytea, 'ERROR')")
             .bind(root).bind(second_digest).fetch_one(&mut *second).await;
+        let result = match result {
+            Ok(rows) => sqlx::query("COMMIT")
+                .execute(&mut *second)
+                .await
+                .map(|_| rows),
+            Err(error) => {
+                let _ = sqlx::query("ROLLBACK").execute(&mut *second).await;
+                Err(error)
+            }
+        };
         (result, second)
     });
     let blocked = tokio::time::timeout(Duration::from_secs(15), async {
@@ -919,6 +941,52 @@ async fn test_graph_exact_join_serializes_overlapping_refreshes() {
         let _ = task.await;
         panic!("second graph refresh did not wait for the first");
     }
+    let lock_rows: String = sqlx::query_scalar(
+        "SELECT COALESCE(jsonb_agg(jsonb_build_object(
+             'pid', pid, 'locktype', locktype, 'mode', mode, 'granted', granted,
+             'database', database, 'relation', relation, 'page', page, 'tuple', tuple,
+             'virtualxid', virtualxid, 'transactionid', transactionid::text,
+             'classid', classid, 'objid', objid, 'objsubid', objsubid,
+             'virtualtransaction', virtualtransaction
+         ) ORDER BY pid, locktype, mode, granted), '[]'::jsonb)::text
+         FROM pg_locks WHERE pid IN ($1::int, $2::int)",
+    )
+    .bind(first_pid)
+    .bind(second_pid)
+    .fetch_one(&db.pool)
+    .await
+    .expect("capture graph refresh locks while the waiter is blocked");
+    assert_ne!(lock_rows, "[]", "no locks observed for graph transactions");
+    let matching_lock: bool = sqlx::query_scalar(
+        "SELECT EXISTS (
+             SELECT 1 FROM pg_locks waiter JOIN pg_locks owner
+               ON waiter.locktype = owner.locktype
+              AND waiter.database IS NOT DISTINCT FROM owner.database
+              AND waiter.relation IS NOT DISTINCT FROM owner.relation
+              AND waiter.page IS NOT DISTINCT FROM owner.page
+              AND waiter.tuple IS NOT DISTINCT FROM owner.tuple
+              AND waiter.virtualxid IS NOT DISTINCT FROM owner.virtualxid
+              AND waiter.transactionid IS NOT DISTINCT FROM owner.transactionid
+              AND waiter.classid IS NOT DISTINCT FROM owner.classid
+              AND waiter.objid IS NOT DISTINCT FROM owner.objid
+              AND waiter.objsubid IS NOT DISTINCT FROM owner.objsubid
+             WHERE waiter.pid = $1 AND NOT waiter.granted
+               AND owner.pid = $2 AND owner.granted
+         )",
+    )
+    .bind(second_pid)
+    .bind(first_pid)
+    .fetch_one(&db.pool)
+    .await
+    .expect("verify PostgreSQL lock rows identify the owner and waiter");
+    assert!(
+        matching_lock,
+        "pg_blocking_pids reported owner {first_pid}/{first_xid}, but no matching granted/ungranted pg_locks tag was observed for waiter {second_pid}/{second_xid}: {lock_rows}"
+    );
+    assert_ne!(
+        first_xid, second_xid,
+        "graph refresh backends must have distinct transaction identities"
+    );
     first.commit().await.expect("commit first graph refresh");
     let second_result = match tokio::time::timeout(Duration::from_secs(30), &mut task).await {
         Ok(result) => result,
@@ -931,7 +999,9 @@ async fn test_graph_exact_join_serializes_overlapping_refreshes() {
             assert!(terminated, "second graph backend did not stop");
             task.abort();
             let _ = task.await;
-            panic!("second graph refresh timed out");
+            panic!(
+                "second graph refresh {second_pid}/{second_xid} timed out after blocker {first_pid}/{first_xid} committed; locks while blocked: {lock_rows}"
+            );
         }
     };
     let (second_result, _second_connection) = second_result.expect("second graph task failed");
@@ -1036,16 +1106,25 @@ async fn test_graph_exact_join_waiter_rollback_cancel_and_independence() {
         digest: Vec<u8>,
     ) -> (
         i32,
+        String,
         tokio::task::JoinHandle<(
             Result<i64, sqlx::Error>,
             sqlx::pool::PoolConnection<sqlx::Postgres>,
         )>,
     ) {
         let mut connection = db.pool.acquire().await.expect("acquire graph waiter");
+        sqlx::query("BEGIN")
+            .execute(&mut *connection)
+            .await
+            .expect("begin graph waiter transaction");
         let pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
             .fetch_one(&mut *connection)
             .await
             .expect("identify graph waiter");
+        let xid: String = sqlx::query_scalar("SELECT pg_current_xact_id()::text")
+            .fetch_one(&mut *connection)
+            .await
+            .expect("identify graph waiter transaction");
         let task = tokio::spawn(async move {
             let result = sqlx::query_scalar(
                 "SELECT graph_refresh_id FROM pgtrickle.refresh_graph_strict(ARRAY[$1::regclass], $2::bytea, 'ERROR')",
@@ -1054,12 +1133,28 @@ async fn test_graph_exact_join_waiter_rollback_cancel_and_independence() {
             .bind(digest)
             .fetch_one(&mut *connection)
             .await;
+            let result = match result {
+                Ok(refresh_id) => sqlx::query("COMMIT")
+                    .execute(&mut *connection)
+                    .await
+                    .map(|_| refresh_id),
+                Err(error) => {
+                    let _ = sqlx::query("ROLLBACK").execute(&mut *connection).await;
+                    Err(error)
+                }
+            };
             (result, connection)
         });
-        (pid, task)
+        (pid, xid, task)
     }
 
-    async fn wait_for_blocker(db: &E2eDb, blocker_pid: i32, waiter_pid: i32) {
+    async fn wait_for_blocker(
+        db: &E2eDb,
+        blocker_pid: i32,
+        waiter_pid: i32,
+        blocker_xid: &str,
+        waiter_xid: &str,
+    ) -> String {
         let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
         loop {
             let blocked: bool =
@@ -1070,7 +1165,52 @@ async fn test_graph_exact_join_waiter_rollback_cancel_and_independence() {
                     .await
                     .expect("inspect graph waiter blocking relationship");
             if blocked {
-                return;
+                let locks: String = sqlx::query_scalar(
+                    "SELECT COALESCE(jsonb_agg(jsonb_build_object(
+                         'pid', pid, 'locktype', locktype, 'mode', mode, 'granted', granted,
+                         'database', database, 'relation', relation, 'page', page, 'tuple', tuple,
+                         'virtualxid', virtualxid, 'transactionid', transactionid::text,
+                         'classid', classid, 'objid', objid, 'objsubid', objsubid,
+                         'virtualtransaction', virtualtransaction
+                     ) ORDER BY pid, locktype, mode, granted), '[]'::jsonb)::text
+                     FROM pg_locks WHERE pid IN ($1::int, $2::int)",
+                )
+                .bind(blocker_pid)
+                .bind(waiter_pid)
+                .fetch_one(&db.pool)
+                .await
+                .expect("capture graph waiter lock rows");
+                assert_ne!(
+                    locks, "[]",
+                    "no pg_locks rows for blocker {blocker_pid}/{blocker_xid} and waiter {waiter_pid}/{waiter_xid}"
+                );
+                let matching_lock: bool = sqlx::query_scalar(
+                    "SELECT EXISTS (
+                         SELECT 1 FROM pg_locks waiter JOIN pg_locks owner
+                           ON waiter.locktype = owner.locktype
+                          AND waiter.database IS NOT DISTINCT FROM owner.database
+                          AND waiter.relation IS NOT DISTINCT FROM owner.relation
+                          AND waiter.page IS NOT DISTINCT FROM owner.page
+                          AND waiter.tuple IS NOT DISTINCT FROM owner.tuple
+                          AND waiter.virtualxid IS NOT DISTINCT FROM owner.virtualxid
+                          AND waiter.transactionid IS NOT DISTINCT FROM owner.transactionid
+                          AND waiter.classid IS NOT DISTINCT FROM owner.classid
+                          AND waiter.objid IS NOT DISTINCT FROM owner.objid
+                          AND waiter.objsubid IS NOT DISTINCT FROM owner.objsubid
+                         WHERE waiter.pid = $1 AND NOT waiter.granted
+                           AND owner.pid = $2 AND owner.granted
+                     )",
+                )
+                .bind(waiter_pid)
+                .bind(blocker_pid)
+                .fetch_one(&db.pool)
+                .await
+                .expect("verify PostgreSQL lock tags for graph waiter");
+                assert!(
+                    matching_lock,
+                    "pg_blocking_pids reported blocker {blocker_pid}/{blocker_xid}, but no matching granted/ungranted pg_locks tag was observed for waiter {waiter_pid}/{waiter_xid}: {locks}"
+                );
+                return locks;
             }
             if tokio::time::Instant::now() >= deadline {
                 let activity: String = sqlx::query_scalar(
@@ -1085,7 +1225,9 @@ async fn test_graph_exact_join_waiter_rollback_cancel_and_independence() {
                 .fetch_one(&db.pool)
                 .await
                 .expect("diagnose graph waiter");
-                panic!("graph waiter was not blocked by backend {blocker_pid}: {activity}");
+                panic!(
+                    "graph waiter {waiter_pid}/{waiter_xid} was not blocked by backend {blocker_pid}/{blocker_xid}: {activity}"
+                );
             }
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
@@ -1100,6 +1242,10 @@ async fn test_graph_exact_join_waiter_rollback_cancel_and_independence() {
         .fetch_one(&mut *first)
         .await
         .expect("identify rollback owner");
+    let first_xid: String = sqlx::query_scalar("SELECT pg_current_xact_id()::text")
+        .fetch_one(&mut *first)
+        .await
+        .expect("identify rollback transaction");
     reference_clients::refresh_graph_without_full(&mut *first, root, &digest).await;
     let first_history_id: i64 = sqlx::query_scalar(
         "SELECT max(h.refresh_id) FROM pgtrickle.pgt_refresh_history h
@@ -1109,8 +1255,8 @@ async fn test_graph_exact_join_waiter_rollback_cancel_and_independence() {
     .fetch_one(&mut *first)
     .await
     .expect("read uncommitted refresh history");
-    let (waiter_pid, waiter) = spawn_refresh(&db, root.into(), digest.clone()).await;
-    wait_for_blocker(&db, first_pid, waiter_pid).await;
+    let (waiter_pid, waiter_xid, waiter) = spawn_refresh(&db, root.into(), digest.clone()).await;
+    let lock_rows = wait_for_blocker(&db, first_pid, waiter_pid, &first_xid, &waiter_xid).await;
     first
         .rollback()
         .await
@@ -1129,7 +1275,7 @@ async fn test_graph_exact_join_waiter_rollback_cancel_and_independence() {
     .expect("inspect rolled-back refresh history");
     assert!(
         !rolled_back_history,
-        "rolled-back refresh history became durable"
+        "rolled-back refresh history became durable; transactions {first_pid}/{first_xid}, {waiter_pid}/{waiter_xid}; locks while blocked: {lock_rows}"
     );
     for table in ["serialized_join", "serialized_child"] {
         db.assert_st_matches_query(table, expected).await;
@@ -1151,9 +1297,13 @@ async fn test_graph_exact_join_waiter_rollback_cancel_and_independence() {
         .fetch_one(&mut *first)
         .await
         .expect("identify cancellation owner");
+    let first_xid: String = sqlx::query_scalar("SELECT pg_current_xact_id()::text")
+        .fetch_one(&mut *first)
+        .await
+        .expect("identify cancellation transaction");
     reference_clients::refresh_graph_without_full(&mut *first, root, &digest).await;
-    let (waiter_pid, waiter) = spawn_refresh(&db, root.into(), digest.clone()).await;
-    wait_for_blocker(&db, first_pid, waiter_pid).await;
+    let (waiter_pid, waiter_xid, waiter) = spawn_refresh(&db, root.into(), digest.clone()).await;
+    let lock_rows = wait_for_blocker(&db, first_pid, waiter_pid, &first_xid, &waiter_xid).await;
     let cancelled: bool = sqlx::query_scalar("SELECT pg_cancel_backend($1)")
         .bind(waiter_pid)
         .fetch_one(&db.pool)
@@ -1174,7 +1324,7 @@ async fn test_graph_exact_join_waiter_rollback_cancel_and_independence() {
             .and_then(|error| error.code())
             .as_deref(),
         Some("57014"),
-        "waiter cancellation must surface PostgreSQL query-cancelled"
+        "waiter cancellation must surface PostgreSQL query-cancelled; transactions {first_pid}/{first_xid}, {waiter_pid}/{waiter_xid}; locks while blocked: {lock_rows}"
     );
     first
         .commit()
@@ -1227,7 +1377,7 @@ async fn test_graph_exact_join_waiter_rollback_cancel_and_independence() {
         .await
         .expect("identify held graph backend");
     reference_clients::refresh_graph_without_full(&mut *held, root, &digest).await;
-    let (independent_pid, independent) =
+    let (independent_pid, _independent_xid, independent) =
         spawn_refresh(&db, independent_root.into(), independent_digest).await;
     let (result, _connection) = tokio::time::timeout(Duration::from_secs(30), independent)
         .await
