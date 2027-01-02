@@ -859,13 +859,11 @@ pub fn poll_wal_changes(
             )));
         }
         // Clear receipt prefixes persisted before this source-free transaction was complete.
-        for row in &raw {
-            if row.data.starts_with("BEGIN ")
-                && let Some(source_xid) = row.source_xid.as_deref()
-            {
-                acknowledge_source_free_receipts(source_oid, slot_name, source_xid)?;
-            }
-        }
+        let xids = raw
+            .iter()
+            .filter(|row| row.data.starts_with("BEGIN "))
+            .filter_map(|row| row.source_xid.as_deref());
+        acknowledge_source_free_receipts(source_oid, slot_name, xids)?;
         return Ok((0, None));
     }
 
@@ -892,20 +890,8 @@ pub fn poll_wal_changes(
                 oid_u32
             )));
         }
-        let mut start = 0;
-        for end in receipt_transaction_ends(&raw[..consumable])? {
-            if source_free == 0 && !is_source_free_transaction(&raw[start..end]) {
-                start = end;
-                continue;
-            }
-            let xid = raw[start].source_xid.as_deref().ok_or_else(|| {
-                PgTrickleError::WalTransitionError(
-                    "source-free WAL transaction has no transaction ID".into(),
-                )
-            })?;
-            acknowledge_source_free_receipts(source_oid, slot_name, xid)?;
-            start = end;
-        }
+        let xids = source_free_cleanup_xids(&raw[..consumable], source_free)?;
+        acknowledge_source_free_receipts(source_oid, slot_name, xids)?;
         return Ok((0, None));
     }
     let mut ends = receipt_complete_transaction_ends(&raw)?;
@@ -1542,19 +1528,64 @@ fn set_receipts_status(
     .map_err(|e| PgTrickleError::SpiError(format!("update WAL receipt status: {e}")))
 }
 
-fn acknowledge_source_free_receipts(
+// Only the leading source-free prefix has already been classified. A rewound
+// slot can also replay source-bearing transactions interleaved with noise.
+fn source_free_cleanup_xids(
+    consumed: &[WalReceipt],
+    source_free_prefix: usize,
+) -> Result<impl Iterator<Item = &str>, PgTrickleError> {
+    // Validate the entire consumed slice (including non-NULL XIDs) before
+    // issuing the first UPDATE. Never include an open trailing transaction.
+    let ends = receipt_transaction_ends(consumed)?;
+    let mut start = 0;
+    Ok(ends.into_iter().filter_map(move |end| {
+        let transaction = &consumed[start..end];
+        start = end;
+        if end <= source_free_prefix || is_source_free_transaction(transaction) {
+            transaction[0].source_xid.as_deref()
+        } else {
+            None
+        }
+    }))
+}
+
+const RECEIPT_XIDS_PER_UPDATE: usize = 512;
+
+// The decoder supplies decimal xid::text values. Bind one bounded array
+// literal as a parameter, without interpolating any values into the SQL.
+fn receipt_xid_batches<'a>(
+    mut xids: impl Iterator<Item = &'a str>,
+) -> impl Iterator<Item = String> {
+    std::iter::from_fn(move || {
+        let first = xids.next()?;
+        let mut batch = format!("{{{first}");
+        for xid in xids.by_ref().take(RECEIPT_XIDS_PER_UPDATE - 1) {
+            batch.push(',');
+            batch.push_str(xid);
+        }
+        batch.push('}');
+        Some(batch)
+    })
+}
+
+fn acknowledge_source_free_receipts<'a>(
     source_oid: pg_sys::Oid,
     slot_name: &str,
-    source_xid: &str,
+    xids: impl Iterator<Item = &'a str>,
 ) -> Result<(), PgTrickleError> {
-    Spi::run_with_args(
-        "UPDATE pgtrickle.pgt_wal_receipts \
-            SET status = 'ACKNOWLEDGED', acknowledged_at = now() \
-          WHERE source_relid = $1 AND slot_name = $2 AND source_xid = $3::xid \
-            AND status = 'RECEIVED' AND NOT source_change",
-        &[source_oid.into(), slot_name.into(), source_xid.into()],
-    )
-    .map_err(|e| PgTrickleError::SpiError(format!("acknowledge source-free WAL receipts: {e}")))
+    for batch in receipt_xid_batches(xids) {
+        Spi::run_with_args(
+            "UPDATE pgtrickle.pgt_wal_receipts \
+                SET status = 'ACKNOWLEDGED', acknowledged_at = now() \
+              WHERE source_relid = $1 AND slot_name = $2 AND source_xid = ANY($3::xid[]) \
+                AND status = 'RECEIVED' AND NOT source_change",
+            &[source_oid.into(), slot_name.into(), batch.as_str().into()],
+        )
+        .map_err(|e| {
+            PgTrickleError::SpiError(format!("acknowledge source-free WAL receipts: {e}"))
+        })?;
+    }
+    Ok(())
 }
 
 fn update_receipt_watermark(
@@ -4098,6 +4129,43 @@ mod tests {
                 source_change,
             })
             .collect()
+    }
+
+    #[test]
+    fn test_receipt_cleanup_batches_are_bounded_and_exact() {
+        assert_eq!(receipt_xid_batches(std::iter::empty()).count(), 0);
+        for count in [1, 511, 512, 513, 1024, 2000] {
+            let xids: Vec<_> = (0..count).map(|i| (u32::MAX - i).to_string()).collect();
+            let batches: Vec<_> = receipt_xid_batches(xids.iter().map(String::as_str)).collect();
+            assert_eq!(batches.len(), xids.len().div_ceil(RECEIPT_XIDS_PER_UPDATE));
+            for (batch, expected) in batches.iter().zip(xids.chunks(RECEIPT_XIDS_PER_UPDATE)) {
+                assert_eq!(batch, &format!("{{{}}}", expected.join(",")));
+            }
+        }
+    }
+
+    #[test]
+    fn test_receipt_cleanup_selects_only_consumed_source_free_frames() {
+        let noise = ("table public.other: INSERT: id[int4]:1", false);
+        let source = ("table public.source: INSERT: id[int4]:1", true);
+        let truncate = ("table public.other: TRUNCATE: (no-flags)", false);
+        let mut raw = decoded_transaction(1, &[noise]);
+        raw.extend(decoded_transaction(2, &[noise, source]));
+        raw.extend(decoded_transaction(3, &[truncate]));
+        raw.extend(decoded_transaction(4, &[noise]));
+        let end = raw.len();
+        raw.extend(decoded_transaction(5, &[noise]));
+        raw.pop();
+
+        let prefix = source_free_prefix_len(&raw).unwrap();
+        assert_eq!(prefix, 3);
+        let first = source_free_cleanup_xids(&raw[..prefix], prefix).unwrap();
+        assert_eq!(first.collect::<Vec<_>>(), ["1"]);
+        let replay = source_free_cleanup_xids(&raw[..end], 0).unwrap();
+        assert_eq!(replay.collect::<Vec<_>>(), ["1", "4"]);
+        assert!(source_free_cleanup_xids(&raw, 0).is_err());
+        raw[3].source_xid = None;
+        assert!(source_free_cleanup_xids(&raw[..end], 0).is_err());
     }
 
     #[test]
