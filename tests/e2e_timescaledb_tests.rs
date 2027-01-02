@@ -5036,8 +5036,9 @@ async fn test_timescaledb_legacy_buffer_without_capture_relid_recovers_on_refres
         "independent scheduler recovery must advance the lagging consumer"
     );
 
-    // Subsequent healthy DML resumes DIFFERENTIAL for both consumers.
-    db.execute("INSERT INTO lcr.events VALUES (5, '2026-03-04 10:00:00+00', 50)")
+    // Fence the history checkpoint before DML so a fast scheduler cannot
+    // consume the event before the test starts observing its refresh.
+    db.execute("SELECT pgtrickle.pause_scheduler(ARRAY['lcr.cons_a', 'lcr.cons_b'])")
         .await;
     let next_a_refresh_id: i64 = db
         .query_scalar(
@@ -5052,6 +5053,11 @@ async fn test_timescaledb_legacy_buffer_without_capture_relid_recovers_on_refres
              JOIN pgtrickle.pgt_stream_tables st USING (pgt_id) \
              WHERE st.pgt_schema = 'lcr' AND st.pgt_name = 'cons_b'",
         )
+        .await;
+    // Subsequent healthy DML resumes DIFFERENTIAL for both consumers.
+    db.execute("INSERT INTO lcr.events VALUES (5, '2026-03-04 10:00:00+00', 50)")
+        .await;
+    db.execute("SELECT pgtrickle.resume_scheduler(ARRAY['lcr.cons_a', 'lcr.cons_b'])")
         .await;
     for (name, after_refresh_id) in [("cons_a", next_a_refresh_id), ("cons_b", next_b_refresh_id)] {
         let condition = format!(
