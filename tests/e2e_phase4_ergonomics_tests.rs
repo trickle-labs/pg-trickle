@@ -129,6 +129,66 @@ async fn test_manual_differential_refresh_records_history() {
         )
         .await;
     assert!(count >= 2, "expected >= 2 MANUAL entries, got {count}");
+
+    // Each notice collector uses a fresh connection. Check both the default
+    // and a session opt-in on the same stream and change shape.
+    for (value, setting) in [
+        ("quiet", ""),
+        ("timed", "SET pg_trickle.log_refresh_profile = on;"),
+    ] {
+        db.execute(&format!(
+            "UPDATE erg_diff_src SET val = '{value}' WHERE id = 1"
+        ))
+        .await;
+        let notices = db
+            .try_execute_with_notices(&format!(
+                "{setting} SELECT pgtrickle.refresh_stream_table('erg_diff_st')"
+            ))
+            .await
+            .expect("refresh with notice collection");
+        assert!(
+            notices
+                .iter()
+                .any(|line| line.contains("erg_diff_st refreshed (DIFFERENTIAL")),
+            "{notices:?}"
+        );
+        if setting.is_empty() {
+            assert!(
+                notices.iter().all(|line| {
+                    !line.contains("[PGS_PROFILE]") && !line.contains("[PGS_VECTOR_AGG]")
+                }),
+                "{notices:?}"
+            );
+        } else {
+            assert!(
+                notices.iter().any(|line| {
+                    line.contains("[PGS_PROFILE] decision=")
+                        && line.contains("mode=INCR")
+                        && line.contains("strategy=")
+                }),
+                "{notices:?}"
+            );
+        }
+        let stored: String = db
+            .query_scalar("SELECT val FROM erg_diff_st WHERE id = 1")
+            .await;
+        assert_eq!(stored, value);
+    }
+    let completed: i64 = db
+        .query_scalar(
+            "SELECT count(*) FROM ( \
+                 SELECT status, action, merge_strategy_used FROM pgtrickle.pgt_refresh_history \
+                 WHERE pgt_id = (SELECT pgt_id FROM pgtrickle.pgt_stream_tables \
+                                 WHERE pgt_name = 'erg_diff_st') AND initiated_by = 'MANUAL' \
+                 ORDER BY refresh_id DESC LIMIT 2 \
+             ) h WHERE status = 'COMPLETED' AND action = 'DIFFERENTIAL' \
+                 AND merge_strategy_used IS NOT NULL",
+        )
+        .await;
+    assert_eq!(
+        completed, 2,
+        "both refreshes should retain strategy history"
+    );
 }
 
 // ── ERG-E: quick_health view ─────────────────────────────────────────

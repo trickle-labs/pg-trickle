@@ -1329,20 +1329,23 @@ impl StreamTableMeta {
         error_message: &str,
         recovery_generation: i64,
     ) -> Result<bool, PgTrickleError> {
-        Spi::get_one_with_args::<i64>(
-            "UPDATE pgtrickle.pgt_stream_tables \
-             SET status = 'ERROR', last_error_message = $1, last_error_at = now(), \
-                 updated_at = now() \
-             WHERE pgt_id = $2 AND recovery_generation = $3 \
-               AND status IN ('ACTIVE', 'INITIALIZING') \
-             RETURNING pgt_id",
+        Spi::get_one_with_args::<bool>(
+            r#"WITH updated AS (
+                 UPDATE pgtrickle.pgt_stream_tables
+                 SET status = 'ERROR', last_error_message = $1, last_error_at = now(),
+                     updated_at = now()
+                 WHERE pgt_id = $2 AND recovery_generation = $3
+                   AND status IN ('ACTIVE', 'INITIALIZING')
+                 RETURNING pgt_id
+             )
+             SELECT EXISTS (SELECT 1 FROM updated)"#,
             &[
                 error_message.into(),
                 pgt_id.into(),
                 recovery_generation.into(),
             ],
         )
-        .map(|updated| updated.is_some())
+        .map(|updated| updated.unwrap_or(false))
         .map_err(|e: pgrx::spi::SpiError| PgTrickleError::SpiError(e.to_string()))
     }
 
@@ -1352,13 +1355,16 @@ impl StreamTableMeta {
         pgt_id: i64,
         recovery_generation: i64,
     ) -> Result<bool, PgTrickleError> {
-        Spi::get_one_with_args::<i64>(
-            "SELECT pgt_id FROM pgtrickle.pgt_stream_tables \
-             WHERE pgt_id = $1 AND recovery_generation = $2 \
-               AND status IN ('ACTIVE', 'INITIALIZING') FOR UPDATE",
+        Spi::get_one_with_args::<bool>(
+            r#"SELECT EXISTS (
+                 SELECT 1 FROM pgtrickle.pgt_stream_tables
+                 WHERE pgt_id = $1 AND recovery_generation = $2
+                   AND status IN ('ACTIVE', 'INITIALIZING')
+                 FOR UPDATE
+             )"#,
             &[pgt_id.into(), recovery_generation.into()],
         )
-        .map(|row| row.is_some())
+        .map(|locked| locked.unwrap_or(false))
         .map_err(|e: pgrx::spi::SpiError| PgTrickleError::SpiError(e.to_string()))
     }
 
@@ -4449,6 +4455,10 @@ impl RefreshRecord {
 
     fn update_freshness_state_row(pgt_id: i64) -> Result<(), PgTrickleError> {
         let window_hours = crate::config::pg_trickle_sla_window_hours().max(1);
+        // The greatest settled ID is the observation token. A late settlement
+        // can refine the percentiles without supplying another vote. Keep the
+        // high-water mark across expiry and target changes to avoid replay.
+        // Only compatible, exact windows carry hysteresis between decisions.
         macro_rules! freshness_state_sql {
             ($stmt:literal) => {
                 concat!(
@@ -4457,6 +4467,9 @@ impl RefreshRecord {
                            FROM pgtrickle.pgt_refresh_history h
                           WHERE h.pgt_id = $1
                             AND h.status = 'COMPLETED'
+                            AND h.plan_identity = (SELECT defining_query_hash
+                                                     FROM pgtrickle.pgt_stream_tables
+                                                    WHERE pgt_id = $1)
                             AND h.commit_to_visible_ms IS NOT NULL
                             AND h.start_time >= clock_timestamp() - $2::double precision * interval '1 hour'
                           ORDER BY h.refresh_id DESC
@@ -4490,62 +4503,80 @@ impl RefreshRecord {
                                 COALESCE(previous.breach_streak, 0) AS old_breach_streak,
                                 COALESCE(previous.recovery_streak, 0) AS old_recovery_streak,
                                 COALESCE(previous.infeasibility_streak, 0) AS old_infeasibility_streak,
-                                COALESCE(previous.last_settled_refresh_id, 0) AS old_last_refresh_id,
-                                COALESCE(previous.sla_status, '') AS old_status,
-                                previous.next_due_at
+                                previous.sla_status AS old_status,
+                                previous.breach_started_at AS old_breach_started_at,
+                                (SELECT last_settled_refresh_id FROM previous) AS old_last_refresh_id,
+                                (SELECT next_due_at FROM previous) AS next_due_at,
+                                current_setting('track_commit_timestamp', true) = 'on'
+                                  AND NOT EXISTS (SELECT 1 FROM pgtrickle.pgt_dependencies d
+                                                   WHERE d.pgt_id = st.pgt_id
+                                                     AND d.source_type NOT IN ('TABLE', 'STREAM_TABLE'))
+                                  AS exact_evidence
                            FROM pgtrickle.pgt_stream_tables st
                           CROSS JOIN stats CROSS JOIN costs
-                          LEFT JOIN previous ON true
+                          LEFT JOIN previous ON previous.plan_identity = st.defining_query_hash
+                                            AND previous.target_ms = st.freshness_deadline_ms
+                                            AND previous.evidence_state = 'EXACT'
+                                            AND previous.sample_count >= 20
                           WHERE st.pgt_id = $1
                             AND st.target_freshness_mode = 'INTERVAL'
+                     ), observation AS (
+                         SELECT decision.*,
+                                exact_evidence AND sample_count >= 20 AS eligible,
+                                COALESCE(last_refresh_id > COALESCE(old_last_refresh_id, 0), false) AS fresh,
+                                p95 > freshness_deadline_ms AS exceeds,
+                                cost_samples >= 5 AND minimum_cost_ms > freshness_deadline_ms AS infeasible
+                           FROM decision
+                     ), streaks AS (
+                         SELECT observation.*,
+                                CASE WHEN NOT eligible THEN 0
+                                     WHEN NOT fresh THEN old_breach_streak
+                                     WHEN exceeds THEN LEAST(old_breach_streak + 1, 3)
+                                     ELSE 0 END AS breach_streak,
+                                CASE WHEN NOT eligible THEN 0
+                                     WHEN NOT fresh THEN old_recovery_streak
+                                     WHEN NOT exceeds THEN LEAST(old_recovery_streak + 1, 3)
+                                     ELSE 0 END AS recovery_streak,
+                                CASE WHEN NOT eligible THEN 0
+                                     WHEN NOT fresh THEN old_infeasibility_streak
+                                     WHEN infeasible THEN LEAST(old_infeasibility_streak + 1, 3)
+                                     ELSE 0 END AS infeasibility_streak
+                           FROM observation
+                     ), verdict AS (
+                         SELECT streaks.*,
+                                CASE
+                                  WHEN NOT exact_evidence THEN 'EVIDENCE_UNAVAILABLE'
+                                  WHEN NOT eligible THEN 'INSUFFICIENT_DATA'
+                                  WHEN NOT fresh AND old_status IS NOT NULL THEN old_status
+                                  WHEN infeasibility_streak >= 3 THEN 'INFEASIBLE'
+                                  WHEN breach_streak >= 3 THEN 'BREACHING'
+                                  WHEN old_status = 'BREACHING' AND recovery_streak < 3 THEN 'BREACHING'
+                                  WHEN exceeds THEN 'AT_RISK'
+                                  ELSE 'MEETING'
+                                END AS sla_status
+                           FROM streaks
                      ), computed AS (
-                         SELECT pgt_id, defining_query_hash, freshness_deadline_ms,
-                                sample_count, last_refresh_id, last_sample,
-                                p50, p95, p99,
-                                CASE
-                                  WHEN current_setting('track_commit_timestamp', true) <> 'on'
-                                    OR EXISTS (SELECT 1 FROM pgtrickle.pgt_dependencies d
-                                                WHERE d.pgt_id = decision.pgt_id
-                                                  AND d.source_type NOT IN ('TABLE', 'STREAM_TABLE'))
-                                    THEN 'EVIDENCE_UNAVAILABLE'
-                                  WHEN sample_count < 20 THEN 'INSUFFICIENT_DATA'
-                                  WHEN cost_samples >= 5 AND minimum_cost_ms > freshness_deadline_ms
-                                       AND old_infeasibility_streak >= 2 THEN 'INFEASIBLE'
-                                  WHEN old_status = 'BREACHING' AND p95 <= freshness_deadline_ms
-                                       AND old_recovery_streak < 2 THEN 'BREACHING'
-                                  WHEN old_breach_streak >= 2 AND p95 > freshness_deadline_ms THEN 'BREACHING'
-                                  WHEN p95 <= freshness_deadline_ms THEN 'MEETING'
-                                  ELSE 'AT_RISK'
-                                END AS sla_status,
-                                CASE
-                                  WHEN current_setting('track_commit_timestamp', true) = 'on'
-                                   AND NOT EXISTS (SELECT 1 FROM pgtrickle.pgt_dependencies d
-                                                    WHERE d.pgt_id = decision.pgt_id
-                                                      AND d.source_type NOT IN ('TABLE', 'STREAM_TABLE'))
-                                    THEN 'EXACT' ELSE 'UNAVAILABLE'
-                                END AS evidence_state,
-                                CASE WHEN last_refresh_id > old_last_refresh_id AND p95 > freshness_deadline_ms
-                                     THEN LEAST(old_breach_streak + 1, 3) ELSE 0 END AS breach_streak,
-                                CASE WHEN last_refresh_id > old_last_refresh_id AND p95 <= freshness_deadline_ms
-                                     THEN LEAST(old_recovery_streak + 1, 3) ELSE 0 END AS recovery_streak,
-                                CASE WHEN last_refresh_id > old_last_refresh_id AND p95 > freshness_deadline_ms
-                                          AND old_breach_streak = 0
-                                     THEN clock_timestamp() ELSE NULL END AS breach_started_at,
-                                CASE WHEN last_refresh_id > old_last_refresh_id
-                                          AND cost_samples >= 5 AND minimum_cost_ms > freshness_deadline_ms
-                                     THEN LEAST(old_infeasibility_streak + 1, 3) ELSE 0 END AS infeasibility_streak,
+                         SELECT pgt_id, defining_query_hash, freshness_deadline_ms, sample_count,
+                                GREATEST(last_refresh_id, old_last_refresh_id) AS last_refresh_id,
+                                last_sample, p50, p95, p99, sla_status,
+                                CASE WHEN exact_evidence THEN 'EXACT' ELSE 'UNAVAILABLE' END AS evidence_state,
+                                breach_streak, recovery_streak, infeasibility_streak,
+                                CASE WHEN NOT eligible OR sla_status = 'MEETING' THEN NULL
+                                     WHEN NOT fresh THEN old_breach_started_at
+                                     WHEN exceeds THEN COALESCE(old_breach_started_at, clock_timestamp())
+                                     ELSE old_breach_started_at END AS breach_started_at,
                                 minimum_cost_ms,
-                                CASE WHEN cost_samples >= 5 AND minimum_cost_ms > freshness_deadline_ms
+                                CASE WHEN infeasibility_streak > 0
                                      THEN 'FASTEST_COMPATIBLE_REFRESH_EXCEEDS_TARGET' ELSE NULL END AS infeasibility_reason,
                                 COALESCE(next_due_at,
                                          clock_timestamp() + freshness_deadline_ms * interval '1 millisecond') AS next_due_at,
                                 jsonb_build_object(
                                     'controller_version', 1,
                                     'sample_count', sample_count,
-                                    'last_settled_refresh_id', last_refresh_id,
+                                    'last_settled_refresh_id', GREATEST(last_refresh_id, old_last_refresh_id),
                                     'minimum_cost_ms', minimum_cost_ms,
                                     'cost_samples', cost_samples) AS last_input_snapshot
-                           FROM decision
+                           FROM verdict
                      ) ",
                     $stmt
                 )
@@ -4572,10 +4603,7 @@ impl RefreshRecord {
                             evidence_state = computed.evidence_state,
                             breach_streak = computed.breach_streak,
                             recovery_streak = computed.recovery_streak,
-                            breach_started_at = CASE
-                                WHEN computed.sla_status = 'MEETING' THEN NULL
-                                WHEN f.breach_started_at IS NOT NULL THEN f.breach_started_at
-                                ELSE computed.breach_started_at END,
+                            breach_started_at = computed.breach_started_at,
                             infeasibility_streak = computed.infeasibility_streak,
                             minimum_cost_ms = computed.minimum_cost_ms,
                             infeasibility_reason = computed.infeasibility_reason,
@@ -4646,11 +4674,7 @@ impl RefreshRecord {
                          evidence_state = EXCLUDED.evidence_state,
                          breach_streak = EXCLUDED.breach_streak,
                          recovery_streak = EXCLUDED.recovery_streak,
-                         breach_started_at = CASE
-                             WHEN EXCLUDED.sla_status = 'MEETING' THEN NULL
-                             WHEN pgtrickle.pgt_freshness_controller_state.breach_started_at IS NOT NULL
-                                 THEN pgtrickle.pgt_freshness_controller_state.breach_started_at
-                             ELSE EXCLUDED.breach_started_at END,
+                         breach_started_at = EXCLUDED.breach_started_at,
                          infeasibility_streak = EXCLUDED.infeasibility_streak,
                          minimum_cost_ms = EXCLUDED.minimum_cost_ms,
                          infeasibility_reason = EXCLUDED.infeasibility_reason,
@@ -6238,7 +6262,7 @@ pub fn find_group_containing_member(
 }
 
 #[cfg(test)]
-mod tests {
+mod unit_tests {
     use super::*;
 
     // ── CdcMode tests ──────────────────────────────────────────────────
@@ -6464,7 +6488,7 @@ mod recovery_generation_unit_tests {
 
 #[cfg(feature = "pg_test")]
 #[pgrx::pg_schema]
-mod pg_tests {
+mod tests {
     use super::*;
 
     #[pg_test]
