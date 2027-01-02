@@ -27792,6 +27792,18 @@
       "observed_light_s": null,
       "observed_full_s": null
     },
+    "e2e_timescaledb_sql_tests::test_timescaledb_b10a_semantic_equivalence": {
+      "allocation": "asan_only",
+      "features": "pg18,e2e-unsafe-test-hooks",
+      "harness": "PG 18.7 with pinned TimescaleDB and test hooks",
+      "risk_surface": "Stage B1.0a semantic equivalence, typed boundaries, and retention certification",
+      "assertion": "Verify independent Oracle A/B equivalence, ExpiredRangeRemains counterexample, DATE/TIMESTAMP/TIMESTAMPTZ boundaries, DST semantics, exact aggregates, baseline isolation, and public retention disabled",
+      "isolation": "per_test_db",
+      "dual_reason": null,
+      "cfg_note": "#[cfg(feature = \"e2e-unsafe-test-hooks\")] #[ignore]",
+      "observed_light_s": null,
+      "observed_full_s": null
+    },
     "e2e_timescaledb_sql_tests::test_timescaledb_protected_trim_reconciliation": {
       "allocation": "asan_only",
       "features": "pg18,e2e-unsafe-test-hooks",

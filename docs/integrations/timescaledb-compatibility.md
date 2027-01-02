@@ -1121,9 +1121,14 @@ recovery, and SQL composition evidence remains distinct from this retention
 qualification. PR #1926 records the completed 3C status and preserves the
 Stage B1 and B2 boundaries. PR #1893's ANN upgrade witness is also integrated
 in current main; it changes no ANN runtime behavior and adds no retention
-qualification. PR #1890's native inheritance correction remains open and is
-not integrated into this candidate; its shared topology/lock changes are a
-separate reconciliation item before broader B1 integration qualification.
+qualification. PR #1890's native inheritance correction is now merged in main
+(`3e66fc9f`) and reconciled into PR #1889 with zero conflicts; native-inheritance
+qualification remains distinct from TimescaleDB TRIM qualification.
+Stage B1.0a semantic equivalence, typed boundary (`DATE`, `TIMESTAMP`,
+`TIMESTAMPTZ`, DST), exact aggregate, `ExpiredRangeRemains`, and baseline
+identity witnesses are recorded in
+`tests/release/evidence/v0.112.0-b1.0a/RESULTS.md` (6/6 configurations, 48/48
+logical witness groups passed; public hypertable retention remains disabled).
 PR #1885's bounded performance investigation remains the baseline; this Stage
 B1 candidate did not measure typed-range acquisition, comparison, lock
 wait/hold, consumer coordination, or recovery costs, and no Stage B1 cost

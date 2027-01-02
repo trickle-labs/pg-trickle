@@ -894,4 +894,149 @@ mod tests {
             Err(ExpiredRangeRemains)
         );
     }
+
+    #[test]
+    fn b10a_complete_group_and_baseline_identity_matrix() {
+        let hour_group = |layout: &Layout| layout.bucket(true, 0, 0, HOUR).unwrap();
+
+        // A02: multiple adjacent complete expired groups merge into one contiguous run.
+        let prev_a02 = observe_rows(
+            TIMESTAMPTZ_OID,
+            &[(2, 0, HOUR), (3, HOUR, 2 * HOUR), (4, 2 * HOUR, 3 * HOUR)],
+        )
+        .normalize(1, &[2, 3, 4])
+        .unwrap();
+        let base_a02 = prev_a02.topology_baseline(101, Timestamptz(2 * HOUR));
+        let curr_a02 = observe_rows(TIMESTAMPTZ_OID, &[(4, 2 * HOUR, 3 * HOUR)])
+            .normalize(1, &[4])
+            .unwrap();
+        let delta_a02 = curr_a02.compare(&base_a02, 101).unwrap();
+        assert_eq!(delta_a02.removed.len(), 2);
+        assert_eq!(
+            curr_a02
+                .prove_removed_groups(hour_group(&curr_a02), Timestamptz(2 * HOUR), &delta_a02)
+                .unwrap()
+                .covered_ranges,
+            [(Timestamptz(0), Timestamptz(2 * HOUR))]
+        );
+
+        // A07: surviving range crossing cutoff fails both analyze and prove_removed_groups.
+        let crossing = observe_rows(
+            TIMESTAMPTZ_OID,
+            &[(2, 0, HOUR / 2), (3, HOUR / 2, 2 * HOUR)],
+        )
+        .normalize(1, &[2, 3])
+        .unwrap();
+        assert_eq!(
+            crossing.analyze(hour_group(&crossing), Timestamptz(HOUR)),
+            Err(PartialChunk)
+        );
+        let base_a07 = crossing.topology_baseline(101, Timestamptz(HOUR));
+        let curr_a07 = observe_rows(TIMESTAMPTZ_OID, &[(3, HOUR / 2, 2 * HOUR)])
+            .normalize(1, &[3])
+            .unwrap();
+        let delta_a07 = curr_a07.compare(&base_a07, 101).unwrap();
+        assert_eq!(
+            curr_a07.prove_removed_groups(hour_group(&curr_a07), Timestamptz(HOUR), &delta_a07),
+            Err(ExpiredRangeRemains)
+        );
+
+        // A09: non-aligned cutoff is rejected with PartialGroup.
+        assert_eq!(
+            curr_a02.prove_removed_groups(
+                hour_group(&curr_a02),
+                Timestamptz(2 * HOUR + 1),
+                &delta_a02,
+            ),
+            Err(PartialGroup)
+        );
+
+        // A10: removed range extending beyond cutoff is rejected with PartialChunk.
+        let base_a10 = prev_a02.topology_baseline(101, Timestamptz(HOUR));
+        let curr_a10 = observe_rows(TIMESTAMPTZ_OID, &[(4, 2 * HOUR, 3 * HOUR)])
+            .normalize(1, &[4])
+            .unwrap();
+        let delta_a10 = curr_a10.compare(&base_a10, 101).unwrap();
+        assert_eq!(
+            curr_a10.prove_removed_groups(hour_group(&curr_a10), Timestamptz(HOUR), &delta_a10),
+            Err(PartialChunk)
+        );
+
+        // A12: no-op when no expired chunks exist or were removed.
+        let noop_delta = curr_a02
+            .compare(&curr_a02.topology_baseline(101, Timestamptz(2 * HOUR)), 101)
+            .unwrap();
+        assert!(noop_delta.removed.is_empty());
+        assert!(
+            curr_a02
+                .prove_removed_groups(hour_group(&curr_a02), Timestamptz(2 * HOUR), &noop_delta)
+                .unwrap()
+                .covered_ranges
+                .is_empty()
+        );
+
+        // A14: new historical chunk added before cutoff is rejected.
+        let hist_curr = observe_rows(TIMESTAMPTZ_OID, &[(99, -HOUR, 0), (4, 2 * HOUR, 3 * HOUR)])
+            .normalize(1, &[4, 99])
+            .unwrap();
+        let hist_delta = hist_curr
+            .compare(&curr_a02.topology_baseline(101, Timestamptz(2 * HOUR)), 101)
+            .unwrap();
+        assert_eq!(hist_delta.added, [99]);
+        assert_eq!(
+            hist_curr.prove_removed_groups(
+                hour_group(&hist_curr),
+                Timestamptz(2 * HOUR),
+                &hist_delta,
+            ),
+            Err(ContradictoryMetadata)
+        );
+
+        // S7 B03-B06: baseline identity and malformed metadata matrix.
+        let valid_base = curr_a02.topology_baseline(101, Timestamptz(2 * HOUR));
+        let mut legacy = valid_base.clone();
+        legacy.version = 0;
+        assert_eq!(curr_a02.compare(&legacy, 101), Err(ContradictoryMetadata));
+
+        let mut bad_source = valid_base.clone();
+        bad_source.source_oid = 999;
+        assert_eq!(
+            curr_a02.compare(&bad_source, 101),
+            Err(ContradictoryMetadata)
+        );
+
+        let mut bad_ht = valid_base.clone();
+        bad_ht.hypertable_id = 999;
+        assert_eq!(curr_a02.compare(&bad_ht, 101), Err(ContradictoryMetadata));
+
+        let mut bad_dim = valid_base.clone();
+        bad_dim.dimension_id = 999;
+        assert_eq!(curr_a02.compare(&bad_dim, 101), Err(ContradictoryMetadata));
+
+        let mut bad_att = valid_base.clone();
+        bad_att.dimension_attnum = 9;
+        assert_eq!(curr_a02.compare(&bad_att, 101), Err(ContradictoryMetadata));
+
+        let mut bad_type = valid_base.clone();
+        bad_type.type_oid = DATE_OID;
+        assert_eq!(curr_a02.compare(&bad_type, 101), Err(ContradictoryMetadata));
+
+        let mut dup = valid_base.clone();
+        dup.members.push(dup.members[0].clone());
+        assert_eq!(curr_a02.compare(&dup, 101), Err(ContradictoryMetadata));
+
+        let mut overlap = valid_base.clone();
+        overlap.members.push(LogicalRange {
+            oid: 42,
+            creation_time: "42.0".into(),
+            lower: Timestamptz(2 * HOUR + HOUR / 2),
+            upper: Timestamptz(4 * HOUR),
+        });
+        assert_eq!(curr_a02.compare(&overlap, 101), Err(Overlap));
+
+        // T06: zero, negative, and mixed calendar+time bucket widths are rejected.
+        for (m, d, us) in [(0, 0, 0), (0, -1, 0), (0, 1, HOUR), (1, 1, 0), (0, 0, -1)] {
+            assert_eq!(curr_a02.bucket(true, m, d, us), Err(UnsupportedBucket));
+        }
+    }
 }

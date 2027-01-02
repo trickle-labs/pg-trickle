@@ -4663,3 +4663,490 @@ async fn test_timescaledb_b11a_lock_protocol() {
     println!("B1.1a-CASE id=W10-timeout-cancel-abort status=passed");
     println!("B1.1a-TOTAL status=passed timescaledb={ts_version}");
 }
+
+#[cfg(feature = "e2e-unsafe-test-hooks")]
+#[ignore = "requires a separate TimescaleDB test-hook build"]
+#[tokio::test]
+async fn test_timescaledb_b10a_semantic_equivalence() {
+    let db = E2eDb::new().await.with_extension().await;
+    e2e::disable_scheduler(&db).await;
+    ts::setup(&db).await;
+    let ts_version: String = db
+        .query_scalar("SELECT extversion FROM pg_catalog.pg_extension WHERE extname='timescaledb'")
+        .await;
+
+    let mut witnesses: Vec<Value> = Vec::new();
+    async fn json_rows(db: &E2eDb, sql: &str) -> Value {
+        sqlx::query_scalar::<_, Value>(sqlx::AssertSqlSafe(sql.to_string()))
+            .fetch_one(&db.pool)
+            .await
+            .unwrap()
+    }
+
+    // Helper: capture Oracle B before external removal, run drop_chunks, reconcile via
+    // protected hook, compare against Oracle A (live source) and Oracle B (pre-removal cutoff).
+    // ── C01: Original March 2 / March 3 ExpiredRangeRemains counterexample ──
+    ts::create_hypertable(
+        &db,
+        "CREATE TABLE public.c01_events(id int, ts timestamptz NOT NULL, amount int)",
+        "public.c01_events",
+        "ts",
+        "1 day",
+    )
+    .await;
+    db.execute_seq(&["INSERT INTO public.c01_events VALUES \
+         (1,'2024-02-29 10:00:00+00',10),\
+         (2,'2024-03-01 10:00:00+00',20),\
+         (3,'2024-03-02 10:00:00+00',30)"])
+        .await;
+    let c01_query = "SELECT public.time_bucket(interval '1 hour',ts) AS bucket, count(*) AS n \
+                     FROM public.c01_events GROUP BY 1";
+    create(&db, "c01_target", c01_query, "DIFFERENTIAL").await;
+    create(&db, "c01_peer", c01_query, "DIFFERENTIAL").await;
+    let c01_target_id: i64 = db
+        .query_scalar("SELECT pgt_id FROM pgtrickle.pgt_stream_tables WHERE pgt_name='c01_target'")
+        .await;
+    let c01_peer_id: i64 = db
+        .query_scalar("SELECT pgt_id FROM pgtrickle.pgt_stream_tables WHERE pgt_name='c01_peer'")
+        .await;
+    let c01_cutoff = Bound::Timestamptz(8828 * DAY_US); // 2024-03-03 00:00:00+00
+    let c01_target_base: String =
+        sqlx::query_scalar("SELECT pgtrickle.hypertable_trim_baseline_test($1,$2)")
+            .bind(c01_target_id)
+            .bind(json!(c01_cutoff))
+            .fetch_one(&db.pool)
+            .await
+            .unwrap();
+    assert!(c01_target_base.ends_with("members=3"), "{c01_target_base}");
+    let c01_peer_base: String =
+        sqlx::query_scalar("SELECT pgtrickle.hypertable_trim_baseline_test($1,$2)")
+            .bind(c01_peer_id)
+            .bind(json!(c01_cutoff))
+            .fetch_one(&db.pool)
+            .await
+            .unwrap();
+    assert!(c01_peer_base.ends_with("members=3"), "{c01_peer_base}");
+    let target_base_before: Value = db
+        .query_scalar(&format!(
+            "SELECT column_snapshot->'hypertable_trim_baseline' FROM pgtrickle.pgt_dependencies WHERE pgt_id={c01_target_id}"
+        ))
+        .await;
+    let peer_base_before: Value = db
+        .query_scalar(&format!(
+            "SELECT column_snapshot->'hypertable_trim_baseline' FROM pgtrickle.pgt_dependencies WHERE pgt_id={c01_peer_id}"
+        ))
+        .await;
+    let peer_frontier_before: Value = db
+        .query_scalar(&format!(
+            "SELECT frontier FROM pgtrickle.pgt_stream_tables WHERE pgt_id={c01_peer_id}"
+        ))
+        .await;
+    let oracle_b_c01 = json_rows(
+        &db,
+        "SELECT coalesce(jsonb_agg(to_jsonb(r) ORDER BY r.bucket),'[]'::jsonb) FROM (\
+         SELECT public.time_bucket(interval '1 hour',ts) AS bucket, count(*) AS n \
+         FROM public.c01_events WHERE ts >= TIMESTAMPTZ '2024-03-03 00:00:00+00' GROUP BY 1) r",
+    )
+    .await;
+    db.execute(
+        "SELECT drop_chunks('public.c01_events', older_than => TIMESTAMPTZ '2024-03-01 00:00:00+00')",
+    )
+    .await;
+    let oracle_a_c01 = json_rows(
+        &db,
+        &format!("SELECT coalesce(jsonb_agg(to_jsonb(r) ORDER BY r.bucket),'[]'::jsonb) FROM ({c01_query}) r"),
+    )
+    .await;
+    // Rolled-back reconciliation must leave baseline untouched.
+    let mut rb_tx = db.pool.begin().await.unwrap();
+    let rb_res: Value = sqlx::query_scalar("SELECT pgtrickle.hypertable_trim_reconcile_test($1)")
+        .bind(c01_target_id)
+        .fetch_one(&mut *rb_tx)
+        .await
+        .unwrap();
+    assert_eq!(
+        rb_res["trim_reconciliation"]["group_proof"]["status"],
+        "incomplete"
+    );
+    assert_eq!(
+        rb_res["trim_reconciliation"]["group_proof"]["reason"],
+        "ExpiredRangeRemains"
+    );
+    rb_tx.rollback().await.unwrap();
+    let target_base_after_rb: Value = db
+        .query_scalar(&format!(
+            "SELECT column_snapshot->'hypertable_trim_baseline' FROM pgtrickle.pgt_dependencies WHERE pgt_id={c01_target_id}"
+        ))
+        .await;
+    assert_eq!(target_base_after_rb, target_base_before);
+    // Committed reconciliation preserves ordinary recovery without certifying TRIM.
+    let c01_res: Value = sqlx::query_scalar("SELECT pgtrickle.hypertable_trim_reconcile_test($1)")
+        .bind(c01_target_id)
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
+    let c01_actual = json_rows(
+        &db,
+        "SELECT coalesce(jsonb_agg((to_jsonb(t) - '__pgt_row_id' - '__pgt_count') ORDER BY t.bucket),'[]'::jsonb) FROM public.c01_target t",
+    )
+    .await;
+    assert_eq!(c01_actual, oracle_a_c01, "C01 must match Oracle A");
+    assert_ne!(c01_actual, oracle_b_c01, "C01 must differ from Oracle B");
+    assert_eq!(
+        c01_res["trim_reconciliation"]["group_proof"]["status"],
+        "incomplete"
+    );
+    assert_eq!(
+        c01_res["trim_reconciliation"]["group_proof"]["reason"],
+        "ExpiredRangeRemains"
+    );
+    let target_base_after: Value = db
+        .query_scalar(&format!(
+            "SELECT column_snapshot->'hypertable_trim_baseline' FROM pgtrickle.pgt_dependencies WHERE pgt_id={c01_target_id}"
+        ))
+        .await;
+    let peer_base_after: Value = db
+        .query_scalar(&format!(
+            "SELECT column_snapshot->'hypertable_trim_baseline' FROM pgtrickle.pgt_dependencies WHERE pgt_id={c01_peer_id}"
+        ))
+        .await;
+    let peer_frontier_after: Value = db
+        .query_scalar(&format!(
+            "SELECT frontier FROM pgtrickle.pgt_stream_tables WHERE pgt_id={c01_peer_id}"
+        ))
+        .await;
+    assert_eq!(
+        target_base_after, target_base_before,
+        "C01 must not promote baseline"
+    );
+    assert_eq!(
+        peer_base_after, peer_base_before,
+        "C01 must not alter peer baseline"
+    );
+    assert_eq!(
+        peer_frontier_after, peer_frontier_before,
+        "C01 must not alter peer frontier"
+    );
+    // Subsequent ordinary maintenance still works.
+    db.execute("INSERT INTO public.c01_events VALUES (4,'2024-03-03 12:00:00+00',40)")
+        .await;
+    db.refresh_st("c01_target").await;
+    ts::assert_matches_query(&db, "c01_target", c01_query).await;
+    witnesses.push(json!({"id":"C01","status":"passed","oracle_a_match":true,"oracle_b_match":false,"proof":"incomplete","reason":"ExpiredRangeRemains"}));
+    println!("B1.0a-CASE id=C01 status=passed reason=ExpiredRangeRemains");
+
+    // ── A01/A02/A04/A05/Q03: Multiple adjacent complete expired groups + exact aggregates ──
+    ts::create_hypertable(
+        &db,
+        "CREATE TABLE public.q03_metrics(id int, ts timestamptz NOT NULL, v numeric)",
+        "public.q03_metrics",
+        "ts",
+        "1 day",
+    )
+    .await;
+    db.execute(
+        "INSERT INTO public.q03_metrics VALUES \
+         (1,'2024-02-28 08:00:00+00',10),\
+         (2,'2024-02-29 08:00:00+00',NULL),\
+         (3,'2024-02-29 23:59:59.999999+00',20),\
+         (4,'2024-03-01 00:00:00+00',30),\
+         (5,'2024-03-01 12:00:00+00',NULL),\
+         (6,'2024-03-02 06:00:00+00',40)",
+    )
+    .await;
+    let q03_query = "SELECT public.time_bucket(interval '1 day',ts) AS bucket, \
+                     count(*) AS cnt, count(v) AS non_null_cnt, sum(v) AS s, \
+                     avg(v) AS a, min(v) AS mn, max(v) AS mx \
+                     FROM public.q03_metrics GROUP BY 1";
+    create(&db, "q03_st", q03_query, "DIFFERENTIAL").await;
+    let q03_id: i64 = db
+        .query_scalar("SELECT pgt_id FROM pgtrickle.pgt_stream_tables WHERE pgt_name='q03_st'")
+        .await;
+    create(&db, "q03_nobase", q03_query, "DIFFERENTIAL").await;
+    let q03_nobase_id: i64 = db
+        .query_scalar("SELECT pgt_id FROM pgtrickle.pgt_stream_tables WHERE pgt_name='q03_nobase'")
+        .await;
+    let q03_cutoff = Bound::Timestamptz(8826 * DAY_US); // 2024-03-01 00:00:00+00
+    let q03_base: String =
+        sqlx::query_scalar("SELECT pgtrickle.hypertable_trim_baseline_test($1,$2)")
+            .bind(q03_id)
+            .bind(json!(q03_cutoff))
+            .fetch_one(&db.pool)
+            .await
+            .unwrap();
+    assert!(q03_base.ends_with("members=4"), "{q03_base}");
+    let oracle_b_q03 = json_rows(
+        &db,
+        "SELECT coalesce(jsonb_agg(to_jsonb(r) ORDER BY r.bucket),'[]'::jsonb) FROM (\
+         SELECT public.time_bucket(interval '1 day',ts) AS bucket, \
+         count(*) AS cnt, count(v) AS non_null_cnt, sum(v) AS s, \
+         avg(v) AS a, min(v) AS mn, max(v) AS mx \
+         FROM public.q03_metrics WHERE ts >= TIMESTAMPTZ '2024-03-01 00:00:00+00' GROUP BY 1) r",
+    )
+    .await;
+    db.execute(
+        "SELECT drop_chunks('public.q03_metrics', older_than => TIMESTAMPTZ '2024-03-01 00:00:00+00')",
+    )
+    .await;
+    let oracle_a_q03 = json_rows(
+        &db,
+        &format!("SELECT coalesce(jsonb_agg(to_jsonb(r) ORDER BY r.bucket),'[]'::jsonb) FROM ({q03_query}) r"),
+    )
+    .await;
+    assert_eq!(oracle_a_q03, oracle_b_q03, "Q03 Oracles A and B must agree");
+    let q03_res: Value = sqlx::query_scalar("SELECT pgtrickle.hypertable_trim_reconcile_test($1)")
+        .bind(q03_id)
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
+    let q03_actual = json_rows(
+        &db,
+        "SELECT coalesce(jsonb_agg(jsonb_build_object(\
+         'bucket',t.bucket,'cnt',t.cnt,'non_null_cnt',t.non_null_cnt,\
+         's',t.s,'a',t.a,'mn',t.mn,'mx',t.mx) ORDER BY t.bucket),'[]'::jsonb) \
+         FROM public.q03_st t",
+    )
+    .await;
+    assert_eq!(q03_actual, oracle_a_q03);
+    assert_eq!(q03_actual, oracle_b_q03);
+    assert_eq!(
+        q03_res["trim_reconciliation"]["group_proof"]["status"],
+        "qualified"
+    );
+    assert_eq!(
+        q03_res["trim_reconciliation"]["group_proof"]["removed_members"],
+        2
+    );
+    // B02: missing baseline consumer returns null trim_reconciliation while still recovering Oracle A.
+    let nobase_res: Value =
+        sqlx::query_scalar("SELECT pgtrickle.hypertable_trim_reconcile_test($1)")
+            .bind(q03_nobase_id)
+            .fetch_one(&db.pool)
+            .await
+            .unwrap();
+    assert!(nobase_res["trim_reconciliation"].is_null());
+    ts::assert_matches_query(&db, "q03_nobase", q03_query).await;
+    witnesses.push(json!({"id":"A02-Q03-B02","status":"passed","oracle_a_match":true,"oracle_b_match":true,"proof":"qualified","removed_members":2}));
+    println!("B1.0a-CASE id=A02-Q03-B02 status=passed proof=qualified");
+
+    // ── A11: Entire source becomes empty with valid prior baseline ──
+    db.execute(
+        "SELECT drop_chunks('public.q03_metrics', older_than => TIMESTAMPTZ '2024-03-03 00:00:00+00')",
+    )
+    .await;
+    let q03_empty_res: Value =
+        sqlx::query_scalar("SELECT pgtrickle.hypertable_trim_reconcile_test($1)")
+            .bind(q03_id)
+            .fetch_one(&db.pool)
+            .await
+            .unwrap();
+    assert_eq!(
+        json_rows(
+            &db,
+            "SELECT coalesce(jsonb_agg(to_jsonb(t)),'[]'::jsonb) FROM public.q03_st t"
+        )
+        .await,
+        json!([])
+    );
+    // Baseline still had cutoff=2024-03-01, so removing 2024-03-01 and 2024-03-02 fails cutoff check
+    // with PartialChunk (proving non-promotion / stale cutoff safety).
+    assert_eq!(
+        q03_empty_res["trim_reconciliation"]["group_proof"]["status"],
+        "incomplete"
+    );
+    assert_eq!(
+        q03_empty_res["trim_reconciliation"]["group_proof"]["reason"],
+        "PartialChunk"
+    );
+    witnesses.push(json!({"id":"A11-stale-cutoff","status":"passed","empty_result":true,"proof":"incomplete","reason":"PartialChunk"}));
+    println!("B1.0a-CASE id=A11-stale-cutoff status=passed reason=PartialChunk");
+
+    // ── T01/T02/T03/T04: DATE, TIMESTAMP, TIMESTAMPTZ typed boundaries & DST ──
+    for (tbl, typ, cutoff_sql, cutoff_bound, drop_sql) in [
+        (
+            "t01_date",
+            "date",
+            "DATE '2024-03-01'",
+            Bound::Date(8826),
+            "SELECT drop_chunks('public.t01_date', older_than => DATE '2024-03-01')",
+        ),
+        (
+            "t02_ts",
+            "timestamp",
+            "TIMESTAMP '2024-03-01 00:00:00'",
+            Bound::Timestamp(8826 * DAY_US),
+            "SELECT drop_chunks('public.t02_ts', older_than => TIMESTAMP '2024-03-01 00:00:00')",
+        ),
+        (
+            "t03_tstz",
+            "timestamptz",
+            "TIMESTAMPTZ '2024-03-01 00:00:00+00'",
+            Bound::Timestamptz(8826 * DAY_US),
+            "SELECT drop_chunks('public.t03_tstz', older_than => TIMESTAMPTZ '2024-03-01 00:00:00+00')",
+        ),
+    ] {
+        ts::create_hypertable(
+            &db,
+            &format!("CREATE TABLE public.{tbl}(id int, ts {typ} NOT NULL)"),
+            &format!("public.{tbl}"),
+            "ts",
+            "1 day",
+        )
+        .await;
+        let rows_sql = if typ == "date" {
+            format!(
+                "INSERT INTO public.{tbl} VALUES (1,'2024-02-28'),(2,'2024-02-29'),(3,'2024-03-01'),(4,'2024-03-02')"
+            )
+        } else {
+            format!(
+                "INSERT INTO public.{tbl} VALUES (1,'2024-02-28 23:59:59.999999+00'),(2,'2024-02-29 23:59:59.999999+00'),(3,'2024-03-01 00:00:00+00'),(4,'2024-03-01 00:00:00.000001+00')"
+            )
+        };
+        db.execute(&rows_sql).await;
+        let q = format!(
+            "SELECT public.time_bucket(interval '1 day',ts) AS bucket, count(*) AS n \
+             FROM public.{tbl} GROUP BY 1"
+        );
+        let st_name = format!("{tbl}_st");
+        create(&db, &st_name, &q, "DIFFERENTIAL").await;
+        let st_id: i64 = db
+            .query_scalar(&format!(
+                "SELECT pgt_id FROM pgtrickle.pgt_stream_tables WHERE pgt_name='{st_name}'"
+            ))
+            .await;
+        let base_s: String =
+            sqlx::query_scalar("SELECT pgtrickle.hypertable_trim_baseline_test($1,$2)")
+                .bind(st_id)
+                .bind(json!(cutoff_bound))
+                .fetch_one(&db.pool)
+                .await
+                .unwrap();
+        assert!(base_s.starts_with("baseline "), "{tbl}: {base_s}");
+        let oracle_b = json_rows(
+            &db,
+            &format!(
+                "SELECT coalesce(jsonb_agg(to_jsonb(r) ORDER BY r.bucket),'[]'::jsonb) FROM (\
+                 SELECT public.time_bucket(interval '1 day',ts) AS bucket, count(*) AS n \
+                 FROM public.{tbl} WHERE ts >= {cutoff_sql} GROUP BY 1) r"
+            ),
+        )
+        .await;
+        db.execute(drop_sql).await;
+        let oracle_a = json_rows(
+            &db,
+            &format!(
+                "SELECT coalesce(jsonb_agg(to_jsonb(r) ORDER BY r.bucket),'[]'::jsonb) FROM ({q}) r"
+            ),
+        )
+        .await;
+        assert_eq!(oracle_a, oracle_b, "{tbl} oracles must agree");
+        let res: Value = sqlx::query_scalar("SELECT pgtrickle.hypertable_trim_reconcile_test($1)")
+            .bind(st_id)
+            .fetch_one(&db.pool)
+            .await
+            .unwrap();
+        let actual = json_rows(
+            &db,
+            &format!(
+                "SELECT coalesce(jsonb_agg((to_jsonb(t) - '__pgt_row_id' - '__pgt_count') ORDER BY t.bucket),'[]'::jsonb) FROM public.{st_name} t"
+            ),
+        )
+        .await;
+        assert_eq!(actual, oracle_a, "{tbl} must match Oracle A");
+        assert_eq!(actual, oracle_b, "{tbl} must match Oracle B");
+        assert_eq!(
+            res["trim_reconciliation"]["group_proof"]["status"], "qualified",
+            "{tbl}: {res}"
+        );
+        witnesses.push(json!({"id":tbl,"type":typ,"status":"passed","proof":"qualified"}));
+        println!("B1.0a-CASE id={tbl} type={typ} status=passed proof=qualified");
+    }
+
+    // DST oracle verification across America/New_York spring-forward and fall-back.
+    assert!(
+        db.query_scalar::<bool>(
+            "WITH pts AS (\
+               SELECT t, public.time_bucket(interval '1 day', t, 'America/New_York'::text) AS local_day \
+               FROM unnest(ARRAY['2024-03-10 12:00+00','2024-03-11 12:00+00','2024-11-03 12:00+00','2024-11-04 12:00+00']::timestamptz[]) t\
+             ) SELECT array_agg(diff ORDER BY t) FILTER (WHERE diff < interval '2 days') = ARRAY[interval '23 hours', interval '25 hours'] \
+             FROM (SELECT t, lead(local_day) OVER (ORDER BY t) - local_day AS diff FROM pts) d"
+        )
+        .await,
+        "America/New_York spring-forward (23h) and fall-back (25h) civil days must differ from elapsed 24h"
+    );
+    witnesses.push(json!({"id":"T04-DST","status":"passed"}));
+    println!("B1.0a-CASE id=T04-DST status=passed");
+
+    // ── B04: Stale query_hash fails closed during protected recovery ──
+    db.execute(&format!(
+        "UPDATE pgtrickle.pgt_dependencies \
+         SET column_snapshot = pg_catalog.jsonb_set(column_snapshot, '{{hypertable_trim_baseline,query_hash}}', '1'::jsonb) \
+         WHERE pgt_id = {c01_target_id}"
+    ))
+    .await;
+    let stale_base_before: Value = db
+        .query_scalar(&format!(
+            "SELECT column_snapshot->'hypertable_trim_baseline' FROM pgtrickle.pgt_dependencies WHERE pgt_id={c01_target_id}"
+        ))
+        .await;
+    // Trigger a real transient historical chunk drop so protected reconciliation runs
+    // and rejects the stale query_hash baseline.
+    db.execute("INSERT INTO public.c01_events VALUES (99,'2024-02-28 12:00:00+00',99)")
+        .await;
+    db.execute(
+        "SELECT drop_chunks('public.c01_events', older_than => TIMESTAMPTZ '2024-03-01 00:00:00+00')",
+    )
+    .await;
+    let stale_err =
+        sqlx::query_scalar::<_, Value>("SELECT pgtrickle.hypertable_trim_reconcile_test($1)")
+            .bind(c01_target_id)
+            .fetch_one(&db.pool)
+            .await
+            .unwrap_err();
+    assert!(
+        stale_err
+            .to_string()
+            .contains("hypertable TRIM source or grouping query changed during protected recovery"),
+        "expected fail-closed query identity error, got: {stale_err}"
+    );
+    let stale_base_after: Value = db
+        .query_scalar(&format!(
+            "SELECT column_snapshot->'hypertable_trim_baseline' FROM pgtrickle.pgt_dependencies WHERE pgt_id={c01_target_id}"
+        ))
+        .await;
+    assert_eq!(
+        stale_base_after, stale_base_before,
+        "stale query_hash must not promote baseline"
+    );
+    witnesses.push(
+        json!({"id":"B04-stale-query-hash","status":"passed","disposition":"fail-closed","reason":"query_changed"}),
+    );
+    println!("B1.0a-CASE id=B04-stale-query-hash status=passed disposition=fail-closed");
+
+    // Confirm public retention remains disabled after all B1.0a witnesses.
+    db.create_st(
+        "b10a_raw_guard",
+        "SELECT ts, count(*) AS n FROM public.t01_date GROUP BY ts",
+        "1h",
+        "DIFFERENTIAL",
+    )
+    .await;
+    let disabled_err = db
+        .try_execute("SELECT pgtrickle.set_stream_table_partition_retention('b10a_raw_guard','TRIM','ts','2024-03-01')")
+        .await
+        .unwrap_err();
+    assert!(
+        disabled_err
+            .to_string()
+            .contains("hypertable retention is disabled"),
+        "{disabled_err}"
+    );
+    record(
+        "b10a-semantic-equivalence.json",
+        &json!({"timescaledb": ts_version, "witnesses": witnesses}),
+    );
+    println!(
+        "B1.0a-TOTAL status=passed count={} timescaledb={ts_version}",
+        witnesses.len()
+    );
+}
