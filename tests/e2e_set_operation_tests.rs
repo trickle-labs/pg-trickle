@@ -285,6 +285,73 @@ async fn test_intersect_differential_presence_transitions_and_private_counts() {
 }
 
 #[tokio::test]
+async fn test_intersect_private_only_refresh_and_statement_trigger_rollback() {
+    let db = E2eDb::new().await.with_extension().await;
+    db.execute("CREATE TABLE priv_a (id SERIAL PRIMARY KEY, v INT)")
+        .await;
+    db.execute("CREATE TABLE priv_b (id SERIAL PRIMARY KEY, v INT)")
+        .await;
+    let query = "SELECT v FROM priv_a INTERSECT SELECT v FROM priv_b";
+    db.create_st("priv_st", query, "1h", "DIFFERENTIAL").await;
+    #[cfg(not(feature = "light-e2e"))]
+    db.execute("SELECT pgtrickle.pause_scheduler(ARRAY['public.priv_st'])")
+        .await;
+    db.refresh_st_with_retry("priv_st").await;
+    let id = setop_pgt_id(&db, "priv_st").await;
+    let counts =
+        format!("SELECT __pgt_count_l FROM pgtrickle.\"__pgt_setop_state_{id}\" WHERE v IS NULL");
+    let history = "SELECT merge_strategy_used, delta_row_count FROM pgtrickle.pgt_refresh_history \
+                   WHERE pgt_id = $1 AND initiated_by = 'MANUAL' ORDER BY refresh_id DESC LIMIT 1";
+    db.execute("INSERT INTO priv_a (v) VALUES (NULL), (1)")
+        .await;
+    refresh_st_differential(&db, "priv_st").await;
+    let first: (String, i64) = sqlx::query_as(history)
+        .bind(id)
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
+    assert_eq!(first, ("intersect_private_only".into(), 0));
+    db.assert_st_matches_query("priv_st", query).await;
+
+    // One crossing mixed with a hidden increment, then a visible increment.
+    db.execute("INSERT INTO priv_b (v) VALUES (NULL)").await;
+    db.execute("INSERT INTO priv_a (v) VALUES (1)").await;
+    refresh_st_differential(&db, "priv_st").await;
+    db.assert_st_matches_query("priv_st", query).await;
+    db.execute("INSERT INTO priv_a (v) VALUES (NULL)").await;
+    refresh_st_differential(&db, "priv_st").await;
+    let second: (String, i64) = sqlx::query_as(history)
+        .bind(id)
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
+    assert_eq!(second, first);
+    assert_eq!(db.query_scalar::<i64>(&counts).await, 2);
+
+    db.execute(
+        "CREATE FUNCTION reject_empty_merge() RETURNS trigger LANGUAGE plpgsql AS \
+         $ BEGIN RAISE EXCEPTION 'observed empty MERGE'; END $",
+    )
+    .await;
+    db.execute(
+        "CREATE TRIGGER observe_merge AFTER INSERT ON priv_st \
+         FOR EACH STATEMENT EXECUTE FUNCTION reject_empty_merge()",
+    )
+    .await;
+    db.execute("INSERT INTO priv_a (v) VALUES (NULL)").await;
+    let error = db
+        .try_execute("SELECT pgtrickle.refresh_stream_table('priv_st')")
+        .await
+        .expect_err("statement trigger must still fire");
+    assert!(error.to_string().contains("observed empty MERGE"));
+    assert_eq!(db.query_scalar::<i64>(&counts).await, 2);
+    db.execute("DROP TRIGGER observe_merge ON priv_st").await;
+    refresh_st_differential(&db, "priv_st").await;
+    assert_eq!(db.query_scalar::<i64>(&counts).await, 3);
+    db.assert_st_matches_query("priv_st", query).await;
+}
+
+#[tokio::test]
 async fn test_intersect_differential_empty_invisible_rows_simultaneous_changes_and_noop() {
     let db = E2eDb::new().await.with_extension().await;
     db.execute("CREATE TABLE isect_empty_a (id INT PRIMARY KEY, val INT)")

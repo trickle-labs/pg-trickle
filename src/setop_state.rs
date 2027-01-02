@@ -212,8 +212,9 @@ pub(crate) fn intersect_state_is_valid(st: &StreamTableMeta) -> Result<bool, PgT
 
 /// Atomically apply the private count payload produced by the INTERSECT delta
 /// query. The caller applies the visible INSERT/DELETE rows in the same
-/// PostgreSQL transaction.
-pub(crate) fn apply_intersect_delta(st: &StreamTableMeta) -> Result<(), PgTrickleError> {
+/// PostgreSQL transaction. Return the number of public membership changes
+/// from the validation scan, including neither hidden nor stable-visible rows.
+pub(crate) fn apply_intersect_delta(st: &StreamTableMeta) -> Result<usize, PgTrickleError> {
     if !intersect_state_is_valid(st)? {
         return Err(PgTrickleError::InternalError(format!(
             "private INTERSECT state is missing or invalid for {}.{}",
@@ -240,13 +241,20 @@ pub(crate) fn apply_intersect_delta(st: &StreamTableMeta) -> Result<(), PgTrickl
         .collect::<Vec<_>>()
         .join(" AND ");
 
-    // nosemgrep: rust.spi.query.dynamic-format -- delta is a pg_temp-qualified numeric-ID name; its identifier is escaped.
-    let invalid_counts = Spi::get_one::<i64>(&format!(
-        "SELECT count(*)::bigint FROM {delta} \
-         WHERE __pgt_count_l < 0 OR __pgt_count_r < 0"
-    ))
-    .map_err(spi_error)?
-    .unwrap_or(0);
+    // nosemgrep: rust.spi.query.dynamic-format -- delta is a quoted, numeric-ID temp table.
+    let (invalid_counts, crossings) = Spi::get_two_with_args::<i64, i64>(
+        &format!(
+            "SELECT count(*) FILTER (WHERE __pgt_count_l < 0 OR __pgt_count_r < 0), \
+                    count(*) FILTER (WHERE __pgt_action IN ('I', 'D')) FROM {delta}"
+        ),
+        &[],
+    )
+    .map_err(spi_error)?;
+    let (Some(invalid_counts), Some(crossings)) = (invalid_counts, crossings) else {
+        return Err(PgTrickleError::InternalError(
+            "missing INTERSECT validation counts".into(),
+        ));
+    };
     // nosemgrep: rust.spi.query.dynamic-format -- delta is a pg_temp-qualified numeric-ID name; its identifier is escaped.
     let duplicate_ids = Spi::get_one::<i64>(&format!(
         "SELECT count(*)::bigint FROM ( \
@@ -301,7 +309,31 @@ pub(crate) fn apply_intersect_delta(st: &StreamTableMeta) -> Result<(), PgTrickl
            AND s.__pgt_row_id = d.__pgt_row_id AND {equality}"
     ))
     .map_err(spi_error)?;
-    Ok(())
+    usize::try_from(crossings)
+        .map_err(|_| PgTrickleError::InternalError("invalid INTERSECT delta count".into()))
+}
+
+/// Take the same target lock as MERGE before checking for observable empty
+/// statements. Even a disabled statement trigger is a reason to stay conservative.
+pub(crate) fn can_skip_empty_merge(
+    st: &StreamTableMeta,
+    quoted_table: &str,
+) -> Result<bool, PgTrickleError> {
+    // nosemgrep: rust.spi.run.dynamic-format -- schema and relation are separately quoted.
+    Spi::run(&format!(
+        "LOCK TABLE ONLY {quoted_table} IN ROW EXCLUSIVE MODE"
+    ))
+    .map_err(spi_error)?;
+    Spi::get_one_with_args::<bool>(
+        "SELECT c.relkind = 'r' AND NOT c.relhassubclass AND NOT c.relhasrules \
+                AND NOT c.relrowsecurity AND NOT EXISTS ( \
+                    SELECT 1 FROM pg_catalog.pg_trigger t WHERE t.tgrelid = c.oid \
+                      AND (t.tgtype & 1) = 0 AND (t.tgtype & 28) <> 0) \
+         FROM pg_catalog.pg_class c WHERE c.oid = $1 AND c.oid = pg_catalog.to_regclass($2)",
+        &[st.pgt_relid.into(), quoted_table.into()],
+    )
+    .map_err(spi_error)
+    .map(|eligible| eligible.unwrap_or(false))
 }
 
 /// Facts about a candidate state relation, used to refuse touching relations
