@@ -5,6 +5,8 @@
 //! and can only run in the full E2E harness (just test-e2e).
 
 mod e2e;
+#[path = "common/topk_capture.rs"]
+mod topk_capture;
 
 use e2e::E2eDb;
 use std::time::Duration;
@@ -4017,4 +4019,13 @@ async fn test_scheduler_reinitializes_non_superuser_view_without_crash_loop() {
             && !logs.contains("terminating any other active server processes"),
         "PostgreSQL logs must show no backend crash loop:\n{logs}"
     );
+}
+
+#[tokio::test]
+async fn test_scheduler_topk_downstream_capture() {
+    let db = E2eDb::new_on_postgres_db().await.with_extension().await;
+    configure_fast_scheduler(&db).await;
+    db.alter_system_set_and_wait("pg_trickle.parallel_refresh_mode", "off", "off")
+        .await;
+    topk_capture::assert_downstream_capture(&db, true).await;
 }
