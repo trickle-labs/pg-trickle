@@ -1,0 +1,98 @@
+{
+  "schema": "pg-trickle-test-invocation-v1",
+  "invocation_id": "0005-shard-2-isolated-e2e_mixed_mode_dag_tests-d4590a89",
+  "seq": 5,
+  "label": "shard-2-isolated-e2e_mixed_mode_dag_tests",
+  "runner": "nextest",
+  "run_id": "53295572780",
+  "run_attempt": "1",
+  "commit_sha": "d89cc40980d09176017375eb5b99ece5aa36113e",
+  "job_name": "e2e-sensitive-gate",
+  "command": [
+    "cargo",
+    "nextest",
+    "run",
+    "--profile",
+    "ci",
+    "--test",
+    "e2e_mixed_mode_dag_tests",
+    "--test-threads",
+    "1",
+    "--retries",
+    "0",
+    "-E",
+    "(test(=test_calculated_diff_leaf_auto_cascades_from_full_upstream) | test(=test_diamond_convergence_cascades_with_one_active_branch) | test(=test_diamond_convergence_cascades_while_other_branch_is_not_due) | test(=test_mixed_immediate_leaf) | test(=test_mixed_mode_alter_mid_pipeline)) & not test(/^e2e::oracle::/) & not test(/^dvm_fuzz::/)"
+  ],
+  "exit_code": 0,
+  "status": "ok",
+  "error": null,
+  "expected_targets": [],
+  "expected_cases": [],
+  "missing_expected_cases": [],
+  "allow_zero_tests": false,
+  "attempt": 1,
+  "junit_file": "0005-shard-2-isolated-e2e_mixed_mode_dag_tests-d4590a89.junit.xml",
+  "junit_sha256": "59e341d4146d45f53359b356c5870e26b3e5a8099cd0f600c749cbbac14ec080",
+  "counts": {
+    "tests": 5,
+    "passed": 5,
+    "failed": 0,
+    "errors": 0,
+    "skipped": 0,
+    "flaky_reruns": 0
+  },
+  "observed_cases": [
+    {
+      "id": "e2e_mixed_mode_dag_tests::test_calculated_diff_leaf_auto_cascades_from_full_upstream",
+      "classname": "pg_trickle::e2e_mixed_mode_dag_tests",
+      "name": "test_calculated_diff_leaf_auto_cascades_from_full_upstream",
+      "status": "passed",
+      "time": 6.278,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_mixed_mode_dag_tests::test_diamond_convergence_cascades_while_other_branch_is_not_due",
+      "classname": "pg_trickle::e2e_mixed_mode_dag_tests",
+      "name": "test_diamond_convergence_cascades_while_other_branch_is_not_due",
+      "status": "passed",
+      "time": 5.359,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_mixed_mode_dag_tests::test_diamond_convergence_cascades_with_one_active_branch",
+      "classname": "pg_trickle::e2e_mixed_mode_dag_tests",
+      "name": "test_diamond_convergence_cascades_with_one_active_branch",
+      "status": "passed",
+      "time": 7.497,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_mixed_mode_dag_tests::test_mixed_immediate_leaf",
+      "classname": "pg_trickle::e2e_mixed_mode_dag_tests",
+      "name": "test_mixed_immediate_leaf",
+      "status": "passed",
+      "time": 2.89,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_mixed_mode_dag_tests::test_mixed_mode_alter_mid_pipeline",
+      "classname": "pg_trickle::e2e_mixed_mode_dag_tests",
+      "name": "test_mixed_mode_alter_mid_pipeline",
+      "status": "passed",
+      "time": 2.884,
+      "attempts": [
+        "passed"
+      ]
+    }
+  ],
+  "started_at": "2027-01-02T12:48:44.053865+00:00",
+  "completed_at": "2027-01-02T12:49:12.520098+00:00"
+}

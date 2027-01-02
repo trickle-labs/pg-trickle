@@ -437,7 +437,25 @@ impl DeltaStage {
         prev_frontier: &Frontier,
         new_frontier: &Frontier,
     ) -> Result<Self, PgTrickleError> {
-        Self::prepare_inner(st, dependencies, prev_frontier, new_frontier, None)
+        let ids = st.upstream_ids(dependencies)?;
+        Self::prepare_with_ids(st, dependencies, prev_frontier, new_frontier, &ids)
+    }
+
+    pub(crate) fn prepare_with_ids(
+        st: &StreamTableMeta,
+        dependencies: &[StDependency],
+        prev_frontier: &Frontier,
+        new_frontier: &Frontier,
+        upstream_ids: &HashMap<u32, i64>,
+    ) -> Result<Self, PgTrickleError> {
+        Self::prepare_inner(
+            st,
+            dependencies,
+            prev_frontier,
+            new_frontier,
+            upstream_ids,
+            None,
+        )
     }
 
     pub(crate) fn prepare_centroid(
@@ -447,7 +465,15 @@ impl DeltaStage {
         new_frontier: &Frontier,
         nonce: u64,
     ) -> Result<Self, PgTrickleError> {
-        Self::prepare_inner(st, dependencies, prev_frontier, new_frontier, Some(nonce))
+        let ids = st.upstream_ids(dependencies)?;
+        Self::prepare_inner(
+            st,
+            dependencies,
+            prev_frontier,
+            new_frontier,
+            &ids,
+            Some(nonce),
+        )
     }
 
     fn prepare_inner(
@@ -455,6 +481,7 @@ impl DeltaStage {
         dependencies: &[StDependency],
         prev_frontier: &Frontier,
         new_frontier: &Frontier,
+        upstream_ids: &HashMap<u32, i64>,
         centroid_nonce: Option<u64>,
     ) -> Result<Self, PgTrickleError> {
         let owner = crate::refresh::stream_owner_name(st)?;
@@ -479,13 +506,14 @@ impl DeltaStage {
         for dependency in dependencies {
             let source_oid = dependency.source_relid.to_u32();
             let (buffer, prev_lsn, new_lsn) = if dependency.source_type == "STREAM_TABLE" {
-                let upstream_pgt_id = StreamTableMeta::pgt_id_for_relid(dependency.source_relid)
-                    .ok_or_else(|| PgTrickleError::CdcStateInvalid {
+                let upstream_pgt_id = upstream_ids.get(&source_oid).copied().ok_or_else(|| {
+                    PgTrickleError::CdcStateInvalid {
                         pgt_id: st.pgt_id,
                         source_name: format!("OID {source_oid}"),
                         buffer: "stream-table dependency".to_string(),
                         reason: "upstream stream table metadata is missing".to_string(),
-                    })?;
+                    }
+                })?;
                 let frontier_key = crate::version::FrontierSourceKey::StreamTable(upstream_pgt_id);
                 // The persistent buffer is the authoritative history for
                 // both (prev, new] and post-bound inverse reconstruction.

@@ -616,12 +616,31 @@ CREATE TABLE IF NOT EXISTS pgtrickle.pgt_refresh_history (
 );
 
 CREATE INDEX IF NOT EXISTS idx_hist_pgt_ts ON pgtrickle.pgt_refresh_history (pgt_id, data_timestamp);
+-- Both join baseline readers must inspect the newest qualifying refresh
+-- before checking its generation, strategy or plan identity (#1959).
+CREATE INDEX IF NOT EXISTS idx_hist_pgt_latest_change
+    ON pgtrickle.pgt_refresh_history (pgt_id, refresh_id DESC)
+    WHERE status = 'COMPLETED' AND action <> 'NO_DATA';
 -- PERF-1: Fast lookup by (pgt_id, start_time) for self-monitoring and scheduler_overhead queries.
 CREATE INDEX IF NOT EXISTS idx_hist_pgt_start ON pgtrickle.pgt_refresh_history (pgt_id, start_time);
 CREATE INDEX IF NOT EXISTS idx_hist_start_time
     ON pgtrickle.pgt_refresh_history (start_time, refresh_id);
 CREATE INDEX IF NOT EXISTS idx_hist_pgt_stats_window
     ON pgtrickle.pgt_refresh_history (pgt_id, start_time, status, action);
+
+-- Choose the latest eligible row before evaluating its proof.
+CREATE INDEX IF NOT EXISTS idx_hist_latest_baseline
+    ON pgtrickle.pgt_refresh_history (pgt_id, refresh_id DESC)
+    WHERE status = 'COMPLETED' AND action <> 'NO_DATA';
+
+-- Skip differential history when seeking the five most recent effective FULL
+-- samples. Keep the per-stream stats_reset_at cutoff in the query (#1875).
+CREATE INDEX IF NOT EXISTS idx_hist_pgt_completed_full
+    ON pgtrickle.pgt_refresh_history (pgt_id, refresh_id DESC)
+    WHERE status = 'COMPLETED'
+      AND end_time IS NOT NULL
+      AND (action = 'FULL' OR merge_strategy_used = 'FULL')
+      AND rows_inserted > 0;
 
 -- v0.73.0 PERF-001: Incremental summary table for refresh-history metrics.
 CREATE TABLE IF NOT EXISTS pgtrickle.pgt_refresh_summary (
@@ -714,7 +733,7 @@ CREATE TABLE IF NOT EXISTS pgtrickle.pgt_wal_receipts (
 );
 
 CREATE INDEX IF NOT EXISTS pgt_wal_receipts_pending_idx
-    ON pgtrickle.pgt_wal_receipts (source_relid, status, lsn, receipt_id);
+    ON pgtrickle.pgt_wal_receipts (source_relid, status, receipt_id);
 
 REVOKE ALL ON TABLE pgtrickle.pgt_wal_receipts FROM PUBLIC;
 SELECT pg_catalog.pg_extension_config_dump('pgtrickle.pgt_wal_receipts', '');

@@ -1,0 +1,8 @@
+{
+  "schema": "pg-trickle-test-report-manifest-v1",
+  "commit_sha": "62ffd67724963cb00cc6a4e58eaf0ffe533e2494",
+  "run_id": "53250898991",
+  "run_attempt": "1",
+  "job_name": "e2e-sensitive-gate",
+  "created_at": "2027-01-02T05:05:43.422418+00:00"
+}
