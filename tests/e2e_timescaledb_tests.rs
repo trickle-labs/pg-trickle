@@ -4836,8 +4836,13 @@ async fn test_timescaledb_chunk_rollover_ingest_refresh_smoke() {
 #[ignore = "requires pg_trickle_e2e_timescaledb image with timescaledb installed"]
 #[tokio::test]
 async fn test_timescaledb_legacy_buffer_without_capture_relid_recovers_on_refresh() {
-    let db = E2eDb::new().await.with_extension().await;
+    let db = E2eDb::new_dedicated().await.with_extension().await;
     setup_timescaledb(&db).await;
+    assert!(
+        db.wait_for_scheduler(std::time::Duration::from_secs(30))
+            .await,
+        "the dedicated legacy-recovery database must have a running scheduler"
+    );
     db.execute_seq(&[
         "CREATE SCHEMA lcr",
         "CREATE TABLE lcr.events (
@@ -4854,8 +4859,10 @@ async fn test_timescaledb_legacy_buffer_without_capture_relid_recovers_on_refres
 
     let q = "SELECT public.time_bucket(interval '1 day', ts) AS bucket, \
              count(*) AS cnt, sum(val) AS total FROM lcr.events GROUP BY 1";
-    db.create_st("lcr.cons_a", q, "1m", "DIFFERENTIAL").await;
-    db.create_st("lcr.cons_b", q, "1m", "DIFFERENTIAL").await;
+    db.create_st("lcr.cons_a", q, "1s", "DIFFERENTIAL").await;
+    db.create_st("lcr.cons_b", q, "1s", "DIFFERENTIAL").await;
+    db.execute("SELECT pgtrickle.pause_scheduler(ARRAY['lcr.cons_a', 'lcr.cons_b'])")
+        .await;
 
     // Advance cons_a slightly so consumers start at distinct frontiers, then
     // leave pending CDC for both.
@@ -4867,6 +4874,12 @@ async fn test_timescaledb_legacy_buffer_without_capture_relid_recovers_on_refres
 
     let h_oid = db.table_oid("lcr.events").await as i64;
     let buffer_tbl = db.change_buffer_table(h_oid).await;
+    let cons_a_frontier_before: Option<String> = db
+        .query_scalar(
+            "SELECT frontier::text FROM pgtrickle.pgt_stream_tables \
+             WHERE pgt_schema = 'lcr' AND pgt_name = 'cons_a'",
+        )
+        .await;
     let cons_b_frontier_before: Option<String> = db
         .query_scalar(
             "SELECT frontier::text FROM pgtrickle.pgt_stream_tables \
@@ -4888,27 +4901,69 @@ async fn test_timescaledb_legacy_buffer_without_capture_relid_recovers_on_refres
         &format!("ALTER TABLE {buffer_tbl} DROP COLUMN capture_relid"),
     ])
     .await;
-
-    // Consumer A must recover automatically on refresh without undefined-column failure.
-    db.refresh_st("lcr.cons_a").await;
-    let (action_a, status_a, _) = latest_refresh_action_and_status(&db, "lcr.cons_a").await;
-    assert_eq!(
-        (action_a.as_str(), status_a.as_str()),
-        ("REINITIALIZE", "COMPLETED"),
-        "legacy buffer without capture_relid must trigger protected recovery on refresh"
-    );
-    db.assert_st_matches_query("lcr.cons_a", q).await;
-
-    // Buffer now has capture_relid OID, and historical legacy rows keep NULL provenance.
-    let col_type: String = db
+    let legacy_capture_relid_exists: bool = db
         .query_scalar(&format!(
-            "SELECT pg_catalog.format_type(a.atttypid, a.atttypmod) \
-             FROM pg_catalog.pg_attribute a \
-             WHERE a.attrelid = '{buffer_tbl}'::pg_catalog.regclass \
-               AND a.attname = 'capture_relid' AND a.attnum > 0 AND NOT a.attisdropped"
+            "SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_attribute \
+             WHERE attrelid = '{buffer_tbl}'::pg_catalog.regclass \
+               AND attname = 'capture_relid' AND attnum > 0 AND NOT attisdropped)"
         ))
         .await;
-    assert_eq!(col_type, "oid", "rebuilt capture_relid must have type oid");
+    assert!(
+        !legacy_capture_relid_exists,
+        "the legacy buffer must lack capture_relid before scheduler recovery"
+    );
+    let cons_b_pending_before_a =
+        e2e::timescaledb::pending_cdc_identities(&db, "lcr.events", "lcr.cons_b").await;
+    assert!(
+        !cons_b_pending_before_a.is_empty(),
+        "the lagging consumer must own concrete committed CDC rows before recovery"
+    );
+
+    // The scheduled refresh must recover without undefined-column failure.
+    db.execute("SELECT pgtrickle.resume_scheduler(ARRAY['lcr.cons_a'])")
+        .await;
+    assert!(
+        db.wait_for_condition(
+            "scheduler recovery of legacy consumer A",
+            "SELECT EXISTS ( \
+                 SELECT 1 FROM pgtrickle.pgt_refresh_history h \
+                 JOIN pgtrickle.pgt_stream_tables st USING (pgt_id) \
+                 WHERE st.pgt_schema = 'lcr' AND st.pgt_name = 'cons_a' \
+                   AND h.initiated_by = 'SCHEDULER' \
+                   AND h.action = 'REINITIALIZE' AND h.status = 'COMPLETED' \
+             )",
+            std::time::Duration::from_secs(60),
+            std::time::Duration::from_millis(100),
+        )
+        .await,
+        "scheduler must perform protected recovery for the legacy buffer"
+    );
+    db.assert_st_matches_query("lcr.cons_a", q).await;
+    let cons_a_frontier_after: Option<String> = db
+        .query_scalar(
+            "SELECT frontier::text FROM pgtrickle.pgt_stream_tables \
+             WHERE pgt_schema = 'lcr' AND pgt_name = 'cons_a'",
+        )
+        .await;
+    assert_ne!(
+        cons_a_frontier_after, cons_a_frontier_before,
+        "scheduler recovery must advance the recovered consumer frontier"
+    );
+
+    // Buffer now has capture_relid OID, and historical legacy rows keep NULL provenance.
+    let col_type: Option<String> = db
+        .query_scalar(&format!(
+            "SELECT (SELECT pg_catalog.format_type(a.atttypid, a.atttypmod) \
+             FROM pg_catalog.pg_attribute a \
+             WHERE a.attrelid = '{buffer_tbl}'::pg_catalog.regclass \
+               AND a.attname = 'capture_relid' AND a.attnum > 0 AND NOT a.attisdropped)"
+        ))
+        .await;
+    assert_eq!(
+        col_type.as_deref(),
+        Some("oid"),
+        "rebuilt capture_relid must have type oid"
+    );
 
     let null_legacy_rows: i64 = db
         .query_scalar(&format!(
@@ -4943,34 +4998,89 @@ async fn test_timescaledb_legacy_buffer_without_capture_relid_recovers_on_refres
         cons_b_frontier_after_a, cons_b_frontier_before,
         "recovering cons_a must not advance sibling cons_b's frontier"
     );
-
-    // Consumer B recovers independently with exact results.
-    db.refresh_st("lcr.cons_b").await;
-    let (action_b, status_b, _) = latest_refresh_action_and_status(&db, "lcr.cons_b").await;
+    let cons_b_pending_after_a =
+        e2e::timescaledb::pending_cdc_identities(&db, "lcr.events", "lcr.cons_b").await;
     assert_eq!(
-        (action_b.as_str(), status_b.as_str()),
-        ("REINITIALIZE", "COMPLETED"),
-        "lagging sibling consumer must also recover conservatively"
+        cons_b_pending_after_a, cons_b_pending_before_a,
+        "cons_a recovery must preserve every CDC identity still owned by cons_b"
+    );
+
+    // Consumer B recovers independently through its own scheduled refresh.
+    db.execute("SELECT pgtrickle.resume_scheduler(ARRAY['lcr.cons_b'])")
+        .await;
+    assert!(
+        db.wait_for_condition(
+            "scheduler recovery of legacy consumer B",
+            "SELECT EXISTS ( \
+                 SELECT 1 FROM pgtrickle.pgt_refresh_history h \
+                 JOIN pgtrickle.pgt_stream_tables st USING (pgt_id) \
+                 WHERE st.pgt_schema = 'lcr' AND st.pgt_name = 'cons_b' \
+                   AND h.initiated_by = 'SCHEDULER' \
+                   AND h.action = 'REINITIALIZE' AND h.status = 'COMPLETED' \
+             )",
+            std::time::Duration::from_secs(60),
+            std::time::Duration::from_millis(100),
+        )
+        .await,
+        "scheduler must recover the lagging sibling consumer independently"
     );
     db.assert_st_matches_query("lcr.cons_b", q).await;
+    let cons_b_frontier_after: Option<String> = db
+        .query_scalar(
+            "SELECT frontier::text FROM pgtrickle.pgt_stream_tables \
+             WHERE pgt_schema = 'lcr' AND pgt_name = 'cons_b'",
+        )
+        .await;
+    assert_ne!(
+        cons_b_frontier_after, cons_b_frontier_before,
+        "independent scheduler recovery must advance the lagging consumer"
+    );
 
     // Subsequent healthy DML resumes DIFFERENTIAL for both consumers.
     db.execute("INSERT INTO lcr.events VALUES (5, '2026-03-04 10:00:00+00', 50)")
         .await;
-    db.refresh_st("lcr.cons_a").await;
-    db.refresh_st("lcr.cons_b").await;
-    assert_eq!(
-        latest_refresh_action_and_status(&db, "lcr.cons_a").await.0,
-        "DIFFERENTIAL"
-    );
-    assert_eq!(
-        latest_refresh_action_and_status(&db, "lcr.cons_b").await.0,
-        "DIFFERENTIAL"
-    );
+    let next_a_refresh_id: i64 = db
+        .query_scalar(
+            "SELECT COALESCE(MAX(h.refresh_id), 0) FROM pgtrickle.pgt_refresh_history h \
+             JOIN pgtrickle.pgt_stream_tables st USING (pgt_id) \
+             WHERE st.pgt_schema = 'lcr' AND st.pgt_name = 'cons_a'",
+        )
+        .await;
+    let next_b_refresh_id: i64 = db
+        .query_scalar(
+            "SELECT COALESCE(MAX(h.refresh_id), 0) FROM pgtrickle.pgt_refresh_history h \
+             JOIN pgtrickle.pgt_stream_tables st USING (pgt_id) \
+             WHERE st.pgt_schema = 'lcr' AND st.pgt_name = 'cons_b'",
+        )
+        .await;
+    for (name, after_refresh_id) in [("cons_a", next_a_refresh_id), ("cons_b", next_b_refresh_id)] {
+        let condition = format!(
+            "SELECT EXISTS ( \
+                 SELECT 1 FROM pgtrickle.pgt_refresh_history h \
+                 JOIN pgtrickle.pgt_stream_tables st USING (pgt_id) \
+                 WHERE st.pgt_schema = 'lcr' AND st.pgt_name = '{name}' \
+                   AND h.refresh_id > {after_refresh_id} \
+                   AND h.initiated_by = 'SCHEDULER' \
+                   AND h.action = 'DIFFERENTIAL' AND h.status = 'COMPLETED' \
+             )"
+        );
+        assert!(
+            db.wait_for_condition(
+                "scheduled differential maintenance after recovery",
+                &condition,
+                std::time::Duration::from_secs(60),
+                std::time::Duration::from_millis(100),
+            )
+            .await,
+            "healthy scheduler must resume differential maintenance for {name}"
+        );
+    }
     db.assert_st_matches_query("lcr.cons_a", q).await;
     db.assert_st_matches_query("lcr.cons_b", q).await;
 
     // Contradictory capture_relid type must fail closed instead of proceeding.
+    db.execute("SELECT pgtrickle.pause_scheduler(ARRAY['lcr.cons_a', 'lcr.cons_b'])")
+        .await;
     db.execute(&format!(
         "ALTER TABLE {buffer_tbl} ALTER COLUMN capture_relid TYPE text USING capture_relid::text"
     ))

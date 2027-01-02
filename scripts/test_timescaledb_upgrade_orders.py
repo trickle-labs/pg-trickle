@@ -102,6 +102,39 @@ class TimescaleDBUpgradeOrderTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "cannot read candidate pg_trickle version"):
                 upgrade_orders._candidate_version(Path(directory))
 
+    def test_candidate_upgrade_does_not_manually_rebuild_cdc(self) -> None:
+        qualification = object.__new__(upgrade_orders.QualificationRun)
+        qualification.sql = Mock(side_effect=["", "0.112.0", "0.112.0"])
+
+        qualification.upgrade_pg_trickle("0.112.0")
+
+        statements = [call.args[0] for call in qualification.sql.call_args_list]
+        self.assertEqual(
+            statements,
+            [
+                "ALTER EXTENSION pg_trickle UPDATE TO '0.112.0'",
+                "SELECT extversion FROM pg_extension WHERE extname = 'pg_trickle'",
+                "SELECT pgtrickle.version()",
+            ],
+        )
+        self.assertFalse(any("rebuild_cdc_triggers" in statement for statement in statements))
+
+    def test_pending_cdc_identities_are_scoped_to_consumer_frontier(self) -> None:
+        qualification = object.__new__(upgrade_orders.QualificationRun)
+        qualification.sql = Mock(side_effect=["19730", "s_h", "42|I|100|0/20|abcd"])
+
+        identities = qualification.pending_cdc_identities("slow")
+
+        self.assertEqual(identities, "42|I|100|0/20|abcd")
+        query = qualification.sql.call_args_list[2].args[0]
+        self.assertIn("c.change_id", query)
+        self.assertIn("c.source_xid::text", query)
+        self.assertIn("c.lsn::text", query)
+        self.assertIn("encode(c.__pgt_row_id, 'hex')", query)
+        self.assertIn("'19730'->>'lsn'", query)
+        self.assertIn("pgt_name = 'slow'", query)
+        self.assertNotIn("capture_relid", query)
+
     def test_capture_inventory_requires_expected_function_identity(self) -> None:
         inventory = (
             "16384|pg_trickle_cdc_s_h|17100|pgtrickle_changes|pg_trickle_cdc_fn_s_h|O|29;"
@@ -185,7 +218,11 @@ class TimescaleDBUpgradeOrderTests(unittest.TestCase):
             qualification.install_historical_pg_trickle = Mock()
             qualification.assert_exact = Mock()
             qualification.refresh = Mock(return_value="DIFFERENTIAL|COMPLETED")
-            qualification.state = Mock(return_value={"frontier_count": 2, "pending_buffer_rows": 1})
+            qualification.state = Mock(return_value={
+                "frontier_count": 2,
+                "pending_buffer_rows": 1,
+                "capture_relid_type": "missing",
+            })
 
             qualification.prepare_database(historical_package_dir)
 
@@ -257,6 +294,7 @@ class TimescaleDBUpgradeOrderTests(unittest.TestCase):
             "2",
             "19730|s_h",
             str(sum(action != "S" for action in action_rows)),
+            "missing",
             "19739|_timescaledb_internal|_hyper_1_1_chunk|19765|start|end|true;"
             "19749|_timescaledb_internal|_hyper_1_2_chunk|19749|start|end|false",
             "19730|pg_trickle_cdc_s_h|19804|pgtrickle_changes|pg_trickle_cdc_fn_s_h|O|29;"
@@ -269,6 +307,8 @@ class TimescaleDBUpgradeOrderTests(unittest.TestCase):
         state = qualification.state()
 
         self.assertEqual(state["pending_buffer_rows"], 1)
+        self.assertEqual(state["capture_relid_type"], "missing")
+        self.assertIsNone(state["legacy_null_capture_rows"])
         self.assertIn("WHERE action IS DISTINCT FROM 'S'", qualification.sql.call_args_list[5].args[0])
 
     def test_refresh_history_assertion_qualifies_joined_columns(self) -> None:
@@ -404,6 +444,7 @@ class TimescaleDBUpgradeOrderTests(unittest.TestCase):
             "frontier_count": 2,
             "frontier_nonnull_count": 2,
             "pending_buffer_rows": 3,
+            "capture_relid_type": "missing",
         }
         after_fast_reinit = {
             "consumer_reinit_state": "fast|false;slow|false",
@@ -411,6 +452,9 @@ class TimescaleDBUpgradeOrderTests(unittest.TestCase):
             "frontier_count": 2,
             "frontier_nonnull_count": 2,
             "pending_buffer_rows": 3,
+            "capture_relid_type": "oid",
+            "legacy_null_capture_rows": 1,
+            "source_discontinuity_markers": 1,
         }
         after_slow_reinit = {
             "consumer_reinit_state": "fast|false;slow|false",
@@ -431,6 +475,7 @@ class TimescaleDBUpgradeOrderTests(unittest.TestCase):
         qualification = object.__new__(upgrade_orders.QualificationRun)
         qualification.sql = Mock()
         qualification.state = Mock(side_effect=[before, after_fast_reinit, after_slow_reinit, after_catch_up])
+        qualification.pending_cdc_identities = Mock(return_value="101|I|42|0/10|abcd")
         qualification.gap_state = Mock(side_effect=[gap_before, gap_before, gap_after])
         qualification.refresh = Mock(side_effect=[
             "REINITIALIZE|COMPLETED|FULL|false|SCHEMA_CHANGED|DIFFERENTIAL|FULL|DIFFERENTIAL",
@@ -451,8 +496,13 @@ class TimescaleDBUpgradeOrderTests(unittest.TestCase):
                 "SELECT pgtrickle.resume_all()",
             ],
         )
-        self.assertEqual(evidence["after_fast_reinit"], after_fast_reinit)
-        self.assertEqual(evidence["after_slow_reinit"], after_slow_reinit)
+        self.assertEqual(evidence["consumer_recovery_order"], ["fast", "slow"])
+        self.assertEqual(evidence["after_first_reinit"], after_fast_reinit)
+        self.assertEqual(evidence["after_second_reinit"], after_slow_reinit)
+        self.assertEqual(
+            evidence["peer_cdc_identities_before_first_recovery"],
+            evidence["peer_cdc_identities_after_first_recovery"],
+        )
         self.assertEqual(evidence["after_catch_up"]["frontier_count"], 2)
         self.assertEqual(
             evidence["refreshes"]["upgrade_qual.fast"],
@@ -469,6 +519,67 @@ class TimescaleDBUpgradeOrderTests(unittest.TestCase):
             ["REINITIALIZE", "REINITIALIZE", ("FULL", "REINITIALIZE"), "DIFFERENTIAL", "DIFFERENTIAL", "FULL"],
         )
 
+    def test_catch_up_can_reinitialize_lagging_consumer_first(self) -> None:
+        before = {
+            "consumer_reinit_state": "fast|true;slow|false",
+            "consumer_state": "fast|1|19774|fast-query|ACTIVE|fast-frontier;slow|2|19817|slow-query|ACTIVE|slow-frontier",
+            "frontier_count": 2,
+            "frontier_nonnull_count": 2,
+            "pending_buffer_rows": 3,
+            "capture_relid_type": "missing",
+        }
+        after_first_reinit = {
+            **before,
+            "consumer_state": "fast|1|19774|fast-query|ACTIVE|fast-frontier;slow|2|19817|slow-query|ACTIVE|slow-caught-up",
+            "capture_relid_type": "oid",
+            "legacy_null_capture_rows": 1,
+            "source_discontinuity_markers": 1,
+        }
+        after_second_reinit = {
+            **after_first_reinit,
+            "consumer_reinit_state": "fast|false;slow|false",
+            "consumer_state": "fast|1|19774|fast-query|ACTIVE|fast-caught-up;slow|2|19817|slow-query|ACTIVE|slow-caught-up",
+        }
+        after_catch_up = {
+            **after_second_reinit,
+            "consumer_state": "fast|1|19774|fast-query|ACTIVE|fast-baseline;slow|2|19817|slow-query|ACTIVE|slow-baseline",
+            "pending_buffer_rows": 0,
+        }
+        gap_before = {"status": "ACTIVE", "needs_reinit": "false", "frontier": "gap-before"}
+        gap_after = {"status": "ACTIVE", "needs_reinit": "false", "frontier": "gap-after"}
+        qualification = object.__new__(upgrade_orders.QualificationRun)
+        qualification.sql = Mock()
+        qualification.state = Mock(
+            side_effect=[before, after_first_reinit, after_second_reinit, after_catch_up]
+        )
+        qualification.pending_cdc_identities = Mock(return_value="101|I|42|0/10|abcd")
+        qualification.gap_state = Mock(side_effect=[gap_before, gap_before, gap_after])
+        qualification.refresh = Mock(side_effect=[
+            "REINITIALIZE|COMPLETED|FULL|false|SCHEMA_CHANGED|DIFFERENTIAL|FULL|DIFFERENTIAL",
+            "REINITIALIZE|COMPLETED|FULL|false|SCHEMA_CHANGED|DIFFERENTIAL|FULL|DIFFERENTIAL",
+            "REINITIALIZE|COMPLETED|FULL|false|SCHEMA_CHANGED|AUTO|FULL|AUTO",
+            "DIFFERENTIAL|COMPLETED|merge|false|NULL|DIFFERENTIAL|DIFFERENTIAL|DIFFERENTIAL",
+            "DIFFERENTIAL|COMPLETED|merge|false|NULL|DIFFERENTIAL|DIFFERENTIAL|DIFFERENTIAL",
+            "FULL|COMPLETED|FULL|false|NULL|AUTO|FULL|AUTO",
+        ])
+        qualification.refresh_propagated = Mock(
+            return_value="DIFFERENTIAL|COMPLETED|merge|false|NULL|DIFFERENTIAL|DIFFERENTIAL"
+        )
+
+        evidence = qualification.catch_up_and_verify("slow")
+
+        self.assertEqual(evidence["consumer_recovery_order"], ["slow", "fast"])
+        self.assertEqual(evidence["after_first_reinit"], after_first_reinit)
+        self.assertEqual(evidence["after_second_reinit"], after_second_reinit)
+        self.assertEqual(
+            [call.args[0] for call in qualification.refresh.call_args_list[:2]],
+            ["upgrade_qual.slow", "upgrade_qual.fast"],
+        )
+        self.assertEqual(
+            evidence["peer_cdc_identities_before_first_recovery"],
+            evidence["peer_cdc_identities_after_first_recovery"],
+        )
+
     def test_catch_up_rejects_rollup_reinit_that_discards_slow_consumer_state(self) -> None:
         before = {
             "consumer_reinit_state": "fast|true;slow|false",
@@ -476,6 +587,7 @@ class TimescaleDBUpgradeOrderTests(unittest.TestCase):
             "frontier_count": 2,
             "frontier_nonnull_count": 2,
             "pending_buffer_rows": 3,
+            "capture_relid_type": "missing",
         }
         unsafe_after_fast_reinit = {
             "consumer_reinit_state": "fast|false;slow|false",
@@ -483,16 +595,20 @@ class TimescaleDBUpgradeOrderTests(unittest.TestCase):
             "frontier_count": 1,
             "frontier_nonnull_count": 1,
             "pending_buffer_rows": 0,
+            "capture_relid_type": "oid",
+            "legacy_null_capture_rows": 1,
+            "source_discontinuity_markers": 1,
         }
         qualification = object.__new__(upgrade_orders.QualificationRun)
         qualification.sql = Mock()
         qualification.state = Mock(side_effect=[before, unsafe_after_fast_reinit])
+        qualification.pending_cdc_identities = Mock(return_value="101|I|42|0/10|abcd")
         qualification.gap_state = Mock(
             return_value={"status": "ACTIVE", "needs_reinit": "true", "frontier": "gap-before"}
         )
         qualification.refresh = Mock(return_value="REINITIALIZE|COMPLETED")
 
-        with self.assertRaisesRegex(ValueError, "did not preserve the slow consumer's CDC"):
+        with self.assertRaisesRegex(ValueError, "did not preserve slow's frontier"):
             qualification.catch_up_and_verify()
 
         qualification.refresh.assert_called_once_with("upgrade_qual.fast", expected="REINITIALIZE")
@@ -504,6 +620,7 @@ class TimescaleDBUpgradeOrderTests(unittest.TestCase):
             "frontier_count": 2,
             "frontier_nonnull_count": 2,
             "pending_buffer_rows": 3,
+            "capture_relid_type": "missing",
         }
         after_fast_reinit = {
             "consumer_reinit_state": "fast|false;slow|false",
@@ -511,6 +628,9 @@ class TimescaleDBUpgradeOrderTests(unittest.TestCase):
             "frontier_count": 2,
             "frontier_nonnull_count": 2,
             "pending_buffer_rows": 3,
+            "capture_relid_type": "oid",
+            "legacy_null_capture_rows": 1,
+            "source_discontinuity_markers": 1,
         }
         after_slow_reinit = {
             "consumer_reinit_state": "fast|false;slow|false",
@@ -534,6 +654,7 @@ class TimescaleDBUpgradeOrderTests(unittest.TestCase):
             after_slow_reinit,
             missing_frontier_after_catch_up,
         ])
+        qualification.pending_cdc_identities = Mock(return_value="101|I|42|0/10|abcd")
         qualification.gap_state = Mock(side_effect=[
             {"status": "ACTIVE", "needs_reinit": "true", "frontier": "gap-before"},
             {"status": "ACTIVE", "needs_reinit": "true", "frontier": "gap-before"},
