@@ -3143,10 +3143,17 @@ pub(crate) fn classify_descendant_topology(
     continuity_proven: bool,
     rebuild_capture: bool,
 ) -> DescendantTopologyStatus {
-    if saved_kind == SourceKind::Unknown || current_kind == SourceKind::Unknown {
+    if current_kind == SourceKind::Unknown {
         return DescendantTopologyStatus::Invalidated {
             removed_oids,
             needs_cdc_rebuild: true,
+        };
+    }
+    // Old snapshots require protected recovery; healthy current capture can be reused.
+    if saved_kind == SourceKind::Unknown {
+        return DescendantTopologyStatus::Invalidated {
+            removed_oids,
+            needs_cdc_rebuild: rebuild_capture,
         };
     }
     if saved_kind != current_kind {
@@ -6792,6 +6799,21 @@ mod descendant_topology_unit_tests {
                 false,
                 true,
                 false
+            ),
+            DescendantTopologyStatus::Invalidated {
+                removed_oids: vec![],
+                needs_cdc_rebuild: false,
+            }
+        );
+        assert_eq!(
+            classify_descendant_topology(
+                SourceKind::Unknown,
+                hypertable,
+                vec![],
+                &[],
+                false,
+                false,
+                true
             ),
             DescendantTopologyStatus::Invalidated {
                 removed_oids: vec![],

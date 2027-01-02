@@ -1802,7 +1802,22 @@ async fn test_timescaledb_pending_capture_provenance_negative_controls() {
 
     // A current-format T marker remains authoritative under the old sentinel
     // path and independently requests protected recovery.
-    db.execute("SELECT pgtrickle.rebuild_cdc_triggers()").await;
+    let stable_name: String = db
+        .query_scalar(&format!(
+            "SELECT source_stable_name FROM pgtrickle.pgt_change_tracking \
+             WHERE source_relid = {source_oid}::oid"
+        ))
+        .await;
+    db.execute(&format!(
+        "DROP TRIGGER pg_trickle_cdc_{stable_name} ON thpn.readings"
+    ))
+    .await;
+    db.execute("INSERT INTO thpn.readings VALUES (5, '2026-03-01 14:00:00+00', 50)")
+        .await;
+    let rebuild_result: String = db
+        .query_scalar("SELECT pgtrickle.rebuild_cdc_triggers()")
+        .await;
+    assert_eq!(rebuild_result, "done");
     let pending_markers: i64 = db
         .query_scalar(&format!(
             "SELECT count(*) FROM {buffer} WHERE action = 'T' AND capture_relid = {source_oid}::oid"
