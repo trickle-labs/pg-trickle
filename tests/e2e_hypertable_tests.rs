@@ -239,61 +239,254 @@ async fn test_inheritance_multiple_consumers_frontiers_pending_cdc_recover() {
         .await;
     db.execute("ALTER TABLE public.mc_c1 NO INHERIT public.mc_src")
         .await;
-    let needs_reinit: Vec<bool> = sqlx::query_scalar(
-        "SELECT needs_reinit FROM pgtrickle.pgt_stream_tables
-          WHERE pgt_name IN ('mc_st1', 'mc_st2') ORDER BY pgt_name",
+
+    let (source_oid, child_oids): (i64, Vec<i64>) = sqlx::query_as(
+        "SELECT
+             'public.mc_src'::regclass::oid::bigint,
+             COALESCE(ARRAY(
+                 SELECT i.inhrelid::bigint FROM pg_catalog.pg_inherits i
+                  WHERE i.inhparent = 'public.mc_src'::regclass
+                  ORDER BY i.inhrelid
+             ), ARRAY[]::bigint[])",
+    )
+    .fetch_one(&db.pool)
+    .await
+    .unwrap();
+    let capture_fns: Vec<String> = sqlx::query_scalar(
+        "SELECT p.proname::text
+           FROM pg_catalog.pg_trigger t
+           JOIN pg_catalog.pg_proc p ON p.oid = t.tgfoid
+          WHERE t.tgrelid = 'public.mc_src'::regclass
+            AND t.tgname LIKE 'pg_trickle_cdc_%'
+            AND NOT t.tgisinternal
+          ORDER BY t.tgname",
     )
     .fetch_all(&db.pool)
     .await
     .unwrap();
-    assert_eq!(needs_reinit, [true, true]);
+    type ConsumerMetaRow = (
+        i64,
+        String,
+        String,
+        String,
+        Option<String>,
+        bool,
+        Option<String>,
+    );
+    let consumer_meta: Vec<ConsumerMetaRow> = sqlx::query_as(
+        "SELECT pgt_id, pgt_name, status, refresh_mode, effective_refresh_mode, needs_reinit, frontier::text
+           FROM pgtrickle.pgt_stream_tables
+          WHERE pgt_name IN ('mc_st1', 'mc_st2')
+          ORDER BY pgt_name",
+    )
+    .fetch_all(&db.pool)
+    .await
+    .unwrap();
+    assert_eq!(consumer_meta.len(), 2);
+    assert!(
+        consumer_meta[0].5,
+        "mc_st1 must require reinit after NO INHERIT"
+    );
+    assert!(
+        consumer_meta[1].5,
+        "mc_st2 must require reinit after NO INHERIT"
+    );
+    let st1_id = consumer_meta[0].0;
+    let st2_id = consumer_meta[1].0;
+    let st1_effective_mode = consumer_meta[0].4.clone();
+    let st2_effective_mode = consumer_meta[1].4.clone();
+    let st1_frontier_before = consumer_meta[0].6.clone();
+    let st2_frontier_before = consumer_meta[1].6.clone();
+    let pending_before_recovery = e2e::timescaledb::pending_buffer_rows(&db, "public.mc_src").await;
+    assert!(
+        pending_before_recovery > 0,
+        "shared CDC buffer must retain pending events before protected recovery"
+    );
 
-    // A rolled-back protected refresh must leave both consumers pending reinitialization.
+    // Record exact CDC buffer rows visible before recovery (actions, LSNs, source_xids).
+    let buffer_table = db.change_buffer_table(source_oid).await;
+    let cdc_rows_summary: Vec<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "SELECT format('change_id=%s action=%s lsn=%s xid=%s', change_id, action, lsn, source_xid)
+           FROM {buffer_table}
+          ORDER BY lsn, change_id"
+    )))
+    .fetch_all(&db.pool)
+    .await
+    .unwrap_or_default();
+
+    let history_before_abort: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM pgtrickle.pgt_refresh_history
+          WHERE pgt_id = $1 AND status = 'COMPLETED'",
+    )
+    .bind(st1_id)
+    .fetch_one(&db.pool)
+    .await
+    .unwrap();
+
+    // A rolled-back protected refresh must leave both consumers pending reinitialization,
+    // without advancing mc_st1's frontier or durably committing refresh history.
     let mut tx = db.pool.begin().await.unwrap();
     sqlx::query("SELECT pgtrickle.refresh_stream_table('mc_st1')")
         .execute(&mut *tx)
         .await
         .unwrap();
     tx.rollback().await.unwrap();
-    let needs_reinit_after_rollback: Vec<bool> = sqlx::query_scalar(
-        "SELECT needs_reinit FROM pgtrickle.pgt_stream_tables
-          WHERE pgt_name IN ('mc_st1', 'mc_st2') ORDER BY pgt_name",
+    let after_abort: Vec<(String, bool, Option<String>)> = sqlx::query_as(
+        "SELECT pgt_name, needs_reinit, frontier::text
+           FROM pgtrickle.pgt_stream_tables
+          WHERE pgt_name IN ('mc_st1', 'mc_st2')
+          ORDER BY pgt_name",
     )
     .fetch_all(&db.pool)
     .await
     .unwrap();
-    assert_eq!(needs_reinit_after_rollback, [true, true]);
+    assert!(
+        after_abort[0].1,
+        "mc_st1 must stay needs_reinit after aborted recovery"
+    );
+    assert!(
+        after_abort[1].1,
+        "mc_st2 must stay needs_reinit after aborted recovery"
+    );
+    assert_eq!(
+        after_abort[0].2, st1_frontier_before,
+        "mc_st1 frontier must not advance on aborted recovery"
+    );
+    assert_eq!(
+        after_abort[1].2, st2_frontier_before,
+        "mc_st2 frontier must not advance on aborted recovery"
+    );
+    let history_after_abort: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM pgtrickle.pgt_refresh_history
+          WHERE pgt_id = $1 AND status = 'COMPLETED'",
+    )
+    .bind(st1_id)
+    .fetch_one(&db.pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        history_after_abort, history_before_abort,
+        "aborted recovery must not commit a COMPLETED refresh_history row"
+    );
 
+    // Recover first consumer (mc_st1) while peer (mc_st2) remains behind.
     db.refresh_st("mc_st1").await;
-    db.refresh_st("mc_st2").await;
-    for st_name in ["mc_st1", "mc_st2"] {
-        let (action, status, needs_reinit): (String, String, bool) = sqlx::query_as(
-            "SELECT h.action, h.status, s.needs_reinit
-               FROM pgtrickle.pgt_stream_tables s
-               JOIN LATERAL (
-                   SELECT action, status FROM pgtrickle.pgt_refresh_history
-                    WHERE pgt_id = s.pgt_id ORDER BY refresh_id DESC LIMIT 1
-               ) h ON true
-              WHERE s.pgt_name = $1",
-        )
-        .bind(st_name)
-        .fetch_one(&db.pool)
-        .await
-        .unwrap();
-        assert!(
-            matches!(action.as_str(), "REINITIALIZE" | "FULL"),
-            "{st_name} must consume topology changes through protected recovery, got {action}"
-        );
-        assert_eq!(status, "COMPLETED");
-        assert!(!needs_reinit);
-    }
+    let (st1_refresh_id, st1_action, st1_status, st1_vis_xid, st1_needs_reinit, st1_frontier_after): (
+        i64,
+        String,
+        String,
+        Option<String>,
+        bool,
+        Option<String>,
+    ) = sqlx::query_as(
+        "SELECT h.refresh_id, h.action, h.status, h.visibility_xid::text, s.needs_reinit, s.frontier::text
+           FROM pgtrickle.pgt_stream_tables s
+           JOIN LATERAL (
+               SELECT refresh_id, action, status, visibility_xid
+                 FROM pgtrickle.pgt_refresh_history
+                WHERE pgt_id = s.pgt_id
+                ORDER BY refresh_id DESC
+                LIMIT 1
+           ) h ON true
+          WHERE s.pgt_name = 'mc_st1'",
+    )
+    .fetch_one(&db.pool)
+    .await
+    .unwrap();
+    assert!(
+        matches!(st1_action.as_str(), "REINITIALIZE" | "FULL"),
+        "mc_st1 must consume topology changes through protected recovery, got {st1_action}"
+    );
+    assert_eq!(st1_status, "COMPLETED");
+    assert!(
+        !st1_needs_reinit,
+        "mc_st1 must clear needs_reinit after protected recovery"
+    );
+    assert!(
+        st1_vis_xid.is_some(),
+        "mc_st1 completed recovery must record stable visibility_xid"
+    );
     db.assert_st_matches_query(
         "mc_st1",
         "SELECT grp, SUM(val) AS s FROM public.mc_src GROUP BY grp",
     )
     .await;
+
+    // Peer (mc_st2) must remain untouched while behind, and shared CDC must keep its events.
+    let (st2_mid_needs_reinit, st2_mid_frontier): (bool, Option<String>) = sqlx::query_as(
+        "SELECT needs_reinit, frontier::text
+           FROM pgtrickle.pgt_stream_tables
+          WHERE pgt_name = 'mc_st2'",
+    )
+    .fetch_one(&db.pool)
+    .await
+    .unwrap();
+    assert!(
+        st2_mid_needs_reinit,
+        "peer mc_st2 must remain needs_reinit while only mc_st1 recovered"
+    );
+    assert_eq!(
+        st2_mid_frontier, st2_frontier_before,
+        "peer mc_st2 frontier must remain unchanged when mc_st1 recovers"
+    );
+    let pending_while_peer_behind =
+        e2e::timescaledb::pending_buffer_rows(&db, "public.mc_src").await;
+    assert!(
+        pending_while_peer_behind > 0,
+        "shared CDC cleanup must retain pending events required by lagging peer mc_st2"
+    );
+
+    // Recover peer consumer (mc_st2).
+    db.refresh_st("mc_st2").await;
+    let (st2_refresh_id, st2_action, st2_status, st2_vis_xid, st2_needs_reinit, st2_frontier_after): (
+        i64,
+        String,
+        String,
+        Option<String>,
+        bool,
+        Option<String>,
+    ) = sqlx::query_as(
+        "SELECT h.refresh_id, h.action, h.status, h.visibility_xid::text, s.needs_reinit, s.frontier::text
+           FROM pgtrickle.pgt_stream_tables s
+           JOIN LATERAL (
+               SELECT refresh_id, action, status, visibility_xid
+                 FROM pgtrickle.pgt_refresh_history
+                WHERE pgt_id = s.pgt_id
+                ORDER BY refresh_id DESC
+                LIMIT 1
+           ) h ON true
+          WHERE s.pgt_name = 'mc_st2'",
+    )
+    .fetch_one(&db.pool)
+    .await
+    .unwrap();
+    assert!(
+        matches!(st2_action.as_str(), "REINITIALIZE" | "FULL"),
+        "mc_st2 must consume topology changes through protected recovery, got {st2_action}"
+    );
+    assert_eq!(st2_status, "COMPLETED");
+    assert!(
+        !st2_needs_reinit,
+        "mc_st2 must clear needs_reinit after protected recovery"
+    );
+    assert!(
+        st2_vis_xid.is_some(),
+        "mc_st2 completed recovery must record stable visibility_xid"
+    );
     db.assert_st_matches_query("mc_st2", "SELECT id, grp, val FROM public.mc_src")
         .await;
+
+    eprintln!(
+        "pgt_pr1890_recovery_observation source_oid={source_oid} child_oids={child_oids:?} \
+         buffer_table={buffer_table} capture_fns={capture_fns:?} \
+         st1_id={st1_id} st1_mode={st1_effective_mode:?} st2_id={st2_id} st2_mode={st2_effective_mode:?} \
+         st1_frontier_before={st1_frontier_before:?} st1_frontier_after={st1_frontier_after:?} \
+         st2_frontier_before={st2_frontier_before:?} st2_frontier_after={st2_frontier_after:?} \
+         st1_refresh_id={st1_refresh_id} st1_action={st1_action} st1_vis_xid={st1_vis_xid:?} \
+         st2_refresh_id={st2_refresh_id} st2_action={st2_action} st2_vis_xid={st2_vis_xid:?} \
+         pending_before={pending_before_recovery} pending_mid={pending_while_peer_behind} \
+         cdc_rows={cdc_rows_summary:?}"
+    );
 
     db.execute("INSERT INTO public.mc_c2 VALUES (6, 'y', 13)")
         .await;
