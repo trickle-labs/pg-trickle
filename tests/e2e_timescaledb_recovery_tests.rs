@@ -1003,3 +1003,382 @@ async fn test_timescaledb_topology_metadata_scales_with_chunks_and_consumers() {
             .expect("finish TimescaleDB scaling report");
     }
 }
+
+async fn dump_pending_cdc_rows(
+    db: &E2eDb,
+    source_relation: &str,
+) -> Vec<(i64, String, Option<i64>, String, String)> {
+    let source_oid = db.table_oid(source_relation).await as i64;
+    let buffer = db.change_buffer_table(source_oid).await;
+    sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        "SELECT change_id, action::text, capture_relid::bigint, \
+                COALESCE(source_xid::text, ''), lsn::text \
+         FROM {buffer} ORDER BY change_id"
+    )))
+    .fetch_all(&db.pool)
+    .await
+    .expect("query pending CDC rows")
+}
+
+async fn logical_chunk_oids(db: &E2eDb, schema: &str, table: &str) -> Vec<(i64, String, String)> {
+    sqlx::query_as(
+        "SELECT c.oid::bigint, ch.range_start::text, ch.range_end::text \
+         FROM timescaledb_information.chunks ch \
+         JOIN pg_catalog.pg_class c ON c.relname = ch.chunk_name \
+         JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
+                                       AND n.nspname = ch.chunk_schema \
+         WHERE ch.hypertable_schema = $1 AND ch.hypertable_name = $2 \
+         ORDER BY ch.range_start",
+    )
+    .bind(schema)
+    .bind(table)
+    .fetch_all(&db.pool)
+    .await
+    .expect("query logical chunk OIDs")
+}
+
+async fn latest_refresh_detail(db: &E2eDb, name: &str) -> (i64, String, String, Option<String>) {
+    sqlx::query_as(
+        "SELECT h.refresh_id, h.action, h.status, h.visibility_xid::text \
+         FROM pgtrickle.pgt_refresh_history h \
+         JOIN pgtrickle.pgt_stream_tables st USING (pgt_id) \
+         WHERE st.pgt_schema || '.' || st.pgt_name = $1 OR st.pgt_name = $1 \
+         ORDER BY h.refresh_id DESC LIMIT 1",
+    )
+    .bind(name)
+    .fetch_one(&db.pool)
+    .await
+    .unwrap_or_else(|error| panic!("read latest refresh detail for {name}: {error}"))
+}
+
+#[ignore = "requires pg_trickle_e2e_timescaledb image with TimescaleDB and Docker access"]
+#[tokio::test]
+async fn test_timescaledb_transient_historical_chunk_no_ghost_row() {
+    let db = E2eDb::new_dedicated().await.with_extension().await;
+    setup_timescaledb(&db).await;
+
+    db.execute_seq(&[
+        "CREATE SCHEMA thc",
+        "CREATE TABLE thc.readings ( \
+             id INT NOT NULL, \
+             ts TIMESTAMPTZ NOT NULL, \
+             device INT NOT NULL, \
+             v INT NOT NULL, \
+             PRIMARY KEY (id, ts) \
+         )",
+        "SELECT create_hypertable('thc.readings', by_range('ts', INTERVAL '1 day'))",
+        "INSERT INTO thc.readings VALUES \
+             (1, '2026-03-01 10:00:00+00', 1, 10), \
+             (2, '2026-03-02 10:00:00+00', 1, 20)",
+    ])
+    .await;
+
+    let query = "SELECT public.time_bucket(interval '1 day', ts) AS bucket, count(*) AS n \
+                 FROM thc.readings GROUP BY 1";
+    db.create_st("thc.summary", query, "1h", "DIFFERENTIAL")
+        .await;
+    e2e::timescaledb::assert_matches_query(&db, "thc.summary", query).await;
+
+    let source_oid: i64 = db
+        .query_scalar("SELECT 'thc.readings'::regclass::oid::bigint")
+        .await;
+    let initial_chunks = logical_chunk_oids(&db, "thc", "readings").await;
+    let (_, _, frontier_before) = stream_state(&db, "thc.summary").await;
+    eprintln!(
+        "TRANSIENT_CHUNK_DIAG phase=initial source_oid={source_oid} \
+         chunks={initial_chunks:?} frontier={frontier_before:?}"
+    );
+
+    // G01: Historical chunk created by INSERT and removed via drop_chunks before refresh.
+    db.execute("INSERT INTO thc.readings VALUES (401, '2020-01-01 00:00:00+00', 1, 5)")
+        .await;
+    let chunks_with_transient = logical_chunk_oids(&db, "thc", "readings").await;
+    let transient_oid = chunks_with_transient
+        .iter()
+        .find(|(oid, _, _)| !initial_chunks.iter().any(|(i, _, _)| i == oid))
+        .map(|(oid, _, _)| *oid)
+        .expect("INSERT into 2020-01-01 must create a new historical chunk");
+    let cdc_before_drop = dump_pending_cdc_rows(&db, "thc.readings").await;
+    eprintln!(
+        "TRANSIENT_CHUNK_DIAG phase=after_insert transient_oid={transient_oid} \
+         cdc_before_drop={cdc_before_drop:?}"
+    );
+    assert!(
+        cdc_before_drop
+            .iter()
+            .any(|(_, action, cap, _, _)| action == "I" && *cap == Some(transient_oid)),
+        "expected captured INSERT for transient chunk {transient_oid}"
+    );
+
+    // Remove the exact historical chunk before the consumer refreshes.
+    db.execute(
+        "SELECT drop_chunks('thc.readings', older_than => TIMESTAMPTZ '2021-01-01 00:00:00+00')",
+    )
+    .await;
+    let chunks_after_drop = logical_chunk_oids(&db, "thc", "readings").await;
+    assert!(
+        !chunks_after_drop
+            .iter()
+            .any(|(oid, _, _)| *oid == transient_oid),
+        "transient chunk {transient_oid} must be absent after drop_chunks"
+    );
+    let cdc_after_drop = dump_pending_cdc_rows(&db, "thc.readings").await;
+    eprintln!(
+        "TRANSIENT_CHUNK_DIAG phase=after_drop chunks={chunks_after_drop:?} \
+         cdc_after_drop={cdc_after_drop:?}"
+    );
+
+    db.refresh_st("thc.summary").await;
+    let (refresh_id, action, status, visibility_xid) =
+        latest_refresh_detail(&db, "thc.summary").await;
+    let (_, _, frontier_after) = stream_state(&db, "thc.summary").await;
+    let actual_rows: Vec<(String, i64)> =
+        sqlx::query_as("SELECT bucket::text, n FROM thc.summary ORDER BY 1")
+            .fetch_all(&db.pool)
+            .await
+            .unwrap();
+    let expected_rows: Vec<(String, i64)> = sqlx::query_as(
+        "SELECT public.time_bucket(interval '1 day', ts)::text, count(*) \
+         FROM thc.readings GROUP BY 1 ORDER BY 1",
+    )
+    .fetch_all(&db.pool)
+    .await
+    .unwrap();
+    eprintln!(
+        "TRANSIENT_CHUNK_DIAG phase=after_refresh refresh_id={refresh_id} \
+         action={action} status={status} visibility_xid={visibility_xid:?} \
+         frontier_after={frontier_after:?} expected={expected_rows:?} actual={actual_rows:?}"
+    );
+    assert_eq!(
+        actual_rows, expected_rows,
+        "G01: transient historical chunk must not leave a ghost row"
+    );
+
+    // G15: Subsequent healthy rollover stays DIFFERENTIAL.
+    db.execute("INSERT INTO thc.readings VALUES (3, '2026-03-03 10:00:00+00', 1, 30)")
+        .await;
+    db.refresh_st("thc.summary").await;
+    assert_eq!(
+        refresh_action(&db, "thc.summary").await,
+        ("DIFFERENTIAL".to_owned(), "COMPLETED".to_owned()),
+        "G15: healthy rollover after recovery must resume DIFFERENTIAL"
+    );
+    e2e::timescaledb::assert_matches_query(&db, "thc.summary", query).await;
+
+    // G02 + G05: Multiple transient chunks with INSERT/UPDATE/DELETE history.
+    db.execute_seq(&[
+        "INSERT INTO thc.readings VALUES (501, '2019-01-01 00:00:00+00', 1, 1)",
+        "UPDATE thc.readings SET v = 2 WHERE id = 501 AND ts = '2019-01-01 00:00:00+00'",
+        "INSERT INTO thc.readings VALUES (502, '2019-06-01 00:00:00+00', 1, 3)",
+        "DELETE FROM thc.readings WHERE id = 502 AND ts = '2019-06-01 00:00:00+00'",
+        "SELECT drop_chunks('thc.readings', older_than => TIMESTAMPTZ '2021-01-01 00:00:00+00')",
+    ])
+    .await;
+    db.refresh_st("thc.summary").await;
+    e2e::timescaledb::assert_matches_query(&db, "thc.summary", query).await;
+
+    // G06: Rolled-back creation leaves no ghost.
+    db.execute_seq(&[
+        "BEGIN",
+        "INSERT INTO thc.readings VALUES (601, '2018-01-01 00:00:00+00', 1, 9)",
+        "ROLLBACK",
+    ])
+    .await;
+    db.refresh_st("thc.summary").await;
+    e2e::timescaledb::assert_matches_query(&db, "thc.summary", query).await;
+
+    // G07: Rolled-back removal preserves surviving historical contribution.
+    db.execute("INSERT INTO thc.readings VALUES (701, '2022-01-01 00:00:00+00', 1, 7)")
+        .await;
+    db.refresh_st("thc.summary").await;
+    assert_eq!(
+        refresh_action(&db, "thc.summary").await,
+        ("DIFFERENTIAL".to_owned(), "COMPLETED".to_owned()),
+        "G08: surviving late historical chunk must maintain differentially"
+    );
+    db.execute_seq(&[
+        "BEGIN",
+        "SELECT drop_chunks('thc.readings', older_than => TIMESTAMPTZ '2023-01-01 00:00:00+00')",
+        "ROLLBACK",
+    ])
+    .await;
+    db.refresh_st("thc.summary").await;
+    e2e::timescaledb::assert_matches_query(&db, "thc.summary", query).await;
+
+    // G11: Removed transient chunk followed by a new surviving historical chunk.
+    db.execute_seq(&[
+        "INSERT INTO thc.readings VALUES (801, '2017-01-01 00:00:00+00', 1, 1)",
+        "SELECT drop_chunks('thc.readings', older_than => TIMESTAMPTZ '2018-01-01 00:00:00+00')",
+        "INSERT INTO thc.readings VALUES (802, '2022-02-01 00:00:00+00', 1, 2)",
+    ])
+    .await;
+    db.refresh_st("thc.summary").await;
+    e2e::timescaledb::assert_matches_query(&db, "thc.summary", query).await;
+    db.execute("INSERT INTO thc.readings VALUES (803, '2026-03-04 10:00:00+00', 1, 40)")
+        .await;
+    db.refresh_st("thc.summary").await;
+    assert_eq!(
+        refresh_action(&db, "thc.summary").await,
+        ("DIFFERENTIAL".to_owned(), "COMPLETED".to_owned()),
+        "G15: healthy rollover after G11 must stay DIFFERENTIAL"
+    );
+    e2e::timescaledb::assert_matches_query(&db, "thc.summary", query).await;
+}
+
+#[ignore = "requires pg_trickle_e2e_timescaledb image with TimescaleDB and Docker access"]
+#[tokio::test]
+async fn test_timescaledb_transient_chunk_autonomous_retention_policy() {
+    let db = E2eDb::new_dedicated().await.with_extension().await;
+    setup_timescaledb(&db).await;
+
+    db.execute_seq(&[
+        "CREATE SCHEMA thca",
+        "CREATE TABLE thca.readings ( \
+             id INT NOT NULL, \
+             ts TIMESTAMPTZ NOT NULL, \
+             device INT NOT NULL, \
+             v INT NOT NULL, \
+             PRIMARY KEY (id, ts) \
+         )",
+        "SELECT create_hypertable('thca.readings', by_range('ts', INTERVAL '1 day'))",
+        "INSERT INTO thca.readings VALUES (1, '2026-03-01 10:00:00+00', 1, 10)",
+    ])
+    .await;
+
+    let query = "SELECT public.time_bucket(interval '1 day', ts) AS bucket, count(*) AS n \
+                 FROM thca.readings GROUP BY 1";
+    db.create_st("thca.summary", query, "1h", "DIFFERENTIAL")
+        .await;
+    e2e::timescaledb::assert_matches_query(&db, "thca.summary", query).await;
+
+    db.execute("INSERT INTO thca.readings VALUES (401, '2020-01-01 00:00:00+00', 1, 5)")
+        .await;
+    let job_id: i32 = db
+        .query_scalar(
+            "SELECT add_retention_policy('thca.readings', drop_after => interval '3 years', \
+             schedule_interval => interval '1 second')",
+        )
+        .await;
+    let ran = db
+        .wait_for_condition(
+            "autonomous retention policy removes transient historical chunk",
+            &format!(
+                "SELECT COALESCE((SELECT total_successes FROM timescaledb_information.job_stats \
+                 WHERE job_id = {job_id}), 0) >= 1"
+            ),
+            std::time::Duration::from_secs(30),
+            std::time::Duration::from_millis(200),
+        )
+        .await;
+    assert!(
+        ran,
+        "autonomous retention policy job_id={job_id} did not execute"
+    );
+    let gone: bool = db
+        .query_scalar("SELECT NOT EXISTS (SELECT 1 FROM thca.readings WHERE id = 401)")
+        .await;
+    assert!(gone, "autonomous retention policy must remove 2020 row");
+    db.execute("SELECT remove_retention_policy('thca.readings')")
+        .await;
+
+    db.refresh_st("thca.summary").await;
+    e2e::timescaledb::assert_matches_query(&db, "thca.summary", query).await;
+
+    db.execute("INSERT INTO thca.readings VALUES (2, '2026-03-02 10:00:00+00', 1, 20)")
+        .await;
+    db.refresh_st("thca.summary").await;
+    assert_eq!(
+        refresh_action(&db, "thca.summary").await,
+        ("DIFFERENTIAL".to_owned(), "COMPLETED".to_owned())
+    );
+    e2e::timescaledb::assert_matches_query(&db, "thca.summary", query).await;
+}
+
+#[ignore = "requires pg_trickle_e2e_timescaledb image with TimescaleDB and Docker access"]
+#[tokio::test]
+async fn test_timescaledb_transient_chunk_multi_consumer_frontiers() {
+    let db = E2eDb::new_dedicated().await.with_extension().await;
+    setup_timescaledb(&db).await;
+
+    db.execute_seq(&[
+        "CREATE SCHEMA thcm",
+        "CREATE TABLE thcm.readings ( \
+             id INT NOT NULL, \
+             ts TIMESTAMPTZ NOT NULL, \
+             device INT NOT NULL, \
+             v INT NOT NULL, \
+             PRIMARY KEY (id, ts) \
+         )",
+        "SELECT create_hypertable('thcm.readings', by_range('ts', INTERVAL '1 day'))",
+        "INSERT INTO thcm.readings VALUES (1, '2026-03-01 10:00:00+00', 1, 10)",
+    ])
+    .await;
+
+    let query = "SELECT public.time_bucket(interval '1 day', ts) AS bucket, count(*) AS n \
+                 FROM thcm.readings GROUP BY 1";
+    db.create_st("thcm.fast", query, "1h", "DIFFERENTIAL").await;
+    db.create_st("thcm.slow", query, "1h", "DIFFERENTIAL").await;
+    e2e::timescaledb::assert_matches_query(&db, "thcm.fast", query).await;
+    e2e::timescaledb::assert_matches_query(&db, "thcm.slow", query).await;
+
+    // Advance only consumer A while consumer B lags behind.
+    db.execute("INSERT INTO thcm.readings VALUES (2, '2026-03-02 10:00:00+00', 1, 20)")
+        .await;
+    db.refresh_st("thcm.fast").await;
+    let (_, _, slow_frontier_before) = stream_state(&db, "thcm.slow").await;
+    assert!(
+        e2e::timescaledb::pending_buffer_rows(&db, "thcm.readings").await > 0,
+        "shared CDC required by lagging consumer must remain present"
+    );
+
+    // G09: Create and remove a transient historical chunk.
+    db.execute_seq(&[
+        "INSERT INTO thcm.readings VALUES (401, '2020-01-01 00:00:00+00', 1, 5)",
+        "SELECT drop_chunks('thcm.readings', older_than => TIMESTAMPTZ '2021-01-01 00:00:00+00')",
+    ])
+    .await;
+    db.refresh_st("thcm.fast").await;
+    e2e::timescaledb::assert_matches_query(&db, "thcm.fast", query).await;
+
+    let (_, _, slow_frontier_after_fast) = stream_state(&db, "thcm.slow").await;
+    assert_eq!(
+        slow_frontier_after_fast, slow_frontier_before,
+        "G09: recovering fast consumer must not advance slow consumer frontier"
+    );
+    assert!(
+        e2e::timescaledb::pending_buffer_rows(&db, "thcm.readings").await > 0,
+        "G09: slow consumer CDC obligations must remain after fast recovery"
+    );
+
+    db.refresh_st("thcm.slow").await;
+    e2e::timescaledb::assert_matches_query(&db, "thcm.slow", query).await;
+
+    // G10: Reversed consumer recovery order (slow recovers before fast).
+    db.execute_seq(&[
+        "INSERT INTO thcm.readings VALUES (402, '2020-02-01 00:00:00+00', 1, 6)",
+        "SELECT drop_chunks('thcm.readings', older_than => TIMESTAMPTZ '2021-01-01 00:00:00+00')",
+    ])
+    .await;
+    let (_, _, fast_frontier_before) = stream_state(&db, "thcm.fast").await;
+    db.refresh_st("thcm.slow").await;
+    e2e::timescaledb::assert_matches_query(&db, "thcm.slow", query).await;
+    let (_, _, fast_frontier_after_slow) = stream_state(&db, "thcm.fast").await;
+    assert_eq!(
+        fast_frontier_after_slow, fast_frontier_before,
+        "G10: recovering slow consumer must not advance fast consumer frontier"
+    );
+    db.refresh_st("thcm.fast").await;
+    e2e::timescaledb::assert_matches_query(&db, "thcm.fast", query).await;
+
+    // G15: Both consumers resume DIFFERENTIAL.
+    db.execute("INSERT INTO thcm.readings VALUES (3, '2026-03-03 10:00:00+00', 1, 30)")
+        .await;
+    for st in ["thcm.fast", "thcm.slow"] {
+        db.refresh_st(st).await;
+        assert_eq!(
+            refresh_action(&db, st).await,
+            ("DIFFERENTIAL".to_owned(), "COMPLETED".to_owned())
+        );
+        e2e::timescaledb::assert_matches_query(&db, st, query).await;
+    }
+}

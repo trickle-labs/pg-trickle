@@ -28092,6 +28092,42 @@
       "observed_light_s": null,
       "observed_full_s": null
     },
+    "e2e_timescaledb_recovery_tests::test_timescaledb_transient_historical_chunk_no_ghost_row": {
+      "allocation": "scheduled_only",
+      "features": "pg18",
+      "harness": "real TimescaleDB 2.31.2, 2.32.1, and 2.32.3 (PG 18.7) E2E images / release qualification",
+      "risk_surface": "Transient historical hypertable chunks created and removed between refreshes while pending CDC retains the disappeared capture_relid",
+      "assertion": "No ghost contributions across single/multiple transient chunks, DML histories, rollbacks, late surviving chunks, and subsequent healthy differential rollover",
+      "isolation": "dedicated_instance",
+      "dual_reason": null,
+      "cfg_note": "#[ignore]",
+      "observed_light_s": null,
+      "observed_full_s": null
+    },
+    "e2e_timescaledb_recovery_tests::test_timescaledb_transient_chunk_autonomous_retention_policy": {
+      "allocation": "scheduled_only",
+      "features": "pg18",
+      "harness": "real TimescaleDB 2.31.2, 2.32.1, and 2.32.3 (PG 18.7) E2E images / release qualification",
+      "risk_surface": "Autonomous background TimescaleDB retention policy removing a transient historical chunk before consumer refresh",
+      "assertion": "Background retention job executes, removes the transient chunk, consumer matches live source with no ghost row, and subsequent rollover stays differential",
+      "isolation": "dedicated_instance",
+      "dual_reason": null,
+      "cfg_note": "#[ignore]",
+      "observed_light_s": null,
+      "observed_full_s": null
+    },
+    "e2e_timescaledb_recovery_tests::test_timescaledb_transient_chunk_multi_consumer_frontiers": {
+      "allocation": "scheduled_only",
+      "features": "pg18",
+      "harness": "real TimescaleDB 2.31.2, 2.32.1, and 2.32.3 (PG 18.7) E2E images / release qualification",
+      "risk_surface": "Multiple consumers with divergent frontiers recovering from transient historical chunk removal in either order",
+      "assertion": "Recovering one consumer never advances the sibling frontier or deletes its required CDC, both match live source, and both resume differential",
+      "isolation": "dedicated_instance",
+      "dual_reason": null,
+      "cfg_note": "#[ignore]",
+      "observed_light_s": null,
+      "observed_full_s": null
+    },
     "e2e_timescaledb_tests::test_timescaledb_trusted_classification_roles_and_negative_controls": {
       "allocation": "scheduled_only",
       "features": "pg18",

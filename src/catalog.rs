@@ -3096,6 +3096,7 @@ fn descendant_metadata_changed(
 struct SourceTopologyObservation {
     saved_kind: SourceKind,
     current_kind: SourceKind,
+    live_oids: Vec<u32>,
     removed_oids: Vec<u32>,
     added_oids: Vec<u32>,
     metadata_changed: bool,
@@ -3286,6 +3287,7 @@ fn inspect_source_dependency_topology(
             return Ok(SourceTopologyObservation {
                 saved_kind,
                 current_kind,
+                live_oids: live_oid_vec,
                 removed_oids,
                 added_oids,
                 metadata_changed: true,
@@ -3310,6 +3312,7 @@ fn inspect_source_dependency_topology(
     Ok(SourceTopologyObservation {
         saved_kind,
         current_kind,
+        live_oids: live_oid_vec,
         removed_oids,
         added_oids,
         metadata_changed: metadata_changed || capture_version_missing,
@@ -3330,6 +3333,40 @@ fn has_pending_hypertable_discontinuity(
              WHERE action = 'T' AND capture_relid = $1 AND lsn > $2::pg_catalog.pg_lsn)"
         ),
         &[source_relid.into(), base_lsn.into()],
+    )
+    .map_err(|e| PgTrickleError::SpiError(e.to_string()))
+    .map(|pending| pending.unwrap_or(false))
+}
+
+/// Detect pending CDC writes captured from a chunk that was already removed
+/// before this consumer ever recorded it in `column_snapshot`, or whose
+/// `capture_relid` is missing and therefore uncertified.
+///
+/// Reuses `live_oids` already fetched by `inspect_source_dependency_topology`
+/// so checking for transient removed chunks does not issue a duplicate
+/// `query_partition_snapshot` round-trip.
+#[cfg(not(test))]
+fn has_pending_removed_hypertable_capture(
+    source_relid: pg_sys::Oid,
+    live_chunk_oids: &[u32],
+    base_lsn: &str,
+) -> Result<bool, PgTrickleError> {
+    let change_schema = crate::config::pg_trickle_change_buffer_schema();
+    let buffer = crate::cdc::buffer_qualified_name_for_oid(&change_schema, source_relid);
+    let mut allowed_oids = live_chunk_oids.to_vec();
+    allowed_oids.push(source_relid.to_u32());
+    allowed_oids.sort_unstable();
+    allowed_oids.dedup();
+    let allowed_oids: Vec<i64> = allowed_oids.into_iter().map(i64::from).collect();
+    // nosemgrep: rust.spi.get_one_with_args.dynamic-format — the qualified buffer name is built from the configured schema and source OID; values stay bound.
+    Spi::get_one_with_args::<bool>(
+        &format!(
+            "SELECT EXISTS (SELECT 1 FROM {buffer} \
+             WHERE lsn > $1::pg_catalog.pg_lsn \
+               AND action IN ('I', 'U', 'D') \
+               AND (capture_relid IS NULL OR NOT (capture_relid = ANY($2::oid[]))))"
+        ),
+        &[base_lsn.into(), allowed_oids.into()],
     )
     .map_err(|e| PgTrickleError::SpiError(e.to_string()))
     .map(|pending| pending.unwrap_or(false))
@@ -3412,6 +3449,11 @@ pub(crate) fn partition_snapshot_changed(pgt_id: i64) -> Result<bool, PgTrickleE
                 .unwrap_or_else(|| "0/0".into());
             if !crate::cdc::hypertable_capture_triggers_healthy(dep.source_relid)?
                 || has_pending_hypertable_discontinuity(dep.source_relid, &base_lsn)?
+                || has_pending_removed_hypertable_capture(
+                    dep.source_relid,
+                    &observation.live_oids,
+                    &base_lsn,
+                )?
             {
                 return Ok(true);
             }
@@ -3551,9 +3593,15 @@ pub(crate) fn reconcile_source_descendants(
                 crate::cdc::hypertable_capture_triggers_healthy(dep.source_relid)?;
             rebuild_capture = !triggers_healthy;
             let pending_marker = has_pending_hypertable_discontinuity(dep.source_relid, &base_lsn)?;
+            let pending_removed_chunk = has_pending_removed_hypertable_capture(
+                dep.source_relid,
+                &observation.live_oids,
+                &base_lsn,
+            )?;
             continuity_proven = capture_version_ready
                 && triggers_healthy
                 && !pending_marker
+                && !pending_removed_chunk
                 && (!st.is_populated || st.frontier.is_some());
             if continuity_proven && !observation.added_oids.is_empty() {
                 continuity_proven = added_hypertable_chunks_match_capture(
