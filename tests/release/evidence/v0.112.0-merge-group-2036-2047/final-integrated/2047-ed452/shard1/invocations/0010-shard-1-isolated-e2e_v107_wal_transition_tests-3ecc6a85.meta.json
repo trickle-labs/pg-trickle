@@ -1,0 +1,68 @@
+{
+  "schema": "pg-trickle-test-invocation-v1",
+  "invocation_id": "0010-shard-1-isolated-e2e_v107_wal_transition_tests-3ecc6a85",
+  "seq": 10,
+  "label": "shard-1-isolated-e2e_v107_wal_transition_tests",
+  "runner": "nextest",
+  "run_id": "53296555139",
+  "run_attempt": "1",
+  "commit_sha": "ed45249af8a41e6d2642ac360d453bd66964468e",
+  "job_name": "e2e-sensitive-gate",
+  "command": [
+    "cargo",
+    "nextest",
+    "run",
+    "--profile",
+    "ci",
+    "--test",
+    "e2e_v107_wal_transition_tests",
+    "--test-threads",
+    "1",
+    "--retries",
+    "0",
+    "-E",
+    "not test(/^e2e::oracle::/) & not test(/^dvm_fuzz::/)"
+  ],
+  "exit_code": 0,
+  "status": "ok",
+  "error": null,
+  "expected_targets": [],
+  "expected_cases": [],
+  "missing_expected_cases": [],
+  "allow_zero_tests": false,
+  "attempt": 1,
+  "junit_file": "0010-shard-1-isolated-e2e_v107_wal_transition_tests-3ecc6a85.junit.xml",
+  "junit_sha256": "0a5416c3d2bf635b459eff1755483b08b0781a5c8d891080ede7ca7c4cc8537f",
+  "counts": {
+    "tests": 2,
+    "passed": 2,
+    "failed": 0,
+    "errors": 0,
+    "skipped": 0,
+    "flaky_reruns": 0
+  },
+  "observed_cases": [
+    {
+      "id": "e2e_v107_wal_transition_tests::test_reinitialize_expands_old_wal_buffer",
+      "classname": "pg_trickle::e2e_v107_wal_transition_tests",
+      "name": "test_reinitialize_expands_old_wal_buffer",
+      "status": "passed",
+      "time": 8.9,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_v107_wal_transition_tests::test_v107_auto_wal_transition_captures_changes",
+      "classname": "pg_trickle::e2e_v107_wal_transition_tests",
+      "name": "test_v107_auto_wal_transition_captures_changes",
+      "status": "passed",
+      "time": 37.359,
+      "attempts": [
+        "passed"
+      ]
+    }
+  ],
+  "started_at": "2027-01-02T13:24:29.048784+00:00",
+  "completed_at": "2027-01-02T13:25:19.283769+00:00"
+}

@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuites name="nextest-run" tests="15" skipped="0" failures="0" errors="0" uuid="45d4f635-4fe3-4f0f-8a5e-1a8d988c61b2" timestamp="2027-01-02T12:46:34.988+00:00" time="147.172">
+    <testsuite name="pg_trickle::e2e_long_txn_visibility_tests" tests="15" skipped="0" errors="0" failures="0">
+        <testcase name="test_holdback_concurrent_writers_make_progress" classname="pg_trickle::e2e_long_txn_visibility_tests" timestamp="2027-01-02T12:46:34.988+00:00" time="8.754"/>
+        <testcase name="test_holdback_concurrent_writers_without_activity_timestamps_make_progress" classname="pg_trickle::e2e_long_txn_visibility_tests" timestamp="2027-01-02T12:46:43.743+00:00" time="8.662"/>
+        <testcase name="test_holdback_gucs_registered" classname="pg_trickle::e2e_long_txn_visibility_tests" timestamp="2027-01-02T12:46:52.404+00:00" time="3.159"/>
+        <testcase name="test_holdback_none_mode_regression_guard" classname="pg_trickle::e2e_long_txn_visibility_tests" timestamp="2027-01-02T12:46:55.563+00:00" time="7.437"/>
+        <testcase name="test_holdback_partitioned_continuous_batch_writes_default_scheduler" classname="pg_trickle::e2e_long_txn_visibility_tests" timestamp="2027-01-02T12:47:03.000+00:00" time="28.129"/>
+        <testcase name="test_holdback_prepared_transaction" classname="pg_trickle::e2e_long_txn_visibility_tests" timestamp="2027-01-02T12:47:31.129+00:00" time="6.084"/>
+        <testcase name="test_holdback_read_committed_long_txn" classname="pg_trickle::e2e_long_txn_visibility_tests" timestamp="2027-01-02T12:47:37.212+00:00" time="7.092"/>
+        <testcase name="test_holdback_read_only_snapshot_does_not_block_progress" classname="pg_trickle::e2e_long_txn_visibility_tests" timestamp="2027-01-02T12:47:44.305+00:00" time="13.288"/>
+        <testcase name="test_holdback_reader_that_becomes_writer_preserves_late_commit" classname="pg_trickle::e2e_long_txn_visibility_tests" timestamp="2027-01-02T12:47:57.593+00:00" time="9.516"/>
+        <testcase name="test_holdback_repeatable_read_long_txn" classname="pg_trickle::e2e_long_txn_visibility_tests" timestamp="2027-01-02T12:48:07.109+00:00" time="4.845"/>
+        <testcase name="test_holdback_sustained_load_pressure_parallel_makes_progress" classname="pg_trickle::e2e_long_txn_visibility_tests" timestamp="2027-01-02T12:48:11.954+00:00" time="10.832"/>
+        <testcase name="test_holdback_sustained_load_pressure_sequential_makes_progress" classname="pg_trickle::e2e_long_txn_visibility_tests" timestamp="2027-01-02T12:48:22.786+00:00" time="10.930"/>
+        <testcase name="test_holdback_unknown_age_writer_preserves_late_commit" classname="pg_trickle::e2e_long_txn_visibility_tests" timestamp="2027-01-02T12:48:33.717+00:00" time="7.030"/>
+        <testcase name="test_source_frontier_parallel_reader_becomes_writer" classname="pg_trickle::e2e_long_txn_visibility_tests" timestamp="2027-01-02T12:48:40.747+00:00" time="8.134"/>
+        <testcase name="test_source_frontier_sequential_reader_becomes_writer" classname="pg_trickle::e2e_long_txn_visibility_tests" timestamp="2027-01-02T12:48:48.882+00:00" time="13.278"/>
+    </testsuite>
+</testsuites>

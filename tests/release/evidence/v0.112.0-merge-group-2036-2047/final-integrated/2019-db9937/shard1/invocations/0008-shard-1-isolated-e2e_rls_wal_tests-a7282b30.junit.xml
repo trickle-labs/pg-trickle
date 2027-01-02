@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuites name="nextest-run" tests="1" skipped="0" failures="0" errors="0" uuid="858d50d3-1fa5-4ed3-9fe4-3113840581a8" timestamp="2027-01-02T14:11:48.542+00:00" time="8.476">
+    <testsuite name="pg_trickle::e2e_rls_wal_tests" tests="1" skipped="0" errors="0" failures="0">
+        <testcase name="test_rls_bypassrls_owner_differential_wal_matches_query" classname="pg_trickle::e2e_rls_wal_tests" timestamp="2027-01-02T14:11:48.542+00:00" time="8.475"/>
+    </testsuite>
+</testsuites>

@@ -1,0 +1,50 @@
+{
+  "schema": "pg-trickle-aggregated-test-summary-v1",
+  "verdict": "failed",
+  "commit_sha": "df6a88665551245a2dfdd32849735ebdf834b342",
+  "run_id": "53246512601",
+  "run_attempt": "1",
+  "job_name": "e2e-sensitive-gate",
+  "invocations": 1,
+  "counts": {
+    "tests": 458,
+    "passed": 457,
+    "failed": 1,
+    "errors": 0,
+    "skipped": 0,
+    "flaky_reruns": 0
+  },
+  "errors": [],
+  "failed_cases": [
+    {
+      "invocation_id": "0001-shard-1-parallel-c04a740b",
+      "label": "shard-1-parallel",
+      "id": "e2e_wal_receipt_recovery_tests::test_wal_receipt_small_limits_preserve_complete_transactions",
+      "classname": "pg_trickle::e2e_wal_receipt_recovery_tests",
+      "name": "test_wal_receipt_small_limits_preserve_complete_transactions",
+      "status": "failed",
+      "time": 3.986,
+      "attempts": [
+        "failed"
+      ]
+    }
+  ],
+  "retried_cases": [],
+  "per_invocation": [
+    {
+      "invocation_id": "0001-shard-1-parallel-c04a740b",
+      "seq": 1,
+      "label": "shard-1-parallel",
+      "runner": "nextest",
+      "attempt": 1,
+      "exit_code": 100,
+      "tests": 458,
+      "passed": 457,
+      "failed": 1,
+      "errors": 0,
+      "skipped": 0,
+      "flaky_reruns": 0
+    }
+  ],
+  "output_junit": "/home/runner/work/_temp/ci-test-reports/sensitive-shard-1/aggregated.junit.xml"
+}
