@@ -2863,8 +2863,8 @@ SELECT * FROM pgtrickle.check_cdc_health();
 
 ### pgtrickle.change_buffer_sizes
 
-Show pending change counts and estimated on-disk sizes for all CDC-tracked
-source tables.
+Show per-consumer pending change counts and estimated on-disk sizes for all
+CDC-tracked source tables.
 
 Returns one row per `(stream_table, source_table)` pair.
 
@@ -2874,7 +2874,7 @@ pgtrickle.change_buffer_sizes() → SETOF record(
     source_table  text,     -- qualified source table name
     source_oid    bigint,
     cdc_mode      text,     -- 'trigger', 'wal', or 'transitioning'
-    pending_rows  bigint,   -- rows in buffer not yet consumed
+    pending_rows  bigint,   -- buffer rows beyond this stream table's source frontier
     buffer_bytes  bigint    -- estimated buffer table size in bytes
 )
 ```
@@ -2886,9 +2886,11 @@ SELECT * FROM pgtrickle.change_buffer_sizes()
 ORDER BY pending_rows DESC;
 ```
 
-Useful for spotting a source table whose CDC buffer is growing unexpectedly
-(which may indicate a stalled differential refresh or a high-write source that
-has outpaced the schedule).
+Each stream table can report a different pending count for the same source
+because change buffers are shared and consumers can be at different frontiers.
+`buffer_bytes` describes the shared buffer. A large `pending_rows` value means
+that consumer is overdue or stalled, or that source writes have outpaced its
+schedule.
 
 ---
 
