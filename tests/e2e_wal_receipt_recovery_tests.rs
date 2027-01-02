@@ -1172,6 +1172,10 @@ async fn test_wal_receipt_small_limits_preserve_complete_transactions() {
             !reinitialized,
             "limit={limit}: fallback cannot qualify receipt batching"
         );
+        eprintln!(
+            "[F3] limit={limit} source_oid={} slot={} xid={xid} receipts={receipts:?} progress={progress_state}",
+            fixture.oid, fixture.slot
+        );
     }
 }
 
