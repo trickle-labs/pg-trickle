@@ -300,13 +300,7 @@ fn diff_scan_change_buffer(
     // - DELETE delta: removes matching hash rows.
     // - The stream table uses a non-unique row-id index for keyless sources
     //   so duplicate rows CAN coexist (see CREATE TABLE codegen).
-    // - pk_stats aggregates net insert/delete counts per pk_hash so that
-    //   two inserts of the same row result in a count of +2, not +1.
-    //
-    // **Known limitations:**
-    // - For tables where identical rows are simultaneously inserted and
-    //   deleted in the same cycle, the net delta may incorrectly cancel them.
-    //   This is acceptable for append-only and PK-bearing tables.
+    // - Opposite events cancel only within the same exact payload image.
     //
     // **Test coverage:**
     // - E2E: `test_keyless_multiset_property` in e2e_keyless_tests.rs
@@ -385,9 +379,6 @@ fn diff_scan_change_buffer(
                 )
             })
             .collect();
-        let max_col_refs: Vec<_> = (0..columns.len())
-            .map(|i| format!("(array_agg(v{i}))[1] AS v{i}"))
-            .collect();
         let sub_col_refs: Vec<_> = columns
             .iter()
             .enumerate()
@@ -448,55 +439,33 @@ SELECT __pgt_decomp.*,
        dense_rank() OVER (PARTITION BY content_hash{payload_identity_group} \
            ORDER BY ROW({payload_columns}) USING OPERATOR(pg_catalog.*<)) AS {image_rank}
 FROM (
--- INSERT events: +1 per content hash
 SELECT {pk_hash_expr} AS content_hash{payload_identity_select},
-       1 AS delta_sign{col_refs}
+       CASE WHEN c.action = 'I' THEN 1 ELSE -1 END AS delta_sign{col_refs}
 FROM {change_table} c
-WHERE {lsn_filter} AND c.action = 'I'
-
-UNION ALL
-
--- DELETE events: -1 per content hash
-SELECT {pk_hash_expr} AS content_hash{payload_identity_select},
-       -1 AS delta_sign{col_refs}
-FROM {change_table} c
-WHERE {lsn_filter} AND c.action = 'D'
+WHERE {lsn_filter} AND c.action IN ('I', 'D')
 ) AS __pgt_decomp",
             col_refs = comma_prefixed_columns(&col_refs_raw, "       "),
         );
         ctx.add_cte(decomp_cte.clone(), decomp_sql);
 
-        // Final CTE: aggregate net counts and expand with generate_series.
+        // Every row in an image partition has the same typed payload. Pick
+        // any one representative and expand only its uncancelled copies.
+        // Keep the public scan boundary bag-valued for combining operators.
         let cte_name = ctx.next_cte_name(&format!("scan_{alias}"));
         let sql = format!(
             "\
--- Net inserts: output identities with net_count > 0
 SELECT {output_identity} AS __pgt_row_id,
-       'I'::TEXT AS __pgt_action{sub_cols}
+       CASE WHEN sub.net_count > 0 THEN 'I' ELSE 'D' END::TEXT AS __pgt_action{sub_cols}
 FROM (
-    SELECT content_hash{payload_identity_group}{max_cols},
-           SUM(delta_sign)::INT AS net_count
+    SELECT __pgt_ranked.*,
+           SUM(delta_sign) OVER exact_image AS net_count,
+           row_number() OVER exact_image AS representative
     FROM {decomp_cte} AS __pgt_ranked
-    GROUP BY content_hash{payload_identity_group}, {image_rank}
-    HAVING SUM(delta_sign) > 0
+    WINDOW exact_image AS (PARTITION BY content_hash{payload_identity_group}, {image_rank})
 ) sub
-CROSS JOIN generate_series(1, sub.net_count) gs
-
-UNION ALL
-
--- Net deletes: output identities with net_count < 0
-SELECT {output_identity} AS __pgt_row_id,
-       'D'::TEXT AS __pgt_action{sub_cols}
-FROM (
-    SELECT content_hash{payload_identity_group}{max_cols},
-           SUM(delta_sign)::INT AS net_count
-    FROM {decomp_cte} AS __pgt_ranked
-    GROUP BY content_hash{payload_identity_group}, {image_rank}
-    HAVING SUM(delta_sign) < 0
-) sub
-CROSS JOIN generate_series(1, -sub.net_count) gs",
+CROSS JOIN generate_series(1::bigint, abs(sub.net_count)) gs
+WHERE sub.representative = 1 AND sub.net_count <> 0",
             sub_cols = comma_prefixed_columns(&sub_col_refs, "       "),
-            max_cols = comma_prefixed_columns(&max_col_refs, "           "),
         );
         ctx.add_cte(cte_name.clone(), sql);
 
@@ -1170,9 +1139,12 @@ mod tests {
         let result = diff_scan(&mut ctx, &tree).unwrap();
         let sql = ctx.build_with_query(&result.cte_name);
 
-        // Should have DELETE and INSERT event branches
-        assert_sql_contains(&sql, "'D'::TEXT AS __pgt_action");
-        assert_sql_contains(&sql, "'I'::TEXT AS __pgt_action");
+        // The signed scan emits both actions after exact-image cancellation.
+        assert_sql_contains(
+            &sql,
+            "CASE WHEN sub.net_count > 0 THEN 'I' ELSE 'D' END::TEXT AS __pgt_action",
+        );
+        assert_sql_contains(&sql, "sub.net_count <> 0");
     }
 
     #[test]
@@ -1465,7 +1437,7 @@ mod tests {
         // Base-table row IDs already encode their payload, so the fast path
         // needs no second payload hash.
         assert_sql_contains(&sql, "sub.content_hash AS __pgt_row_id");
-        assert_sql_contains(&sql, "GROUP BY content_hash");
+        assert_sql_contains(&sql, "PARTITION BY content_hash, __pgt_payload_rank");
         assert!(!sql.contains("payload_identity"));
     }
 
@@ -1499,7 +1471,10 @@ mod tests {
         let sql = ctx.build_with_query(&result.cte_name);
 
         assert_sql_contains(&sql, "sub.payload_identity AS __pgt_row_id");
-        assert_sql_contains(&sql, "GROUP BY content_hash, payload_identity");
+        assert_sql_contains(
+            &sql,
+            "PARTITION BY content_hash, payload_identity, __pgt_payload_rank",
+        );
         assert_sql_contains(&sql, "payload_identity");
     }
 
@@ -1512,7 +1487,10 @@ mod tests {
         let sql = ctx.build_with_query(&result.cte_name);
 
         assert_sql_contains(&sql, "sub.content_hash AS __pgt_row_id");
-        assert_sql_contains(&sql, "GROUP BY content_hash, payload_identity");
+        assert_sql_contains(
+            &sql,
+            "PARTITION BY content_hash, payload_identity, __pgt_payload_rank",
+        );
     }
 
     #[test]
@@ -1527,15 +1505,17 @@ mod tests {
     }
 
     #[test]
-    fn test_diff_scan_keyless_has_delete_and_insert_branches() {
+    fn test_diff_scan_keyless_expands_signed_net_once() {
         let mut ctx = test_ctx();
         let tree = scan(100, "orders", "public", "o", &["id", "amount"]);
         let result = diff_scan(&mut ctx, &tree).unwrap();
         let sql = ctx.build_with_query(&result.cte_name);
 
-        // Should have both D and I action branches
-        assert_sql_contains(&sql, "'D'::TEXT AS __pgt_action");
-        assert_sql_contains(&sql, "'I'::TEXT AS __pgt_action");
+        assert_eq!(sql.matches("SUM(delta_sign)").count(), 1);
+        assert_eq!(sql.matches("generate_series(").count(), 1);
+        assert_sql_contains(&sql, "WHEN sub.net_count > 0 THEN 'I' ELSE 'D'");
+        assert_sql_contains(&sql, "abs(sub.net_count)");
+        assert_sql_contains(&sql, "sub.net_count <> 0");
     }
 
     #[test]
@@ -1549,9 +1529,9 @@ mod tests {
 
         // D+I schema: no action='U' branches
         assert_sql_not_contains(&sql, "c.action = 'U'");
-        // Should have INSERT and DELETE branches only
-        assert_sql_contains(&sql, "c.action = 'I'");
-        assert_sql_contains(&sql, "c.action = 'D'");
+        assert_eq!(sql.matches("c.action IN ('I', 'D')").count(), 1);
+        assert_sql_contains(&sql, "CASE WHEN c.action = 'I' THEN 1 ELSE -1 END");
+        assert_sql_not_contains(&sql, "UNION ALL");
         // Flat column references (no old_/new_ prefix)
         assert_sql_contains(&sql, "c.\"id\"");
         assert_sql_contains(&sql, "c.\"amount\"");
@@ -1605,16 +1585,15 @@ mod tests {
     }
 
     #[test]
-    fn test_diff_scan_keyless_max_aggregation() {
+    fn test_diff_scan_keyless_selects_one_exact_image() {
         let mut ctx = test_ctx();
         let tree = scan(100, "orders", "public", "o", &["id", "amount"]);
         let result = diff_scan(&mut ctx, &tree).unwrap();
         let sql = ctx.build_with_query(&result.cte_name);
 
-        // Should use array_agg(col)[1] to pick a representative value
-        // for each content-hash group (works for all types, including
-        // jsonb which lacks a comparison operator needed by MAX).
-        assert_sql_contains(&sql, "array_agg(");
+        assert_sql_contains(&sql, "row_number() OVER exact_image");
+        assert_sql_contains(&sql, "sub.representative = 1");
+        assert_sql_not_contains(&sql, "array_agg(");
     }
 
     // ── P2-5 / WB-1: changed_cols VARBIT mask ──────────────────────

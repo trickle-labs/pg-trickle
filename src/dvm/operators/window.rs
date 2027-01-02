@@ -788,8 +788,8 @@ mod tests {
         assert!(result.columns.contains(&"rn".to_string()));
 
         // Should have the CTE chain: changed parts, old rows, input, recompute, final
-        assert_sql_contains(&sql, "DELETE");
-        assert_sql_contains(&sql, "INSERT");
+        assert_sql_contains(&sql, "'D' AS \"__pgt_action\"");
+        assert_sql_contains(&sql, "'I' AS \"__pgt_action\"");
         assert_sql_contains(&sql, "row_to_json(w)::text, row_number() OVER ()");
     }
 
@@ -1062,8 +1062,8 @@ mod tests {
         // Standard shape checks
         assert!(result.columns.contains(&"category_rank".to_string()));
         assert_sql_contains(&sql, "DISTINCT");
-        assert_sql_contains(&sql, "DELETE");
-        assert_sql_contains(&sql, "INSERT");
+        assert_sql_contains(&sql, "'D' AS \"__pgt_action\"");
+        assert_sql_contains(&sql, "'I' AS \"__pgt_action\"");
     }
 
     #[test]
