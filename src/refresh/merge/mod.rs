@@ -2869,6 +2869,7 @@ fn execute_differential_refresh_inner(
     };
 
     let was_cache_hit = cached.is_some();
+    let prepared_merge_sql = cached.as_ref().and_then(|entry| entry.prepared_sql(st));
 
     // Keep the wrappers unbound until bounded reconstruction has finished.
     struct RefreshTemplates {
@@ -2883,8 +2884,6 @@ fn execute_differential_refresh_inner(
         /// Delta-template path, or the MERGE-template cache path when DVM
         /// generation was bypassed.
         delta_cache_path: &'static str,
-        /// Parameterized MERGE SQL with `$N` params (for PREPARE).
-        parameterized_merge_sql: String,
         /// DELETE template for user-trigger path (no LSN placeholders).
         trigger_delete_sql: String,
         /// UPDATE template for user-trigger path (no LSN placeholders).
@@ -2904,10 +2903,9 @@ fn execute_differential_refresh_inner(
             merge_template: entry.merge_sql_template,
             using_template: entry.trigger_using_template,
             delta_template: entry.delta_sql_template,
-            source_oids: entry.source_oids.clone(),
-            required_bounded_sources: entry.required_bounded_sources.clone(),
+            source_oids: entry.source_oids,
+            required_bounded_sources: entry.required_bounded_sources,
             delta_cache_path: "merge_l1_hit",
-            parameterized_merge_sql: entry.parameterized_merge_sql.as_ref().to_owned(),
             trigger_delete_sql: entry.trigger_delete_template.as_ref().to_owned(),
             trigger_update_sql: entry.trigger_update_template.as_ref().to_owned(),
             trigger_insert_sql: entry.trigger_insert_template.as_ref().to_owned(),
@@ -2915,7 +2913,7 @@ fn execute_differential_refresh_inner(
             is_deduplicated: entry.is_deduplicated,
         }
     } else {
-        // ── Cache miss: full pipeline + PREPARE + cache ──────────────
+        // ── Cache miss: full pipeline and template insertion ──────────
         pgrx::debug1!("[pg_trickle] cache MISS for pgt_id={}", st.pgt_id);
         let delta_result = if let Some(state) = incremental_window_state.as_ref() {
             dvm::generate_delta_query_staged_with_window_state(
@@ -2971,22 +2969,6 @@ fn execute_differential_refresh_inner(
 
         let user_col_list = format_col_list(&user_cols);
 
-        // Build cleanup SQL templates — plain DELETE statements (no DO block).
-        let cleanup_schema = crate::config::pg_trickle_change_buffer_schema().replace('"', "\"\"");
-        let cleanup_stmts: Vec<String> = source_oids
-            .iter()
-            .map(|oid| {
-                // CITUS-4: Use stable buffer name for DELETE; keep OID-keyed LSN tokens.
-                let buf_name = crate::cdc::buffer_base_name_for_oid(pg_sys::Oid::from(*oid));
-                format!(
-                    "DELETE FROM \"{cleanup_schema}\".{buf_name} \
-                     WHERE lsn > '__PGS_PREV_LSN_{oid}__'::pg_lsn \
-                     AND lsn <= '__PGS_NEW_LSN_{oid}__'::pg_lsn",
-                )
-            })
-            .collect();
-        let cleanup_template = cleanup_stmts.join(";");
-
         // Build the MERGE template using the raw delta SQL template
         // (with __PGS_PREV_LSN_* / __PGS_NEW_LSN_* placeholder tokens).
         let delta_sql_template = if concrete_delta {
@@ -3024,11 +3006,6 @@ fn execute_differential_refresh_inner(
         if crate::config::pg_trickle_log_merge_sql() {
             pgrx::log!("[pg_trickle] MERGE SQL TEMPLATE:\n{}", merge_template);
         }
-
-        // ── B-3: DELETE + INSERT template removed (always use MERGE) ─
-
-        // ── D-2: Build parameterized MERGE SQL for PREPARE ─────────
-        let parameterized_merge_sql = parameterize_lsn_template(&merge_template, &source_oids);
 
         // ── User-trigger explicit DML templates ──────────────────────
         //
@@ -3107,8 +3084,6 @@ fn execute_differential_refresh_inner(
                     merge_sql_template: merge_template.clone(),
                     source_oids: source_oids.clone(),
                     required_bounded_sources: delta_result.required_bounded_sources.clone(),
-                    cleanup_sql_template: cleanup_template.into(),
-                    parameterized_merge_sql: parameterized_merge_sql.clone().into(),
                     trigger_delete_template: trigger_delete_template.clone().into(),
                     trigger_update_template: trigger_update_template.clone().into(),
                     trigger_insert_template: trigger_insert_template.clone().into(),
@@ -3127,7 +3102,6 @@ fn execute_differential_refresh_inner(
             source_oids,
             required_bounded_sources: delta_result.required_bounded_sources,
             delta_cache_path: delta_result.cache_path.as_str(),
-            parameterized_merge_sql,
             trigger_delete_sql: trigger_delete_template,
             trigger_update_sql: trigger_update_template,
             trigger_insert_sql: trigger_insert_template,
@@ -4052,38 +4026,6 @@ fn execute_differential_refresh_inner(
         None
     };
 
-    // ── D-2: Prepared-statement flag ─────────────────────────────────
-    // PB2: Disable prepared statements when pooler_compatibility_mode is on.
-    // A1-3: Disable for partitioned STs — the partition predicate is a
-    // literal range that changes every refresh; a generic plan cannot prune
-    // partitions from parameter values.
-    // ST-ST-5: Disable prepared statements when the parameterized SQL
-    // contains pgt_-prefixed LSN placeholders (ST sources). The
-    // parameterize function only handles numeric OID placeholders; pgt_
-    // placeholders remain as literals and fail to parse as pg_lsn.
-    let has_pgt_placeholders = resolved
-        .parameterized_merge_sql
-        .contains("__PGS_PREV_LSN_pgt_")
-        || resolved
-            .parameterized_merge_sql
-            .contains("__PGS_NEW_LSN_pgt_");
-    // PB2/STAB-1: Disable prepared statements when pooler compat mode is on.
-    //
-    // SEC-4: `PREPARE ... AS <definition-derived MERGE SQL>` below runs
-    // while privileged (PostgreSQL forbids `PREPARE` under the
-    // `SECURITY_RESTRICTED_OPERATION` flag `with_stream_owner` sets), so its
-    // parse/analyze/rewrite resolves unqualified owner-schema names against
-    // the privileged caller's search_path, not the stream owner's stored
-    // one. Disabled unconditionally until this path can parse under the
-    // owner's identity; the un-prepared MERGE path below still runs
-    // correctly (just without the generic-plan caching benefit).
-    let use_prepared = false
-        && crate::config::pg_trickle_use_prepared_statements()
-        && was_cache_hit
-        && !crate::config::effective_pooler_compat(st.pooler_compatibility_mode)
-        && st.st_partition_key.is_none()
-        && !has_pgt_placeholders;
-
     // Direct MERGE also needs separate generation/apply when automatic
     // generation hints discourage nested loops. Preserve the cheap direct
     // path for tiny deltas and the special partition/distributed paths.
@@ -4093,7 +4035,7 @@ fn execute_differential_refresh_inner(
         && !use_explicit_dml
         && !use_vector_agg
         && !use_pipeline
-        && !use_prepared
+        && prepared_merge_sql.is_none()
         && !is_distributed_st
         && !has_recursive_cte
         && st.st_partition_key.is_none()
@@ -4225,7 +4167,7 @@ fn execute_differential_refresh_inner(
     // PREPARE is forbidden while a temporary owner role is active inside a
     // security-restricted operation. Prepare the generated statement while
     // privileged; EXECUTE still runs below as the stream-table owner.
-    if use_prepared {
+    if let Some(parameterized_merge_sql) = &prepared_merge_sql {
         let stmt_name = format!("__pgt_merge_{}", st.pgt_id);
         let already_prepared = PREPARED_MERGE_STMTS.with(|s| s.borrow().contains(&st.pgt_id));
 
@@ -4244,8 +4186,7 @@ fn execute_differential_refresh_inner(
             }
             // nosemgrep: rust.spi.run.dynamic-format — stmt_name and type_list are derived from numeric IDs; parameterized_merge_sql is an internal template
             Spi::run(&format!(
-                "PREPARE {stmt_name} ({type_list}) AS {}",
-                resolved.parameterized_merge_sql
+                "PREPARE {stmt_name} ({type_list}) AS {parameterized_merge_sql}"
             ))
             .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
 
@@ -4860,7 +4801,7 @@ fn execute_differential_refresh_inner(
             })?;
             temp_blks_written = spill.finish();
             (count, "merge")
-        } else if use_prepared {
+        } else if prepared_merge_sql.is_some() {
             // ── D-2: MERGE via prepared statement ────────────────────────
             // After ~5 executions PostgreSQL switches from custom to generic
             // plan, saving ~1-2ms of parse/plan overhead per refresh cycle.
