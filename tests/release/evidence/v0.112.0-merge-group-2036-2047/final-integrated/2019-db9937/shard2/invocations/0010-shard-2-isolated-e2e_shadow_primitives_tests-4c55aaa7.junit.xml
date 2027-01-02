@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuites name="nextest-run" tests="15" skipped="0" failures="0" errors="0" uuid="666c5c42-e6c3-4c3d-b26e-1302cb9e55c3" timestamp="2027-01-02T13:57:20.202+00:00" time="43.613">
+    <testsuite name="pg_trickle::e2e_shadow_primitives_tests" tests="15" skipped="0" errors="0" failures="0">
+        <testcase name="test_po1_imported_builder_aborts_when_helper_dies_before_pin_commit" classname="pg_trickle::e2e_shadow_primitives_tests" timestamp="2027-01-02T13:57:20.203+00:00" time="3.688"/>
+        <testcase name="test_po1_late_inheritance_attach_changes_plain_source_and_requires_ddl_guard" classname="pg_trickle::e2e_shadow_primitives_tests" timestamp="2027-01-02T13:57:23.891+00:00" time="2.873"/>
+        <testcase name="test_po1_partition_attach_after_export_is_visible_and_requires_ineligibility" classname="pg_trickle::e2e_shadow_primitives_tests" timestamp="2027-01-02T13:57:26.764+00:00" time="2.855"/>
+        <testcase name="test_po1_prepared_transaction_blocks_snapshot_fence_until_resolution" classname="pg_trickle::e2e_shadow_primitives_tests" timestamp="2027-01-02T13:57:29.619+00:00" time="2.799"/>
+        <testcase name="test_po1_queued_ddl_forces_builder_nowait_abort" classname="pg_trickle::e2e_shadow_primitives_tests" timestamp="2027-01-02T13:57:32.418+00:00" time="2.818"/>
+        <testcase name="test_po1_repeatable_read_discovery_negative_control_misses_pre_fence_writer" classname="pg_trickle::e2e_shadow_primitives_tests" timestamp="2027-01-02T13:57:35.236+00:00" time="2.756"/>
+        <testcase name="test_po1_snapshot_export_handoff_blocks_ddl_and_preserves_frontier" classname="pg_trickle::e2e_shadow_primitives_tests" timestamp="2027-01-02T13:57:37.992+00:00" time="2.962"/>
+        <testcase name="test_po2_wal_pin_advances_boundary_and_unlogged_capture_is_not_durable" classname="pg_trickle::e2e_shadow_primitives_tests" timestamp="2027-01-02T13:57:40.954+00:00" time="2.785"/>
+        <testcase name="test_po3_advisory_lock_does_not_refresh_an_old_snapshot" classname="pg_trickle::e2e_shadow_primitives_tests" timestamp="2027-01-02T13:57:43.740+00:00" time="2.770"/>
+        <testcase name="test_po3_pin_registration_serializes_after_gc_lock_owner" classname="pg_trickle::e2e_shadow_primitives_tests" timestamp="2027-01-02T13:57:46.510+00:00" time="2.768"/>
+        <testcase name="test_po3_retention_operations_serialize_before_observing_frontier" classname="pg_trickle::e2e_shadow_primitives_tests" timestamp="2027-01-02T13:57:49.279+00:00" time="3.099"/>
+        <testcase name="test_po4_cutover_reader_old_snapshot_join_and_open_cursor_semantics" classname="pg_trickle::e2e_shadow_primitives_tests" timestamp="2027-01-02T13:57:52.378+00:00" time="2.864"/>
+        <testcase name="test_po4_long_read_committed_statement_resolves_target_with_old_snapshot" classname="pg_trickle::e2e_shadow_primitives_tests" timestamp="2027-01-02T13:57:55.242+00:00" time="2.831"/>
+        <testcase name="test_po4_prepared_and_plpgsql_plans_replan_after_retirement" classname="pg_trickle::e2e_shadow_primitives_tests" timestamp="2027-01-02T13:57:58.073+00:00" time="2.887"/>
+        <testcase name="test_po4_retirement_and_cached_plan_resolution_are_serialized_by_relation_locks" classname="pg_trickle::e2e_shadow_primitives_tests" timestamp="2027-01-02T13:58:00.960+00:00" time="2.855"/>
+    </testsuite>
+</testsuites>
