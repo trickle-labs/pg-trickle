@@ -24719,6 +24719,18 @@
       "observed_light_s": null,
       "observed_full_s": 4.942
     },
+    "e2e_scheduler_tests::test_scheduler_topk_advances_past_below_cutoff_insert": {
+      "allocation": "full_only",
+      "features": "pg18",
+      "harness": "custom E2E container (shared_preload_libraries + logical WAL + bgworker)",
+      "risk_surface": "bgworker scheduler / shmem / concurrency",
+      "assertion": "Check the background worker advances the TopK input position with unchanged winners",
+      "isolation": "isolated",
+      "dual_reason": null,
+      "cfg_note": null,
+      "observed_light_s": null,
+      "observed_full_s": null
+    },
     "e2e_scheduler_tests::test_scheduler_unchanged_upstream_baseline_preserves_counts": {
       "allocation": "full_only",
       "features": "pg18",
@@ -28187,6 +28199,18 @@
       "observed_light_s": 0.875,
       "observed_full_s": null
     },
+    "e2e_topk_tests::test_topk_consumes_shared_source_even_when_winners_stay_put": {
+      "allocation": "light_only",
+      "features": "light-e2e",
+      "harness": "stock PG 18.6 with packaged extension",
+      "risk_surface": "SQL API, catalog metadata, manual DVM refresh, partition/view/error semantics",
+      "assertion": "Compare TopK with native ranking and check independent CDC positions, rollback and writer holdback",
+      "isolation": "parallel",
+      "dual_reason": null,
+      "cfg_note": null,
+      "observed_light_s": null,
+      "observed_full_s": null
+    },
     "e2e_topk_tests::test_topk_create_basic": {
       "allocation": "light_only",
       "features": "light-e2e",
@@ -28677,6 +28701,18 @@
       "dual_reason": null,
       "cfg_note": null,
       "observed_light_s": 0.748,
+      "observed_full_s": null
+    },
+    "e2e_topk_tests::test_topk_tracks_upstream_stream_position": {
+      "allocation": "light_only",
+      "features": "light-e2e",
+      "harness": "stock PG 18.6 with packaged extension",
+      "risk_surface": "SQL API, catalog metadata, manual DVM refresh, partition/view/error semantics",
+      "assertion": "Check TopK acknowledges the upstream stream buffer position",
+      "isolation": "parallel",
+      "dual_reason": null,
+      "cfg_note": null,
+      "observed_light_s": null,
       "observed_full_s": null
     },
     "e2e_topk_tests::test_topk_unicode_literal_preserved_on_create_and_refresh": {

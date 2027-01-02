@@ -474,7 +474,14 @@ pub(crate) fn execute_manual_refresh(
     let now = Spi::get_one::<TimestampWithTimeZone>("SELECT now()")
         .map_err(|e| PgTrickleError::SpiError(e.to_string()))?
         .ok_or_else(|| PgTrickleError::InternalError("now() returned NULL".into()))?;
-    let manual_tick_watermark = refresh_safe_bound()?;
+    // TopK reads live sources. Use the graph cut or a writer-aware lower
+    // bound on what that query will see, never a WAL sample taken afterwards.
+    let track_topk = st.topk_limit.is_some() && st.refresh_mode == RefreshMode::Differential;
+    let manual_tick_watermark = if track_topk && refresh::current_safe_bound().is_none() {
+        cdc::manual_safe_bound(st.pgt_id)?
+    } else {
+        refresh_safe_bound()?
+    };
 
     let refresh_id = RefreshRecord::insert(
         st.pgt_id,
@@ -495,7 +502,18 @@ pub(crate) fn execute_manual_refresh(
 
     // TopK tables use the scoped-recomputation refresh path regardless of
     // refresh_mode (they always do ORDER BY … LIMIT N via MERGE).
+    let mut topk_cut = None;
     let result = if st.topk_limit.is_some() {
+        if track_topk {
+            let positions =
+                cdc::get_slot_positions_at_bound(source_oids, &manual_tick_watermark, false)?;
+            let data_ts = get_data_timestamp_str();
+            let mut cut = version::compute_new_frontier(&positions, &data_ts);
+            for (id, lsn) in upstream_st_source_positions(st, &manual_tick_watermark)? {
+                cut.set_stream_source(id, lsn, data_ts.clone());
+            }
+            topk_cut = Some(cut);
+        }
         let topk_res = refresh::execute_topk_refresh(st)?;
         if st.needs_reinit {
             crate::catalog::promote_descendant_snapshots_after_reinit(st.pgt_id)?;
@@ -577,7 +595,7 @@ pub(crate) fn execute_manual_refresh(
         Ok((rows_inserted, rows_deleted)) => {
             let rows_updated = refresh::take_last_rows_updated();
             rows_updated_for_result = rows_updated;
-            let frontier = match StreamTableMeta::get_frontier(st.pgt_id)? {
+            let frontier = match refresh::completion_frontier(st, topk_cut)? {
                 Some(frontier) => frontier,
                 None => {
                     let positions = cdc::get_slot_positions_at_bound(

@@ -4357,6 +4357,7 @@ fn execute_scheduled_refresh(
         )),
         _ => None,
     };
+    let mut topk_cut = None;
     let result = if let Some(error) = test_failure {
         Err(error)
     } else if st.topk_limit.is_some() {
@@ -4366,6 +4367,9 @@ fn execute_scheduled_refresh(
             refresh::FullRefreshReasonCode::TopKRecompute,
             "TopK maintenance recomputes the bounded ordered result set.",
         ));
+        let mut cut = version::compute_new_frontier(&slot_positions, &data_ts_frontier);
+        augment_frontier(&mut cut);
+        topk_cut = Some(cut);
         refresh::execute_topk_refresh(st)
     } else {
         match action {
@@ -4578,7 +4582,7 @@ fn execute_scheduled_refresh(
             {
                 return RefreshOutcome::AtomicityTestFailure(message);
             }
-            let mut frontier = match StreamTableMeta::get_frontier(st.pgt_id) {
+            let mut frontier = match refresh::completion_frontier(st, topk_cut) {
                 Ok(Some(frontier)) => frontier,
                 Ok(None) => {
                     log!(

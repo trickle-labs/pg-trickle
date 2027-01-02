@@ -461,7 +461,7 @@ pub(crate) fn execute_full_refresh_target(
 /// Post-full-refresh cleanup helper (G3 + G4).
 ///
 /// Called by the common refresh finalizer after any effective FULL or
-/// REINITIALIZE refresh completes successfully.
+/// REINITIALIZE refresh, and after a scoped TopK recomputation.
 ///
 /// 1. **G4 — Change buffer flush**: Deletes stale change buffer rows up to the
 ///    minimum stored frontier across all stream tables sharing each source.
@@ -489,13 +489,19 @@ pub fn post_full_refresh_cleanup(st: &StreamTableMeta) {
     // from re-examining them and re-triggering another adaptive fallback.
     cleanup_change_buffers_by_frontier(&change_schema, &source_oids);
 
-    // NOTE: ST change buffers (changes_pgt_{id}) are intentionally NOT
-    // cleaned here. A FULL refresh reads the source table directly, not
-    // the change buffer, so change buffer rows have NOT been consumed.
-    // Cleaning them would remove rows that sibling consumers (other STs
-    // depending on the same upstream ST) have not yet processed.
-    // ST change buffer cleanup happens only in the differential refresh
-    // path where the delta SQL actually reads from the change buffer.
+    // A differential TopK consumes a bounded upstream cut even when it
+    // recomputes the same winners. Graphs clean only after all members run.
+    if st.topk_limit.is_some()
+        && st.refresh_mode == crate::dag::RefreshMode::Differential
+        && crate::refresh::current_graph_refresh_id().is_none()
+    {
+        let upstream_ids: Vec<i64> = deps
+            .iter()
+            .filter(|dep| dep.source_type == "STREAM_TABLE")
+            .filter_map(|dep| StreamTableMeta::pgt_id_for_relid(dep.source_relid))
+            .collect();
+        cleanup_st_change_buffers_by_frontier(&change_schema, &upstream_ids);
+    }
 }
 
 /// Poll all FOREIGN_TABLE and MATVIEW dependencies before selecting a new
