@@ -1812,7 +1812,7 @@ async fn test_timescaledb_pending_capture_provenance_negative_controls() {
         "DROP TRIGGER pg_trickle_cdc_{stable_name} ON thpn.readings"
     ))
     .await;
-    db.execute("INSERT INTO thpn.readings VALUES (5, '2026-03-01 14:00:00+00', 50)")
+    db.execute("INSERT INTO thpn.readings VALUES (6, '2026-03-01 14:00:00+00', 60)")
         .await;
     let rebuild_result: String = db
         .query_scalar("SELECT pgtrickle.rebuild_cdc_triggers()")
