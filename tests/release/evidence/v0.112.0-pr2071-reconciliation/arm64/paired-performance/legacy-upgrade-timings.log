@@ -1,0 +1,84 @@
+Full E2E run id: full-e2e-20891-1798913815
+warning: pgrx-pg-sys@0.18.0: In file included from /private/tmp/pgtrickle-pr2071/target/debug/build/pgrx-pg-sys/2e08ef2c0f164459/out/pgrx-cshim.c:15:
+warning: pgrx-pg-sys@0.18.0: In file included from /private/tmp/pgtrickle-pr2071/target/debug/build/pgrx-pg-sys/2e08ef2c0f164459/out/pgrx-cshim-static-pg18.c:1:
+warning: pgrx-pg-sys@0.18.0: In file included from /private/tmp/pgtrickle-pr2071/vendor/pgrx-pg-sys/include/pg18.h:14:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/funcapi.h:21:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/executor/executor.h:17:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/executor/execdesc.h:18:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/nodes/execnodes.h:32:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/access/tupconvert.h:20:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/executor/tuptable.h:18:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/access/htup_details.h:21:
+warning: pgrx-pg-sys@0.18.0: /opt/homebrew/include/postgresql@18/server/storage/bufpage.h:329:44: warning: unused parameter 'page' [-Wunused-parameter]
+warning: pgrx-pg-sys@0.18.0:   329 | PageValidateSpecialPointer(const PageData *page)
+warning: pgrx-pg-sys@0.18.0:       |                                            ^
+warning: pgrx-pg-sys@0.18.0: In file included from /private/tmp/pgtrickle-pr2071/target/debug/build/pgrx-pg-sys/2e08ef2c0f164459/out/pgrx-cshim.c:15:
+warning: pgrx-pg-sys@0.18.0: In file included from /private/tmp/pgtrickle-pr2071/target/debug/build/pgrx-pg-sys/2e08ef2c0f164459/out/pgrx-cshim-static-pg18.c:1:
+warning: pgrx-pg-sys@0.18.0: In file included from /private/tmp/pgtrickle-pr2071/vendor/pgrx-pg-sys/include/pg18.h:14:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/funcapi.h:21:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/executor/executor.h:17:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/executor/execdesc.h:18:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/nodes/execnodes.h:35:
+warning: pgrx-pg-sys@0.18.0: /opt/homebrew/include/postgresql@18/server/lib/ilist.h:537:29: warning: unused parameter 'head' [-Wunused-parameter]
+warning: pgrx-pg-sys@0.18.0:   537 | dlist_next_node(dlist_head *head, dlist_node *node)
+warning: pgrx-pg-sys@0.18.0:       |                             ^
+warning: pgrx-pg-sys@0.18.0: /opt/homebrew/include/postgresql@18/server/lib/ilist.h:547:29: warning: unused parameter 'head' [-Wunused-parameter]
+warning: pgrx-pg-sys@0.18.0:   547 | dlist_prev_node(dlist_head *head, dlist_node *node)
+warning: pgrx-pg-sys@0.18.0:       |                             ^
+warning: pgrx-pg-sys@0.18.0: /opt/homebrew/include/postgresql@18/server/lib/ilist.h:1054:29: warning: unused parameter 'head' [-Wunused-parameter]
+warning: pgrx-pg-sys@0.18.0:  1054 | slist_next_node(slist_head *head, slist_node *node)
+warning: pgrx-pg-sys@0.18.0:       |                             ^
+warning: pgrx-pg-sys@0.18.0: In file included from /private/tmp/pgtrickle-pr2071/target/debug/build/pgrx-pg-sys/2e08ef2c0f164459/out/pgrx-cshim.c:15:
+warning: pgrx-pg-sys@0.18.0: In file included from /private/tmp/pgtrickle-pr2071/target/debug/build/pgrx-pg-sys/2e08ef2c0f164459/out/pgrx-cshim-static-pg18.c:1:
+warning: pgrx-pg-sys@0.18.0: In file included from /private/tmp/pgtrickle-pr2071/vendor/pgrx-pg-sys/include/pg18.h:25:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/access/heapam.h:23:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/access/tableam.h:24:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/storage/read_stream.h:17:
+warning: pgrx-pg-sys@0.18.0: /opt/homebrew/include/postgresql@18/server/storage/bufmgr.h:406:26: warning: unused parameter 'buffer' [-Wunused-parameter]
+warning: pgrx-pg-sys@0.18.0:   406 | BufferGetPageSize(Buffer buffer)
+warning: pgrx-pg-sys@0.18.0:       |                          ^
+warning: pgrx-pg-sys@0.18.0: 5 warnings generated.
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.36s
+────────────
+ Nextest run ID 6a01891b-bd1a-498d-b912-b6b3d61b0af4 with nextest profile: default
+    Starting 2 tests across 1 binary (10 tests skipped)
+        PASS [   6.290s] (1/2) pg_trickle::e2e_timescaledb_recovery_tests test_timescaledb_pg_trickle_upgrade_from_v01100_preserves_pending_cdc
+  stdout ───
+
+    running 1 test
+    bcd25858c51d92f99dc987b1d0bd7147d52b6dc23dd01d246c36b045c8244c05
+    bcd25858c51d92f99dc987b1d0bd7147d52b6dc23dd01d246c36b045c8244c05
+    bcd25858c51d92f99dc987b1d0bd7147d52b6dc23dd01d246c36b045c8244c05
+    bcd25858c51d92f99dc987b1d0bd7147d52b6dc23dd01d246c36b045c8244c05
+    test test_timescaledb_pg_trickle_upgrade_from_v01100_preserves_pending_cdc ... ok
+
+    test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 11 filtered out; finished in 6.28s
+
+  stderr ───
+    TRANSIENT_LEGACY_UPGRADE_DIAG source_oid=19729 transient_chunk=19850 event=(4, "I", "836", "0/299EA28")
+    LEGACY_TRANSIENT_UPGRADE_RECOVERY consumer=fast duration_ms=67.310583
+    LEGACY_TRANSIENT_UPGRADE_RECOVERY consumer=slow duration_ms=42.628417
+    LEGACY_TRANSIENT_UPGRADE_STEADY_STATE consumer=ts_upgrade.fast duration_ms=38.048542
+    LEGACY_TRANSIENT_UPGRADE_STEADY_STATE consumer=ts_upgrade.slow duration_ms=36.418167000000004
+
+        PASS [   5.207s] (2/2) pg_trickle::e2e_timescaledb_recovery_tests test_timescaledb_pg_trickle_upgrade_from_v01100_timescaledb_first
+  stdout ───
+
+    running 1 test
+    78ad3532e63f97c5b235e28f5b5bd26593ebb8179807ee67be077d87b3ee6e68
+    78ad3532e63f97c5b235e28f5b5bd26593ebb8179807ee67be077d87b3ee6e68
+    78ad3532e63f97c5b235e28f5b5bd26593ebb8179807ee67be077d87b3ee6e68
+    78ad3532e63f97c5b235e28f5b5bd26593ebb8179807ee67be077d87b3ee6e68
+    test test_timescaledb_pg_trickle_upgrade_from_v01100_timescaledb_first ... ok
+
+    test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 11 filtered out; finished in 5.19s
+
+  stderr ───
+    TRANSIENT_LEGACY_UPGRADE_DIAG source_oid=19729 transient_chunk=19850 event=(4, "I", "829", "0/29A1EC0")
+    LEGACY_TRANSIENT_UPGRADE_RECOVERY consumer=fast duration_ms=67.815917
+    LEGACY_TRANSIENT_UPGRADE_RECOVERY consumer=slow duration_ms=41.997208
+    LEGACY_TRANSIENT_UPGRADE_STEADY_STATE consumer=ts_upgrade.fast duration_ms=39.221459
+    LEGACY_TRANSIENT_UPGRADE_STEADY_STATE consumer=ts_upgrade.slow duration_ms=34.279833
+
+────────────
+     Summary [  11.498s] 2 tests run: 2 passed, 10 skipped

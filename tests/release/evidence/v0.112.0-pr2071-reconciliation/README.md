@@ -1,0 +1,112 @@
+# PR #2071 transient-chunk reconciliation evidence
+
+This record binds local package and performance evidence to the reconciled
+#2071 tree and the actual #2072 merge base. It does not replace hosted
+qualification or merge-group evidence.
+
+## Revisions and package identity
+
+| Item | Identity |
+| --- | --- |
+| #2071 head examined | `2afdcf7f8eb6c115548a46537ddfe8556a4be959` |
+| #2071 Git tree | `8e3742800d2b5042089c53d404b24d3de4977880` |
+| #2072 merge / baseline runtime | `dfa1bb4bbae6a65ee6112a904b65b4e2757bf279` |
+| #2072 Git tree | `3d745f77d70933b0073baefe3c883adb64deaa0c` |
+| Tested #2071 source tree | `8859fb5c8c0bc8e6fa9c96d9782a2eec1304b4d61a19639487874f1e1d09601c` |
+| Candidate package payload digest (ARM64) | `b86d1f38d1e35f5defe9dc9e410ea28c2fff91deb220a669360c6db928683e60` |
+| Candidate installed `pg_trickle.so` SHA-256 | `950beb15ff5abfdab267824bb7fed3039bdc36ff44f7711c2117c43cb0a4d287` |
+| #2072 baseline package payload digest (ARM64) | `240f8f726b029700a4f9155be6d5d124f3a5858cdd59e88f5c23a8c0645c7dca` |
+| #2072 baseline installed `pg_trickle.so` SHA-256 | `8494f768e9ba5d7842e5095f3fb631c3b6ad1bafd70956f3dc37642a0e2757b3` |
+
+Both packages were release-profile PostgreSQL 18 packages built for ARM64.
+The candidate qualification reports attest the package payload and installed
+library; they also record image IDs, server versions, commands, observed tests,
+retry counts, and witness results.
+
+## Focused installed-extension qualification
+
+The fixed focused inventory completed on ARM64 with zero retries:
+
+| PostgreSQL / TimescaleDB | Result |
+| --- | ---: |
+| 18.7 / 2.31.2 | 43 passed, 0 failed, 0 skipped |
+| 18.7 / 2.32.1 | 43 passed, 0 failed, 0 skipped |
+| 18.7 / 2.32.3 | 43 passed, 0 failed, 0 skipped |
+| Native PostgreSQL 18.7 | 10 passed, 0 failed, 0 skipped |
+
+Each `qualification.json` contains the exact runner command and observed test
+inventory. The compressed execution logs preserve full runner output. The
+qualification ran from source commit `f9b6356a06820c1b0b374ffbc59b8cdcc0e09a41`;
+that source tree is identical to the reviewed #2071 head tree. The installed
+candidate package provenance in each report has the same payload and library
+digests listed above.
+
+The inventory includes the three original transient witnesses, the provenance
+negative controls, genuine v0.110.0 upgrade tests in both extension orderings,
+legacy-buffer recovery, ordinary rollover controls, and native PostgreSQL
+controls. The three transient tests produced correct current-source results;
+autonomous retention ran through its TimescaleDB job; the multi-consumer test
+checked independent frontiers. Detailed transient and upgrade timing output is
+in `arm64/paired-performance/`.
+
+## Paired performance
+
+Runtime A is #2072 baseline `dfa1bb4b`; runtime B is reconciled #2071. Both were
+installed in ARM64 PostgreSQL 18.7 / TimescaleDB 2.32.3 images, and both were
+measured with the same #2071 benchmark harness (test-source SHA-256 shown
+above). The order alternated A/B/A/B. Each workload cell has 10 observations
+across two reports, except the two- and four-consumer cells, which have 20 and
+40 observations respectively. Raw reports are the four lossless gzip JSON
+files in `arm64/paired-performance/`.
+
+Values are median / p95 refresh milliseconds. `A` is #2072; `B` is #2071.
+
+| Chunks / consumers | Stable NO_DATA A | Stable NO_DATA B | Differential A | Differential B |
+| --- | ---: | ---: | ---: | ---: |
+| 2 / 1 | 29.16 / 31.19 | 28.43 / 30.15 | 40.95 / 51.27 | 40.22 / 49.78 |
+| 10 / 1 | 30.72 / 33.15 | 29.95 / 33.60 | 41.24 / 49.70 | 41.01 / 49.76 |
+| 30 / 1 | 33.27 / 37.97 | 33.21 / 37.77 | 45.24 / 53.26 | 44.93 / 51.79 |
+| 10 / 2 | 31.48 / 36.04 | 30.09 / 31.25 | 42.01 / 48.65 | 41.42 / 47.27 |
+| 10 / 4 | 30.71 / 34.23 | 30.43 / 34.18 | 42.36 / 52.51 | 41.51 / 47.35 |
+
+The candidate added one `pending_removed_capture_probe` per measured refresh;
+the baseline had none. Across each candidate raw run the instrument recorded
+90 probe calls. Probe execution averaged approximately 0.0018–0.0038 ms across
+these small-buffer workloads. The workloads retained differential strategy
+for ordinary changes and recorded zero unnecessary ordinary-rollover
+recoveries. These are bounded observations, not a new performance budget or
+the S1 acceptance verdict.
+
+The captured plans include a sequential scan for a tiny buffer. A separate
+selective 5,502-row backlog probe used
+`idx_changes_b84f4db1b09b6ce7_lsn_pk_cid` with an LSN index condition and
+completed in 0.067 ms including planning and explain output.
+
+## Transient recovery and legacy upgrade timings
+
+The exact candidate package produced these representative results:
+
+| Witness | Result |
+| --- | --- |
+| Transient historical chunk removal | Correct March-only rows; protected recovery about 44.21 ms |
+| Autonomous TimescaleDB retention | Policy job executed; protected recovery about 71.63 ms |
+| Two consumers after transient removal | Fast / slow protected recovery about 42.06 / 40.48 ms |
+| Genuine v0.110.0, pg_trickle-first upgrade order | Both consumers recovered; subsequent differential refreshes about 38.05 / 36.42 ms |
+| Genuine v0.110.0, TimescaleDB-first upgrade order | Both consumers recovered; subsequent differential refreshes about 39.22 / 34.28 ms |
+
+The two successful upgrade witnesses used the published v0.110.0 ARM64 archive
+with SHA-256
+`4f2aac90e52d4f786ef265b3c4da500c9d05b1ded0038d795738664d89da6141`.
+Their final logs verify that protected schema recovery did not fabricate
+historical NULL provenance and that later ordinary maintenance returned to
+DIFFERENTIAL. Two earlier setup attempts are retained separately and are
+marked as harness setup failures; they are not candidate test failures and
+are not counted as passing evidence.
+
+## Remaining qualification boundary
+
+At the time this record was assembled, hosted Tier B compatibility and the
+current PR CI run were still active. AMD64 full focused qualification, exact
+head review, mandatory queue integration, post-merge checks, issue updates,
+and the #1889 handoff remain separate gates. Public hypertable retention was
+not activated and no Stage B1 dependency was added.

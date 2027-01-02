@@ -1,0 +1,93 @@
+Full E2E run id: full-e2e-20744-1798913788
+warning: pgrx-pg-sys@0.18.0: In file included from /private/tmp/pgtrickle-pr2071/target/debug/build/pgrx-pg-sys/2e08ef2c0f164459/out/pgrx-cshim.c:15:
+warning: pgrx-pg-sys@0.18.0: In file included from /private/tmp/pgtrickle-pr2071/target/debug/build/pgrx-pg-sys/2e08ef2c0f164459/out/pgrx-cshim-static-pg18.c:1:
+warning: pgrx-pg-sys@0.18.0: In file included from /private/tmp/pgtrickle-pr2071/vendor/pgrx-pg-sys/include/pg18.h:14:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/funcapi.h:21:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/executor/executor.h:17:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/executor/execdesc.h:18:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/nodes/execnodes.h:32:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/access/tupconvert.h:20:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/executor/tuptable.h:18:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/access/htup_details.h:21:
+warning: pgrx-pg-sys@0.18.0: /opt/homebrew/include/postgresql@18/server/storage/bufpage.h:329:44: warning: unused parameter 'page' [-Wunused-parameter]
+warning: pgrx-pg-sys@0.18.0:   329 | PageValidateSpecialPointer(const PageData *page)
+warning: pgrx-pg-sys@0.18.0:       |                                            ^
+warning: pgrx-pg-sys@0.18.0: In file included from /private/tmp/pgtrickle-pr2071/target/debug/build/pgrx-pg-sys/2e08ef2c0f164459/out/pgrx-cshim.c:15:
+warning: pgrx-pg-sys@0.18.0: In file included from /private/tmp/pgtrickle-pr2071/target/debug/build/pgrx-pg-sys/2e08ef2c0f164459/out/pgrx-cshim-static-pg18.c:1:
+warning: pgrx-pg-sys@0.18.0: In file included from /private/tmp/pgtrickle-pr2071/vendor/pgrx-pg-sys/include/pg18.h:14:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/funcapi.h:21:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/executor/executor.h:17:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/executor/execdesc.h:18:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/nodes/execnodes.h:35:
+warning: pgrx-pg-sys@0.18.0: /opt/homebrew/include/postgresql@18/server/lib/ilist.h:537:29: warning: unused parameter 'head' [-Wunused-parameter]
+warning: pgrx-pg-sys@0.18.0:   537 | dlist_next_node(dlist_head *head, dlist_node *node)
+warning: pgrx-pg-sys@0.18.0:       |                             ^
+warning: pgrx-pg-sys@0.18.0: /opt/homebrew/include/postgresql@18/server/lib/ilist.h:547:29: warning: unused parameter 'head' [-Wunused-parameter]
+warning: pgrx-pg-sys@0.18.0:   547 | dlist_prev_node(dlist_head *head, dlist_node *node)
+warning: pgrx-pg-sys@0.18.0:       |                             ^
+warning: pgrx-pg-sys@0.18.0: /opt/homebrew/include/postgresql@18/server/lib/ilist.h:1054:29: warning: unused parameter 'head' [-Wunused-parameter]
+warning: pgrx-pg-sys@0.18.0:  1054 | slist_next_node(slist_head *head, slist_node *node)
+warning: pgrx-pg-sys@0.18.0:       |                             ^
+warning: pgrx-pg-sys@0.18.0: In file included from /private/tmp/pgtrickle-pr2071/target/debug/build/pgrx-pg-sys/2e08ef2c0f164459/out/pgrx-cshim.c:15:
+warning: pgrx-pg-sys@0.18.0: In file included from /private/tmp/pgtrickle-pr2071/target/debug/build/pgrx-pg-sys/2e08ef2c0f164459/out/pgrx-cshim-static-pg18.c:1:
+warning: pgrx-pg-sys@0.18.0: In file included from /private/tmp/pgtrickle-pr2071/vendor/pgrx-pg-sys/include/pg18.h:25:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/access/heapam.h:23:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/access/tableam.h:24:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/storage/read_stream.h:17:
+warning: pgrx-pg-sys@0.18.0: /opt/homebrew/include/postgresql@18/server/storage/bufmgr.h:406:26: warning: unused parameter 'buffer' [-Wunused-parameter]
+warning: pgrx-pg-sys@0.18.0:   406 | BufferGetPageSize(Buffer buffer)
+warning: pgrx-pg-sys@0.18.0:       |                          ^
+warning: pgrx-pg-sys@0.18.0: 5 warnings generated.
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.36s
+────────────
+ Nextest run ID dd131bad-1f9c-45ba-9b3a-63015a725e0e with nextest profile: default
+    Starting 2 tests across 1 binary (10 tests skipped)
+        FAIL [   5.235s] (1/2) pg_trickle::e2e_timescaledb_recovery_tests test_timescaledb_pg_trickle_upgrade_from_v01100_preserves_pending_cdc
+  stdout ───
+
+    running 1 test
+    7a98f482e66d1b107e00a4fcde3511457a3d3b337acc8681f05c078700d16134
+    7a98f482e66d1b107e00a4fcde3511457a3d3b337acc8681f05c078700d16134
+    test test_timescaledb_pg_trickle_upgrade_from_v01100_preserves_pending_cdc ... FAILED
+
+    failures:
+
+    failures:
+        test_timescaledb_pg_trickle_upgrade_from_v01100_preserves_pending_cdc
+
+    test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 11 filtered out; finished in 5.22s
+
+  stderr ───
+    TRANSIENT_LEGACY_UPGRADE_DIAG source_oid=19729 transient_chunk=19850 event=(4, "I", "836", "0/299EA30")
+
+    thread 'test_timescaledb_pg_trickle_upgrade_from_v01100_preserves_pending_cdc' (46240138) panicked at tests/e2e_timescaledb_recovery_tests.rs:739:10:
+    release suite must provide the candidate package directory: NotPresent
+    note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+        FAIL [   4.030s] (2/2) pg_trickle::e2e_timescaledb_recovery_tests test_timescaledb_pg_trickle_upgrade_from_v01100_timescaledb_first
+  stdout ───
+
+    running 1 test
+    0d3805ef7f8d3a123f5a8d72a85175d6c927a4c3a8f1941713669a31c29b6eff
+    0d3805ef7f8d3a123f5a8d72a85175d6c927a4c3a8f1941713669a31c29b6eff
+    test test_timescaledb_pg_trickle_upgrade_from_v01100_timescaledb_first ... FAILED
+
+    failures:
+
+    failures:
+        test_timescaledb_pg_trickle_upgrade_from_v01100_timescaledb_first
+
+    test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 11 filtered out; finished in 4.02s
+
+  stderr ───
+    TRANSIENT_LEGACY_UPGRADE_DIAG source_oid=19729 transient_chunk=19850 event=(4, "I", "829", "0/29A1EC0")
+
+    thread 'test_timescaledb_pg_trickle_upgrade_from_v01100_timescaledb_first' (46240295) panicked at tests/e2e_timescaledb_recovery_tests.rs:739:10:
+    release suite must provide the candidate package directory: NotPresent
+    note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+────────────
+     Summary [   9.267s] 2 tests run: 0 passed, 2 failed, 10 skipped
+        FAIL [   5.235s] (1/2) pg_trickle::e2e_timescaledb_recovery_tests test_timescaledb_pg_trickle_upgrade_from_v01100_preserves_pending_cdc
+        FAIL [   4.030s] (2/2) pg_trickle::e2e_timescaledb_recovery_tests test_timescaledb_pg_trickle_upgrade_from_v01100_timescaledb_first
+error: test run failed
