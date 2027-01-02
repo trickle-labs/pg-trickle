@@ -447,6 +447,15 @@ CREATE INDEX IF NOT EXISTS idx_hist_start_time
 CREATE INDEX IF NOT EXISTS idx_hist_pgt_stats_window
     ON pgtrickle.pgt_refresh_history (pgt_id, start_time, status, action);
 
+-- Skip differential history when seeking the five most recent effective FULL
+-- samples. Keep the per-stream stats_reset_at cutoff in the query (#1875).
+CREATE INDEX IF NOT EXISTS idx_hist_pgt_completed_full
+    ON pgtrickle.pgt_refresh_history (pgt_id, refresh_id DESC)
+    WHERE status = 'COMPLETED'
+      AND end_time IS NOT NULL
+      AND (action = 'FULL' OR merge_strategy_used = 'FULL')
+      AND rows_inserted > 0;
+
 -- v0.73.0 PERF-001: Incremental summary table for refresh-history metrics.
 CREATE TABLE IF NOT EXISTS pgtrickle.pgt_refresh_summary (
     pgt_id BIGINT PRIMARY KEY
@@ -538,7 +547,7 @@ CREATE TABLE IF NOT EXISTS pgtrickle.pgt_wal_receipts (
 );
 
 CREATE INDEX IF NOT EXISTS pgt_wal_receipts_pending_idx
-    ON pgtrickle.pgt_wal_receipts (source_relid, status, lsn, receipt_id);
+    ON pgtrickle.pgt_wal_receipts (source_relid, status, receipt_id);
 
 REVOKE ALL ON TABLE pgtrickle.pgt_wal_receipts FROM PUBLIC;
 SELECT pg_catalog.pg_extension_config_dump('pgtrickle.pgt_wal_receipts', '');

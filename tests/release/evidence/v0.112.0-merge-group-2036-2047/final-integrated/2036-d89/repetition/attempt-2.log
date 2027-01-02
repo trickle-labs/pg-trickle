@@ -1,0 +1,171 @@
+Full E2E run id: full-e2e-82551-1798894817
+[33;1mwarning[0m: ignoring --test-threads because --no-capture is specified
+[1m[33mwarning[0m: pgrx-pg-sys@0.18.0: In file included from /usr/include/postgresql/18/server/access/htup_details.h:21,
+[1m[33mwarning[0m: pgrx-pg-sys@0.18.0:                  from /usr/include/postgresql/18/server/executor/tuptable.h:18,
+[1m[33mwarning[0m: pgrx-pg-sys@0.18.0:                  from /usr/include/postgresql/18/server/access/tupconvert.h:20,
+[1m[33mwarning[0m: pgrx-pg-sys@0.18.0:                  from /usr/include/postgresql/18/server/nodes/execnodes.h:32,
+[1m[33mwarning[0m: pgrx-pg-sys@0.18.0:                  from /usr/include/postgresql/18/server/executor/execdesc.h:18,
+[1m[33mwarning[0m: pgrx-pg-sys@0.18.0:                  from /usr/include/postgresql/18/server/executor/executor.h:17,
+[1m[33mwarning[0m: pgrx-pg-sys@0.18.0:                  from /usr/include/postgresql/18/server/funcapi.h:21,
+[1m[33mwarning[0m: pgrx-pg-sys@0.18.0:                  from /home/runner/work/pg-trickle/pg-trickle/vendor/pgrx-pg-sys/include/pg18.h:14,
+[1m[33mwarning[0m: pgrx-pg-sys@0.18.0:                  from /home/runner/work/pg-trickle/pg-trickle/target/debug/build/pgrx-pg-sys/583c353b1ae7d0db/out/pgrx-cshim-static-pg18.c:1,
+[1m[33mwarning[0m: pgrx-pg-sys@0.18.0:                  from /home/runner/work/pg-trickle/pg-trickle/target/debug/build/pgrx-pg-sys/583c353b1ae7d0db/out/pgrx-cshim.c:15:
+[1m[33mwarning[0m: pgrx-pg-sys@0.18.0: /usr/include/postgresql/18/server/storage/bufpage.h: In function 'PageValidateSpecialPointer':
+[1m[33mwarning[0m: pgrx-pg-sys@0.18.0: /usr/include/postgresql/18/server/storage/bufpage.h:329:44: warning: unused parameter 'page' [-Wunused-parameter]
+[1m[33mwarning[0m: pgrx-pg-sys@0.18.0:   329 | PageValidateSpecialPointer(const PageData *page)
+[1m[33mwarning[0m: pgrx-pg-sys@0.18.0:       |                            ~~~~~~~~~~~~~~~~^~~~
+[1m[33mwarning[0m: pgrx-pg-sys@0.18.0: In file included from /usr/include/postgresql/18/server/nodes/execnodes.h:35:
+[1m[33mwarning[0m: pgrx-pg-sys@0.18.0: /usr/include/postgresql/18/server/lib/ilist.h: In function 'dlist_next_node':
+[1m[33mwarning[0m: pgrx-pg-sys@0.18.0: /usr/include/postgresql/18/server/lib/ilist.h:537:29: warning: unused parameter 'head' [-Wunused-parameter]
+[1m[33mwarning[0m: pgrx-pg-sys@0.18.0:   537 | dlist_next_node(dlist_head *head, dlist_node *node)
+[1m[33mwarning[0m: pgrx-pg-sys@0.18.0:       |                 ~~~~~~~~~~~~^~~~
+[1m[33mwarning[0m: pgrx-pg-sys@0.18.0: /usr/include/postgresql/18/server/lib/ilist.h: In function 'dlist_prev_node':
+[1m[33mwarning[0m: pgrx-pg-sys@0.18.0: /usr/include/postgresql/18/server/lib/ilist.h:547:29: warning: unused parameter 'head' [-Wunused-parameter]
+[1m[33mwarning[0m: pgrx-pg-sys@0.18.0:   547 | dlist_prev_node(dlist_head *head, dlist_node *node)
+[1m[33mwarning[0m: pgrx-pg-sys@0.18.0:       |                 ~~~~~~~~~~~~^~~~
+[1m[33mwarning[0m: pgrx-pg-sys@0.18.0: /usr/include/postgresql/18/server/lib/ilist.h: In function 'slist_next_node':
+[1m[33mwarning[0m: pgrx-pg-sys@0.18.0: /usr/include/postgresql/18/server/lib/ilist.h:1054:29: warning: unused parameter 'head' [-Wunused-parameter]
+[1m[33mwarning[0m: pgrx-pg-sys@0.18.0:  1054 | slist_next_node(slist_head *head, slist_node *node)
+[1m[33mwarning[0m: pgrx-pg-sys@0.18.0:       |                 ~~~~~~~~~~~~^~~~
+[1m[33mwarning[0m: pgrx-pg-sys@0.18.0: In file included from /usr/include/postgresql/18/server/storage/read_stream.h:17,
+[1m[33mwarning[0m: pgrx-pg-sys@0.18.0:                  from /usr/include/postgresql/18/server/access/tableam.h:24,
+[1m[33mwarning[0m: pgrx-pg-sys@0.18.0:                  from /usr/include/postgresql/18/server/access/heapam.h:23,
+[1m[33mwarning[0m: pgrx-pg-sys@0.18.0:                  from /home/runner/work/pg-trickle/pg-trickle/vendor/pgrx-pg-sys/include/pg18.h:25:
+[1m[33mwarning[0m: pgrx-pg-sys@0.18.0: /usr/include/postgresql/18/server/storage/bufmgr.h: In function 'BufferGetPageSize':
+[1m[33mwarning[0m: pgrx-pg-sys@0.18.0: /usr/include/postgresql/18/server/storage/bufmgr.h:406:26: warning: unused parameter 'buffer' [-Wunused-parameter]
+[1m[33mwarning[0m: pgrx-pg-sys@0.18.0:   406 | BufferGetPageSize(Buffer buffer)
+[1m[33mwarning[0m: pgrx-pg-sys@0.18.0:       |                   ~~~~~~~^~~~~~
+[1m[92m    Finished[0m `test` profile [unoptimized + debuginfo] target(s) in 0.20s
+────────────
+[32;1m Nextest run[0m ID [1m51d4af97-ba25-485d-b3fe-b0d7b69f4454[0m with nextest profile: [1mci[0m
+[32;1m    Starting[0m [1m16[0m tests across [1m4[0m binaries ([1m88[0m tests [33;1mskipped[0m)
+[32;1m       START[0m [         ] ( 1/16) [35;1mpg_trickle::e2e_dvm_failpoint_tests[0m [34;1mtest_dvm_failpoint_preserves_last_committed_result_and_recovers[0m
+
+running 1 test
+test test_dvm_failpoint_preserves_last_committed_result_and_recovers ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 15 filtered out; finished in 10.17s
+
+[32;1m        PASS[0m [  10.174s] ( 1/16) [35;1mpg_trickle::e2e_dvm_failpoint_tests[0m [34;1mtest_dvm_failpoint_preserves_last_committed_result_and_recovers[0m
+[32;1m       START[0m [         ] ( 2/16) [35;1mpg_trickle::e2e_failure_recovery_tests[0m [34;1mtest_cancel_backend_during_refresh_recovers[0m
+
+running 1 test
+test test_cancel_backend_during_refresh_recovers ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 20 filtered out; finished in 2.25s
+
+[32;1m        PASS[0m [   2.251s] ( 2/16) [35;1mpg_trickle::e2e_failure_recovery_tests[0m [34;1mtest_cancel_backend_during_refresh_recovers[0m
+[32;1m       START[0m [         ] ( 3/16) [35;1mpg_trickle::e2e_failure_recovery_tests[0m [34;1mtest_lock_timeout_during_refresh[0m
+
+running 1 test
+test test_lock_timeout_during_refresh ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 20 filtered out; finished in 12.16s
+
+[32;1m        PASS[0m [  12.162s] ( 3/16) [35;1mpg_trickle::e2e_failure_recovery_tests[0m [34;1mtest_lock_timeout_during_refresh[0m
+[32;1m       START[0m [         ] ( 4/16) [35;1mpg_trickle::e2e_failure_recovery_tests[0m [34;1mtest_statement_timeout_during_refresh_recovers[0m
+
+running 1 test
+test test_statement_timeout_during_refresh_recovers ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 20 filtered out; finished in 12.18s
+
+[32;1m        PASS[0m [  12.184s] ( 4/16) [35;1mpg_trickle::e2e_failure_recovery_tests[0m [34;1mtest_statement_timeout_during_refresh_recovers[0m
+[32;1m       START[0m [         ] ( 5/16) [35;1mpg_trickle::e2e_refresh_atomicity_tests[0m [34;1mtest_refresh_after_apply_failure_rolls_back[0m
+
+running 1 test
+test test_refresh_after_apply_failure_rolls_back ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 25 filtered out; finished in 5.78s
+
+[32;1m        PASS[0m [   5.789s] ( 5/16) [35;1mpg_trickle::e2e_refresh_atomicity_tests[0m [34;1mtest_refresh_after_apply_failure_rolls_back[0m
+[32;1m       START[0m [         ] ( 6/16) [35;1mpg_trickle::e2e_refresh_atomicity_tests[0m [34;1mtest_refresh_auxiliary_state_failure_rolls_back[0m
+
+running 1 test
+test test_refresh_auxiliary_state_failure_rolls_back ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 25 filtered out; finished in 3.12s
+
+[32;1m        PASS[0m [   3.122s] ( 6/16) [35;1mpg_trickle::e2e_refresh_atomicity_tests[0m [34;1mtest_refresh_auxiliary_state_failure_rolls_back[0m
+[32;1m       START[0m [         ] ( 7/16) [35;1mpg_trickle::e2e_refresh_atomicity_tests[0m [34;1mtest_refresh_caller_rollback_preserves_committed_state[0m
+
+running 1 test
+test test_refresh_caller_rollback_preserves_committed_state ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 25 filtered out; finished in 2.85s
+
+[32;1m        PASS[0m [   3.169s] ( 7/16) [35;1mpg_trickle::e2e_refresh_atomicity_tests[0m [34;1mtest_refresh_caller_rollback_preserves_committed_state[0m
+[32;1m       START[0m [         ] ( 8/16) [35;1mpg_trickle::e2e_refresh_atomicity_tests[0m [34;1mtest_refresh_concurrent_writer_preserves_next_batch[0m
+
+running 1 test
+test test_refresh_concurrent_writer_preserves_next_batch ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 25 filtered out; finished in 3.13s
+
+[32;1m        PASS[0m [   3.132s] ( 8/16) [35;1mpg_trickle::e2e_refresh_atomicity_tests[0m [34;1mtest_refresh_concurrent_writer_preserves_next_batch[0m
+[32;1m       START[0m [         ] ( 9/16) [35;1mpg_trickle::e2e_refresh_atomicity_tests[0m [34;1mtest_refresh_early_progress_control_is_detected[0m
+
+running 1 test
+test test_refresh_early_progress_control_is_detected ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 25 filtered out; finished in 4.05s
+
+[32;1m        PASS[0m [   4.051s] ( 9/16) [35;1mpg_trickle::e2e_refresh_atomicity_tests[0m [34;1mtest_refresh_early_progress_control_is_detected[0m
+[32;1m       START[0m [         ] (10/16) [35;1mpg_trickle::e2e_refresh_atomicity_tests[0m [34;1mtest_refresh_finalization_failure_rolls_back[0m
+
+running 1 test
+test test_refresh_finalization_failure_rolls_back ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 25 filtered out; finished in 5.68s
+
+[32;1m        PASS[0m [   5.684s] (10/16) [35;1mpg_trickle::e2e_refresh_atomicity_tests[0m [34;1mtest_refresh_finalization_failure_rolls_back[0m
+[32;1m       START[0m [         ] (11/16) [35;1mpg_trickle::e2e_refresh_atomicity_tests[0m [34;1mtest_refresh_partial_finalization_control_is_detected[0m
+
+running 1 test
+test test_refresh_partial_finalization_control_is_detected ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 25 filtered out; finished in 4.19s
+
+[32;1m        PASS[0m [   4.192s] (11/16) [35;1mpg_trickle::e2e_refresh_atomicity_tests[0m [34;1mtest_refresh_partial_finalization_control_is_detected[0m
+[32;1m       START[0m [         ] (12/16) [35;1mpg_trickle::e2e_refresh_atomicity_tests[0m [34;1mtest_refresh_savepoint_rollback_preserves_outer_transaction[0m
+
+running 1 test
+test test_refresh_savepoint_rollback_preserves_outer_transaction ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 25 filtered out; finished in 2.82s
+
+[32;1m        PASS[0m [   3.136s] (12/16) [35;1mpg_trickle::e2e_refresh_atomicity_tests[0m [34;1mtest_refresh_savepoint_rollback_preserves_outer_transaction[0m
+[32;1m       START[0m [         ] (13/16) [35;1mpg_trickle::e2e_refresh_atomicity_tests[0m [34;1mtest_refresh_two_callers_publish_one_consistent_result[0m
+
+running 1 test
+test test_refresh_two_callers_publish_one_consistent_result ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 25 filtered out; finished in 3.17s
+
+[32;1m        PASS[0m [   3.178s] (13/16) [35;1mpg_trickle::e2e_refresh_atomicity_tests[0m [34;1mtest_refresh_two_callers_publish_one_consistent_result[0m
+[32;1m       START[0m [         ] (14/16) [35;1mpg_trickle::e2e_scheduler_tests[0m [34;1mtest_scheduler_inline_full_refresh_insert_error_rolls_back_partial_refresh[0m
+
+running 1 test
+test test_scheduler_inline_full_refresh_insert_error_rolls_back_partial_refresh ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 40 filtered out; finished in 4.94s
+
+[32;1m        PASS[0m [   5.245s] (14/16) [35;1mpg_trickle::e2e_scheduler_tests[0m [34;1mtest_scheduler_inline_full_refresh_insert_error_rolls_back_partial_refresh[0m
+[32;1m       START[0m [         ] (15/16) [35;1mpg_trickle::e2e_scheduler_tests[0m [34;1mtest_scheduler_inline_full_refresh_lock_timeout_does_not_crash_server[0m
+
+running 1 test
+test test_scheduler_inline_full_refresh_lock_timeout_does_not_crash_server ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 40 filtered out; finished in 5.40s
+
+[32;1m        PASS[0m [   5.702s] (15/16) [35;1mpg_trickle::e2e_scheduler_tests[0m [34;1mtest_scheduler_inline_full_refresh_lock_timeout_does_not_crash_server[0m
+[32;1m       START[0m [         ] (16/16) [35;1mpg_trickle::e2e_scheduler_tests[0m [34;1mtest_scheduler_retries_full_when_upstream_is_locked[0m
+
+running 1 test
+test test_scheduler_retries_full_when_upstream_is_locked ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 40 filtered out; finished in 5.00s
+
+[32;1m        PASS[0m [   5.304s] (16/16) [35;1mpg_trickle::e2e_scheduler_tests[0m [34;1mtest_scheduler_retries_full_when_upstream_is_locked[0m
+────────────
+[32;1m     Summary[0m [  88.478s] [1m16[0m tests run: [1m16[0m [32;1mpassed[0m, [1m88[0m [33;1mskipped[0m

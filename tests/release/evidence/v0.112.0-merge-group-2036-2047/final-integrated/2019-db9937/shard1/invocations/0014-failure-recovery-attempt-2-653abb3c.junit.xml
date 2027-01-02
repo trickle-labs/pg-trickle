@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuites name="nextest-run" tests="16" skipped="0" failures="0" errors="0" uuid="371b7285-9b4e-4df7-8fee-1637a5b9ccc4" timestamp="2027-01-02T14:20:18.190+00:00" time="90.093">
+    <testsuite name="pg_trickle::e2e_dvm_failpoint_tests" tests="1" skipped="0" errors="0" failures="0">
+        <testcase name="test_dvm_failpoint_preserves_last_committed_result_and_recovers" classname="pg_trickle::e2e_dvm_failpoint_tests" timestamp="2027-01-02T14:20:18.191+00:00" time="10.255"/>
+    </testsuite>
+    <testsuite name="pg_trickle::e2e_failure_recovery_tests" tests="3" skipped="0" errors="0" failures="0">
+        <testcase name="test_cancel_backend_during_refresh_recovers" classname="pg_trickle::e2e_failure_recovery_tests" timestamp="2027-01-02T14:20:28.446+00:00" time="2.346"/>
+        <testcase name="test_lock_timeout_during_refresh" classname="pg_trickle::e2e_failure_recovery_tests" timestamp="2027-01-02T14:20:30.792+00:00" time="12.228"/>
+        <testcase name="test_statement_timeout_during_refresh_recovers" classname="pg_trickle::e2e_failure_recovery_tests" timestamp="2027-01-02T14:20:43.020+00:00" time="12.206"/>
+    </testsuite>
+    <testsuite name="pg_trickle::e2e_refresh_atomicity_tests" tests="9" skipped="0" errors="0" failures="0">
+        <testcase name="test_refresh_after_apply_failure_rolls_back" classname="pg_trickle::e2e_refresh_atomicity_tests" timestamp="2027-01-02T14:20:55.227+00:00" time="5.765"/>
+        <testcase name="test_refresh_auxiliary_state_failure_rolls_back" classname="pg_trickle::e2e_refresh_atomicity_tests" timestamp="2027-01-02T14:21:00.992+00:00" time="3.172"/>
+        <testcase name="test_refresh_caller_rollback_preserves_committed_state" classname="pg_trickle::e2e_refresh_atomicity_tests" timestamp="2027-01-02T14:21:04.164+00:00" time="3.208"/>
+        <testcase name="test_refresh_concurrent_writer_preserves_next_batch" classname="pg_trickle::e2e_refresh_atomicity_tests" timestamp="2027-01-02T14:21:07.372+00:00" time="3.215"/>
+        <testcase name="test_refresh_early_progress_control_is_detected" classname="pg_trickle::e2e_refresh_atomicity_tests" timestamp="2027-01-02T14:21:10.587+00:00" time="4.178"/>
+        <testcase name="test_refresh_finalization_failure_rolls_back" classname="pg_trickle::e2e_refresh_atomicity_tests" timestamp="2027-01-02T14:21:14.766+00:00" time="5.756"/>
+        <testcase name="test_refresh_partial_finalization_control_is_detected" classname="pg_trickle::e2e_refresh_atomicity_tests" timestamp="2027-01-02T14:21:20.521+00:00" time="4.269"/>
+        <testcase name="test_refresh_savepoint_rollback_preserves_outer_transaction" classname="pg_trickle::e2e_refresh_atomicity_tests" timestamp="2027-01-02T14:21:24.791+00:00" time="3.226"/>
+        <testcase name="test_refresh_two_callers_publish_one_consistent_result" classname="pg_trickle::e2e_refresh_atomicity_tests" timestamp="2027-01-02T14:21:28.017+00:00" time="3.265"/>
+    </testsuite>
+    <testsuite name="pg_trickle::e2e_scheduler_tests" tests="3" skipped="0" errors="0" failures="0">
+        <testcase name="test_scheduler_inline_full_refresh_insert_error_rolls_back_partial_refresh" classname="pg_trickle::e2e_scheduler_tests" timestamp="2027-01-02T14:21:31.282+00:00" time="5.350"/>
+        <testcase name="test_scheduler_inline_full_refresh_lock_timeout_does_not_crash_server" classname="pg_trickle::e2e_scheduler_tests" timestamp="2027-01-02T14:21:36.632+00:00" time="6.277"/>
+        <testcase name="test_scheduler_retries_full_when_upstream_is_locked" classname="pg_trickle::e2e_scheduler_tests" timestamp="2027-01-02T14:21:42.909+00:00" time="5.374"/>
+    </testsuite>
+</testsuites>
