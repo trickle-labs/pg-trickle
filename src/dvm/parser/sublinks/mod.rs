@@ -4809,6 +4809,38 @@ mod tests {
     use super::*;
 
     #[pg_test]
+    fn test_deparse_string_constants_preserves_value() {
+        for setting in [
+            "SET LOCAL standard_conforming_strings = on",
+            "SET LOCAL standard_conforming_strings = off",
+        ] {
+            Spi::run(setting).unwrap();
+            for (source, expected) in [
+                ("SELECT $text$IN ('NO','SE')$text$", "IN ('NO','SE')"),
+                ("SELECT 'O''Brien'", "O'Brien"),
+                (
+                    r"SELECT $text$C:\new\path 'quoted'$text$",
+                    r"C:\new\path 'quoted'",
+                ),
+                ("SELECT ''", ""),
+            ] {
+                let select = parse_first_select(source).unwrap().unwrap();
+                let generated = deparse_select_to_sql(select as *mut pg_sys::Node).unwrap();
+                assert!(
+                    same_query_parse_tree(source, &generated).unwrap(),
+                    "{source} -> {generated}"
+                );
+                assert_eq!(
+                    Spi::get_one::<String>(&generated).unwrap().as_deref(),
+                    Some(expected),
+                    "{source} -> {generated}"
+                );
+            }
+        }
+        Spi::run("SET LOCAL standard_conforming_strings = on").unwrap();
+    }
+
+    #[pg_test]
     fn test_resolve_columns_excludes_literal_reserved_prefix_names() {
         Spi::run(
             "CREATE TEMPORARY TABLE resolve_columns_reserved_prefix_src (
@@ -7258,7 +7290,18 @@ unsafe fn deparse_node(node: *mut pg_sys::Node) -> String {
         if is_node_type!(val_ptr as *mut pg_sys::Node, T_String) {
             // SAFETY: Pointer verified non-null; parse-tree node allocated by raw_parser in a valid memory context.
             let s = pg_deref!(val_ptr as *const pg_sys::String);
-            return format!("'{}'", pg_cstr_to_str(s.sval).unwrap_or(""));
+            let value = pg_cstr_to_str(s.sval).unwrap_or("");
+            // Raw parsing has already decoded the original literal. Re-escape
+            // its characters before embedding that value in generated SQL.
+            // Explicit E strings preserve backslashes regardless of the
+            // session's standard_conforming_strings setting.
+            if value.contains('\\') {
+                return format!(
+                    "E{}",
+                    crate::sql_builder::literal(&value.replace('\\', "\\\\"))
+                );
+            }
+            return crate::sql_builder::literal(value);
         }
         // SAFETY: is_a reads the node tag field, valid for any non-null Node* from the parser.
         if is_node_type!(val_ptr as *mut pg_sys::Node, T_Integer) {

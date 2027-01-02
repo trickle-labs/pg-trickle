@@ -1377,14 +1377,21 @@ fn execute_differential_refresh_inner(
     //     Bypass the FULL fallback and let GROUP_RESCAN handle it.
     //   • Mutable sources: the drift CAN occur via UPDATE.  FULL refresh is the
     //     definitive rejection path until DI-2 (UPDATE-split) lands.
-    if crate::refresh::classify_case_in_list_aggregate_drift(&st.defining_query)
-        && !st.is_append_only
-    {
+    let case_in_drift = crate::refresh::classify_case_in_list_aggregate_drift(&st.defining_query);
+    if case_in_drift && !st.is_append_only {
+        let reason = crate::refresh::FullRefreshReason::new(
+            crate::refresh::FullRefreshReasonCode::CaseInListDvmDriftFullFallback,
+            format!(
+                "{schema}.{name} uses a CASE aggregate with an IN-list predicate on a mutable \
+                 source — UPDATE can cause CASE-condition drift (DI-8)."
+            ),
+        );
+        // Manual completion reads the typed fallback reason from the catalog.
+        StreamTableMeta::set_refresh_reason(st.pgt_id, &reason)?;
         return Err(PgTrickleError::QueryTooComplex(format!(
-            "CASE_IN_LIST_DVM_DRIFT_FULL_FALLBACK: {schema}.{name} uses a CASE \
-             aggregate with an IN-list WHERE predicate on a mutable source — \
-             UPDATE can cause CASE-condition drift (DI-8). \
-             Definitive rejection path: use is_append_only=true or wait for DI-2."
+            "{}: {}",
+            reason.code.as_str(),
+            reason.detail
         )));
     }
 
@@ -3542,8 +3549,7 @@ fn execute_differential_refresh_inner(
         && !bounded_distance_snapshot
     {
         let non_monotonic = has_non_monotonic_cte(&merge_sql);
-        let keep_append_only_hint =
-            crate::refresh::classify_case_in_list_aggregate_drift(&st.defining_query);
+        let keep_append_only_hint = case_in_drift;
         // Non-deduplicated deltas (joins, aggregates) must NOT use the
         // append-only fast path: even with ON CONFLICT DO NOTHING, the
         // delta can produce rows that collide with existing ST rows from
