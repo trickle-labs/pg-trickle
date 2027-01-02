@@ -49,6 +49,44 @@ autonomous retention ran through its TimescaleDB job; the multi-consumer test
 checked independent frontiers. Detailed transient and upgrade timing output is
 in `arm64/paired-performance/`.
 
+### Logical scenario to executed assertion map
+
+The table maps each required logical scenario to an assertion-bearing test
+included in the recorded 43-case inventory. Existing source G tags are retained
+where present; scenario names are used for the untagged controls.
+
+| Required scenario | Executed assertion |
+| --- | --- |
+| Transient historical creation and removal | `test_timescaledb_transient_historical_chunk_no_ghost_row`: proves the transient OID was captured, drops that exact chunk before refresh, then asserts completed `REINITIALIZE` and exact equality with the current source query. |
+| Multiple transient chunks | Same test, G02/G05 block: creates two removed historical members with pending INSERT, UPDATE, and DELETE history; asserts protected recovery and exact current-source equality. |
+| Existing logical chunk removal | `test_timescaledb_chunk_rollover_differential_vs_uncertain_recovery`: combines chunk creation and removal, asserts conservative `REINITIALIZE`, and compares the result with the source query. |
+| Ordinary rollover | Same rollover test and G15 follow-up in the transient test: assert completed `DIFFERENTIAL` for healthy rollover without increasing reinitialization count. |
+| Surviving historical chunk | Transient test G08 block: inserts into a late historical chunk that remains live, asserts `DIFFERENTIAL`, then compares exact source results. |
+| Pending INSERT, UPDATE, and DELETE from removed members | Transient test G02/G05 block: executes all three event types across multiple historical chunks before dropping them, then asserts protected recovery and source equality. |
+| Rolled-back chunk creation | Transient test G06 block: inserts into a new historical range in a rolled-back transaction, then asserts `NO_DATA`, no committed CDC/topology effect, and source equality. |
+| Rolled-back chunk removal | Transient test G07 block: rolls back `drop_chunks`, asserts the stream snapshot remains unchanged with `NO_DATA`, and compares source results. |
+| Autonomous retention policy | `test_timescaledb_transient_chunk_autonomous_retention_policy`: waits for a successful TimescaleDB job, verifies the row is gone, asserts protected recovery, then verifies later differential refresh. |
+| Two consumers with independent frontiers | `test_timescaledb_transient_chunk_multi_consumer_frontiers` G09: records CDC event identities, recovers the fast consumer, checks the slow frontier and each outstanding event unchanged, then recovers the slow consumer and checks eligible cleanup. |
+| Reverse consumer recovery order | Same multi-consumer test G10: advances the slow consumer first, recovers it while fast lags, checks fast frontier and exact events, then independently recovers fast and checks cleanup. |
+| Physical-only storage transitions | `test_timescaledb_columnstore_policy_and_conversion_distinguishes_continuity` and `test_timescaledb_autonomous_retention_and_columnstore_policies_recover_consumers`: assert conversion/policy changes preserve the expected logical continuity or protected recovery result. |
+| Capture replacement or shadowing | `test_timescaledb_cdc_rebuild_fences_dml_before_function_replacement`: verifies DML is fenced and recovery markers are preserved across capture-function replacement. |
+| Malformed capture metadata | `test_timescaledb_legacy_buffer_without_capture_relid_recovers_on_refresh`: checks missing legacy-column recovery and that a contradictory non-`oid` column type fails closed. |
+| Ordinary maintenance after recovery | G15 assertions in the transient and multi-consumer tests, plus the retention-policy witness: assert the following healthy refresh is completed `DIFFERENTIAL`. |
+| Native PostgreSQL control | `test_inheritance_immediate_suspends_and_native_partition_control_passes` in the native 10-case report. |
+
+Negative controls map directly to assertions: stable `NO_DATA`, sentinel-only
+buffer, surviving-member CDC, and source-root provenance are covered by
+`test_timescaledb_pending_capture_provenance_negative_controls`; already-
+covered removed-member CDC is G03 in the multi-consumer test; `T` marker and
+NULL provenance handling plus resumed differential maintenance are asserted in
+the provenance-control test; genuine legacy schema recovery and wrong-type
+failure are asserted by `test_timescaledb_legacy_buffer_without_capture_relid_recovers_on_refresh`;
+WAL-controlled source behavior and IMMEDIATE admission/fallback are asserted by
+`test_timescaledb_hypertable_wal_admission_blocked_and_conversion_recovers`,
+`test_timescaledb_hypertable_immediate_rejected_and_conversion_contained`,
+and the native ordinary-relation controls. All mapped tests passed on each of
+the three ARM64 TimescaleDB versions recorded above.
+
 ## Paired performance
 
 Runtime A is #2072 baseline `dfa1bb4b`; runtime B is reconciled #2071. Both were
