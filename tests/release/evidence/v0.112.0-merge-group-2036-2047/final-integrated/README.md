@@ -47,6 +47,22 @@ The main-push CI started after #2019 merged at db9937. At the 2027-01-02 14:47 U
 
 The active queue is healthy and empty at this snapshot. #2036, #2047, #2019, #2068, and #2069 are merged. #2070 remains a draft. The ALLGREEN merge queue and required integrated-candidate proof were not bypassed.
 
+## Final evidence-record preflight
+
+This addendum was checked on base `db9937b91bccc10d61cece42dd98b3fe477b61ea`; the evidence-record commit is `aab77fef62549784ab3b3954860ab6abdcbc82ce`.
+
+| Command | Result |
+|---|---|
+| `just fmt` | Passed. |
+| `PATH=/private/tmp/py312bin:$PATH just lint` | Passed; no project warnings. Five compiler warnings came from PostgreSQL headers included by pgrx. |
+| `PATH=/private/tmp/py312bin:$PATH just check-docs-drift` | Passed; generated GUC and SQL API catalogs match source. |
+| `PATH=/private/tmp/py312bin:/Users/grove/.local/bin:$PATH python3 -m unittest discover -s scripts -p 'test_*.py'` | Passed: 697 tests, 4 skipped. |
+| `python3 scripts/ci_pr_suite.py --list` | Passed; no E2E target was added. |
+| `git diff --check` | Passed. |
+| `shasum -a 256 -c final-integrated/SHA256SUMS` | Passed for all 183 listed files. |
+
+The first script-discovery attempt used the system Python 3.9 and failed with 6 failures and 1 error, including a missing `tomllib` module and macOS `/dev/fd: Operation not permitted`. It was not counted as passing. The final Python 3.12 run outside the sandbox completed with the result above. The evidence PR changes only Markdown and captured JSON/XML/text reports, so runtime, DVM, integration, and E2E commands were not applicable on that PR branch.
+
 ## Evidence index and limitations
 
 - `2036-d89/`, `2047-ed452/`, and `2019-db9937/` contain both full sensitive-shard reports, including per-invocation JUnit and metadata.
