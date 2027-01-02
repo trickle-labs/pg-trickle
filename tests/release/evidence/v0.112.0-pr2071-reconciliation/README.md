@@ -23,6 +23,47 @@ The candidate qualification reports attest the package payload and installed
 library; they also record image IDs, server versions, commands, observed tests,
 retry counts, and witness results.
 
+## Failing-base reproduction on merged #2072
+
+The original failing-base rows are preserved in the PR description. A new raw
+reproduction also ran the three original witnesses against the exact ARM64
+#2072 baseline image (`sha256:534fc8def32d1329854712a25ad1edd83af01b1e736d8690b748ca09e9417719`),
+PG 18.7 / TimescaleDB 2.32.3. Its installed package matches the baseline
+provenance above. This confirms the transient ghost defect remains independent
+of the legacy schema correction.
+
+The complete run used the current #2071 test source, zero retries, one test
+thread, and `--no-fail-fast`. It ran 3 tests: 0 passed, 3 failed, 9 unrelated
+tests skipped. All failures were the expected base behavior: protected
+`REINITIALIZE` was expected, but the baseline returned `DIFFERENTIAL`.
+
+The exact command was:
+
+```sh
+PGS_E2E_IMAGE=pg_trickle_e2e_timescaledb:main2072-arm64-2.32.3 \
+PGS_E2E_PLATFORM=linux/arm64 \
+scripts/run_e2e_tests.sh --run-ignored all --no-tests fail --retries 0 \
+  --no-fail-fast --test-threads 1 --test e2e_timescaledb_recovery_tests \
+  test_timescaledb_transient_historical_chunk_no_ghost_row \
+  test_timescaledb_transient_chunk_autonomous_retention_policy \
+  test_timescaledb_transient_chunk_multi_consumer_frontiers
+```
+
+For the exact historical-chunk witness, source OID `18484` began with logical
+chunks `18494` and `18505`. INSERT created transient chunk `18561`; the buffer
+retained sentinel `(1, S, NULL, XID 802, 0/0)` and INSERT `(2, I, 18561, XID
+805, 0/230DF60)` both before and after the chunk was dropped. Refresh id `2`
+then completed as `DIFFERENTIAL`, with visibility XID `807` and frontier
+`0/230DF60`. The current source had only March 1 and March 2, 2026 rows; the
+stream table additionally contained `(2020-01-01, n=1)`. Autonomous retention
+and fast-consumer multi-consumer tests also returned `DIFFERENTIAL` where they
+asserted protected recovery.
+
+`all-three-witnesses.log.gz` preserves that complete run. The separate
+`first-failure-stop.log.gz` is the initial zero-retry attempt; the runner
+stopped after the first expected failure, so the other two witnesses were not
+run in that attempt.
+
 ## Focused installed-extension qualification
 
 The fixed focused inventory completed on ARM64 with zero retries:
