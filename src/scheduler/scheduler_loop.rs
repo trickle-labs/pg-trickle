@@ -2272,7 +2272,9 @@ mod tests {
 
     #[test]
     fn test_sla_alerts_follow_settlements_once_per_transition() {
-        use crate::monitor::AlertEvent::{FreshnessBreach, FreshnessInfeasible, FreshnessRecovered};
+        use crate::monitor::AlertEvent::{
+            FreshnessBreach, FreshnessInfeasible, FreshnessRecovered,
+        };
         use crate::scheduler::controller::{FiniteMs, SlaHysteresis};
 
         let mut state = SlaHysteresis::default();
