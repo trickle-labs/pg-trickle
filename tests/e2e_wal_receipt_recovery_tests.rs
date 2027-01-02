@@ -1043,8 +1043,8 @@ async fn test_wal_receipt_small_limits_preserve_complete_transactions() {
                 String::from_utf8_lossy(&logs.stderr)
             );
         }
-        let receipts: Vec<(i64, String, String, bool, String)> = sqlx::query_as(
-            "SELECT receipt_id, status, source_xid::text, source_change, data
+        let receipts: Vec<(i64, String, String, bool, String, String)> = sqlx::query_as(
+            "SELECT receipt_id, status, source_xid::text, source_change, data, lsn::text
              FROM pgtrickle.pgt_wal_receipts \
              WHERE source_relid = $1 AND source_xid::text = $2 ORDER BY receipt_id",
         )
@@ -1065,6 +1065,76 @@ async fn test_wal_receipt_small_limits_preserve_complete_transactions() {
         assert!(
             receipts.iter().all(|receipt| receipt.2 == xid),
             "limit={limit}: transaction XID changed"
+        );
+        let lsn_ordered: bool = sqlx::query_scalar(
+            "SELECT COALESCE(bool_and(lsn >= previous_lsn), true)
+             FROM (
+                 SELECT lsn, lag(lsn) OVER (ORDER BY receipt_id) AS previous_lsn
+                 FROM pgtrickle.pgt_wal_receipts
+                 WHERE source_relid = $1 AND source_xid::text = $2
+             ) ordered_receipts",
+        )
+        .bind(fixture.oid)
+        .bind(&xid)
+        .fetch_one(&fixture.db.pool)
+        .await
+        .unwrap();
+        assert!(
+            lsn_ordered,
+            "limit={limit}: WAL receipt LSN order regressed"
+        );
+        let (safe_progress, progress_state): (bool, String) = sqlx::query_as(
+            "WITH observed AS (
+                 SELECT d.slot_name::text AS slot_name,
+                        ct.receipt_high_water_lsn::text AS receipt_high_water_lsn,
+                        ct.acknowledged_high_water_lsn::text AS acknowledged_high_water_lsn,
+                        ct.last_consumed_lsn::text AS last_consumed_lsn,
+                        d.decoder_confirmed_lsn::text AS decoder_confirmed_lsn,
+                        s.confirmed_flush_lsn::text AS confirmed_flush_lsn
+                 FROM pgtrickle.pgt_change_tracking ct
+                 JOIN pgtrickle.pgt_dependencies d
+                   ON d.source_relid = ct.source_relid AND d.cdc_mode = 'WAL'
+                 LEFT JOIN pg_replication_slots s ON s.slot_name = d.slot_name
+                 WHERE ct.source_relid = $1
+             ), transaction_receipts AS (
+                 SELECT max(r.lsn) AS max_receipt_lsn
+                 FROM pgtrickle.pgt_wal_receipts r
+                 WHERE r.source_relid = $1 AND r.source_xid::text = $3
+             )
+             SELECT EXISTS (
+                 SELECT 1 FROM observed o CROSS JOIN transaction_receipts t
+                 WHERE o.slot_name = $2
+                   AND o.receipt_high_water_lsn::pg_lsn >= t.max_receipt_lsn
+                   AND o.acknowledged_high_water_lsn::pg_lsn >= t.max_receipt_lsn
+                   AND o.acknowledged_high_water_lsn::pg_lsn <= o.receipt_high_water_lsn::pg_lsn
+                   AND o.last_consumed_lsn = o.acknowledged_high_water_lsn
+                   AND o.decoder_confirmed_lsn::pg_lsn >= t.max_receipt_lsn
+                   AND o.confirmed_flush_lsn::pg_lsn >= o.decoder_confirmed_lsn::pg_lsn
+                   AND o.confirmed_flush_lsn::pg_lsn >= o.acknowledged_high_water_lsn::pg_lsn
+             ),
+             COALESCE((
+                 SELECT jsonb_build_object(
+                     'slot_name', o.slot_name,
+                     'receipt_high_water_lsn', o.receipt_high_water_lsn,
+                     'acknowledged_high_water_lsn', o.acknowledged_high_water_lsn,
+                     'last_consumed_lsn', o.last_consumed_lsn,
+                     'decoder_confirmed_lsn', o.decoder_confirmed_lsn,
+                     'confirmed_flush_lsn', o.confirmed_flush_lsn,
+                     'transaction_max_receipt_lsn', t.max_receipt_lsn::text
+                 )::text
+                 FROM observed o CROSS JOIN transaction_receipts t
+             ), '{}')",
+        )
+        .bind(fixture.oid)
+        .bind(&fixture.slot)
+        .bind(&xid)
+        .fetch_one(&fixture.db.pool)
+        .await
+        .unwrap();
+        assert!(
+            safe_progress,
+            "limit={limit}: XID {xid} on slot {} must be completely received and acknowledged without checked progress outrunning durable receipt visibility; observed={progress_state}",
+            fixture.slot,
         );
         assert!(receipts[0].4.starts_with(&format!("BEGIN {xid}")));
         assert!(!receipts[0].3, "BEGIN is not a source row change");
