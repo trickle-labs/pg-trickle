@@ -170,6 +170,7 @@ async fn test_upgrade_catalog_indexes_present() {
         ("pgt_stream_tables", "idx_pgt_name"),
         ("pgt_snapshots", "idx_pgt_snapshots_pgt_id"),
         ("pgt_dependencies", "idx_deps_source"),
+        ("pgt_refresh_history", "idx_hist_pgt_completed_full"),
     ];
 
     for (table, index) in &expected_indexes {
@@ -3245,6 +3246,30 @@ async fn test_upgrade_chain_function_parity_with_fresh_install() {
         .map(|(sig, ..)| sig.as_str())
         .collect();
 
+    // Exercise the pending index on a real upgraded catalog without exposing
+    // a future extension version in the package. Once the migration ships,
+    // inspect the index installed by ALTER EXTENSION itself.
+    let full_index_sql =
+        "SELECT pg_get_indexdef('pgtrickle.idx_hist_pgt_completed_full'::regclass)";
+    let upgraded_index = if to_version == CURRENT_PG_TRICKLE_VERSION {
+        let mut tx = db.pool.begin().await.unwrap();
+        if to_version == "0.111.0" {
+            let migration = include_str!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/sql/deferred/pg_trickle--0.111.0--0.112.0.sql"
+            ));
+            sqlx::raw_sql(migration).execute(&mut *tx).await.unwrap();
+        }
+        let definition: String = sqlx::query_scalar(full_index_sql)
+            .fetch_one(&mut *tx)
+            .await
+            .expect("effective FULL index on upgraded catalog");
+        tx.rollback().await.unwrap();
+        Some(definition)
+    } else {
+        None
+    };
+
     // Now do a fresh install *at the same SQL version* for comparison:
     // Drop and recreate to get fresh install counts
     db.execute("DROP EXTENSION pg_trickle CASCADE").await;
@@ -3256,6 +3281,15 @@ async fn test_upgrade_chain_function_parity_with_fresh_install() {
     if to_version == "0.111.0" {
         check_receipt_index(&db.pool).await;
     }
+
+    if let Some(upgraded) = upgraded_index {
+        let fresh: String = db.query_scalar(full_index_sql).await;
+        assert_eq!(
+            upgraded, fresh,
+            "effective FULL index differs after upgrade"
+        );
+    }
+
     let fresh_routines = fetch_routines(&db.pool).await;
     let fresh_sigs: Vec<&str> = fresh_routines
         .iter()
