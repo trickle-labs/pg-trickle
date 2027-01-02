@@ -1855,6 +1855,76 @@ async fn test_cdc_hold_pause_preserves_dml_until_resume() {
         .await;
 }
 
+#[tokio::test]
+async fn test_scheduler_balanced_refresh_does_not_dispatch_calculated_child() {
+    let db = E2eDb::new_on_postgres_db().await.with_extension().await;
+    configure_fast_scheduler(&db).await;
+    db.alter_system_set_and_wait("pg_trickle.enable_fused_refresh", "off", "off")
+        .await;
+    db.alter_system_set_and_wait("pg_trickle.parallel_refresh_mode", "off", "off")
+        .await;
+    db.alter_system_set_and_wait("pg_trickle.cdc_mode", "trigger", "trigger")
+        .await;
+    db.alter_system_set_and_wait(
+        "pg_trickle.refresh_strategy",
+        "differential",
+        "differential",
+    )
+    .await;
+    db.execute("CREATE TABLE amounts (id int PRIMARY KEY, g int, v int)")
+        .await;
+    db.execute("INSERT INTO amounts SELECT i, i / 10, i FROM generate_series(1, 1000) i")
+        .await;
+    let query = "SELECT g, count(*) AS n, sum(v) AS total FROM amounts GROUP BY g";
+    db.create_st("totals", query, "1h", "DIFFERENTIAL").await;
+    let child = "SELECT g, n, total FROM totals";
+    db.create_st("copy_totals", child, "calculated", "DIFFERENTIAL")
+        .await;
+    db.refresh_st("copy_totals").await;
+    let child_runs = "SELECT count(*) FROM pgtrickle.pgt_refresh_history h \
+                      JOIN pgtrickle.pgt_stream_tables t USING (pgt_id) \
+                      WHERE t.pgt_name = 'copy_totals' AND h.initiated_by = 'SCHEDULER'";
+    let before: i64 = db.query_scalar(child_runs).await;
+    let due = "UPDATE pgtrickle.pgt_stream_tables SET last_refresh_at = now() - interval '2 days' \
+               WHERE pgt_name = 'totals'";
+    db.execute("UPDATE amounts SET v = v + CASE id WHEN 1 THEN 1 ELSE -1 END WHERE id IN (1, 2)")
+        .await;
+    db.execute(due).await;
+    let consumed = "SELECT EXISTS (SELECT 1 FROM pgtrickle.pgt_refresh_history h \
+                    JOIN pgtrickle.pgt_stream_tables t USING (pgt_id) \
+                    WHERE t.pgt_name = 'totals' AND h.initiated_by = 'SCHEDULER' \
+                    AND h.status = 'COMPLETED' AND h.action = 'DIFFERENTIAL' \
+                    AND h.delta_row_count > 0 AND h.rows_inserted + h.rows_updated + h.rows_deleted = 0 \
+                    AND t.last_refresh_at > t.data_timestamp)";
+    assert!(
+        db.wait_for_condition(
+            "balanced scheduled refresh",
+            consumed,
+            Duration::from_secs(60),
+            Duration::from_millis(100),
+        )
+        .await
+    );
+    // Allow several scheduler ticks to observe the empty upstream buffer.
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert_eq!(db.query_scalar::<i64>(child_runs).await, before);
+
+    db.execute("UPDATE amounts SET v = v + 1 WHERE id = 1")
+        .await;
+    db.execute(due).await;
+    assert!(
+        db.wait_for_condition(
+            "real change reaches the calculated child",
+            "SELECT total = 46 FROM copy_totals WHERE g = 0",
+            Duration::from_secs(60),
+            Duration::from_millis(100),
+        )
+        .await
+    );
+    assert!(db.query_scalar::<i64>(child_runs).await > before);
+    db.assert_st_matches_query("copy_totals", child).await;
+}
+
 /// Wait until `pgt_name` has at least `min_count` COMPLETED refresh records.
 async fn wait_for_n_refreshes(
     db: &E2eDb,

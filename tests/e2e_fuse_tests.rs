@@ -628,7 +628,7 @@ async fn test_fuse_exact_streak_survives_postgres_restart() {
     db.assert_st_matches_query("fuse_restart_st", query).await;
     db.execute("SELECT pgtrickle.pause_scheduler(ARRAY['public.fuse_restart_st'])")
         .await;
-    db.execute("SELECT pgtrickle.alter_stream_table('fuse_restart_st', schedule => '20s', fuse => 'on', fuse_ceiling => 10, fuse_sensitivity => 3)").await;
+    db.execute("SELECT pgtrickle.alter_stream_table('fuse_restart_st', schedule => '1h', fuse => 'on', fuse_ceiling => 10, fuse_sensitivity => 3)").await;
 
     async fn assert_streak(db: &E2eDb, expected: i32) {
         let observation: (String, i32) = sqlx::query_as(
@@ -651,9 +651,8 @@ async fn test_fuse_exact_streak_survives_postgres_restart() {
     }
 
     // Each batch is queued with the node paused. Backdating last_refresh_at
-    // makes the 20s schedule immediately due on resume; once the scheduler
-    // commits the refresh it resets last_refresh_at to now(), leaving a 20s
-    // guard window to pause before any subsequent empty observation.
+    // makes the hourly schedule due once; the committed refresh starts a new
+    // one-hour interval before the scheduler can record another observation.
     async fn observe_batch(db: &E2eDb, first: i32, last: i32, expected: i32) {
         let prev_refresh_id: i64 = db
             .query_scalar(
@@ -693,13 +692,79 @@ async fn test_fuse_exact_streak_survives_postgres_restart() {
         );
         db.execute("SELECT pgtrickle.pause_scheduler(ARRAY['public.fuse_restart_st'])")
             .await;
+        let completed: Vec<(i64, String)> = sqlx::query_as(
+            "SELECT h.refresh_id, h.action
+             FROM pgtrickle.pgt_refresh_history h
+             JOIN pgtrickle.pgt_stream_tables s ON s.pgt_id = h.pgt_id
+             WHERE s.pgt_name = 'fuse_restart_st'
+               AND h.initiated_by = 'SCHEDULER'
+               AND h.status = 'COMPLETED'
+               AND h.refresh_id > $1
+             ORDER BY h.refresh_id",
+        )
+        .bind(prev_refresh_id)
+        .fetch_all(&db.pool)
+        .await
+        .expect("inspect durable scheduler observations");
+        assert_eq!(
+            completed.len(),
+            1,
+            "one batch must create one scheduler observation: {completed:?}"
+        );
         assert_streak(db, expected).await;
         db.assert_st_matches_query("fuse_restart_st", "SELECT id FROM fuse_restart_src")
             .await;
     }
 
     assert_streak(&db, 0).await;
+    db.execute("CREATE SEQUENCE public.fuse_restart_abort_attempts")
+        .await;
+    db.execute(
+        "CREATE FUNCTION public.reject_fuse_restart_streak_update() RETURNS trigger
+         LANGUAGE plpgsql AS $$
+         DECLARE
+           attempt_already_marked boolean;
+         BEGIN
+           IF OLD.pgt_name = 'fuse_restart_st'
+              AND NEW.fuse_over_ceiling_cycles IS DISTINCT FROM OLD.fuse_over_ceiling_cycles THEN
+             SELECT is_called INTO attempt_already_marked
+             FROM public.fuse_restart_abort_attempts;
+             IF NOT attempt_already_marked THEN
+               PERFORM nextval('public.fuse_restart_abort_attempts');
+               RAISE EXCEPTION 'injected one-shot FUSE streak update abort';
+             END IF;
+           END IF;
+           RETURN NEW;
+         END
+         $$",
+    )
+    .await;
+    db.execute(
+        "CREATE TRIGGER reject_fuse_restart_streak_update
+         BEFORE UPDATE ON pgtrickle.pgt_stream_tables
+         FOR EACH ROW EXECUTE FUNCTION public.reject_fuse_restart_streak_update()",
+    )
+    .await;
+    // The first catalog UPDATE aborts, then the scheduled retry succeeds.
+    // The sequence proves one failure; streak 1 proves the failed update did not persist.
     observe_batch(&db, 2, 21, 1).await;
+    let (attempts, called): (i64, bool) =
+        sqlx::query_as("SELECT last_value, is_called FROM public.fuse_restart_abort_attempts")
+            .fetch_one(&db.pool)
+            .await
+            .expect("inspect nontransactional FUSE update attempt marker");
+    assert_eq!(
+        (attempts, called),
+        (1, true),
+        "first FUSE streak UPDATE was not aborted"
+    );
+    db.execute("DROP TRIGGER reject_fuse_restart_streak_update ON pgtrickle.pgt_stream_tables")
+        .await;
+    db.execute("DROP FUNCTION public.reject_fuse_restart_streak_update()")
+        .await;
+    db.execute("DROP SEQUENCE public.fuse_restart_abort_attempts")
+        .await;
+
     // A successful below-ceiling observation breaks the consecutive streak.
     observe_batch(&db, 22, 22, 0).await;
     observe_batch(&db, 23, 42, 1).await;

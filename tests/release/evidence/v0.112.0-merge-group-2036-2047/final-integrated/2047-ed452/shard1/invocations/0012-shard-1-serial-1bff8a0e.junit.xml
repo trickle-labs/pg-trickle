@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuites name="nextest-run" tests="13" skipped="0" failures="0" errors="0" uuid="856e9536-8191-4c30-a5c8-e2b429643976" timestamp="2027-01-02T13:29:20.287+00:00" time="103.356">
+    <testsuite name="pg_trickle::e2e_lsn_contract_tests" tests="3" skipped="0" errors="0" failures="0">
+        <testcase name="test_lsn_manual_refresh_fixed_snapshots_preserve_frontier" classname="pg_trickle::e2e_lsn_contract_tests" timestamp="2027-01-02T13:29:20.288+00:00" time="3.151"/>
+        <testcase name="test_lsn_manual_refresh_own_writes_visible_in_caller_transaction" classname="pg_trickle::e2e_lsn_contract_tests" timestamp="2027-01-02T13:29:23.439+00:00" time="2.950"/>
+        <testcase name="test_lsn_scheduler_cdc_holdback_recovers_after_long_writer" classname="pg_trickle::e2e_lsn_contract_tests" timestamp="2027-01-02T13:29:26.389+00:00" time="5.827"/>
+    </testsuite>
+    <testsuite name="pg_trickle::e2e_property_circular_tests" tests="1" skipped="0" errors="0" failures="0">
+        <testcase name="test_prop_monotone_cycle_small_graph_converges" classname="pg_trickle::e2e_property_circular_tests" timestamp="2027-01-02T13:29:32.217+00:00" time="20.375"/>
+    </testsuite>
+    <testsuite name="pg_trickle::e2e_v0878_security_tests" tests="1" skipped="0" errors="0" failures="0">
+        <testcase name="test_v0878_revoked_source_preserves_state_and_stages" classname="pg_trickle::e2e_v0878_security_tests" timestamp="2027-01-02T13:29:52.591+00:00" time="3.270"/>
+    </testsuite>
+    <testsuite name="pg_trickle::e2e_wal_receipt_recovery_tests" tests="8" skipped="0" errors="0" failures="0">
+        <testcase name="test_wal_receipt_commit_order_preserves_late_old_lsn_transaction" classname="pg_trickle::e2e_wal_receipt_recovery_tests" timestamp="2027-01-02T13:29:55.861+00:00" time="4.394"/>
+        <testcase name="test_wal_recovery_after_apply_before_ack_does_not_reapply" classname="pg_trickle::e2e_wal_receipt_recovery_tests" timestamp="2027-01-02T13:30:00.256+00:00" time="6.604"/>
+        <testcase name="test_wal_recovery_after_receipt_commit_before_ack_converges_once" classname="pg_trickle::e2e_wal_receipt_recovery_tests" timestamp="2027-01-02T13:30:06.860+00:00" time="5.307"/>
+        <testcase name="test_wal_recovery_after_slot_advance_finishes_acknowledgement" classname="pg_trickle::e2e_wal_receipt_recovery_tests" timestamp="2027-01-02T13:30:12.166+00:00" time="5.447"/>
+        <testcase name="test_wal_recovery_before_receipt_commit_preserves_committed_changes" classname="pg_trickle::e2e_wal_receipt_recovery_tests" timestamp="2027-01-02T13:30:17.614+00:00" time="6.719"/>
+        <testcase name="test_wal_recovery_semantic_controls_are_detected" classname="pg_trickle::e2e_wal_receipt_recovery_tests" timestamp="2027-01-02T13:30:24.333+00:00" time="23.019"/>
+        <testcase name="test_wal_trigger_fallback_received_receipt_requires_rebaseline" classname="pg_trickle::e2e_wal_receipt_recovery_tests" timestamp="2027-01-02T13:30:47.352+00:00" time="7.341"/>
+        <testcase name="test_wal_trigger_fallback_undecoded_commit_requires_rebaseline" classname="pg_trickle::e2e_wal_receipt_recovery_tests" timestamp="2027-01-02T13:30:54.693+00:00" time="8.950"/>
+    </testsuite>
+</testsuites>

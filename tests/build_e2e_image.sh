@@ -18,12 +18,17 @@
 #   ./tests/build_e2e_image.sh              # default build (auto-builds builder)
 #   ./tests/build_e2e_image.sh --no-cache   # force full rebuild of both images
 #   ./tests/build_e2e_image.sh --from-package target/release/pg_trickle-pg18
+#   PGS_E2E_IMAGE=pg_trickle_e2e:task ./tests/build_e2e_image.sh
 #   PGS_E2E_FEATURES=e2e-unsafe-test-hooks ./tests/build_e2e_image.sh
 # =============================================================================
 set -euo pipefail
 
-IMAGE_NAME="pg_trickle_e2e"
-IMAGE_TAG="latest"
+# Match the runner. Ignore a registry port when checking for an explicit tag.
+IMAGE_REF="${PGS_E2E_IMAGE:-pg_trickle_e2e:latest}"
+if [[ "${IMAGE_REF##*/}" != *:* ]]; then
+    IMAGE_REF+=":latest"
+fi
+
 # Allow CI (or a developer) to override the builder image via the environment.
 # In CI the "Pull builder image from GHCR" step pulls the pre-built image and
 # tags it as pg_trickle_builder:pg18 so this default is found immediately.
@@ -123,9 +128,9 @@ if [[ -n "${FROM_PACKAGE_DIR}" ]]; then
     fi
     "${verify_cmd[@]}"
 
-    BASE_RUNTIME_IMAGE="${IMAGE_NAME}:runtime-base"
+    BASE_RUNTIME_IMAGE="pg_trickle_e2e:runtime-base"
     echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
-    echo "  Assembling E2E image from verified package: ${IMAGE_NAME}:${IMAGE_TAG}"
+    echo "  Assembling E2E image from verified package: ${IMAGE_REF}"
     echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
     if [[ -n "${BUILDX_CACHE_SCOPE:-}" ]]; then
         docker buildx build \
@@ -152,14 +157,14 @@ if [[ -n "${FROM_PACKAGE_DIR}" ]]; then
 
     docker build \
         --platform "${DOCKER_PLATFORM}" \
-        -t "${IMAGE_NAME}:${IMAGE_TAG}" \
+        -t "${IMAGE_REF}" \
         --build-arg "RUNTIME_BASE_IMAGE=${BASE_RUNTIME_IMAGE}" \
         -f "${SCRIPT_DIR}/Dockerfile.e2e-from-package" \
         "${FROM_PACKAGE_DIR}"
 
     echo "Verifying assembled E2E PostgreSQL runtime..."
     docker run --rm --platform "${DOCKER_PLATFORM}" \
-        --entrypoint pg_config "${IMAGE_NAME}:${IMAGE_TAG}" --version
+        --entrypoint pg_config "${IMAGE_REF}" --version
 else
 # ── Ensure the builder base image is available ───────────────────────────────
 # Keep the compiler and runtime architectures identical. This also catches a
@@ -187,7 +192,7 @@ else
 fi
 
 echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
-echo "  Building E2E test image: ${IMAGE_NAME}:${IMAGE_TAG}"
+echo "  Building E2E test image: ${IMAGE_REF}"
 echo "  Project root: ${PROJECT_ROOT}"
 echo "  Dockerfile:   ${SCRIPT_DIR}/Dockerfile.e2e"
 echo "  Builder image: ${BUILDER_IMAGE}"
@@ -202,7 +207,7 @@ if [[ -n "${BUILDX_CACHE_SCOPE:-}" && "${BUILDER_IMAGE}" == */* ]]; then
         --load \
         --cache-from "type=gha,scope=${BUILDX_CACHE_SCOPE}" \
         --cache-to "type=gha,scope=${BUILDX_CACHE_SCOPE},mode=max,ignore-error=true" \
-        -t "${IMAGE_NAME}:${IMAGE_TAG}" \
+        -t "${IMAGE_REF}" \
         -f "${SCRIPT_DIR}/Dockerfile.e2e" \
         --build-arg "BUILDER_IMAGE=${BUILDER_IMAGE}" \
         --build-arg "POSTGRES_BASE_IMAGE=${POSTGRES_BASE_IMAGE}" \
@@ -212,7 +217,7 @@ if [[ -n "${BUILDX_CACHE_SCOPE:-}" && "${BUILDER_IMAGE}" == */* ]]; then
 else
     docker build \
         --platform "${DOCKER_PLATFORM}" \
-        -t "${IMAGE_NAME}:${IMAGE_TAG}" \
+        -t "${IMAGE_REF}" \
         -f "${SCRIPT_DIR}/Dockerfile.e2e" \
         --build-arg "BUILDER_IMAGE=${BUILDER_IMAGE}" \
         --build-arg "POSTGRES_BASE_IMAGE=${POSTGRES_BASE_IMAGE}" \
@@ -225,13 +230,13 @@ fi
 # initdb loads shared_preload_libraries, catching corrupt or wrong-architecture libraries.
 echo "Checking PostgreSQL startup with the packaged extension..."
 docker run --rm --network none --platform "${DOCKER_PLATFORM}" \
-    --entrypoint initdb "${IMAGE_NAME}:${IMAGE_TAG}" \
+    --entrypoint initdb "${IMAGE_REF}" \
     -D /tmp/pgtrickle-preload-check --no-sync --auth-local=trust --auth-host=reject >/dev/null
 
 echo ""
 echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
-echo "  ✓ Image built: ${IMAGE_NAME}:${IMAGE_TAG}"
-IMAGE_SIZE=$(docker image inspect "${IMAGE_NAME}:${IMAGE_TAG}" \
+echo "  ✓ Image built: ${IMAGE_REF}"
+IMAGE_SIZE=$(docker image inspect "${IMAGE_REF}" \
     --format='{{.Size}}' 2>/dev/null || echo "0")
 if command -v numfmt &>/dev/null; then
     echo "  Image size: $(echo "${IMAGE_SIZE}" | numfmt --to=iec)"
@@ -243,7 +248,7 @@ fi
 echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
 echo ""
 echo "To test manually:"
-echo "  docker run --rm -d --name pgs-e2e -e POSTGRES_PASSWORD=postgres -p 15432:5432 ${IMAGE_NAME}:${IMAGE_TAG}"
+echo "  docker run --rm -d --name pgs-e2e -e POSTGRES_PASSWORD=postgres -p 15432:5432 ${IMAGE_REF}"
 echo "  sleep 3"
 echo "  psql -h localhost -p 15432 -U postgres -c \"CREATE EXTENSION pg_trickle;\""
 echo "  docker stop pgs-e2e"
