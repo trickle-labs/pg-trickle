@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuites name="nextest-run" tests="7" skipped="0" failures="0" errors="0" uuid="cd84f9c1-8295-421b-b331-dc2fe7747ed2" timestamp="2027-01-02T13:56:20.720+00:00" time="54.484">
+    <testsuite name="pg_trickle::e2e_shadow_lifecycle_tests" tests="7" skipped="0" errors="0" failures="0">
+        <testcase name="test_shadow_lifecycle_cancel_shadow_refresh_api_and_authorization" classname="pg_trickle::e2e_shadow_lifecycle_tests" timestamp="2027-01-02T13:56:20.720+00:00" time="4.711"/>
+        <testcase name="test_shadow_lifecycle_drop_st_survives_and_reaper_cleans_abandoned_and_respects_lock" classname="pg_trickle::e2e_shadow_lifecycle_tests" timestamp="2027-01-02T13:56:25.431+00:00" time="33.813"/>
+        <testcase name="test_shadow_lifecycle_pin_blocks_partitioned_buffer_gc" classname="pg_trickle::e2e_shadow_lifecycle_tests" timestamp="2027-01-02T13:56:59.244+00:00" time="2.971"/>
+        <testcase name="test_shadow_lifecycle_pin_blocks_sibling_gc_and_compaction" classname="pg_trickle::e2e_shadow_lifecycle_tests" timestamp="2027-01-02T13:57:02.216+00:00" time="3.179"/>
+        <testcase name="test_shadow_lifecycle_pin_blocks_skip_changes_and_upstream_st_buffer" classname="pg_trickle::e2e_shadow_lifecycle_tests" timestamp="2027-01-02T13:57:05.395+00:00" time="4.034"/>
+        <testcase name="test_shadow_lifecycle_retention_lock_serialization_blocks_concurrent_gc" classname="pg_trickle::e2e_shadow_lifecycle_tests" timestamp="2027-01-02T13:57:09.428+00:00" time="3.036"/>
+        <testcase name="test_shadow_lifecycle_schema_privileges_and_gucs" classname="pg_trickle::e2e_shadow_lifecycle_tests" timestamp="2027-01-02T13:57:12.464+00:00" time="2.739"/>
+    </testsuite>
+</testsuites>

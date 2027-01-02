@@ -170,87 +170,117 @@ fn copy_table_rows(
         // SAFETY: rd_att is the relation's live tuple descriptor.
         (*tuple_desc).natts as usize
     };
-    let mut copied = 0usize;
-    for tuple in table {
-        if tuple.columns() != expected_columns {
-            unsafe {
-                // SAFETY: relation was successfully opened above.
-                pg_sys::table_close(relation, pg_sys::RowExclusiveLock as _);
-            }
-            return Err(PgTrickleError::InternalError(
-                "pipeline tuple descriptor column count mismatch".to_string(),
-            ));
-        }
+    // Bound the number of owned heap tuples independently of the portal
+    // fetch size. Other table AMs retain the single-row insertion path.
+    const SLOT_LIMIT: usize = 16;
+    let heap = unsafe {
+        // SAFETY: the open relation pins its catalog entry.
+        (*(*relation).rd_rel).relam == pg_sys::HEAP_TABLE_AM_OID
+    };
+    let capacity = table.len().min(if heap { SLOT_LIMIT } else { 1 });
+    let mut slots = Vec::with_capacity(capacity);
+    let result = (|| {
         let mut values = Vec::with_capacity(expected_columns);
         let mut nulls = Vec::with_capacity(expected_columns);
-        for ordinal in 1..=expected_columns {
-            let entry = tuple
-                .get_datum_by_ordinal(ordinal)
-                .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
-            let datum = entry
-                .value::<pgrx::AnyElement>()
-                .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
-            let datum = datum.map(|value| value.datum());
-            nulls.push(datum.is_none());
-            values.push(datum.unwrap_or_else(|| pg_sys::Datum::from(0)));
-            let target_oid = unsafe {
-                // SAFETY: ordinal is within the validated target descriptor.
-                (*pg_sys::TupleDescAttr(tuple_desc, (ordinal - 1) as _)).atttypid
-            };
-            if target_oid != entry.oid() {
-                unsafe {
-                    // SAFETY: relation was successfully opened above.
-                    pg_sys::table_close(relation, pg_sys::RowExclusiveLock as _);
-                }
-                return Err(PgTrickleError::InternalError(format!(
-                    "pipeline tuple descriptor type mismatch at column {ordinal}"
-                )));
-            }
-        }
-        let heap_tuple = unsafe {
-            // SAFETY: values/nulls have exactly natts entries matching the
-            // type-identical temporary relation descriptor.
-            pg_sys::heap_form_tuple(tuple_desc, values.as_ptr(), nulls.as_ptr())
-        };
-        if heap_tuple.is_null() {
-            unsafe {
-                // SAFETY: relation was successfully opened above.
-                pg_sys::table_close(relation, pg_sys::RowExclusiveLock as _);
-            }
-            return Err(PgTrickleError::InternalError(
-                "pipeline tuple formation failed".to_string(),
-            ));
-        }
-        unsafe {
-            // SAFETY: heap_tuple matches relation's descriptor and is inserted
-            // in the current transaction with the current command id.
-            let slot =
-                pg_sys::MakeSingleTupleTableSlot(tuple_desc, &pg_sys::TTSOpsHeapTuple as *const _);
-            if slot.is_null() {
-                pg_sys::heap_freetuple(heap_tuple);
-                pg_sys::table_close(relation, pg_sys::RowExclusiveLock as _);
+        let mut copied = 0usize;
+        let mut pending = 0usize;
+        let total = table.len();
+        for tuple in table {
+            // One SPI fetch has a single descriptor, including for NULLs.
+            if copied == 0 && tuple.columns() != expected_columns {
                 return Err(PgTrickleError::InternalError(
-                    "pipeline tuple slot allocation failed".to_string(),
+                    "pipeline tuple descriptor column count mismatch".to_string(),
                 ));
             }
-            pg_sys::ExecStoreHeapTuple(heap_tuple, slot, true);
-            pg_sys::table_tuple_insert(
-                relation,
-                slot,
-                pg_sys::GetCurrentCommandId(true),
-                0,
-                std::ptr::null_mut(),
-            );
+            values.clear();
+            nulls.clear();
+            for ordinal in 1..=expected_columns {
+                let entry = tuple
+                    .get_datum_by_ordinal(ordinal)
+                    .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
+                if copied == 0 {
+                    let target_oid = unsafe {
+                        // SAFETY: ordinal is within the validated target descriptor.
+                        (*pg_sys::TupleDescAttr(tuple_desc, (ordinal - 1) as _)).atttypid
+                    };
+                    if target_oid != entry.oid() {
+                        return Err(PgTrickleError::InternalError(format!(
+                            "pipeline tuple descriptor type mismatch at column {ordinal}"
+                        )));
+                    }
+                }
+                let datum = entry
+                    .value::<pgrx::AnyElement>()
+                    .map_err(|e| PgTrickleError::SpiError(e.to_string()))?
+                    .map(|value| value.datum());
+                nulls.push(datum.is_none());
+                values.push(datum.unwrap_or_else(|| pg_sys::Datum::from(0)));
+            }
+            unsafe {
+                // SAFETY: slots share the pinned descriptor. heap_form_tuple
+                // copies by-reference fields before the SPI row is released.
+                if pending == slots.len() {
+                    let slot = pg_sys::MakeSingleTupleTableSlot(
+                        tuple_desc,
+                        &pg_sys::TTSOpsHeapTuple as *const _,
+                    );
+                    if slot.is_null() {
+                        return Err(PgTrickleError::InternalError(
+                            "pipeline tuple slot allocation failed".to_string(),
+                        ));
+                    }
+                    slots.push(slot);
+                }
+                let row = pg_sys::heap_form_tuple(tuple_desc, values.as_ptr(), nulls.as_ptr());
+                if row.is_null() {
+                    return Err(PgTrickleError::InternalError(
+                        "pipeline tuple formation failed".to_string(),
+                    ));
+                }
+                pg_sys::ExecStoreHeapTuple(row, slots[pending], true);
+                pending += 1;
+                copied += 1;
+                if pending == capacity || copied == total {
+                    let cid = pg_sys::GetCurrentCommandId(true);
+                    if pending == 1 {
+                        pg_sys::table_tuple_insert(
+                            relation,
+                            slots[0],
+                            cid,
+                            0,
+                            std::ptr::null_mut(),
+                        );
+                    } else {
+                        pg_sys::table_multi_insert(
+                            relation,
+                            slots.as_mut_ptr(),
+                            pending as i32,
+                            cid,
+                            0,
+                            std::ptr::null_mut(),
+                        );
+                    }
+                    for &slot in &slots[..pending] {
+                        pg_sys::ExecClearTuple(slot);
+                    }
+                    pending = 0;
+                }
+            }
+        }
+        Ok(copied)
+    })();
+    unsafe {
+        // SAFETY: all slots belong to this fetch. Drop also releases any
+        // pending owned tuples on a conversion or formation error.
+        for slot in slots {
             pg_sys::ExecDropSingleTupleTableSlot(slot);
         }
-        copied += 1;
-    }
-    unsafe {
-        // SAFETY: relation was successfully opened above.
-        pg_sys::CommandCounterIncrement();
+        if result.is_ok() {
+            pg_sys::CommandCounterIncrement();
+        }
         pg_sys::table_close(relation, pg_sys::RowExclusiveLock as _);
     }
-    Ok(copied)
+    result
 }
 
 /// Execute an ordinary MERGE through a named SQL cursor and bounded temp batch relation.

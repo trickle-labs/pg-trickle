@@ -14,6 +14,8 @@ Usage:
     python3 scripts/gen_test_schema.py --check   # exits 1 if drift detected
 """
 
+from __future__ import annotations
+
 import argparse
 import re
 import sys

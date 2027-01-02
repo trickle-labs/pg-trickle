@@ -116,10 +116,13 @@
     "e2e_hypertable_tests": [
       "test_blocked_wal_source_health_and_fallback_recovery",
       "test_immediate_ordinary_heap_and_partition_unaffected_under_scheduler",
+      "test_inheritance_ddl_waits_before_taking_child_access_exclusive_lock",
+      "test_inheritance_mixed_ddl_locks_direct_child_consumers_before_child_lock",
       "test_inheritance_scheduler_zero_dml_catches_detach",
       "test_spoofed_hypertable_metadata_does_not_block_ordinary_heap_wal_cdc"
     ],
     "e2e_ivm_tests": [
+      "test_full_snapshot_orders_duplicate_changes_for_deferred_chain",
       "test_ivm_alter_differential_to_immediate",
       "test_ivm_alter_full_to_immediate",
       "test_ivm_alter_immediate_to_differential",
@@ -140,7 +143,8 @@
       "test_mixed_mode_alter_mid_pipeline"
     ],
     "e2e_multi_cycle_tests": [
-      "test_cache_invalidation_refreshes_without_prepared_statements"
+      "test_cache_invalidation_refreshes_without_prepared_statements",
+      "test_merge_cache_byte_budget_on_prewarm_and_miss"
     ],
     "e2e_ownership_tests": [
       "test_scheduled_full_refresh_non_superuser_owner_with_downstream",
@@ -250,7 +254,8 @@
   ],
   "scheduled_cases": [
     "e2e_dvm_metamorphic_tests::test_v08714_live_metamorphic_families",
-    "e2e_dvm_strategy_tests::test_v0876_strategy_variants_converge_for_corpus_cases"
+    "e2e_dvm_strategy_tests::test_v0876_strategy_variants_converge_for_corpus_cases",
+    "e2e_upgrade_tests::test_upgrade_v0111_stale_grouped_window_requires_reinitialize"
   ],
   "pr_full_shard_2": [
     "e2e_bgworker_tests",
@@ -740,6 +745,18 @@
       "observed_light_s": null,
       "observed_full_s": 0.616
     },
+    "catalog_tests::test_scheduler_poll_returns_only_pending_failure_payloads": {
+      "allocation": "integration",
+      "features": "pg18",
+      "harness": "testcontainers PG 18.6",
+      "risk_surface": "Parallel scheduler batch polling",
+      "assertion": "Active jobs omit member data and only unrecorded permanent failures return recovery fences",
+      "isolation": "parallel",
+      "dual_reason": null,
+      "cfg_note": null,
+      "observed_light_s": null,
+      "observed_full_s": null
+    },
     "catalog_tests::test_stale_false_when_last_refresh_at_is_recent": {
       "allocation": "integration",
       "features": "pg18",
@@ -847,6 +864,18 @@
       "cfg_note": null,
       "observed_light_s": null,
       "observed_full_s": 0.618
+    },
+    "dvm_aggregate_execution_tests::test_auto_saturation_probe_bounds_visible_rows": {
+      "allocation": "dvm_component",
+      "features": "pg18 (pg_stub)",
+      "harness": "testcontainers stock PG 18.6 (dvm component)",
+      "risk_surface": "AUTO aggregate saturation SQL with absent, zero or positive target statistics",
+      "assertion": "Verify count and decision boundaries and inspect actual target rows on one million groups",
+      "isolation": "parallel",
+      "dual_reason": null,
+      "cfg_note": null,
+      "observed_light_s": null,
+      "observed_full_s": null
     },
     "dvm_aggregate_execution_tests::test_cdc_image_policy_preserves_native_scalar_observations": {
       "allocation": "dvm_component",
@@ -3692,6 +3721,18 @@
       "observed_light_s": null,
       "observed_full_s": 4.625
     },
+    "e2e_bgworker_tests::test_scheduler_sla_counts_each_settlement_once": {
+      "allocation": "full_only",
+      "features": "pg18",
+      "harness": "custom E2E container (shared_preload_libraries + logical WAL + bgworker)",
+      "risk_surface": "scheduler SLA settlement and alerts",
+      "assertion": "Repeated scheduler ticks count settled refreshes once and alert only on transitions",
+      "isolation": "isolated",
+      "dual_reason": null,
+      "cfg_note": null,
+      "observed_light_s": null,
+      "observed_full_s": null
+    },
     "e2e_bgworker_tests::test_scheduler_writes_refresh_history": {
       "allocation": "full_only",
       "features": "pg18",
@@ -4297,11 +4338,23 @@
       "features": "light-e2e (packaged ext) + pg18 (full container)",
       "harness": "stock PG 18.6 packaged extension + custom E2E container",
       "risk_surface": "CDC continuity / protected recovery",
-      "assertion": "A replaced capture function cannot certify NO_DATA; protected FULL recovery restores exact results and later DIFFERENTIAL capture",
+      "assertion": "A replaced capture function with tracking metadata triggers protected recovery and restores exact results",
       "isolation": "parallel",
-      "dual_reason": "Verifies capture-function integrity and recovery on both unpreloaded packaged PostgreSQL and the preloaded full E2E runtime.",
+      "dual_reason": "Preserves the original tracked-row fixture that demonstrated capture-function integrity and recovery on packaged and preloaded PostgreSQL.",
       "cfg_note": null,
       "observed_light_s": 0.744,
+      "observed_full_s": 2.917
+    },
+    "e2e_cdc_tests::test_cdc_legacy_capture_recovery_commits_frontiers_and_resumes_differential": {
+      "allocation": "full_only",
+      "features": "pg18",
+      "harness": "custom E2E container (shared_preload_libraries + logical WAL + bgworker)",
+      "risk_surface": "CDC continuity / protected recovery / scheduler settlement",
+      "assertion": "Committed legacy OID-buffer recovery preserves its exact recovery XID through scheduler visibility settlement, covers the above-cut same-transaction barrier, retains exact CDC obligations for its peer, and resumes DIFFERENTIAL capture",
+      "isolation": "parallel",
+      "dual_reason": null,
+      "cfg_note": null,
+      "observed_light_s": null,
       "observed_full_s": 2.917
     },
     "e2e_cdc_tests::test_cdc_capture_function_replacement_waits_for_refresh_certification": {
@@ -4399,6 +4452,18 @@
       "cfg_note": null,
       "observed_light_s": 1.014,
       "observed_full_s": 3.75
+    },
+    "e2e_cdc_tests::test_overlapping_cleanup_preserves_lagging_consumer_and_sentinel": {
+      "allocation": "dual",
+      "features": "light-e2e (packaged ext) + pg18 (full container)",
+      "harness": "stock PG 18.6 packaged extension + custom E2E container",
+      "risk_surface": "CDC cleanup / lagging consumers",
+      "assertion": "Retains events until all consumers advance and preserves sentinel",
+      "isolation": "parallel",
+      "dual_reason": "Exercise CDC cleanup / lagging consumers in both packaged and full installed-extension harnesses.",
+      "cfg_note": null,
+      "observed_light_s": null,
+      "observed_full_s": null
     },
     "e2e_cdc_tests::test_sec1_unprivileged_dml_captured_by_differential_cdc": {
       "allocation": "dual",
@@ -7604,6 +7669,18 @@
       "observed_light_s": null,
       "observed_full_s": null
     },
+    "e2e_dag_bench_tests::bench_upstream_union_widths": {
+      "allocation": "scheduled_only",
+      "features": "pg18",
+      "harness": "e2e-nightly",
+      "risk_surface": "Heavyweight fuzzing, TPC-H/benchmark scale, chaos, or long-running metamorphic checks",
+      "assertion": "Extended corpus/metamorphic/scale SLA and convergence oracle",
+      "isolation": "scheduled",
+      "dual_reason": null,
+      "cfg_note": "#[ignore]",
+      "observed_light_s": null,
+      "observed_full_s": null
+    },
     "e2e_dag_bench_tests::bench_latency_linear_5_calc": {
       "allocation": "scheduled_only",
       "features": "pg18",
@@ -8083,6 +8160,18 @@
       "cfg_note": null,
       "observed_light_s": 2.128,
       "observed_full_s": 6.221
+    },
+    "e2e_dag_topology_tests::test_mixed_stream_union_retains_changes_for_lagging_sibling": {
+      "allocation": "dual",
+      "features": "light-e2e (packaged ext) + pg18 (full container)",
+      "harness": "stock PG 18.6 packaged extension + custom E2E container",
+      "risk_surface": "extension runtime / regression witness",
+      "assertion": "Both unpreloaded packaged extension AND preloaded full runtime behavior match",
+      "isolation": "parallel",
+      "dual_reason": "Verifies DAG topological ordering and diamond propagation under both light-e2e and full-e2e.",
+      "cfg_note": null,
+      "observed_light_s": null,
+      "observed_full_s": null
     },
     "e2e_dag_topology_tests::test_multi_source_diamond": {
       "allocation": "dual",
@@ -9856,6 +9945,30 @@
       "assertion": "Nested and overlapping committed histories reduce to the exact source and child.",
       "isolation": "parallel",
       "dual_reason": null,
+      "cfg_note": null,
+      "observed_light_s": null,
+      "observed_full_s": null
+    },
+    "e2e_lsn_contract_tests::test_lsn_trigger_frontier_endpoints_and_recovery_markers": {
+      "allocation": "dual",
+      "features": "light-e2e (packaged ext) + pg18 (full container)",
+      "harness": "stock PG 18.6 packaged extension + custom E2E container",
+      "risk_surface": "trigger frontier / protected recovery",
+      "assertion": "Tests generic and custom plans for ordinary and recovery frontier markers",
+      "isolation": "parallel",
+      "dual_reason": "Exercise trigger frontier / protected recovery in both packaged and full installed-extension harnesses.",
+      "cfg_note": null,
+      "observed_light_s": null,
+      "observed_full_s": null
+    },
+    "e2e_ivm_tests::test_full_snapshot_orders_duplicate_changes_for_deferred_chain": {
+      "allocation": "dual",
+      "features": "light-e2e (packaged ext) + pg18 (full container)",
+      "harness": "stock PG 18.6 packaged extension + custom E2E container",
+      "risk_surface": "FULL snapshot / downstream CDC",
+      "assertion": "Preserves duplicate event ordering and downstream exact results",
+      "isolation": "parallel",
+      "dual_reason": "Exercise FULL snapshot / downstream CDC in both packaged and full installed-extension harnesses.",
       "cfg_note": null,
       "observed_light_s": null,
       "observed_full_s": null
@@ -12559,6 +12672,17 @@
       "observed_light_s": null,
       "observed_full_s": 10.832
     },
+    "e2e_graph_keyless_snapshot_tests::test_graph_exact_join_waiter_rollback_cancel_and_independence": {
+      "allocation": "full_only",
+      "features": "pg18",
+      "harness": "custom E2E container (shared_preload_libraries + logical WAL + bgworker)",
+      "risk_surface": "graph refresh serialization, rollback, cancellation and independent progress",
+      "assertion": "Conflicting refreshes serialize safely; rollback and cancellation leave no partial durable state; independent graphs proceed with exact results and frontiers",
+      "dual_reason": null,
+      "cfg_note": null,
+      "observed_light_s": null,
+      "observed_full_s": null
+    },
     "e2e_graph_keyless_snapshot_tests::test_graph_join_keeps_row_security_admission_barrier_after_reconciled_baseline": {
       "allocation": "full_only",
       "features": "pg18",
@@ -12763,6 +12887,30 @@
       "observed_light_s": null,
       "observed_full_s": null
     },
+    "e2e_hypertable_tests::test_inheritance_ddl_waits_before_taking_child_access_exclusive_lock": {
+      "allocation": "dual",
+      "features": "light-e2e (packaged ext) + pg18 (full container)",
+      "harness": "stock PG 18.6 packaged extension + custom E2E container",
+      "risk_surface": "native inheritance DDL / IMMEDIATE refresh lock ordering",
+      "assertion": "NO INHERIT waits for stream-table and source locks before child ACCESS EXCLUSIVE",
+      "isolation": "parallel",
+      "dual_reason": "Verifies the DDL/refresh lock order on both packaged stock PostgreSQL and the preloaded full E2E runtime.",
+      "cfg_note": null,
+      "observed_light_s": null,
+      "observed_full_s": null
+    },
+    "e2e_hypertable_tests::test_inheritance_mixed_ddl_locks_direct_child_consumers_before_child_lock": {
+      "allocation": "dual",
+      "features": "light-e2e (packaged ext) + pg18 (full container)",
+      "harness": "stock PG 18.6 packaged extension + custom E2E container",
+      "risk_surface": "native inheritance DDL / IMMEDIATE refresh lock ordering",
+      "assertion": "Mixed NO INHERIT and child DDL waits for direct consumers before child ACCESS EXCLUSIVE",
+      "isolation": "parallel",
+      "dual_reason": "Verifies the mixed-DDL consumer lock order on both packaged stock PostgreSQL and the preloaded full E2E runtime.",
+      "cfg_note": null,
+      "observed_light_s": null,
+      "observed_full_s": null
+    },
     "e2e_hypertable_tests::test_inheritance_immediate_suspends_and_native_partition_control_passes": {
       "allocation": "light_only",
       "features": "light-e2e",
@@ -12775,7 +12923,19 @@
       "observed_light_s": null,
       "observed_full_s": null
     },
-    "e2e_hypertable_tests::test_inheritance_rollback_concurrent_writes_multiple_consumers_pending_cdc": {
+    "e2e_hypertable_tests::test_inheritance_unqualified_names_use_invoker_search_path": {
+      "allocation": "light_only",
+      "features": "light-e2e",
+      "harness": "stock PG 18.6 with packaged extension",
+      "risk_surface": "native inheritance DDL relation identity across SECURITY DEFINER hooks",
+      "assertion": "Same-named parent and child relations follow the invoking session search_path",
+      "isolation": "parallel",
+      "dual_reason": null,
+      "cfg_note": null,
+      "observed_light_s": null,
+      "observed_full_s": null
+    },
+    "e2e_hypertable_tests::test_inheritance_multiple_consumers_frontiers_pending_cdc_recover": {
       "allocation": "light_only",
       "features": "light-e2e",
       "harness": "stock PG 18.6 with packaged extension",
@@ -13710,6 +13870,18 @@
       "cfg_note": null,
       "observed_light_s": 1.005,
       "observed_full_s": 9.848
+    },
+    "e2e_ivm_tests::test_ivm_visibility_quoted_int_key_and_composite_fallback": {
+      "allocation": "light_only",
+      "features": "light-e2e",
+      "harness": "stock PG 18.6 with packaged extension",
+      "risk_surface": "IMMEDIATE transition tables and owner-scoped delta application",
+      "assertion": "Compare quoted int4 key moves and composite-key fallback with native SQL",
+      "isolation": "parallel",
+      "dual_reason": null,
+      "cfg_note": null,
+      "observed_light_s": null,
+      "observed_full_s": null
     },
     "e2e_ivm_tests::test_ivm_window_function_create_succeeds": {
       "allocation": "light_only",
@@ -16303,6 +16475,18 @@
       "observed_light_s": 1.062,
       "observed_full_s": 9.697
     },
+    "e2e_multi_cycle_tests::test_merge_cache_byte_budget_on_prewarm_and_miss": {
+      "allocation": "full_only",
+      "features": "pg18",
+      "harness": "custom E2E container (shared_preload_libraries + logical WAL + bgworker)",
+      "risk_surface": "MERGE template cache / shared memory",
+      "assertion": "Prewarm and ordinary misses respect the same byte limit and preserve results",
+      "isolation": "parallel",
+      "dual_reason": null,
+      "cfg_note": "#[cfg(not(feature = \"light-e2e\"))]",
+      "observed_light_s": null,
+      "observed_full_s": null
+    },
     "e2e_multi_cycle_tests::test_multi_cycle_aggregate_differential": {
       "allocation": "light_only",
       "features": "light-e2e",
@@ -16915,6 +17099,30 @@
       "observed_light_s": null,
       "observed_full_s": 5.1
     },
+    "e2e_outbox_tests::test_embedding_publication_uses_current_binding_once": {
+      "allocation": "full_only",
+      "features": "pg18",
+      "harness": "custom E2E container (shared_preload_libraries + logical WAL + bgworker)",
+      "risk_surface": "extension runtime / regression witness",
+      "assertion": "One embedding event with matching payload and headers",
+      "isolation": "parallel",
+      "dual_reason": null,
+      "cfg_note": null,
+      "observed_light_s": null,
+      "observed_full_s": null
+    },
+    "e2e_outbox_tests::test_outbox_balanced_refresh_advances_only_the_frontier": {
+      "allocation": "full_only",
+      "features": "pg18",
+      "harness": "custom E2E container (shared_preload_libraries + logical WAL + bgworker)",
+      "risk_surface": "extension runtime / regression witness",
+      "assertion": "Balanced aggregate consumes input without changing data time or publishing a summary, then publishes one real change",
+      "isolation": "parallel",
+      "dual_reason": null,
+      "cfg_note": null,
+      "observed_light_s": null,
+      "observed_full_s": null
+    },
     "e2e_outbox_tests::test_outbox_detach_if_exists_removes_stale_tide_binding": {
       "allocation": "full_only",
       "features": "pg18",
@@ -16962,6 +17170,18 @@
       "cfg_note": null,
       "observed_light_s": null,
       "observed_full_s": 10.083
+    },
+    "e2e_outbox_tests::test_publication_pins_binding_until_rollback": {
+      "allocation": "full_only",
+      "features": "pg18",
+      "harness": "custom E2E container (shared_preload_libraries + logical WAL + bgworker)",
+      "risk_surface": "extension runtime / regression witness",
+      "assertion": "Concurrent binding lock, atomic rollback and detach",
+      "isolation": "parallel",
+      "dual_reason": null,
+      "cfg_note": null,
+      "observed_light_s": null,
+      "observed_full_s": null
     },
     "e2e_output_delta_qualification_disabled_tests::test_output_delta_qualification_is_disabled_for_on_demand_load": {
       "allocation": "full_only",
@@ -22819,6 +23039,18 @@
       "observed_light_s": null,
       "observed_full_s": 5.377
     },
+    "e2e_refresh_tests::test_auto_aggregate_saturation_preserves_cutoff_and_reason": {
+      "allocation": "light_only",
+      "features": "light-e2e",
+      "harness": "stock PG 18.6 with packaged extension",
+      "risk_surface": "AUTO group saturation admission",
+      "assertion": "Check effective action, reason, group count and defining-query equivalence at the cutoff",
+      "isolation": "parallel",
+      "dual_reason": null,
+      "cfg_note": null,
+      "observed_light_s": null,
+      "observed_full_s": null
+    },
     "e2e_refresh_tests::test_bit_and_differential_mode": {
       "allocation": "light_only",
       "features": "light-e2e",
@@ -23671,6 +23903,18 @@
       "observed_light_s": null,
       "observed_full_s": 9.471
     },
+    "e2e_row_id_v2_tests::immediate_integer_keys_match_population_and_generic_v3": {
+      "allocation": "dual",
+      "features": "light-e2e (packaged ext) + pg18 (full container)",
+      "harness": "stock PG 18.6 packaged extension + custom E2E container",
+      "risk_surface": "dedicated cluster / ALTER SYSTEM / restart",
+      "assertion": "Both unpreloaded packaged extension AND preloaded full runtime behavior match",
+      "isolation": "dedicated_instance",
+      "dual_reason": "Compare IMMEDIATE integer transition identities with generic V3 in both packaged and preloaded runtimes.",
+      "cfg_note": null,
+      "observed_light_s": null,
+      "observed_full_s": null
+    },
     "e2e_row_id_v2_tests::test_computed_mdm_source_key_keeps_project_rows_distinct": {
       "allocation": "dual",
       "features": "light-e2e (packaged ext) + pg18 (full container)",
@@ -23706,6 +23950,18 @@
       "cfg_note": null,
       "observed_light_s": 0.761,
       "observed_full_s": 1.937
+    },
+    "e2e_row_id_v2_tests::test_keyed_pairs_preserve_exact_images_in_projection_and_join": {
+      "allocation": "dual",
+      "features": "light-e2e (packaged ext) + pg18 (full container)",
+      "harness": "stock PG 18.6 packaged extension + custom E2E container",
+      "risk_surface": "extension runtime / regression witness",
+      "assertion": "Both unpreloaded packaged extension AND preloaded full runtime behavior match",
+      "isolation": "parallel",
+      "dual_reason": "Verify exact keyed pair images in both packaged and preloaded differential refreshes.",
+      "cfg_note": null,
+      "observed_light_s": null,
+      "observed_full_s": null
     },
     "e2e_row_id_v2_tests::test_projected_source_key_differential_update_removes_full_row": {
       "allocation": "dual",
@@ -24133,6 +24389,18 @@
       "harness": "custom E2E container (shared_preload_libraries + logical WAL + bgworker)",
       "risk_surface": "bgworker scheduler / owner-context view reinit / #1725",
       "assertion": "Scheduler automatically reinitializes non-superuser view stream table without catalog SELECT, matches exact results, and exhibits no backend crash loop",
+      "isolation": "isolated",
+      "dual_reason": null,
+      "cfg_note": null,
+      "observed_light_s": null,
+      "observed_full_s": null
+    },
+    "e2e_scheduler_tests::test_scheduler_balanced_refresh_does_not_dispatch_calculated_child": {
+      "allocation": "full_only",
+      "features": "pg18",
+      "harness": "custom E2E container (shared_preload_libraries + logical WAL + bgworker)",
+      "risk_surface": "bgworker scheduler / shmem / concurrency",
+      "assertion": "Count child scheduler runs after a balanced group update and verify subsequent real propagation",
       "isolation": "isolated",
       "dual_reason": null,
       "cfg_note": null,
@@ -26527,6 +26795,18 @@
       "observed_light_s": 0.855,
       "observed_full_s": null
     },
+    "e2e_smoke_tests::test_container_start_error_preserves_first_failure": {
+      "allocation": "light_only",
+      "features": "light-e2e",
+      "harness": "stock PG 18.6 with packaged extension",
+      "risk_surface": "Container startup diagnostics shared by full and light E2E",
+      "assertion": "Preserve the daemon error and distinguish port publication, missing images and other failures",
+      "isolation": "parallel",
+      "dual_reason": null,
+      "cfg_note": null,
+      "observed_light_s": null,
+      "observed_full_s": null
+    },
     "e2e_smoke_tests::test_container_starts_with_extension_image": {
       "allocation": "light_only",
       "features": "light-e2e",
@@ -26549,6 +26829,18 @@
       "dual_reason": null,
       "cfg_note": null,
       "observed_light_s": 0.769,
+      "observed_full_s": null
+    },
+    "e2e_smoke_tests::test_image_reference_preserves_registry_port": {
+      "allocation": "light_only",
+      "features": "light-e2e",
+      "harness": "stock PG 18.6 with packaged extension",
+      "risk_surface": "E2E Docker image selection",
+      "assertion": "Preserve registry ports and default untagged images to latest",
+      "isolation": "parallel",
+      "dual_reason": null,
+      "cfg_note": null,
+      "observed_light_s": null,
       "observed_full_s": null
     },
     "e2e_smoke_tests::test_create_extension_succeeds": {
@@ -26669,6 +26961,18 @@
       "dual_reason": null,
       "cfg_note": null,
       "observed_light_s": 0.838,
+      "observed_full_s": null
+    },
+    "e2e_smoke_tests::test_graph_shared_source_keeps_sibling_contracts_and_one_boundary": {
+      "allocation": "light_only",
+      "features": "light-e2e",
+      "harness": "stock PG 18.6 with packaged extension",
+      "risk_surface": "SQL API, catalog metadata, manual DVM refresh, partition/view/error semantics",
+      "assertion": "Manual refresh / extension SQL assertions without bgworker dependency",
+      "isolation": "parallel",
+      "dual_reason": null,
+      "cfg_note": null,
+      "observed_light_s": null,
       "observed_full_s": null
     },
     "e2e_smoke_tests::test_v104_graph_contract_rejects_duplicate_roots": {
@@ -27811,6 +28115,18 @@
       "observed_light_s": null,
       "observed_full_s": null
     },
+    "e2e_timescaledb_tests::test_timescaledb_legacy_buffer_without_capture_relid_recovers_on_refresh": {
+      "allocation": "scheduled_only",
+      "features": "pg18",
+      "harness": "real TimescaleDB 2.31.2, 2.32.1, and 2.32.3 (PG 18.7) E2E images / release qualification",
+      "risk_surface": "Legacy v0.110.0 hypertable change buffers lacking capture_relid refreshed immediately after extension upgrade without manual rebuild_cdc_triggers()",
+      "assertion": "No undefined-column failure, protected REINITIALIZE for both consumers with independent frontiers, NULL provenance preserved on historical rows, subsequent DIFFERENTIAL resumes, contradictory capture_relid type fails closed",
+      "isolation": "dedicated_instance",
+      "dual_reason": null,
+      "cfg_note": "#[ignore]",
+      "observed_light_s": null,
+      "observed_full_s": null
+    },
     "e2e_timescaledb_tests::test_timescaledb_trusted_classification_roles_and_negative_controls": {
       "allocation": "scheduled_only",
       "features": "pg18",
@@ -28001,6 +28317,18 @@
       "dual_reason": null,
       "cfg_note": null,
       "observed_light_s": 1.35,
+      "observed_full_s": null
+    },
+    "e2e_topk_tests::test_immediate_topk_skips_transition_copies_across_query_changes": {
+      "allocation": "light_only",
+      "features": "light-e2e",
+      "harness": "stock PG 18.6 with packaged extension",
+      "risk_surface": "SQL API, catalog metadata, manual DVM refresh, partition/view/error semantics",
+      "assertion": "Verify IMMEDIATE TopK trigger shape, exact winners, transactional rollback and query replacement",
+      "isolation": "parallel",
+      "dual_reason": null,
+      "cfg_note": null,
+      "observed_light_s": null,
       "observed_full_s": null
     },
     "e2e_topk_tests::test_topk_immediate_basic_creation": {
@@ -29032,6 +29360,18 @@
       "isolation": "scheduled",
       "dual_reason": null,
       "cfg_note": "#[ignore]; requires PGS_UPGRADE_FROM=0.108.3",
+      "observed_light_s": null,
+      "observed_full_s": null
+    },
+    "e2e_upgrade_tests::test_upgrade_v0111_stale_grouped_window_requires_reinitialize": {
+      "allocation": "scheduled_only",
+      "features": "pg18",
+      "harness": "e2e-nightly",
+      "risk_surface": "Upgrade compatibility / installed release replacement and recovery",
+      "assertion": "Reproduce v0.111.0 stale grouped-window state, verify rebuild recovery and later differential refresh",
+      "isolation": "scheduled",
+      "dual_reason": null,
+      "cfg_note": "#[ignore]; requires PGS_UPGRADE_V0111_DIR and PGT_EXTENSION_DIR",
       "observed_light_s": null,
       "observed_full_s": null
     },
@@ -30367,6 +30707,18 @@
       "observed_light_s": null,
       "observed_full_s": 39.779
     },
+    "e2e_v108_conformance_tests::test_v108_cancelled_input_still_publishes_an_empty_exact_batch": {
+      "allocation": "full_only",
+      "features": "pg18",
+      "harness": "custom E2E container (shared_preload_libraries + logical WAL + bgworker)",
+      "risk_surface": "extension runtime / regression witness",
+      "assertion": "Graph reports a no-op while the exact zero-row batch remains available for acknowledgement",
+      "isolation": "parallel",
+      "dual_reason": null,
+      "cfg_note": null,
+      "observed_light_s": null,
+      "observed_full_s": null
+    },
     "e2e_v108_conformance_tests::test_v108_capability_details_publish_graph_1_2_and_delta_1_1": {
       "allocation": "full_only",
       "features": "pg18",
@@ -30606,6 +30958,18 @@
       "cfg_note": null,
       "observed_light_s": null,
       "observed_full_s": 10.31
+    },
+    "e2e_v108_conformance_tests::test_v108_short_payload_aborts_publication_and_allows_retry": {
+      "allocation": "full_only",
+      "features": "pg18",
+      "harness": "custom E2E container (shared_preload_libraries + logical WAL + bgworker)",
+      "risk_surface": "Delta V1 publication atomicity",
+      "assertion": "A suppressed payload write aborts publication without advancing the head and the retry succeeds",
+      "isolation": "parallel",
+      "dual_reason": null,
+      "cfg_note": null,
+      "observed_light_s": null,
+      "observed_full_s": null
     },
     "e2e_v108_conformance_tests::test_v108_snapshot_restore_reinitializes_downstream_and_invalidates_consumer": {
       "allocation": "full_only",

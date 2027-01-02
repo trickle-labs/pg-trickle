@@ -1,0 +1,118 @@
+{
+  "schema": "pg-trickle-test-invocation-v1",
+  "invocation_id": "0004-shard-2-isolated-e2e_dvm_strategy_tests-7ea0a890",
+  "seq": 4,
+  "label": "shard-2-isolated-e2e_dvm_strategy_tests",
+  "runner": "nextest",
+  "run_id": "53296555139",
+  "run_attempt": "1",
+  "commit_sha": "ed45249af8a41e6d2642ac360d453bd66964468e",
+  "job_name": "e2e-sensitive-gate",
+  "command": [
+    "cargo",
+    "nextest",
+    "run",
+    "--profile",
+    "ci",
+    "--test",
+    "e2e_dvm_strategy_tests",
+    "--test-threads",
+    "1",
+    "--retries",
+    "0",
+    "-E",
+    "not test(/^e2e::oracle::/) & not test(/^dvm_fuzz::/)"
+  ],
+  "exit_code": 0,
+  "status": "ok",
+  "error": null,
+  "expected_targets": [],
+  "expected_cases": [],
+  "missing_expected_cases": [],
+  "allow_zero_tests": false,
+  "attempt": 1,
+  "junit_file": "0004-shard-2-isolated-e2e_dvm_strategy_tests-7ea0a890.junit.xml",
+  "junit_sha256": "dff87451c755c29917cae3cb95d5ccd02bf34b88877f63b1d858ee336be597e0",
+  "counts": {
+    "tests": 7,
+    "passed": 7,
+    "failed": 0,
+    "errors": 0,
+    "skipped": 0,
+    "flaky_reruns": 0
+  },
+  "observed_cases": [
+    {
+      "id": "e2e_dvm_strategy_tests::strategy::tests::all_variants_has_supported_combinations",
+      "classname": "pg_trickle::e2e_dvm_strategy_tests",
+      "name": "strategy::tests::all_variants_has_supported_combinations",
+      "status": "passed",
+      "time": 0.005,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_dvm_strategy_tests::strategy::tests::cdc_mode_string_mappings_are_consistent",
+      "classname": "pg_trickle::e2e_dvm_strategy_tests",
+      "name": "strategy::tests::cdc_mode_string_mappings_are_consistent",
+      "status": "passed",
+      "time": 0.005,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_dvm_strategy_tests::strategy::tests::refresh_mode_string_mappings_are_consistent",
+      "classname": "pg_trickle::e2e_dvm_strategy_tests",
+      "name": "strategy::tests::refresh_mode_string_mappings_are_consistent",
+      "status": "passed",
+      "time": 0.005,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_dvm_strategy_tests::test_strategy_changed_data_trigger_wal_full_differential_witnessed",
+      "classname": "pg_trickle::e2e_dvm_strategy_tests",
+      "name": "test_strategy_changed_data_trigger_wal_full_differential_witnessed",
+      "status": "passed",
+      "time": 12.266,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_dvm_strategy_tests::test_strategy_route_witness_rejects_silent_fallback_and_empty_work",
+      "classname": "pg_trickle::e2e_dvm_strategy_tests",
+      "name": "test_strategy_route_witness_rejects_silent_fallback_and_empty_work",
+      "status": "passed",
+      "time": 0.006,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_dvm_strategy_tests::test_v0876_strategy_variants_converge_for_corpus_cases",
+      "classname": "pg_trickle::e2e_dvm_strategy_tests",
+      "name": "test_v0876_strategy_variants_converge_for_corpus_cases",
+      "status": "passed",
+      "time": 3.953,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_dvm_strategy_tests::test_v0876_transaction_barrier_and_statement_timeout_resource_boundary",
+      "classname": "pg_trickle::e2e_dvm_strategy_tests",
+      "name": "test_v0876_transaction_barrier_and_statement_timeout_resource_boundary",
+      "status": "passed",
+      "time": 2.548,
+      "attempts": [
+        "passed"
+      ]
+    }
+  ],
+  "started_at": "2027-01-02T13:16:37.582990+00:00",
+  "completed_at": "2027-01-02T13:17:01.381712+00:00"
+}

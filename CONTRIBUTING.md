@@ -301,7 +301,8 @@ reviewers know what has and has not been validated.
 Local development requires PostgreSQL 18, Rust 1.85+ (edition 2024),
 `cargo-pgrx` `0.18.0`, [`just`](https://github.com/casey/just),
 [`cargo-nextest`](https://nexte.st/) (used by `just test-integration` and E2E
-runners), `python3`, and Docker (for Testcontainers and E2E tests).
+runners), Python 3.11+ as `python3`, and Docker (for Testcontainers and E2E
+tests). Check the interpreter selected by your `PATH` with `python3 --version`.
 
 ```bash
 # Install pgrx and nextest

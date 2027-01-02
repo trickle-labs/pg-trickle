@@ -1,0 +1,213 @@
+{
+  "schema": "pg-trickle-test-invocation-v1",
+  "invocation_id": "0013-failure-recovery-attempt-1-cbfc366f",
+  "seq": 13,
+  "label": "failure-recovery-attempt-1",
+  "runner": "nextest",
+  "run_id": "53301460350",
+  "run_attempt": "1",
+  "commit_sha": "db9937b91bccc10d61cece42dd98b3fe477b61ea",
+  "job_name": "e2e-sensitive-gate",
+  "command": [
+    "cargo",
+    "nextest",
+    "run",
+    "--test-threads",
+    "1",
+    "--test",
+    "e2e_failure_recovery_tests",
+    "--test",
+    "e2e_dvm_failpoint_tests",
+    "--test",
+    "e2e_refresh_atomicity_tests",
+    "--test",
+    "e2e_scheduler_tests",
+    "--retries",
+    "0",
+    "--no-capture",
+    "-E",
+    "test(test_statement_timeout_during_refresh_recovers) | test(test_lock_timeout_during_refresh) | test(test_cancel_backend_during_refresh_recovers) | test(test_dvm_failpoint_preserves_last_committed_result_and_recovers) | test(test_refresh_after_apply_failure_rolls_back) | test(test_refresh_finalization_failure_rolls_back) | test(test_refresh_caller_rollback_preserves_committed_state) | test(test_refresh_savepoint_rollback_preserves_outer_transaction) | test(test_refresh_two_callers_publish_one_consistent_result) | test(test_refresh_concurrent_writer_preserves_next_batch) | test(test_refresh_auxiliary_state_failure_rolls_back) | test(test_refresh_partial_finalization_control_is_detected) | test(test_refresh_early_progress_control_is_detected) | test(test_scheduler_retries_full_when_upstream_is_locked) | test(test_scheduler_inline_full_refresh_lock_timeout_does_not_crash_server) | test(test_scheduler_inline_full_refresh_insert_error_rolls_back_partial_refresh)"
+  ],
+  "exit_code": 0,
+  "status": "ok",
+  "error": null,
+  "expected_targets": [],
+  "expected_cases": [],
+  "missing_expected_cases": [],
+  "allow_zero_tests": false,
+  "attempt": 1,
+  "junit_file": "0013-failure-recovery-attempt-1-cbfc366f.junit.xml",
+  "junit_sha256": "89b73c1087b2e89e77bc70458276d6604c1beb2eafa86445874fb4527b8d9e9a",
+  "counts": {
+    "tests": 16,
+    "passed": 16,
+    "failed": 0,
+    "errors": 0,
+    "skipped": 0,
+    "flaky_reruns": 0
+  },
+  "observed_cases": [
+    {
+      "id": "e2e_dvm_failpoint_tests::test_dvm_failpoint_preserves_last_committed_result_and_recovers",
+      "classname": "pg_trickle::e2e_dvm_failpoint_tests",
+      "name": "test_dvm_failpoint_preserves_last_committed_result_and_recovers",
+      "status": "passed",
+      "time": 10.283,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_failure_recovery_tests::test_cancel_backend_during_refresh_recovers",
+      "classname": "pg_trickle::e2e_failure_recovery_tests",
+      "name": "test_cancel_backend_during_refresh_recovers",
+      "status": "passed",
+      "time": 2.28,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_failure_recovery_tests::test_lock_timeout_during_refresh",
+      "classname": "pg_trickle::e2e_failure_recovery_tests",
+      "name": "test_lock_timeout_during_refresh",
+      "status": "passed",
+      "time": 12.27,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_failure_recovery_tests::test_statement_timeout_during_refresh_recovers",
+      "classname": "pg_trickle::e2e_failure_recovery_tests",
+      "name": "test_statement_timeout_during_refresh_recovers",
+      "status": "passed",
+      "time": 12.2,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_refresh_atomicity_tests::test_refresh_after_apply_failure_rolls_back",
+      "classname": "pg_trickle::e2e_refresh_atomicity_tests",
+      "name": "test_refresh_after_apply_failure_rolls_back",
+      "status": "passed",
+      "time": 5.802,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_refresh_atomicity_tests::test_refresh_auxiliary_state_failure_rolls_back",
+      "classname": "pg_trickle::e2e_refresh_atomicity_tests",
+      "name": "test_refresh_auxiliary_state_failure_rolls_back",
+      "status": "passed",
+      "time": 3.164,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_refresh_atomicity_tests::test_refresh_caller_rollback_preserves_committed_state",
+      "classname": "pg_trickle::e2e_refresh_atomicity_tests",
+      "name": "test_refresh_caller_rollback_preserves_committed_state",
+      "status": "passed",
+      "time": 3.34,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_refresh_atomicity_tests::test_refresh_concurrent_writer_preserves_next_batch",
+      "classname": "pg_trickle::e2e_refresh_atomicity_tests",
+      "name": "test_refresh_concurrent_writer_preserves_next_batch",
+      "status": "passed",
+      "time": 3.2,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_refresh_atomicity_tests::test_refresh_early_progress_control_is_detected",
+      "classname": "pg_trickle::e2e_refresh_atomicity_tests",
+      "name": "test_refresh_early_progress_control_is_detected",
+      "status": "passed",
+      "time": 4.111,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_refresh_atomicity_tests::test_refresh_finalization_failure_rolls_back",
+      "classname": "pg_trickle::e2e_refresh_atomicity_tests",
+      "name": "test_refresh_finalization_failure_rolls_back",
+      "status": "passed",
+      "time": 5.75,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_refresh_atomicity_tests::test_refresh_partial_finalization_control_is_detected",
+      "classname": "pg_trickle::e2e_refresh_atomicity_tests",
+      "name": "test_refresh_partial_finalization_control_is_detected",
+      "status": "passed",
+      "time": 4.267,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_refresh_atomicity_tests::test_refresh_savepoint_rollback_preserves_outer_transaction",
+      "classname": "pg_trickle::e2e_refresh_atomicity_tests",
+      "name": "test_refresh_savepoint_rollback_preserves_outer_transaction",
+      "status": "passed",
+      "time": 3.234,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_refresh_atomicity_tests::test_refresh_two_callers_publish_one_consistent_result",
+      "classname": "pg_trickle::e2e_refresh_atomicity_tests",
+      "name": "test_refresh_two_callers_publish_one_consistent_result",
+      "status": "passed",
+      "time": 3.205,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_scheduler_tests::test_scheduler_inline_full_refresh_insert_error_rolls_back_partial_refresh",
+      "classname": "pg_trickle::e2e_scheduler_tests",
+      "name": "test_scheduler_inline_full_refresh_insert_error_rolls_back_partial_refresh",
+      "status": "passed",
+      "time": 5.299,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_scheduler_tests::test_scheduler_inline_full_refresh_lock_timeout_does_not_crash_server",
+      "classname": "pg_trickle::e2e_scheduler_tests",
+      "name": "test_scheduler_inline_full_refresh_lock_timeout_does_not_crash_server",
+      "status": "passed",
+      "time": 6.138,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_scheduler_tests::test_scheduler_retries_full_when_upstream_is_locked",
+      "classname": "pg_trickle::e2e_scheduler_tests",
+      "name": "test_scheduler_retries_full_when_upstream_is_locked",
+      "status": "passed",
+      "time": 5.347,
+      "attempts": [
+        "passed"
+      ]
+    }
+  ],
+  "started_at": "2027-01-02T14:18:42.447485+00:00",
+  "completed_at": "2027-01-02T14:20:17.552708+00:00"
+}
