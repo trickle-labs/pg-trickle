@@ -2329,6 +2329,18 @@
       "observed_light_s": 7.056,
       "observed_full_s": null
     },
+    "e2e_aggregate_coverage_tests::test_vector_aggregate_drain_boundary_preserves_state": {
+      "allocation": "light_only",
+      "features": "light-e2e",
+      "harness": "stock PG 18.6 with packaged extension",
+      "risk_surface": "Vector aggregate accumulator drain boundary",
+      "assertion": "Check nested consolidation plans, row IDs, auxiliary state and public results at 16 and 17 MiB",
+      "isolation": "parallel",
+      "dual_reason": null,
+      "cfg_note": null,
+      "observed_light_s": null,
+      "observed_full_s": null
+    },
     "e2e_aggregate_coverage_tests::test_vector_aggregate_repeated_commits_bound_backend_cache_growth": {
       "allocation": "light_only",
       "features": "light-e2e",
