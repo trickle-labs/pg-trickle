@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuites name="nextest-run" tests="7" skipped="0" failures="0" errors="0" uuid="a1b6a524-eb05-46f1-9cee-8ce4424baf10" timestamp="2027-01-02T13:16:42.588+00:00" time="18.788">
+    <testsuite name="pg_trickle::e2e_dvm_strategy_tests" tests="7" skipped="0" errors="0" failures="0">
+        <testcase name="strategy::tests::all_variants_has_supported_combinations" classname="pg_trickle::e2e_dvm_strategy_tests" timestamp="2027-01-02T13:16:42.589+00:00" time="0.005"/>
+        <testcase name="strategy::tests::cdc_mode_string_mappings_are_consistent" classname="pg_trickle::e2e_dvm_strategy_tests" timestamp="2027-01-02T13:16:42.594+00:00" time="0.005"/>
+        <testcase name="strategy::tests::refresh_mode_string_mappings_are_consistent" classname="pg_trickle::e2e_dvm_strategy_tests" timestamp="2027-01-02T13:16:42.599+00:00" time="0.005"/>
+        <testcase name="test_strategy_changed_data_trigger_wal_full_differential_witnessed" classname="pg_trickle::e2e_dvm_strategy_tests" timestamp="2027-01-02T13:16:42.604+00:00" time="12.266"/>
+        <testcase name="test_strategy_route_witness_rejects_silent_fallback_and_empty_work" classname="pg_trickle::e2e_dvm_strategy_tests" timestamp="2027-01-02T13:16:54.870+00:00" time="0.006"/>
+        <testcase name="test_v0876_strategy_variants_converge_for_corpus_cases" classname="pg_trickle::e2e_dvm_strategy_tests" timestamp="2027-01-02T13:16:54.876+00:00" time="3.953"/>
+        <testcase name="test_v0876_transaction_barrier_and_statement_timeout_resource_boundary" classname="pg_trickle::e2e_dvm_strategy_tests" timestamp="2027-01-02T13:16:58.828+00:00" time="2.548"/>
+    </testsuite>
+</testsuites>
