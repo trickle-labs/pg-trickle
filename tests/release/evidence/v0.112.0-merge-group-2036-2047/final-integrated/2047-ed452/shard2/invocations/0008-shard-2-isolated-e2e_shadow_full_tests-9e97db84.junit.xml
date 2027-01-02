@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuites name="nextest-run" tests="3" skipped="0" failures="0" errors="0" uuid="c0b1debe-193b-4b76-b483-6977afa30d06" timestamp="2027-01-02T13:22:16.692+00:00" time="19.722">
+    <testsuite name="pg_trickle::e2e_shadow_full_tests" tests="3" skipped="0" errors="0" failures="0">
+        <testcase name="test_shadow_full_v109_containment_blocks_execution_across_interfaces" classname="pg_trickle::e2e_shadow_full_tests" timestamp="2027-01-02T13:22:16.692+00:00" time="8.357"/>
+        <testcase name="test_shadow_full_v109_persisted_state_recovery_and_reaper_isolation" classname="pg_trickle::e2e_shadow_full_tests" timestamp="2027-01-02T13:22:25.049+00:00" time="7.954"/>
+        <testcase name="test_shared_downstream_publication_rejects_rewrite_rules_on_full_and_differential" classname="pg_trickle::e2e_shadow_full_tests" timestamp="2027-01-02T13:22:33.003+00:00" time="3.410"/>
+    </testsuite>
+</testsuites>
