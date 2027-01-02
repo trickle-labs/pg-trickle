@@ -3363,6 +3363,35 @@ fn has_pending_hypertable_discontinuity(
     .map(|pending| pending.unwrap_or(false))
 }
 
+/// Detect pending CDC writes captured from a chunk that was already removed
+/// before this consumer ever recorded it in `column_snapshot`.
+#[cfg(not(test))]
+fn has_pending_removed_hypertable_capture(
+    source_relid: pg_sys::Oid,
+    base_lsn: &str,
+) -> Result<bool, PgTrickleError> {
+    let change_schema = crate::config::pg_trickle_change_buffer_schema();
+    let buffer = crate::cdc::buffer_qualified_name_for_oid(&change_schema, source_relid);
+    let mut live_oids = current_hypertable_chunk_oids(source_relid)?;
+    live_oids.push(source_relid.to_u32());
+    live_oids.sort_unstable();
+    live_oids.dedup();
+    let live_oids: Vec<i64> = live_oids.into_iter().map(i64::from).collect();
+    // nosemgrep: rust.spi.get_one_with_args.dynamic-format — the qualified buffer name is built from the configured schema and source OID; values stay bound.
+    Spi::get_one_with_args::<bool>(
+        &format!(
+            "SELECT EXISTS (SELECT 1 FROM {buffer} \
+             WHERE lsn > $1::pg_catalog.pg_lsn \
+               AND action IN ('I', 'U', 'D') \
+               AND capture_relid IS NOT NULL \
+               AND NOT (capture_relid = ANY($2::oid[])))"
+        ),
+        &[base_lsn.into(), live_oids.into()],
+    )
+    .map_err(|e| PgTrickleError::SpiError(e.to_string()))
+    .map(|pending| pending.unwrap_or(false))
+}
+
 #[cfg(not(test))]
 fn added_hypertable_chunks_match_capture(
     source_relid: pg_sys::Oid,
@@ -3440,6 +3469,7 @@ pub(crate) fn partition_snapshot_changed(pgt_id: i64) -> Result<bool, PgTrickleE
                 .unwrap_or_else(|| "0/0".into());
             if !crate::cdc::hypertable_capture_triggers_healthy(dep.source_relid)?
                 || has_pending_hypertable_discontinuity(dep.source_relid, &base_lsn)?
+                || has_pending_removed_hypertable_capture(dep.source_relid, &base_lsn)?
             {
                 return Ok(true);
             }
@@ -3583,9 +3613,12 @@ pub(crate) fn reconcile_source_descendants(
                 crate::cdc::hypertable_capture_triggers_healthy(dep.source_relid)?;
             rebuild_capture = !triggers_healthy;
             let pending_marker = has_pending_hypertable_discontinuity(dep.source_relid, &base_lsn)?;
+            let pending_removed_chunk =
+                has_pending_removed_hypertable_capture(dep.source_relid, &base_lsn)?;
             continuity_proven = capture_version_ready
                 && triggers_healthy
                 && !pending_marker
+                && !pending_removed_chunk
                 && (!st.is_populated || st.frontier.is_some());
             if continuity_proven && !observation.added_oids.is_empty() {
                 continuity_proven = added_hypertable_chunks_match_capture(

@@ -4045,12 +4045,18 @@ async fn test_timescaledb_b11a_lock_protocol() {
     }
 
     // ── W11: Isolation rejection (REPEATABLE READ and SERIALIZABLE) ──────
-    for iso in ["REPEATABLE READ", "SERIALIZABLE"] {
+    for (iso, set_sql) in [
+        (
+            "REPEATABLE READ",
+            "SET LOCAL TRANSACTION ISOLATION LEVEL REPEATABLE READ",
+        ),
+        (
+            "SERIALIZABLE",
+            "SET LOCAL TRANSACTION ISOLATION LEVEL SERIALIZABLE",
+        ),
+    ] {
         let mut tx = db.pool.begin().await.unwrap();
-        sqlx::query(&format!("SET LOCAL TRANSACTION ISOLATION LEVEL {iso}"))
-            .execute(&mut *tx)
-            .await
-            .unwrap();
+        sqlx::query(set_sql).execute(&mut *tx).await.unwrap();
         let err =
             sqlx::query_scalar::<_, Value>("SELECT pgtrickle.hypertable_trim_reconcile_test($1)")
                 .bind(fast_id)
@@ -4152,7 +4158,6 @@ async fn test_timescaledb_b11a_lock_protocol() {
     for (label, sql) in dml_stmts {
         let pool = db.pool.clone();
         let (pid_tx, pid_rx) = tokio::sync::oneshot::channel();
-        let stmt = sql.to_string();
         let h = tokio::spawn(async move {
             let mut conn = pool.acquire().await.unwrap();
             let pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
@@ -4160,7 +4165,7 @@ async fn test_timescaledb_b11a_lock_protocol() {
                 .await
                 .unwrap();
             pid_tx.send(pid).unwrap();
-            sqlx::query(&stmt).execute(&mut *conn).await.unwrap();
+            sqlx::query(sql).execute(&mut *conn).await.unwrap();
         });
         let pid = pid_rx.await.unwrap();
         let blocked = db
@@ -4276,14 +4281,14 @@ async fn test_timescaledb_b11a_lock_protocol() {
     let attach_exists: bool = db
         .query_scalar(
             "SELECT EXISTS (SELECT 1 FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace \
-             WHERE p.proname = 'attach_chunk')",
+             WHERE p.proname = 'attach_chunk' AND p.prokind = 'p')",
         )
         .await;
     if attach_exists {
         db.execute(
-            "SELECT attach_chunk('public.readings', 'public.readings_attach_src', \
-             range_start => TIMESTAMPTZ '2024-02-15 00:00:00+00', \
-             range_end => TIMESTAMPTZ '2024-02-16 00:00:00+00')",
+            "CALL attach_chunk('public.readings'::regclass, 'public.readings_attach_src'::regclass, \
+             jsonb_build_object('ts', jsonb_build_array('2024-02-15 00:00:00+00'::timestamptz, \
+                                                        '2024-02-16 00:00:00+00'::timestamptz)))",
         )
         .await;
         let rec: Value = sqlx::query_scalar("SELECT pgtrickle.hypertable_trim_reconcile_test($1)")
@@ -4298,15 +4303,18 @@ async fn test_timescaledb_b11a_lock_protocol() {
 
     // ── W5: Split/merge replacement (Window A) ─────────────────────────────
     let split_exists: bool = db
-        .query_scalar("SELECT EXISTS (SELECT 1 FROM pg_proc WHERE proname = 'split_chunk')")
+        .query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM pg_proc WHERE proname = 'split_chunk' AND prokind = 'p')",
+        )
         .await;
     let replace_exists: bool = db
         .query_scalar("SELECT EXISTS (SELECT 1 FROM pg_proc WHERE proname = 'replace_chunk')")
         .await;
     assert!(!replace_exists, "update W5 if upstream adds replace_chunk");
     if split_exists {
-        let target_chunk: Option<String> = sqlx::query_scalar(
-            "SELECT format('%I.%I', chunk_schema, chunk_name) \
+        let target_chunk: Option<(String, String)> = sqlx::query_as(
+            "SELECT format('%I.%I', chunk_schema, chunk_name), \
+                    (range_start + interval '12 hours')::text \
              FROM timescaledb_information.chunks \
              WHERE hypertable_name = 'readings' AND NOT is_compressed \
              ORDER BY range_start ASC LIMIT 1",
@@ -4314,13 +4322,11 @@ async fn test_timescaledb_b11a_lock_protocol() {
         .fetch_optional(&db.pool)
         .await
         .unwrap();
-        if let Some(chunk) = target_chunk {
-            let split_sql = format!(
-                "SELECT split_chunk('{chunk}', (SELECT range_start + interval '12 hours' \
-                 FROM timescaledb_information.chunks \
-                 WHERE format('%I.%I', chunk_schema, chunk_name) = '{chunk}'))"
-            );
-            db.execute(&split_sql).await;
+        if let Some((chunk, midpoint)) = target_chunk {
+            db.execute(&format!(
+                "CALL split_chunk('{chunk}'::regclass, '{midpoint}'::timestamptz)"
+            ))
+            .await;
             let rec: Value =
                 sqlx::query_scalar("SELECT pgtrickle.hypertable_trim_reconcile_test($1)")
                     .bind(fast_id)
@@ -4374,7 +4380,9 @@ async fn test_timescaledb_b11a_lock_protocol() {
     .unwrap();
     let cap_fn_def: String = sqlx::query_scalar("SELECT pg_get_functiondef($1::regproc)")
         .bind(&cap_fn_name)
-        .await;
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
     let mut ptx = db.pool.begin().await.unwrap();
     let ppid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
         .fetch_one(&mut *ptx)
@@ -4395,7 +4403,7 @@ async fn test_timescaledb_b11a_lock_protocol() {
             .await
             .unwrap();
         fpid_tx.send(pid).unwrap();
-        sqlx::query(&fn_def_clone)
+        sqlx::query(sqlx::AssertSqlSafe(fn_def_clone))
             .execute(&mut *conn)
             .await
             .unwrap();
@@ -4434,7 +4442,7 @@ async fn test_timescaledb_b11a_lock_protocol() {
     // ── W7: Autonomous background retention policy (NOT manual run_job) ────
     db.execute("INSERT INTO public.readings VALUES (401, '2020-01-01 00:00:00+00', 1, 5)")
         .await;
-    let job_id: i64 = db
+    let job_id: i32 = db
         .query_scalar(
             "SELECT add_retention_policy('public.readings', drop_after => interval '3 years', \
              schedule_interval => interval '1 second')",
