@@ -3550,7 +3550,11 @@ pub(crate) fn reconcile_source_descendants(
             let triggers_healthy =
                 crate::cdc::hypertable_capture_triggers_healthy(dep.source_relid)?;
             rebuild_capture = !triggers_healthy;
-            let pending_marker = has_pending_hypertable_discontinuity(dep.source_relid, &base_lsn)?;
+            // Only probe `capture_relid` once buffer schema & capture triggers
+            // are verified healthy; legacy buffers (e.g. v0.110.0) lack that
+            // column until `rebuild_cdc_trigger()` runs below.
+            let pending_marker = triggers_healthy
+                && has_pending_hypertable_discontinuity(dep.source_relid, &base_lsn)?;
             continuity_proven = capture_version_ready
                 && triggers_healthy
                 && !pending_marker
