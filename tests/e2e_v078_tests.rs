@@ -197,17 +197,22 @@ async fn test_dvm1_case_in_list_mutable_full_fallback() {
                   GROUP BY bucket";
     let quoted = "SELECT bucket, sum(CASE WHEN paid THEN amount ELSE 0 END) AS n \
                   FROM case_src WHERE region <> $text$IN ('NO','SE')$text$ GROUP BY bucket";
+    let quoted_standard = "SELECT bucket, sum(CASE WHEN paid THEN amount ELSE 0 END) AS n \
+                           FROM case_src WHERE region <> 'IN (''NO'',''SE'')' GROUP BY bucket";
     let streams = [
         ("st_guard", guarded, true),
         ("st_control", control, false),
         ("st_nested", nested, false),
         ("st_quoted", quoted, false),
+        ("st_quoted_standard", quoted_standard, false),
     ];
     for (name, query, _) in streams {
         db.create_st(name, query, "1h", "DIFFERENTIAL").await;
     }
     for update in [
         "bucket = 7",
+        "region = 'IN (''NO'',''SE'')'",
+        "region = 'NO'",
         "paid = false",
         "region = 'DK'",
         "paid = true, region = 'SE', bucket = 3",
