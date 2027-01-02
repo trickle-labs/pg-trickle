@@ -418,7 +418,7 @@ async fn test_attach_outbox_publish_called_on_refresh() {
     // Insert rows to ensure the refresh produces a non-empty delta.
     db.execute("INSERT INTO ob7f_src VALUES (4, 'd'), (5, 'e')")
         .await;
-    db.refresh_st("ob7f_st").await;
+    db.refresh_st_until_converged("ob7f_st").await;
     assert_eq!(db.count("public.tide_publish_log").await, 1);
 
     assert!(
@@ -493,6 +493,142 @@ async fn test_attach_outbox_publish_called_on_refresh() {
     assert_eq!(db.count("public.ob_embed_st").await, 3);
     db.execute("SELECT pgtrickle.detach_outbox('ob_embed_st')")
         .await;
+}
+
+#[tokio::test]
+async fn test_publication_pins_binding_until_rollback() {
+    let db = E2eDb::new().await.with_extension().await;
+    make_outbox_st(&db, "ob_lock_src", "ob_lock_st").await;
+    install_pg_tide_stub(&db).await;
+    db.execute("CREATE TABLE tide_publish_log (ts timestamptz DEFAULT now())")
+        .await;
+    db.execute("SELECT pgtrickle.attach_outbox('ob_lock_st')")
+        .await;
+    db.execute("INSERT INTO ob_lock_src VALUES (4, 'd')").await;
+
+    // Retry in fresh transactions until the writer holdback clears.
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(20);
+    let tx = loop {
+        let mut tx = db.pool.begin().await.unwrap();
+        sqlx::query("SELECT pgtrickle.refresh_stream_table('ob_lock_st')")
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        let calls: i64 = sqlx::query_scalar("SELECT count(*) FROM public.tide_publish_log")
+            .fetch_one(&mut *tx)
+            .await
+            .unwrap();
+        if calls > 0 {
+            assert_eq!(calls, 1);
+            break tx;
+        }
+        tx.rollback().await.unwrap();
+        assert!(tokio::time::Instant::now() < deadline, "no publication");
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    };
+
+    // Probe the exact row detach deletes, independently of stream locks.
+    let err = sqlx::query(
+        "SELECT 1 FROM pgtrickle.pgt_outbox_config
+         WHERE stream_table_oid = 'public.ob_lock_st'::regclass FOR UPDATE NOWAIT",
+    )
+    .execute(&db.pool)
+    .await
+    .expect_err("publication must pin its binding");
+    assert_eq!(
+        err.as_database_error().unwrap().code().as_deref(),
+        Some("55P03")
+    );
+    tx.rollback().await.unwrap();
+    assert_eq!(db.count("public.tide_publish_log").await, 0);
+    assert_eq!(db.count("public.ob_lock_st").await, 3);
+    db.execute("SELECT pgtrickle.detach_outbox('ob_lock_st')")
+        .await;
+    db.refresh_st_until_converged("ob_lock_st").await;
+    assert_eq!(db.count("public.tide_publish_log").await, 0);
+}
+
+#[tokio::test]
+async fn test_embedding_publication_uses_current_binding_once() {
+    let db = E2eDb::new().await.with_extension().await;
+    make_outbox_st(&db, "ob_vec_src", "ob_vec_st").await;
+    install_pg_tide_stub(&db).await;
+    db.execute("CREATE TABLE tide_publish_log (payload jsonb, headers jsonb)")
+        .await;
+    db.execute(
+        "CREATE OR REPLACE FUNCTION tide.outbox_publish(p_name text, p_payload jsonb, p_headers jsonb)
+         RETURNS void LANGUAGE plpgsql AS $$
+         BEGIN
+             INSERT INTO public.tide_publish_log VALUES (p_payload, p_headers);
+         END; $$"
+    ).await;
+    db.execute("SELECT pgtrickle.attach_embedding_outbox('ob_vec_st', 'val')")
+        .await;
+    db.execute("INSERT INTO ob_vec_src VALUES (4, 'd')").await;
+    db.refresh_st_until_converged("ob_vec_st").await;
+    assert_eq!(db.count("public.tide_publish_log").await, 1);
+    let valid: bool = db.query_scalar(
+        r#"SELECT payload @> '{"v":1,"event_type":"embedding_change","vector_column":"val","inserted":1,"source":"public.ob_vec_st"}'
+              AND headers = '{"version":1,"event_type":"embedding_change","vector_column":"val","source":"public.ob_vec_st"}'::jsonb
+           FROM tide_publish_log"#
+    ).await;
+    assert!(valid);
+}
+
+#[tokio::test]
+async fn test_outbox_balanced_refresh_advances_only_the_frontier() {
+    let db = E2eDb::new().await.with_extension().await;
+    db.execute("CREATE TABLE amounts (id int PRIMARY KEY, g int, v int)")
+        .await;
+    db.execute("INSERT INTO amounts VALUES (1, 1, 10), (2, 1, 20)")
+        .await;
+    let query = "SELECT g, count(*) AS n, sum(v) AS total FROM amounts GROUP BY g";
+    db.create_st("totals", query, "1h", "DIFFERENTIAL").await;
+    // A child forces the materialized explicit DML path.
+    let child = "SELECT g, n, total FROM totals";
+    db.create_st("copy_totals", child, "1h", "DIFFERENTIAL")
+        .await;
+    install_pg_tide_stub(&db).await;
+    db.execute("CREATE TABLE tide_publish_log (ts timestamptz default now())")
+        .await;
+    db.execute("SELECT pgtrickle.attach_outbox('totals')").await;
+    db.execute(
+        "CREATE TABLE baseline AS SELECT data_timestamp, \
+         (frontier->'sources'->('amounts'::regclass::oid::text)->>'lsn')::pg_lsn AS cut \
+         FROM pgtrickle.pgt_stream_tables WHERE pgt_name = 'totals'",
+    )
+    .await;
+    let refresh = [
+        "SET pg_trickle.refresh_strategy = 'differential'",
+        "SET pg_trickle.differential_max_change_ratio = 0",
+        "SELECT pgtrickle.refresh_stream_table('totals')",
+    ];
+    db.execute("UPDATE amounts SET v = v + CASE id WHEN 1 THEN 1 ELSE -1 END")
+        .await;
+    db.execute_seq(&refresh).await;
+    db.assert_st_matches_query("totals", query).await;
+    let consumed: bool = db
+        .query_scalar(
+            "SELECT h.status = 'COMPLETED' AND h.action = 'DIFFERENTIAL' \
+             AND h.merge_strategy_used = 'explicit_dml' AND h.delta_row_count = 1 \
+             AND (h.refresh_reason_detail::jsonb->>'input_delta_rows')::bigint > 0 \
+             AND h.rows_inserted + h.rows_updated + h.rows_deleted = 0 \
+             AND t.data_timestamp IS NOT DISTINCT FROM b.data_timestamp \
+             AND (t.frontier->'sources'->('amounts'::regclass::oid::text)->>'lsn')::pg_lsn > b.cut \
+             FROM pgtrickle.pgt_stream_tables t JOIN pgtrickle.pgt_refresh_history h USING (pgt_id) \
+             CROSS JOIN baseline b WHERE t.pgt_name = 'totals' ORDER BY h.refresh_id DESC LIMIT 1",
+        )
+        .await;
+    assert!(consumed, "expected work but no output change");
+    assert_eq!(db.count("tide_publish_log").await, 0);
+
+    db.execute("UPDATE amounts SET v = v + 1 WHERE id = 1")
+        .await;
+    db.execute_seq(&refresh).await;
+    assert_eq!(db.count("tide_publish_log").await, 1);
+    db.assert_st_matches_query("totals", query).await;
+    db.refresh_st("copy_totals").await;
+    db.assert_st_matches_query("copy_totals", child).await;
 }
 
 /// TIDE-20: a same-named replacement is rejected instead of receiving the

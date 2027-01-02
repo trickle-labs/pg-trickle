@@ -1102,3 +1102,55 @@ async fn test_multi_cycle_recursive_cte_differential() {
     db.refresh_st("rc_st").await;
     db.assert_st_matches_query("rc_st", q).await;
 }
+
+// The cache gauge is shared across backends. Isolate it and pin one session.
+#[cfg(not(feature = "light-e2e"))]
+#[tokio::test]
+async fn test_merge_cache_byte_budget_on_prewarm_and_miss() {
+    let db = E2eDb::new_dedicated_instance().await.with_extension().await;
+    e2e::disable_scheduler(&db).await;
+    let mut conn = db.pool.acquire().await.unwrap();
+    let bytes = "SELECT l1_bytes FROM pgtrickle.cache_stats()";
+    for sql in [
+        "SET pg_trickle.template_cache_max_bytes = 1",
+        "CREATE TABLE budget_src (id int PRIMARY KEY, val int)",
+        "INSERT INTO budget_src SELECT n, n FROM generate_series(1, 1000) n",
+        "SELECT pgtrickle.create_stream_table('budget_st',
+             'SELECT id, val FROM budget_src', '1h', 'DIFFERENTIAL')",
+    ] {
+        sqlx::query(sql).execute(&mut *conn).await.unwrap();
+    }
+    let prewarm: i64 = sqlx::query_scalar(bytes)
+        .fetch_one(&mut *conn)
+        .await
+        .unwrap();
+    assert_eq!(prewarm, 0);
+
+    for (setting, admitted) in [
+        ("SET pg_trickle.template_cache_max_bytes = 0", true),
+        ("SET pg_trickle.template_cache_max_bytes = 1", false),
+    ] {
+        sqlx::query("SELECT pgtrickle.clear_caches()")
+            .execute(&mut *conn)
+            .await
+            .unwrap();
+        sqlx::query(setting).execute(&mut *conn).await.unwrap();
+        for _ in 0..2 {
+            sqlx::query("UPDATE budget_src SET val = val + 1 WHERE id = 42")
+                .execute(&mut *conn)
+                .await
+                .unwrap();
+            sqlx::query("SELECT pgtrickle.refresh_stream_table('budget_st')")
+                .execute(&mut *conn)
+                .await
+                .unwrap();
+            let used: i64 = sqlx::query_scalar(bytes)
+                .fetch_one(&mut *conn)
+                .await
+                .unwrap();
+            assert_eq!(used > 0, admitted, "{setting}, used={used}");
+            db.assert_st_matches_query("budget_st", "SELECT id, val FROM budget_src")
+                .await;
+        }
+    }
+}

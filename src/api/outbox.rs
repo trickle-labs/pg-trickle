@@ -38,8 +38,8 @@ enum PgTideVersionStatus {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct OutboxBinding {
-    outbox_name: String,
     embedding_vector_column: Option<String>,
+    outbox_name: String,
     pg_tide_extension_oid: pg_sys::Oid,
     pg_tide_version: String,
     tide_outbox_created_at: TimestampWithTimeZone,
@@ -111,22 +111,29 @@ pub(crate) fn is_outbox_enabled(pgt_id: i64) -> bool {
 
 fn load_private_binding(
     pgt_id: i64,
-    publishing: bool,
+    for_publication: bool,
 ) -> Result<Option<OutboxBinding>, PgTrickleError> {
-    // Serialize detach and changes to the routing hint with publication.
-    // Metadata-only callers must remain usable in read-only transactions.
-    const LOOKUP: &str = "SELECT oc.tide_outbox_name, oc.pg_tide_extension_oid, \
-                                oc.pg_tide_version, oc.tide_outbox_created_at, \
-                                oc.embedding_vector_column \
-                         FROM pgtrickle.pgt_outbox_config oc \
-                         JOIN pgtrickle.pgt_stream_tables st ON oc.stream_table_oid = st.pgt_relid \
-                         WHERE st.pgt_id = $1";
+    macro_rules! lookup {
+        () => {
+            "SELECT oc.tide_outbox_name, oc.pg_tide_extension_oid, \
+                        oc.pg_tide_version, oc.tide_outbox_created_at, oc.embedding_vector_column \
+                 FROM pgtrickle.pgt_outbox_config oc \
+                 JOIN pgtrickle.pgt_stream_tables st \
+                   ON oc.stream_table_oid = st.pgt_relid \
+                 WHERE st.pgt_id = $1"
+        };
+    }
     Spi::connect_mut(|client| {
-        let rows = if publishing {
-            let locked_lookup = [LOOKUP, " FOR SHARE OF oc"].concat();
-            client.update(&locked_lookup, None, &[pgt_id.into()])
+        // Serialize detach and changes to the embedding hint with publication.
+        // Eligibility checks and attach probes must remain read-only.
+        let rows = if for_publication {
+            client.update(
+                concat!(lookup!(), " FOR SHARE OF oc"),
+                None,
+                &[pgt_id.into()],
+            )
         } else {
-            client.select(LOOKUP, None, &[pgt_id.into()])
+            client.select(lookup!(), None, &[pgt_id.into()])
         }
         .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
         if rows.is_empty() {
@@ -308,8 +315,8 @@ fn load_live_provenance_as_caller(
             })
         })?;
     Ok(OutboxBinding {
-        outbox_name: outbox_name.into(),
         embedding_vector_column: None,
+        outbox_name: outbox_name.into(),
         pg_tide_extension_oid,
         pg_tide_version,
         tide_outbox_created_at,
@@ -491,10 +498,13 @@ fn detach_outbox_impl(name: &str, if_exists: bool) -> Result<(), PgTrickleError>
 
 /// v0.46.0: Publish a delta-summary row to the attached `pg_tide` outbox.
 ///
-/// Resolve routing once per changed refresh. Validate live provenance as the
-/// current owner immediately before publishing under the original privileges.
+/// Resolve the binding once per changed refresh and publish the v1 envelope via
+/// `SELECT tide.outbox_publish($outbox_name, $payload, $headers)` via SPI.
+/// The SPI call runs in the current transaction -- ADR-001/ADR-002 atomicity
+/// is preserved.
 pub(crate) fn write_outbox_row(
     pgt_id: i64,
+    refresh_id: Option<&str>,
     inserted_count: i64,
     updated_count: i64,
     deleted_count: i64,
@@ -508,7 +518,7 @@ pub(crate) fn write_outbox_row(
     // Build the delta-summary JSON envelope (pg_trickle-private format).
     let mut payload = serde_json::json!({
         "v": 1,
-        "refresh_id": null,
+        "refresh_id": refresh_id,
         "inserted": inserted_count,
         "updated": updated_count,
         "deleted": deleted_count,
@@ -518,16 +528,19 @@ pub(crate) fn write_outbox_row(
         "source": format!("{}.{}", st_schema, st_table),
         "version": 1,
     });
-    if let Some(column) = &binding.embedding_vector_column {
+    if let Some(column) = binding.embedding_vector_column.as_deref() {
         for envelope in [&mut payload, &mut headers] {
-            envelope["event_type"] = "embedding_change".into();
-            envelope["vector_column"] = column.as_str().into();
+            envelope["event_type"] = serde_json::json!("embedding_change");
+            envelope["vector_column"] = serde_json::json!(column);
         }
     }
     let payload_str = payload.to_string();
     let headers_str = headers.to_string();
-    let outbox_name = &binding.outbox_name;
+
+    // Check live identity last, under the current owner. Return to the
+    // original execution context before invoking pg_tide.
     validate_as_owner(pgt_id, &binding)?;
+    let outbox_name = &binding.outbox_name;
 
     // Delegate to pg_tide inside the current transaction.
     Spi::run_with_args(
@@ -584,7 +597,8 @@ fn attach_embedding_outbox_impl(
 ) -> Result<(), PgTrickleError> {
     // Re-use the standard attach_outbox mechanism.
     attach_outbox_impl(name, retention_hours, inline_threshold_rows)?;
-    // Store the routing hint alongside the immutable outbox identity.
+
+    // Store the vector column alongside the binding for publication.
     // COR-002 (v0.72.0): Match on `pgt_relid` (the real relation OID).
     let caller = capture_caller_context(EntryContext::SecurityDefiner)?;
     let (_, _, meta) = resolve_owned_stream_table_with_caller(name, &caller)?;
@@ -604,8 +618,6 @@ fn attach_embedding_outbox_impl(
     );
     Ok(())
 }
-
-// -- Unit tests ------------------------------------------------------------
 
 #[cfg(test)]
 mod tests {

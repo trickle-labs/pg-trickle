@@ -291,6 +291,77 @@ async fn test_refresh_mixed_dml() {
 }
 
 #[tokio::test]
+async fn test_auto_aggregate_saturation_preserves_cutoff_and_reason() {
+    let db = E2eDb::new().await.with_extension().await;
+    disable_scheduler(&db).await;
+    for (groups, changes, analyze, full) in [
+        (10, 1, false, false),
+        (10, 9, false, false),
+        (9, 10, false, false),
+        (10, 10, false, true),
+        (11, 10, false, false),
+        (10, 10, true, true),
+    ] {
+        let src = format!("src_{groups}_{changes}_{analyze}");
+        let st = format!("st_{groups}_{changes}_{analyze}");
+        db.execute(&format!("CREATE TABLE {src} (id int PRIMARY KEY, g int)"))
+            .await;
+        db.execute(&format!(
+            "INSERT INTO {src} SELECT i, i FROM generate_series(1, {groups}) i"
+        ))
+        .await;
+        let query = format!("SELECT g, COUNT(*) AS n FROM {src} GROUP BY g");
+        db.create_st(&st, &query, "24h", "AUTO").await;
+        if analyze {
+            db.execute(&format!("ANALYZE {st}")).await;
+        }
+        let has_stats: bool = db
+            .query_scalar(&format!(
+                "SELECT reltuples >= 1 FROM pg_class WHERE oid = '{st}'::regclass"
+            ))
+            .await;
+        assert_eq!(has_stats, analyze, "{st}");
+        db.execute(&format!(
+            "INSERT INTO {src} SELECT i + 100, 1 FROM generate_series(1, {changes}) i"
+        ))
+        .await;
+        db.try_execute_with_config(
+            &[
+                "SET pg_trickle.refresh_strategy = 'auto'",
+                "SET pg_trickle.differential_max_change_ratio = 0.8",
+            ],
+            &format!("SELECT pgtrickle.refresh_stream_table('{st}')"),
+        )
+        .await
+        .unwrap();
+        let (action, fallback, reason, detail): (String, bool, Option<String>, Option<String>) =
+            sqlx::query_as(
+                "SELECT h.action, h.was_full_fallback, h.refresh_reason, h.refresh_reason_detail
+                 FROM pgtrickle.pgt_refresh_history h
+                 JOIN pgtrickle.pgt_stream_tables s USING (pgt_id)
+                 WHERE s.pgt_name = $1 AND h.status = 'COMPLETED' AND h.initiated_by = 'MANUAL'
+                 ORDER BY h.refresh_id DESC LIMIT 1",
+            )
+            .bind(&st)
+            .fetch_one(&db.pool)
+            .await
+            .unwrap();
+        assert_eq!(fallback, full, "{st}: {action} {reason:?} {detail:?}");
+        if full {
+            assert_eq!(action, "FULL");
+            assert_eq!(reason.as_deref(), Some("AGGREGATE_SATURATION"));
+            assert_eq!(
+                detail.as_deref(),
+                Some("10 changes affected at least 10 aggregate groups.")
+            );
+        } else {
+            assert_eq!(action, "DIFFERENTIAL");
+        }
+        db.assert_st_matches_query(&st, &query).await;
+    }
+}
+
+#[tokio::test]
 async fn test_cost_model_full_fallback_records_effective_action_and_reason() {
     let db = E2eDb::new().await.with_extension().await;
 
