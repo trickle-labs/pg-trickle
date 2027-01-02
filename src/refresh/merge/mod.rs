@@ -1741,13 +1741,15 @@ fn execute_differential_refresh_inner(
                 name.replace('"', "\"\""),
             );
             let reconciled = with_stream_owner(st, || {
-                super::phd1::cleanup_cross_cycle_phantoms(
-                    st,
-                    &quoted_table,
-                    &effective_defining_query,
-                )
+                super::phd1::reconcile_join(st, &quoted_table, &effective_defining_query)
             })?;
             crate::refresh::drop_owner_temp_table(st, &format!("__pgt_recon_{}", st.pgt_id));
+            // Preserve the graph action and record what the owner actually verified.
+            // Both baseline readers still require matching plan identity and generation.
+            if matches!(reconciled, super::phd1::JoinReconciliation::Verified) {
+                crate::refresh::set_merge_strategy("graph_join_verified");
+            }
+            let reconciled = reconciled.affected_rows();
             if reconciled > 0 {
                 crate::refresh::set_last_ann_churn_operations(Some(reconciled));
                 pgrx::debug1!(
