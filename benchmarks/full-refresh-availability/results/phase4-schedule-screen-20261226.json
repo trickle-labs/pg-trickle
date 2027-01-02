@@ -1,0 +1,318 @@
+{
+  "schema_version": 1,
+  "experiment": "Phase 4 Experiment 1 — frozen-live schedule feasibility",
+  "status": "FAIL",
+  "classification": "measured frozen-live schedule rejected; no credible unchanged-budget candidate schedule established",
+  "source_revision": "f28cef3e04b97fc7bebab8a1a7d5404912882887",
+  "reassessment_revision": "f2c51ce5bd1608daa199228536ef4c498054620c",
+  "model": {
+    "signed_image_cap": 5000000,
+    "initial_lag_images": 0,
+    "target_net_insert_rate_per_second": 5000,
+    "images_per_net_insert": 1,
+    "maximum_seconds_to_exact_cut": 1000,
+    "formula": "signed_images_at_cut_lower_bound = images_per_net_insert * target_net_insert_rate_per_second * (initial_lag_seconds + build_and_index_seconds); replay_and_publication time are excluded here, so this is conservative",
+    "assumptions": [
+      "initially current frozen live table",
+      "insert-only changes",
+      "each insert adds one visible row",
+      "no initial retained lag",
+      "no replay/publication time included"
+    ],
+    "interpretation": "The lower bound exceeds the cap for both measured traces before replay. Mixed workloads require exact output multiset measurement; CDC event-image sensitivity below is not a substitute."
+  },
+  "historical_traces": [
+    {
+      "attempt": "A",
+      "label": "1612-retry-20261209-a-attempt-1",
+      "source_commit": "6655a9bf2f4510ce53b4518eab6ee30fcaa654aa",
+      "postgresql": "18.7 (Debian 18.7-1.pgdg12+2)",
+      "image_digest": "sha256:ba010b428744287beaeeb4519ac00466cd8144e66748b4e1c65fa61d1b43a67d",
+      "rows": 25000000,
+      "seed": 1561,
+      "bulk_seconds": 756.047,
+      "index_seconds": 543.638,
+      "pin_peak_bytes": 7454187520,
+      "catchup_seconds": 2348.928,
+      "progress_rounds": 14,
+      "applied_rows": 18027002,
+      "phase35": "failed",
+      "exact_signed_diff_rows": 18090002,
+      "qualification_profile": {
+        "max_rounds": 20,
+        "max_build_seconds": 7200,
+        "max_pin_bytes": 17179869184,
+        "max_signed_images": 5000000
+      },
+      "build_plus_indexes_seconds": 1299.685,
+      "source_images_at_5000_per_second": 6498425,
+      "excess_over_5m": 1498425,
+      "time_over_1000_seconds": 299.68499999999995
+    },
+    {
+      "attempt": "B",
+      "label": "1612-phase35-20261209-retry01-attempt-1",
+      "source_commit": "64ae71a84f2bda0e07f92a00f206e13ded6ca454",
+      "postgresql": "18.7",
+      "image_digest": "sha256:7c9a99fb334107c84d93b4d9bf82965a692e82891a95c43d989d9d3478e11e75",
+      "rows": 25000000,
+      "seed": 1561,
+      "bulk_seconds": 665.579,
+      "index_seconds": 509.065,
+      "pin_peak_bytes": 9695092736,
+      "catchup_seconds": 3561.842,
+      "progress_rounds": 20,
+      "applied_rows": 23461002,
+      "phase35": "not reached",
+      "exact_signed_diff_rows": null,
+      "qualification_profile": {
+        "max_rounds": 20,
+        "max_build_seconds": 7200,
+        "max_pin_bytes": 17179869184,
+        "max_signed_images": 25000000
+      },
+      "build_plus_indexes_seconds": 1174.644,
+      "source_images_at_5000_per_second": 5873220,
+      "excess_over_5m": 873220,
+      "time_over_1000_seconds": 174.644
+    }
+  ],
+  "sensitivity": {
+    "event_rates_per_second": [
+      1000,
+      2500,
+      5000,
+      7500,
+      10000
+    ],
+    "signed_images_per_event": [
+      1,
+      1.5,
+      2
+    ],
+    "scope": "CDC signed-image accumulation arithmetic; mixed final output diffs may coalesce and are not inferred",
+    "cases": [
+      {
+        "source_mutation_events_per_second": 1000,
+        "cdc_signed_images_per_event": 1,
+        "cdc_signed_images_per_second": 1000,
+        "seconds_to_5m_cap": 5000,
+        "images_by_attempt_b_build_index_completion": 1174644,
+        "images_by_attempt_a_build_index_completion": 1299685,
+        "within_5m_at_both_build_index_completions": true
+      },
+      {
+        "source_mutation_events_per_second": 1000,
+        "cdc_signed_images_per_event": 1.5,
+        "cdc_signed_images_per_second": 1500,
+        "seconds_to_5m_cap": 3333.3333333333335,
+        "images_by_attempt_b_build_index_completion": 1761966,
+        "images_by_attempt_a_build_index_completion": 1949528,
+        "within_5m_at_both_build_index_completions": true
+      },
+      {
+        "source_mutation_events_per_second": 1000,
+        "cdc_signed_images_per_event": 2,
+        "cdc_signed_images_per_second": 2000,
+        "seconds_to_5m_cap": 2500,
+        "images_by_attempt_b_build_index_completion": 2349288,
+        "images_by_attempt_a_build_index_completion": 2599370,
+        "within_5m_at_both_build_index_completions": true
+      },
+      {
+        "source_mutation_events_per_second": 2500,
+        "cdc_signed_images_per_event": 1,
+        "cdc_signed_images_per_second": 2500,
+        "seconds_to_5m_cap": 2000,
+        "images_by_attempt_b_build_index_completion": 2936610,
+        "images_by_attempt_a_build_index_completion": 3249213,
+        "within_5m_at_both_build_index_completions": true
+      },
+      {
+        "source_mutation_events_per_second": 2500,
+        "cdc_signed_images_per_event": 1.5,
+        "cdc_signed_images_per_second": 3750,
+        "seconds_to_5m_cap": 1333.3333333333333,
+        "images_by_attempt_b_build_index_completion": 4404915,
+        "images_by_attempt_a_build_index_completion": 4873819,
+        "within_5m_at_both_build_index_completions": true
+      },
+      {
+        "source_mutation_events_per_second": 2500,
+        "cdc_signed_images_per_event": 2,
+        "cdc_signed_images_per_second": 5000,
+        "seconds_to_5m_cap": 1000,
+        "images_by_attempt_b_build_index_completion": 5873220,
+        "images_by_attempt_a_build_index_completion": 6498425,
+        "within_5m_at_both_build_index_completions": false
+      },
+      {
+        "source_mutation_events_per_second": 5000,
+        "cdc_signed_images_per_event": 1,
+        "cdc_signed_images_per_second": 5000,
+        "seconds_to_5m_cap": 1000,
+        "images_by_attempt_b_build_index_completion": 5873220,
+        "images_by_attempt_a_build_index_completion": 6498425,
+        "within_5m_at_both_build_index_completions": false
+      },
+      {
+        "source_mutation_events_per_second": 5000,
+        "cdc_signed_images_per_event": 1.5,
+        "cdc_signed_images_per_second": 7500,
+        "seconds_to_5m_cap": 666.6666666666666,
+        "images_by_attempt_b_build_index_completion": 8809830,
+        "images_by_attempt_a_build_index_completion": 9747638,
+        "within_5m_at_both_build_index_completions": false
+      },
+      {
+        "source_mutation_events_per_second": 5000,
+        "cdc_signed_images_per_event": 2,
+        "cdc_signed_images_per_second": 10000,
+        "seconds_to_5m_cap": 500,
+        "images_by_attempt_b_build_index_completion": 11746440,
+        "images_by_attempt_a_build_index_completion": 12996850,
+        "within_5m_at_both_build_index_completions": false
+      },
+      {
+        "source_mutation_events_per_second": 7500,
+        "cdc_signed_images_per_event": 1,
+        "cdc_signed_images_per_second": 7500,
+        "seconds_to_5m_cap": 666.6666666666666,
+        "images_by_attempt_b_build_index_completion": 8809830,
+        "images_by_attempt_a_build_index_completion": 9747638,
+        "within_5m_at_both_build_index_completions": false
+      },
+      {
+        "source_mutation_events_per_second": 7500,
+        "cdc_signed_images_per_event": 1.5,
+        "cdc_signed_images_per_second": 11250,
+        "seconds_to_5m_cap": 444.44444444444446,
+        "images_by_attempt_b_build_index_completion": 13214745,
+        "images_by_attempt_a_build_index_completion": 14621456,
+        "within_5m_at_both_build_index_completions": false
+      },
+      {
+        "source_mutation_events_per_second": 7500,
+        "cdc_signed_images_per_event": 2,
+        "cdc_signed_images_per_second": 15000,
+        "seconds_to_5m_cap": 333.3333333333333,
+        "images_by_attempt_b_build_index_completion": 17619660,
+        "images_by_attempt_a_build_index_completion": 19495275,
+        "within_5m_at_both_build_index_completions": false
+      },
+      {
+        "source_mutation_events_per_second": 10000,
+        "cdc_signed_images_per_event": 1,
+        "cdc_signed_images_per_second": 10000,
+        "seconds_to_5m_cap": 500,
+        "images_by_attempt_b_build_index_completion": 11746440,
+        "images_by_attempt_a_build_index_completion": 12996850,
+        "within_5m_at_both_build_index_completions": false
+      },
+      {
+        "source_mutation_events_per_second": 10000,
+        "cdc_signed_images_per_event": 1.5,
+        "cdc_signed_images_per_second": 15000,
+        "seconds_to_5m_cap": 333.3333333333333,
+        "images_by_attempt_b_build_index_completion": 17619660,
+        "images_by_attempt_a_build_index_completion": 19495275,
+        "within_5m_at_both_build_index_completions": false
+      },
+      {
+        "source_mutation_events_per_second": 10000,
+        "cdc_signed_images_per_event": 2,
+        "cdc_signed_images_per_second": 20000,
+        "seconds_to_5m_cap": 250,
+        "images_by_attempt_b_build_index_completion": 23492880,
+        "images_by_attempt_a_build_index_completion": 25993700,
+        "within_5m_at_both_build_index_completions": false
+      }
+    ]
+  },
+  "unchanged_limits": {
+    "max_progressing_rounds": 10,
+    "max_consecutive_no_progress_rounds": 3,
+    "max_build_seconds": 1800,
+    "max_pinned_cdc_bytes": 2147483648,
+    "max_signed_images": 5000000,
+    "pending_rows_cutover_threshold": 10000,
+    "disk_headroom_factor": 2.5,
+    "source_writer_attribution": {
+      "phase1_ms_less_than": 100,
+      "phases2_to4_ms": 0
+    },
+    "target_reader_cutover_wait_ms_less_than": 50,
+    "read_committed_reader_errors": 0
+  },
+  "schedules": [
+    {
+      "name": "serial bulk, all five indexes, then replay",
+      "result": "REJECTED",
+      "basis": "The exact insert-only frozen transition already exceeds 5M before replay."
+    },
+    {
+      "name": "overlap catch-up and remaining index construction",
+      "result": "REJECTED_AS_CAP_REMEDY",
+      "basis": "May reduce retention backlog but cannot reduce frozen-live insert cardinality at the measured build completion time; runtime overlap not measured."
+    },
+    {
+      "name": "faster same-heap build-to-cut under 1000 seconds",
+      "result": "UNPROVEN",
+      "basis": "Algebraically necessary for the 5000/s insert profile with the 5M cap, but no retained candidate meets it."
+    },
+    {
+      "name": "lower source event rate",
+      "result": "NOT_APPROVED",
+      "basis": "Changes the intended workload; no owner decision authorizes it."
+    },
+    {
+      "name": "independently advancing live and candidate",
+      "result": "SEPARATE_PHASE6_QUESTION",
+      "basis": "May reduce residual publication diff but does not pass the frozen-live Phase4 gate or establish pin/freshness limits."
+    },
+    {
+      "name": "increase signed-image, pin, round, or time limits",
+      "result": "PROHIBITED",
+      "basis": "Would weaken unchanged qualification limits."
+    }
+  ],
+  "environment": {
+    "analysis_host": "macOS Darwin 27.2.0 arm64",
+    "python": "3.15.3",
+    "docker": "29.10.1; 10 CPUs; 16787615744 bytes engine memory",
+    "local_postgresql_client": "18.7, not used",
+    "new_database_run": false,
+    "container_changes": false
+  },
+  "evidence_artifacts": [
+    {
+      "name": "Attempt A summary",
+      "commit": "ac50f0dc93c76ce4635d864539267ee99bf64196",
+      "path": "benchmarks/full-refresh-availability/results/1612-retry-20261209-a-attempt-1-insert-shadow/summary.json",
+      "sha256": "4e5fbc61a60cd972eac0ed06a78a2d1398c54aa7cbe07be7a70cba7f53422c88"
+    },
+    {
+      "name": "Attempt B summary",
+      "commit": "ac50f0dc93c76ce4635d864539267ee99bf64196",
+      "path": "benchmarks/full-refresh-availability/results/1612-phase35-20261210-attempt-1-summary.md",
+      "sha256": "ed1f96d05deff8ed2cedb6173f4aa5b866590dfcfab7306f90094d9e6be63b46"
+    },
+    {
+      "name": "Attempt comparison",
+      "commit": "ac50f0dc93c76ce4635d864539267ee99bf64196",
+      "path": "benchmarks/full-refresh-availability/results/qualification-catchup-comparison-1612-20261212.md",
+      "sha256": "2534c7defd3f889b201a5ac6225b28ede120bb80008babdb106979cccb3f6eda"
+    },
+    {
+      "name": "Architecture report",
+      "commit": "f2c51ce5bd1608daa199228536ef4c498054620c",
+      "sha256": "9ab9542ad185bd14cf7e7aa4f6bc252755580f9524de58dc054830109e3c8eed"
+    },
+    {
+      "name": "Scale report",
+      "commit": "f2c51ce5bd1608daa199228536ef4c498054620c",
+      "sha256": "dfb1e95ea1c2d5b11f82c31b4c97dffcf95575bb5c124448e84275fa13a287bf"
+    }
+  ],
+  "next_permitted_action": "Stop experiments 2–5. Reopen only with a bounded, source-bound measurement of a concrete same-heap schedule that finishes the exact cut within the derived window and retains all ordinary resource limits, or with a narrow owner decision for a changed gate."
+}

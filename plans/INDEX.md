@@ -94,12 +94,15 @@
 |------|------|---------|
 | [PLAN_DAG_PERFORMANCE.md](performance/PLAN_DAG_PERFORMANCE.md) | PLAN | DAG Topology & Refresh Propagation Performance |
 | [PLAN_DVM_IMPROVEMENTS.md](performance/PLAN_DVM_IMPROVEMENTS.md) | PLAN | PLAN: DVM Engine Improvements — Reducing Delta SQL Intermediate Cardinality |
+| [PLAN_FULL_REFRESH_EXPERIMENTAL_QUALIFICATION.md](performance/PLAN_FULL_REFRESH_EXPERIMENTAL_QUALIFICATION.md) | PLAN | Phase 4 experimental qualification plan |
 | [PLAN_NEW_STUFF.md](performance/PLAN_NEW_STUFF.md) | PLAN | Performance & Scalability — New Feature Research Report |
 | [PLAN_PERFORMANCE_PART_8.md](performance/PLAN_PERFORMANCE_PART_8.md) | PLAN | PLAN_PERFORMANCE_PART_8.md — Residual Bottlenecks & Next-Wave Optimizations |
 | [PLAN_PERFORMANCE_PART_9.md](performance/PLAN_PERFORMANCE_PART_9.md) | PLAN | PLAN_PERFORMANCE_PART_9.md — Strategic Performance Roadmap |
 | [PLAN_TPCH_DVM_PERF.md](performance/PLAN_TPCH_DVM_PERF.md) | PLAN | PLAN: TPC-H DVM Scaling — Investigation and Fixes |
 | [PLAN_TRIGGERS_OVERHEAD.md](performance/PLAN_TRIGGERS_OVERHEAD.md) | PLAN | PLAN_TRIGGERS_OVERHEAD.md — CDC Trigger Write-Side Overhead Benchmark |
+| [REPORT_FULL_REFRESH_EXPERIMENTAL_QUALIFICATION.md](performance/REPORT_FULL_REFRESH_EXPERIMENTAL_QUALIFICATION.md) | REPORT | Experimental qualification of availability-preserving FULL refresh |
 | [REPORT_FULL_REFRESH_PROGRAMME_SUSPENSION.md](performance/REPORT_FULL_REFRESH_PROGRAMME_SUSPENSION.md) | REPORT | Availability-preserving FULL refresh programme suspension |
+| [REPORT_FULL_REFRESH_SCHEDULE_FEASIBILITY.md](performance/REPORT_FULL_REFRESH_SCHEDULE_FEASIBILITY.md) | REPORT | Phase 4 Experiment 1 — frozen-live schedule feasibility |
 | [REPORT_PARALLELIZATION.md](performance/REPORT_PARALLELIZATION.md) | REPORT | Parallelization Options for pg_trickle |
 | [REPORT_SCHEDULER_READY_QUEUE.md](performance/REPORT_SCHEDULER_READY_QUEUE.md) | REPORT | Parallel scheduler ready queue |
 | [STATUS_PERFORMANCE.md](performance/STATUS_PERFORMANCE.md) | STATUS | pg_trickle — Performance History |
