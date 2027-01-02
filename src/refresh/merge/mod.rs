@@ -22,6 +22,7 @@ pub mod columns;
 pub mod conflict;
 pub mod delete;
 pub mod insert;
+mod saturation;
 pub mod update;
 
 // Re-export sub-module items into merge namespace so callers don't need
@@ -604,11 +605,15 @@ fn live_sources_at_refresh_cut(
         .collect::<Vec<_>>();
     crate::cdc::lock_source_relations(&oids)?;
     let schema = crate::config::pg_trickle_change_buffer_schema();
+    let upstream_ids = st.upstream_ids(dependencies)?;
     for dep in producers {
         let (buffer, key) = if dep.source_type == "STREAM_TABLE" {
-            let id = StreamTableMeta::pgt_id_for_relid(dep.source_relid).ok_or_else(|| {
-                PgTrickleError::InternalError("missing upstream stream table".into())
-            })?;
+            let id = upstream_ids
+                .get(&dep.source_relid.to_u32())
+                .copied()
+                .ok_or_else(|| {
+                    PgTrickleError::InternalError("missing upstream stream table".into())
+                })?;
             (
                 crate::sql_builder::qualified(&schema, &format!("changes_pgt_{id}")),
                 crate::version::FrontierSourceKey::StreamTable(id),
@@ -890,6 +895,7 @@ fn parse_and_enforce_distinct_aggregate_bounds(
     prev_frontier: &Frontier,
     new_frontier: &Frontier,
     dependencies: &[StDependency],
+    upstream_ids: &std::collections::HashMap<u32, i64>,
 ) -> Result<
     (
         dvm::ParseResult,
@@ -908,11 +914,12 @@ fn parse_and_enforce_distinct_aggregate_bounds(
         return Ok((result, None));
     }
 
-    let mut stage = crate::refresh::delta_stage::DeltaStage::prepare(
+    let mut stage = crate::refresh::delta_stage::DeltaStage::prepare_with_ids(
         st,
         dependencies,
         prev_frontier,
         new_frontier,
+        upstream_ids,
     )?;
     let required_oids: std::collections::HashSet<u32> =
         checks.iter().map(|check| check.source_oid).collect();
@@ -1255,10 +1262,14 @@ fn execute_differential_refresh_inner(
     new_frontier: &Frontier,
     tuning: &crate::catalog::RefreshRuntimeTuning,
 ) -> Result<(i64, i64), PgTrickleError> {
+    set_last_temp_blks_written(-1);
     crate::dvm::retention::ensure_retention_capture(st.pgt_id)?;
     crate::refresh::clear_last_cost_evidence();
     crate::refresh::set_last_ann_churn_operations(None);
     set_effective_mode("DIFFERENTIAL");
+    // Decide once per refresh, before entering the stream owner's context.
+    // Keep timing evidence for strategy selection even with INFO output off.
+    let log_profile = crate::config::pg_trickle_log_refresh_profile();
     validate_differential_refresh_inputs(st, prev_frontier)?;
     crate::api::clear_distance_snapshot();
 
@@ -1554,28 +1565,18 @@ fn execute_differential_refresh_inner(
     // compare the physical shared buffer (including another consumer's
     // retained history) to this stream's storage cardinality.
 
-    // C-1: Drain any deferred cleanups from the previous refresh cycle.
-    // This runs before the decision query so stale rows are removed
-    // before we check for new changes.
-    drain_pending_cleanups();
-
-    // C-1b: Frontier-based cleanup — always runs regardless of thread-local
-    // state.  The deferred cleanup (above) relies on PENDING_CLEANUP in
-    // thread-local storage, which is lost when a connection pool dispatches
-    // successive refresh calls to different PostgreSQL backend processes.
-    // This additional pass uses the catalog frontier (persisted in
-    // pgt_stream_tables.frontier) to compute the safe cleanup threshold,
-    // ensuring stale change buffer rows are removed even when the
-    // thread-local queue is empty.
-    cleanup_change_buffers_by_frontier(&change_schema, &catalog_source_oids);
+    // Combine queued work with the unconditional catalog fallback before
+    // the decision query. Pooled backends may have no local queue.
+    drain_pending_cleanups(&change_schema, &catalog_source_oids);
 
     // C-1c: ST buffer cleanup — delete consumed rows from upstream ST
     // change buffers (changes_pgt_{id}) using frontier thresholds.
-    let st_source_pgt_ids: Vec<i64> = StDependency::get_for_st(st.pgt_id)
-        .unwrap_or_default()
+    let upstream_ids = st.upstream_ids(&dependencies)?;
+    // Retain catalog order for cleanup and frontier checks, independent of hash order.
+    let st_source_pgt_ids: Vec<i64> = dependencies
         .iter()
         .filter(|dep| dep.source_type == "STREAM_TABLE")
-        .filter_map(|dep| crate::catalog::StreamTableMeta::pgt_id_for_relid(dep.source_relid))
+        .filter_map(|dep| upstream_ids.get(&dep.source_relid.to_u32()).copied())
         .collect();
     // Graph V1 members publish at one shared bound.  A downstream member may
     // still carry a frontier from the previous pass while an upstream member
@@ -1825,6 +1826,7 @@ fn execute_differential_refresh_inner(
         prev_frontier,
         new_frontier,
         &dependencies,
+        &upstream_ids,
     )?;
     if has_legacy_group_identity(st, &effective_defining_query, &parsed_query.tree)? {
         return source_boundary_fallback(
@@ -2402,74 +2404,50 @@ fn execute_differential_refresh_inner(
         return result;
     }
 
-    // ── D-2: Aggregate saturation check ─────────────────────────────
-    // For aggregate stream tables (GROUP BY queries), if the number of
-    // changes exceeds the number of groups (= rows in the materialized
-    // stream table), all groups are likely affected.  In that case FULL
-    // refresh is cheaper than MERGE because it avoids per-row IS DISTINCT
-    // FROM checks.  This catches the common "few groups, many changes"
-    // pattern that falls below the global ratio threshold.
-    //
-    // Skip when:
-    // - `skip_ratio_check` is true (user explicitly forces DIFFERENTIAL
-    //   via the `pg_trickle.refresh_strategy` GUC)
-    // - group count is very small (< 10): the comparison is unreliable
-    //   because a handful of INSERTs for new groups easily triggers the
-    //   threshold without actually saturating existing groups
+    // D-2: AUTO may prefer FULL when changes meet or exceed the group
+    // count. Ignore tiny groups where a few inserts can trip the heuristic.
     if !skip_ratio_check
-        && total_change_count > 0
-        && effective_defining_query
-            .to_ascii_uppercase()
-            .contains("GROUP BY")
-    {
-        // Try pg_class.reltuples first (cheap); fall back to COUNT(*) if
-        // the stream table has never been analyzed (reltuples = -1 or 0).
-        let st_group_count: i64 = Spi::get_one::<i64>(&format!(
-            "SELECT CASE WHEN reltuples >= 1 THEN reltuples::bigint \
-                    ELSE (SELECT COUNT(*) FROM \"{}\".\"{}\" ) END \
-             FROM pg_class WHERE oid = {}::oid",
-            schema.replace('"', "\"\""),
-            name.replace('"', "\"\""),
+        && let Some(sql) = saturation::probe_sql(
+            total_change_count,
+            &effective_defining_query,
+            schema,
+            name,
             st.pgt_relid.to_u32(),
-        ))
-        .unwrap_or(Some(0))
-        .unwrap_or(0);
-
-        if st_group_count >= 10 && total_change_count >= st_group_count {
-            pgrx::warning!(
-                "[pg_trickle] Falling back to FULL refresh for {}.{}: aggregate saturation \
-                 — {} changes >= {} groups.\n\
-                 When the number of source changes meets or exceeds the number of aggregate \
-                 groups, FULL recomputation is faster than per-group differential MERGE. \n\
-                 Suggestion: if this happens regularly, the workload may suit FULL refresh \
-                 mode. Otherwise, refresh more frequently to keep the per-cycle change count \
-                 below the group count.",
-                schema,
-                name,
-                total_change_count,
-                st_group_count,
-            );
-            let reason = crate::refresh::FullRefreshReason::new(
-                crate::refresh::FullRefreshReasonCode::AggregateSaturation,
-                format!(
-                    "{} changes affected at least {} aggregate groups.",
-                    total_change_count, st_group_count
-                ),
-            );
-            crate::refresh::set_pending_elective_full_reason(Some(reason.clone()));
-            StreamTableMeta::set_refresh_reason(st.pgt_id, &reason)?;
-            let t_full_start = Instant::now();
-            let result = execute_full_refresh(st);
-            let full_ms = t_full_start.elapsed().as_secs_f64() * 1000.0;
-            if let Err(e) = StreamTableMeta::update_adaptive_threshold(
-                st.pgt_id,
-                st.auto_threshold,
-                Some(full_ms),
-            ) {
-                pgrx::debug1!("[pg_trickle] Failed to update last_full_ms: {}", e);
-            }
-            return result;
+        )
+        && let Ok(Some(st_group_count)) = Spi::get_one::<i64>(&sql)
+        && (saturation::MIN_GROUPS..=total_change_count).contains(&st_group_count)
+    {
+        pgrx::warning!(
+            "[pg_trickle] Falling back to FULL refresh for {}.{}: aggregate saturation \
+             — {} changes >= {} groups.\n\
+             When the number of source changes meets or exceeds the number of aggregate \
+             groups, FULL recomputation is faster than per-group differential MERGE. \n\
+             Suggestion: if this happens regularly, the workload may suit FULL refresh \
+             mode. Otherwise, refresh more frequently to keep the per-cycle change count \
+             below the group count.",
+            schema,
+            name,
+            total_change_count,
+            st_group_count,
+        );
+        let reason = crate::refresh::FullRefreshReason::new(
+            crate::refresh::FullRefreshReasonCode::AggregateSaturation,
+            format!(
+                "{} changes affected at least {} aggregate groups.",
+                total_change_count, st_group_count
+            ),
+        );
+        crate::refresh::set_pending_elective_full_reason(Some(reason.clone()));
+        StreamTableMeta::set_refresh_reason(st.pgt_id, &reason)?;
+        let t_full_start = Instant::now();
+        let result = execute_full_refresh(st);
+        let full_ms = t_full_start.elapsed().as_secs_f64() * 1000.0;
+        if let Err(e) =
+            StreamTableMeta::update_adaptive_threshold(st.pgt_id, st.auto_threshold, Some(full_ms))
+        {
+            pgrx::debug1!("[pg_trickle] Failed to update last_full_ms: {}", e);
         }
+        return result;
     }
 
     // Per-leaf snapshot strategy is not a second interpretation of the
@@ -2722,7 +2700,7 @@ fn execute_differential_refresh_inner(
                         crate::refresh::set_last_ann_churn_operations(Some(applied));
                         crate::shmem::record_diff_refresh(true);
                         crate::shmem::record_refresh_mode(true);
-                        return Ok((applied.max(1), 0));
+                        return Ok((applied, 0));
                     }
                     Err(reason) => {
                         subtxn.rollback();
@@ -2795,11 +2773,12 @@ fn execute_differential_refresh_inner(
     let staging_start = Instant::now();
     let mut delta_stage = match early_stage {
         Some(stage) => stage,
-        None => crate::refresh::delta_stage::DeltaStage::prepare(
+        None => crate::refresh::delta_stage::DeltaStage::prepare_with_ids(
             st,
             &dependencies,
             prev_frontier,
             new_frontier,
+            &upstream_ids,
         )?,
     };
     let t_staging = staging_start.elapsed();
@@ -2815,7 +2794,7 @@ fn execute_differential_refresh_inner(
         let shared_gen = crate::shmem::current_cache_generation();
         LOCAL_MERGE_CACHE_GEN.with(|local| {
             if local.get() < shared_gen {
-                MERGE_TEMPLATE_CACHE.with(|cache| cache.borrow_mut().clear());
+                clear_merge_templates();
                 clear_prepared_merge_statements();
                 local.set(shared_gen);
             }
@@ -2880,29 +2859,20 @@ fn execute_differential_refresh_inner(
     let cached = if concrete_delta {
         None
     } else {
-        MERGE_TEMPLATE_CACHE
-            .with(|cache| {
-                let map = cache.borrow();
-                map.peek(&st.pgt_id)
-                    .filter(|entry| {
-                        entry.defining_query_hash == query_hash
-                            && entry.planning_version
-                                == crate::dvm::planner::TEMPLATE_FORMAT_VERSION
-                    })
-                    .cloned()
-            })
-            .filter(|entry| {
-                entry.statistics_epoch
-                    == crate::dvm::planner::statistics_epoch_for_sources(&entry.source_oids)
-            })
+        lookup_merge_template(
+            st.pgt_id,
+            query_hash,
+            crate::dvm::planner::statistics_epoch_for_sources,
+        )
     };
 
     let was_cache_hit = cached.is_some();
 
-    /// Resolved SQL pair: MERGE template, plus D-2 prepared-statement materials
-    /// and user-trigger DML.
-    struct ResolvedSql {
-        merge_sql: String,
+    // Keep the wrappers unbound until bounded reconstruction has finished.
+    struct RefreshTemplates {
+        merge_template: std::sync::Arc<str>,
+        using_template: std::sync::Arc<str>,
+        delta_template: std::sync::Arc<str>,
         /// Source OIDs (needed for D-2 EXECUTE parameter building).
         source_oids: Vec<u32>,
         /// Source OIDs whose bounded historical stage (`__pgt_bound_*`) is
@@ -2919,48 +2889,19 @@ fn execute_differential_refresh_inner(
         trigger_update_sql: String,
         /// INSERT template for user-trigger path (no LSN placeholders).
         trigger_insert_sql: String,
-        /// USING clause with resolved LSN values (for materializing delta
-        /// into a temp table in the user-trigger path).
-        trigger_using_sql: String,
-        /// A1-2: Resolved delta SQL (LSN placeholders replaced with actual
-        /// LSN values). Used to compute partition key range for A1-3 predicate
-        /// injection on partitioned stream tables.
-        resolved_delta_sql: String,
         /// B-1: Whether all aggregates are algebraically invertible.
         is_all_algebraic: bool,
         /// Whether the delta is deduplicated (at most one row per __pgt_row_id).
         is_deduplicated: bool,
     }
 
-    let mut resolved = if let Some(entry) = cached {
+    let resolved = if let Some(entry) = cached {
         // ── Cache hit: resolve LSN placeholders ──────────────────────
         pgrx::debug1!("[pg_trickle] cache HIT for pgt_id={}", st.pgt_id);
-        // Substitute __PGS_PREV/NEW_LSN_{oid}__ tokens with actual values.
-        // Each execution gets a fresh plan with accurate LSN selectivity
-        // estimates, avoiding the PREPARE/EXECUTE custom-plan penalty.
-        let merge_sql = resolve_lsn_placeholders(
-            &entry.merge_sql_template,
-            &entry.source_oids,
-            prev_frontier,
-            new_frontier,
-            &zero_change_oids,
-        )?;
-        let trigger_using_sql = resolve_lsn_placeholders(
-            &entry.trigger_using_template,
-            &entry.source_oids,
-            prev_frontier,
-            new_frontier,
-            &zero_change_oids,
-        )?;
-        let resolved_delta_sql = resolve_lsn_placeholders(
-            &entry.delta_sql_template,
-            &entry.source_oids,
-            prev_frontier,
-            new_frontier,
-            &zero_change_oids,
-        )?;
-        ResolvedSql {
-            merge_sql,
+        RefreshTemplates {
+            merge_template: entry.merge_sql_template,
+            using_template: entry.trigger_using_template,
+            delta_template: entry.delta_sql_template,
             source_oids: entry.source_oids.clone(),
             required_bounded_sources: entry.required_bounded_sources.clone(),
             delta_cache_path: "merge_l1_hit",
@@ -2968,8 +2909,6 @@ fn execute_differential_refresh_inner(
             trigger_delete_sql: entry.trigger_delete_template.as_ref().to_owned(),
             trigger_update_sql: entry.trigger_update_template.as_ref().to_owned(),
             trigger_insert_sql: entry.trigger_insert_template.as_ref().to_owned(),
-            trigger_using_sql,
-            resolved_delta_sql,
             is_all_algebraic: entry.is_all_algebraic,
             is_deduplicated: entry.is_deduplicated,
         }
@@ -3150,75 +3089,58 @@ fn execute_differential_refresh_inner(
             )
         };
 
-        // Store templates in the cache for subsequent refreshes.
+        // Share the raw templates with the cache, never the bound SQL.
+        let merge_template: std::sync::Arc<str> = merge_template.into();
+        let using_template: std::sync::Arc<str> = template_using.into();
+        let delta_template: std::sync::Arc<str> = delta_sql_template.into();
         if !concrete_delta {
-            // P-8: Resize LRU cache if needed, then put() (automatically evicts LRU at capacity).
-            maybe_evict_lru_cache_entry();
-            MERGE_TEMPLATE_CACHE.with(|cache| {
-                cache.borrow_mut().put(
-                    st.pgt_id,
-                    CachedMergeTemplate {
-                        defining_query_hash: query_hash,
-                        statistics_epoch: crate::dvm::planner::statistics_epoch_for_sources(
-                            &source_oids,
-                        ),
-                        planning_version: crate::dvm::planner::TEMPLATE_FORMAT_VERSION,
-                        // PERF-3: convert to Arc<str> for O(1) cache-hit clones.
-                        merge_sql_template: merge_template.clone().into(),
-                        source_oids: source_oids.clone(),
-                        required_bounded_sources: delta_result.required_bounded_sources.clone(),
-                        cleanup_sql_template: cleanup_template.into(),
-                        parameterized_merge_sql: parameterized_merge_sql.clone().into(),
-                        trigger_delete_template: trigger_delete_template.clone().into(),
-                        trigger_update_template: trigger_update_template.clone().into(),
-                        trigger_insert_template: trigger_insert_template.clone().into(),
-                        trigger_using_template: template_using.clone().into(),
-                        delta_sql_template: delta_sql_template.clone().into(),
-                        is_all_algebraic: delta_result.is_all_algebraic,
-                        is_deduplicated: delta_result.is_deduplicated,
-                    },
-                );
-            });
+            cache_merge_template(
+                st.pgt_id,
+                CachedMergeTemplate {
+                    defining_query_hash: query_hash,
+                    statistics_epoch: crate::dvm::planner::statistics_epoch_for_sources(
+                        &source_oids,
+                    ),
+                    planning_version: crate::dvm::planner::TEMPLATE_FORMAT_VERSION,
+                    merge_sql_template: merge_template.clone(),
+                    source_oids: source_oids.clone(),
+                    required_bounded_sources: delta_result.required_bounded_sources.clone(),
+                    cleanup_sql_template: cleanup_template.into(),
+                    parameterized_merge_sql: parameterized_merge_sql.clone().into(),
+                    trigger_delete_template: trigger_delete_template.clone().into(),
+                    trigger_update_template: trigger_update_template.clone().into(),
+                    trigger_insert_template: trigger_insert_template.clone().into(),
+                    trigger_using_template: using_template.clone(),
+                    delta_sql_template: delta_template.clone(),
+                    is_all_algebraic: delta_result.is_all_algebraic,
+                    is_deduplicated: delta_result.is_deduplicated,
+                },
+            );
         }
 
-        // Resolve LSN placeholders for this execution.
-        let merge_sql = resolve_lsn_placeholders(
-            &merge_template,
-            &source_oids,
-            prev_frontier,
-            new_frontier,
-            &zero_change_oids,
-        )?;
-        let trigger_using_sql = resolve_lsn_placeholders(
-            &template_using,
-            &source_oids,
-            prev_frontier,
-            new_frontier,
-            &zero_change_oids,
-        )?;
-        let resolved_delta_sql = resolve_lsn_placeholders(
-            &delta_sql_template,
-            &source_oids,
-            prev_frontier,
-            new_frontier,
-            &zero_change_oids,
-        )?;
-        ResolvedSql {
-            merge_sql,
-            source_oids: source_oids.clone(),
+        RefreshTemplates {
+            merge_template,
+            using_template,
+            delta_template,
+            source_oids,
             required_bounded_sources: delta_result.required_bounded_sources,
             delta_cache_path: delta_result.cache_path.as_str(),
             parameterized_merge_sql,
             trigger_delete_sql: trigger_delete_template,
             trigger_update_sql: trigger_update_template,
             trigger_insert_sql: trigger_insert_template,
-            trigger_using_sql,
-            resolved_delta_sql,
             is_all_algebraic: delta_result.is_all_algebraic,
             is_deduplicated: delta_result.is_deduplicated,
         }
     };
 
+    let mut bound_delta = resolve_lsn_placeholders(
+        &resolved.delta_template,
+        &resolved.source_oids,
+        prev_frontier,
+        new_frontier,
+        &zero_change_oids,
+    )?;
     let t1 = Instant::now();
 
     // ── Diagnostic: detect OID mismatch between catalog and delta ────
@@ -3229,15 +3151,14 @@ fn execute_differential_refresh_inner(
     // For ST-on-ST dependencies, the delta template references the
     // upstream ST's pgt_relid (the storage table OID).  These must be
     // included in the validation set alongside TABLE/FT/MV OIDs.
-    let all_dep_oids: Vec<u32> = StDependency::get_for_st(st.pgt_id)
-        .unwrap_or_default()
+    let all_dep_oids: std::collections::HashSet<u32> = StDependency::get_for_st(st.pgt_id)?
         .into_iter()
         .map(|dep| dep.source_relid.to_u32())
         .collect();
     let delta_oids = &resolved.source_oids;
     let missing_in_delta: Vec<&u32> = delta_oids
         .iter()
-        .filter(|oid| !all_dep_oids.contains(oid))
+        .filter(|oid| !all_dep_oids.contains(*oid))
         .collect();
     if !missing_in_delta.is_empty() {
         return Err(PgTrickleError::InternalError(format!(
@@ -3261,7 +3182,7 @@ fn execute_differential_refresh_inner(
     // stable hash name, not an OID.
     {
         let mut sql_oids: Vec<u32> = Vec::new();
-        let merge_sql_ref = &resolved.merge_sql;
+        let merge_sql_ref = &resolved.merge_template;
         let mut search_from = 0usize;
         while let Some(pos) = merge_sql_ref[search_from..].find("changes_") {
             let start = search_from + pos + 8; // skip "changes_"
@@ -3283,11 +3204,11 @@ fn execute_differential_refresh_inner(
         }
         let missing_in_sql: Vec<&u32> = sql_oids
             .iter()
-            .filter(|oid| !all_dep_oids.contains(oid))
+            .filter(|oid| !all_dep_oids.contains(*oid))
             .collect();
         if !missing_in_sql.is_empty() {
             // Dump first 500 chars of merge SQL for diagnosis
-            let sql_prefix: String = resolved.merge_sql.chars().take(500).collect();
+            let sql_prefix: String = merge_sql_ref.chars().take(500).collect();
             return Err(PgTrickleError::InternalError(format!(
                 "OID MISMATCH (SQL text): merge SQL references changes_* \
                  for OIDs {missing_in_sql:?} not in catalog deps \
@@ -3307,7 +3228,7 @@ fn execute_differential_refresh_inner(
             schema,
             name,
             st.pgt_id,
-            resolved.resolved_delta_sql,
+            bound_delta,
         );
     }
 
@@ -3319,14 +3240,18 @@ fn execute_differential_refresh_inner(
     if !resolved.required_bounded_sources.is_empty()
         && !crate::refresh::current_graph_sources_locked()
     {
-        let old_delta = resolved.resolved_delta_sql.clone();
-        let new_delta = delta_stage.rewrite_bounded_sql(&old_delta)?;
-        resolved.trigger_using_sql = resolved
-            .trigger_using_sql
-            .replacen(&old_delta, &new_delta, 1);
-        resolved.merge_sql = resolved.merge_sql.replacen(&old_delta, &new_delta, 1);
-        resolved.resolved_delta_sql = new_delta;
+        bound_delta = delta_stage.rewrite_bounded_sql(&bound_delta)?;
     }
+    let mut merge_sql = wrap_bound_delta(
+        &resolved.merge_template,
+        &resolved.delta_template,
+        &bound_delta,
+    )?;
+    let mut trigger_using_sql = wrap_bound_delta(
+        &resolved.using_template,
+        &resolved.delta_template,
+        &bound_delta,
+    )?;
     let mut t_bounded_stage = bounded_stage_start.elapsed();
 
     // ── PERF-5: Analyze the relations actually used by delta execution ──
@@ -3465,11 +3390,7 @@ fn execute_differential_refresh_inner(
 
     let nestloop_rescan = !work_mem_cap_exceeded
         && with_stream_owner(st, || {
-            delta_plan_repeats_source_scans(
-                &resolved.resolved_delta_sql,
-                total_change_count,
-                bounded_source_rows,
-            )
+            delta_plan_repeats_source_scans(&bound_delta, total_change_count, bounded_source_rows)
         })?;
     if nestloop_rescan {
         Spi::run("SET LOCAL enable_nestloop = off")
@@ -3485,7 +3406,7 @@ fn execute_differential_refresh_inner(
     // delta or pollute the recorded refresh duration with extra query work.
     if std::env::var("PGS_PROFILE_DELTA").as_deref() == Ok("1") {
         with_stream_owner(st, || {
-            capture_delta_explain(schema, name, &resolved.resolved_delta_sql);
+            capture_delta_explain(schema, name, &bound_delta);
             Ok(())
         })?;
     }
@@ -3493,10 +3414,7 @@ fn execute_differential_refresh_inner(
     let max_estimate = crate::config::pg_trickle_max_delta_estimate_rows();
     let delta_estimate = if max_estimate > 0 {
         with_stream_owner(st, || {
-            Ok(estimate_delta_output_rows(
-                &resolved.merge_sql,
-                max_estimate,
-            ))
+            Ok(estimate_delta_output_rows(&merge_sql, max_estimate))
         })?
     } else {
         None
@@ -3623,7 +3541,7 @@ fn execute_differential_refresh_inner(
         && !has_downstream_st_consumers_checked(st.pgt_id)?
         && !bounded_distance_snapshot
     {
-        let non_monotonic = has_non_monotonic_cte(&resolved.merge_sql);
+        let non_monotonic = has_non_monotonic_cte(&merge_sql);
         let keep_append_only_hint =
             crate::refresh::classify_case_in_list_aggregate_drift(&st.defining_query);
         // Non-deduplicated deltas (joins, aggregates) must NOT use the
@@ -3667,12 +3585,8 @@ fn execute_differential_refresh_inner(
             // and must use the probe-guarded NOT EXISTS path instead of
             // `ON CONFLICT (__pgt_row_id)`.
             let has_unique_row_id_index = !st.has_keyless_source && st.st_partition_key.is_none();
-            let insert_sql = build_append_only_insert_sql(
-                schema,
-                name,
-                &resolved.merge_sql,
-                has_unique_row_id_index,
-            );
+            let insert_sql =
+                build_append_only_insert_sql(schema, name, &merge_sql, has_unique_row_id_index);
 
             // A-3a: If user_triggers = 'off' and the ST has user triggers,
             // suppress them around the INSERT (same as the normal MERGE path).
@@ -3718,13 +3632,15 @@ fn execute_differential_refresh_inner(
                 });
             }
 
-            pgrx::info!(
-                "[PGS_PROFILE] decision={:.2}ms insert_exec={:.2}ms total={:.2}ms affected={} mode=APPEND_ONLY",
-                t_decision.as_secs_f64() * 1000.0,
-                t_insert.as_secs_f64() * 1000.0,
-                (t_decision + t_insert).as_secs_f64() * 1000.0,
-                rows_inserted,
-            );
+            if log_profile {
+                pgrx::info!(
+                    "[PGS_PROFILE] decision={:.2}ms insert_exec={:.2}ms total={:.2}ms affected={} mode=APPEND_ONLY",
+                    t_decision.as_secs_f64() * 1000.0,
+                    t_insert.as_secs_f64() * 1000.0,
+                    (t_decision + t_insert).as_secs_f64() * 1000.0,
+                    rows_inserted,
+                );
+            }
 
             // G12-ERM-1: Record the effective mode for this execution path.
             set_effective_mode("APPEND_ONLY");
@@ -4065,8 +3981,7 @@ fn execute_differential_refresh_inner(
         && parsed_query.tree.nonnull_aux_columns().is_empty()
         && !parsed_query.tree.needs_dual_count()
         && !parsed_query.tree.needs_union_dedup_count()
-        && (resolved.trigger_using_sql.len() >= 32 * 1024
-            || (reconciled_baseline && !exact_rowwise_join))
+        && (trigger_using_sql.len() >= 32 * 1024 || (reconciled_baseline && !exact_rowwise_join))
         && dependencies
             .iter()
             .all(|dep| dep.source_type == "STREAM_TABLE")
@@ -4087,7 +4002,7 @@ fn execute_differential_refresh_inner(
         None
     };
     if let Some(delta) = &reconciliation_delta {
-        resolved.trigger_using_sql = format!("({})", delta.sql);
+        trigger_using_sql = format!("({})", delta.sql);
     }
     let uses_reconciliation_delta = reconciliation_delta.is_some();
     // The non-deduplicated pointwise path already normalizes net I/D multiplicities.
@@ -4099,6 +4014,9 @@ fn execute_differential_refresh_inner(
         && crate::config::pg_trickle_diff_output_format() == crate::config::DiffOutputFormat::Split;
     drop(parsed_query);
 
+    let measure_spill = crate::config::pg_trickle_spill_threshold_blocks() > 0;
+    let mut temp_blks_written = -1;
+
     // A delta's partition keys are not a proof of where the old target
     // identity resides (NULL/default partitions and partition-key moves).
     // Never infer an empty delta from NULL extrema, or restrict target
@@ -4107,14 +4025,15 @@ fn execute_differential_refresh_inner(
     // pruning until both old and new target locations can be proved.
     // Retention's explicit DML still uses its independently proved group key.
     let hash_merge_result: Option<(usize, &str)> = if let Some(ref pk) = st.st_partition_key {
-        resolved.merge_sql = resolved.merge_sql.replace("__PGT_PART_PRED__", "");
+        merge_sql = merge_sql.replace("__PGT_PART_PRED__", "");
         if crate::api::parse_partition_method(pk) == crate::api::PartitionMethod::Hash
             && !use_explicit_dml
         {
+            let spill = MergeSpill::start(measure_spill);
             let count = with_stream_owner(st, || {
                 execute_hash_partitioned_merge(
-                    &resolved.merge_sql,
-                    &resolved.resolved_delta_sql,
+                    &merge_sql,
+                    &bound_delta,
                     schema,
                     name,
                     st.pgt_relid,
@@ -4122,6 +4041,7 @@ fn execute_differential_refresh_inner(
                     st.pgt_id,
                 )
             })?;
+            temp_blks_written = spill.finish();
             Some((count, "hash_merge"))
         } else {
             None
@@ -4188,7 +4108,7 @@ fn execute_differential_refresh_inner(
         || use_explicit_dml
         || use_vector_agg;
     let delta_table_basename = format!("__pgt_delta_{}", st.pgt_id);
-    let delta_select = format!("SELECT * FROM {} AS d", resolved.trigger_using_sql);
+    let delta_select = format!("SELECT * FROM {trigger_using_sql} AS d");
     let delta_schema_select = reconciliation_delta.as_ref().map(|delta| {
         format!(
             "SELECT __pgt_row_id, ''::pg_catalog.text AS __pgt_action, {columns}, \
@@ -4200,7 +4120,7 @@ fn execute_differential_refresh_inner(
         )
     });
     let delta_table = if materializes_delta {
-        // resolved.trigger_using_sql is definition-derived: parse/analyze it
+        // trigger_using_sql is definition-derived: parse/analyze it
         // under the owner's identity and stored search_path, not this
         // privileged caller's.
         crate::refresh::with_stream_owner(st, || {
@@ -4226,7 +4146,6 @@ fn execute_differential_refresh_inner(
         })?;
         let accumulator = format!("pg_temp.{accumulator_basename}");
         let raw_delta = format!("pg_temp.{delta_table_basename}");
-        let target = format!("{schema}.{name}");
         // Graph sources are locked at the shared cut, so their live relation
         // already has the same contents as the bounded stage.
         let bounded_source = (!crate::refresh::current_graph_sources_locked()).then(|| {
@@ -4238,14 +4157,6 @@ fn execute_differential_refresh_inner(
                 )
             )
         });
-        let mut finalize = crate::refresh::vectorized_agg::algebraic_finalize_sql(
-            &plan,
-            &target,
-            &accumulator,
-            &raw_delta,
-            insert_only_minmax,
-            bounded_source.as_deref(),
-        )?;
         if bounded_source.is_some()
             && !insert_only_minmax
             && plan.aggregates.iter().any(|aggregate| {
@@ -4259,10 +4170,15 @@ fn execute_differential_refresh_inner(
             let vec_bound_start = Instant::now();
             delta_stage
                 .ensure_bounded_sources(st, &std::collections::HashSet::from([plan.source_oid]))?;
-            finalize = delta_stage.rewrite_bounded_sql(&finalize)?;
             t_bounded_stage += vec_bound_start.elapsed();
         }
-        Some((plan, accumulator, raw_delta, finalize, insert_only_minmax))
+        Some((
+            plan,
+            accumulator,
+            raw_delta,
+            bounded_source,
+            insert_only_minmax,
+        ))
     } else {
         None
     };
@@ -4301,11 +4217,7 @@ fn execute_differential_refresh_inner(
         None
     };
     if use_pipeline {
-        crate::refresh::pipeline::prepare_merge_pipeline(
-            st,
-            st.pgt_id,
-            &resolved.trigger_using_sql,
-        )?;
+        crate::refresh::pipeline::prepare_merge_pipeline(st, st.pgt_id, &trigger_using_sql)?;
     }
 
     // PREPARE is forbidden while a temporary owner role is active inside a
@@ -4345,6 +4257,7 @@ fn execute_differential_refresh_inner(
     // row verification fails. Apply it in a subtransaction, so the protected
     // FULL rebuild, and any error on the way there, starts from the target and
     // subscriptions as they were before this delta.
+    let mut vector_stats = None;
     let exact_apply = exact_signed_multiset_join.then(crate::scheduler::SubTransaction::begin);
     let (
         (merge_count, strategy_label),
@@ -4379,7 +4292,7 @@ fn execute_differential_refresh_inner(
         let mut downstream_capture = None;
         let mut materialized_delta_rows: Option<usize> = None;
         let mut exact_signed_multiset_verified = false;
-        let result = if let Some((plan, accumulator, raw_delta, finalize, insert_only_minmax)) =
+        let result = if let Some((plan, accumulator, raw_delta, bound, insert_only_minmax)) =
             &vector_runtime
         {
             let apply = [
@@ -4391,13 +4304,28 @@ fn execute_differential_refresh_inner(
                 accumulator_relation: accumulator,
                 delta_relation: raw_delta,
                 insert_only_minmax: *insert_only_minmax,
-                finalize_page_sql: finalize,
                 apply_page_sql: &apply,
                 page_byte_limit: crate::config::pg_trickle_memory_budget().delta_pipeline_bytes,
             };
             let stats = crate::refresh::vectorized_agg::execute_vectorized_aggregate(
                 plan,
                 &execution,
+                |layout| {
+                    let sql = crate::refresh::vectorized_agg::algebraic_finalize_sql(
+                        plan,
+                        &format!("{schema}.{name}"),
+                        accumulator,
+                        raw_delta,
+                        *insert_only_minmax,
+                        bound.as_deref(),
+                        layout,
+                    )?;
+                    if bound.is_some() && !insert_only_minmax {
+                        delta_stage.rewrite_bounded_sql(&sql)
+                    } else {
+                        Ok(sql)
+                    }
+                },
                 |relation, rows| apply_planner.prepare(st, relation, rows),
             )?;
             pgrx::debug1!(
@@ -4409,19 +4337,25 @@ fn execute_differential_refresh_inner(
                 stats.groups_emitted,
                 stats.bytes_copied,
             );
-            pgrx::info!(
-                "[PGS_VECTOR_AGG] rows={} pages={} groups={} rescans={} bytes={} max_page_bytes={} read_ms={:.3} reduce_ms={:.3} rescan_ms={:.3} apply_ms={:.3}",
-                stats.rows_read,
-                stats.pages_completed,
-                stats.groups_emitted,
-                stats.groups_rescanned,
-                stats.bytes_copied,
-                stats.largest_page_bytes,
-                stats.read_time.as_secs_f64() * 1000.0,
-                stats.reduce_time.as_secs_f64() * 1000.0,
-                stats.rescan_time.as_secs_f64() * 1000.0,
-                stats.apply_time.as_secs_f64() * 1000.0,
-            );
+            vector_stats = Some(stats);
+            let repair = stats.rescan_groups_requested.is_some();
+            if log_profile {
+                pgrx::info!(
+                    "[PGS_VECTOR_AGG] rows={} pages={} groups={} rescans={} bytes={} max_page_bytes={} read_ms={:.3} reduce_ms={:.3} rescan_ms={} apply_ms={:.3} rescan_selected={} finalize_ms={:.3}",
+                    stats.rows_read,
+                    stats.pages_completed,
+                    stats.groups_emitted,
+                    stats.rescan_groups_requested.unwrap_or(0),
+                    stats.bytes_copied,
+                    stats.largest_page_bytes,
+                    stats.read_time.as_secs_f64() * 1000.0,
+                    stats.reduce_time.as_secs_f64() * 1000.0,
+                    if repair { "unavailable" } else { "0.000" },
+                    stats.apply_time.as_secs_f64() * 1000.0,
+                    repair,
+                    stats.finalize_time.as_secs_f64() * 1000.0,
+                );
+            }
             (
                 usize::try_from(stats.applied_rows).map_err(|_| {
                     PgTrickleError::InternalError(
@@ -4480,22 +4414,29 @@ fn execute_differential_refresh_inner(
                 &crate::refresh::get_st_user_columns(st),
                 st.st_partition_key.is_some(),
             );
+            let spill = MergeSpill::start(measure_spill);
             let applied = Spi::connect_mut(|client| {
                 let result = client
                     .update(&merge_sql, None, &[])
                     .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
                 Ok::<usize, PgTrickleError>(result.len())
             })?;
+            temp_blks_written = spill.finish();
             (applied, "intersect_private_state")
         } else if use_pipeline {
+            let spill = MergeSpill::start(measure_spill);
             let (count, stats) = crate::refresh::pipeline::execute_merge_pipeline(
                 st.pgt_id,
-                &resolved.trigger_using_sql,
-                &resolved.merge_sql,
+                &trigger_using_sql,
+                &merge_sql,
                 crate::config::pg_trickle_pipeline_batch_size(),
                 crate::config::pg_trickle_memory_budget().delta_pipeline_bytes,
                 |relation, rows| apply_planner.prepare(st, relation, rows),
             )?;
+            // An empty first fetch can perform staging work without a MERGE.
+            if stats.batches_completed > 0 {
+                temp_blks_written = spill.finish();
+            }
             pgrx::debug1!(
                 "[pg_trickle] v0.87 pipeline {}.{} reason={} batches={} rows={} bytes={}",
                 schema,
@@ -4614,19 +4555,21 @@ fn execute_differential_refresh_inner(
             })?;
             let t_ins = t_ins_start.elapsed();
 
-            pgrx::info!(
-                "[PGS_PROFILE] delete_insert: materialize={:.2}ms delete={:.2}ms({}) \
-             update={:.2}ms({}) insert={:.2}ms({}) for {}.{}",
-                t_mat.as_secs_f64() * 1000.0,
-                t_del.as_secs_f64() * 1000.0,
-                del_count,
-                t_upd.as_secs_f64() * 1000.0,
-                upd_count,
-                t_ins.as_secs_f64() * 1000.0,
-                ins_count,
-                schema,
-                name,
-            );
+            if log_profile {
+                pgrx::info!(
+                    "[PGS_PROFILE] delete_insert: materialize={:.2}ms delete={:.2}ms({}) \
+                 update={:.2}ms({}) insert={:.2}ms({}) for {}.{}",
+                    t_mat.as_secs_f64() * 1000.0,
+                    t_del.as_secs_f64() * 1000.0,
+                    del_count,
+                    t_upd.as_secs_f64() * 1000.0,
+                    upd_count,
+                    t_ins.as_secs_f64() * 1000.0,
+                    ins_count,
+                    schema,
+                    name,
+                );
+            }
 
             (del_count + upd_count + ins_count, "delete_insert")
         } else if use_agg_fast_path {
@@ -4680,19 +4623,21 @@ fn execute_differential_refresh_inner(
             })?;
             let t_ins = t_ins_start.elapsed();
 
-            pgrx::info!(
-                "[PGS_PROFILE] agg_fast_path: materialize={:.2}ms delete={:.2}ms({}) \
-             update={:.2}ms({}) insert={:.2}ms({}) for {}.{}",
-                t_mat.as_secs_f64() * 1000.0,
-                t_del.as_secs_f64() * 1000.0,
-                del_count,
-                t_upd.as_secs_f64() * 1000.0,
-                upd_count,
-                t_ins.as_secs_f64() * 1000.0,
-                ins_count,
-                schema,
-                name,
-            );
+            if log_profile {
+                pgrx::info!(
+                    "[PGS_PROFILE] agg_fast_path: materialize={:.2}ms delete={:.2}ms({}) \
+                 update={:.2}ms({}) insert={:.2}ms({}) for {}.{}",
+                    t_mat.as_secs_f64() * 1000.0,
+                    t_del.as_secs_f64() * 1000.0,
+                    del_count,
+                    t_upd.as_secs_f64() * 1000.0,
+                    upd_count,
+                    t_ins.as_secs_f64() * 1000.0,
+                    ins_count,
+                    schema,
+                    name,
+                );
+            }
 
             (del_count + upd_count + ins_count, "agg_fast_path")
         } else if use_explicit_dml {
@@ -4845,18 +4790,20 @@ fn execute_differential_refresh_inner(
             })?;
             let t_ins = t_ins_start.elapsed();
 
-            pgrx::info!(
-                "[PGS_PROFILE] explicit_dml: materialize={:.2}ms delete={:.2}ms({}) update={:.2}ms({}) insert={:.2}ms({}) for {}.{}",
-                t_mat.as_secs_f64() * 1000.0,
-                t_del.as_secs_f64() * 1000.0,
-                del_count,
-                t_upd.as_secs_f64() * 1000.0,
-                upd_count,
-                t_ins.as_secs_f64() * 1000.0,
-                ins_count,
-                schema,
-                name,
-            );
+            if log_profile {
+                pgrx::info!(
+                    "[PGS_PROFILE] explicit_dml: materialize={:.2}ms delete={:.2}ms({}) update={:.2}ms({}) insert={:.2}ms({}) for {}.{}",
+                    t_mat.as_secs_f64() * 1000.0,
+                    t_del.as_secs_f64() * 1000.0,
+                    del_count,
+                    t_upd.as_secs_f64() * 1000.0,
+                    upd_count,
+                    t_ins.as_secs_f64() * 1000.0,
+                    ins_count,
+                    schema,
+                    name,
+                );
+            }
 
             if exact_signed_multiset_join
                 && !uses_reconciliation_delta
@@ -4898,16 +4845,18 @@ fn execute_differential_refresh_inner(
             apply_planner.prepare(st, &delta_table, delta_rows)?;
             materialized_delta_rows = Some(delta_rows);
             let merge_sql = crate::refresh::pipeline::replace_merge_source(
-                &resolved.merge_sql,
-                &resolved.trigger_using_sql,
+                &merge_sql,
+                &trigger_using_sql,
                 &delta_table,
             )?;
+            let spill = MergeSpill::start(measure_spill);
             let count = Spi::connect_mut(|client| {
                 let result = client
                     .update(&merge_sql, None, &[])
                     .map_err(|e| PgTrickleError::SpiError(format!("[MATERIALIZED-MERGE] {e}")))?;
                 Ok::<usize, PgTrickleError>(result.len())
             })?;
+            temp_blks_written = spill.finish();
             (count, "merge")
         } else if use_prepared {
             // ── D-2: MERGE via prepared statement ────────────────────────
@@ -4918,21 +4867,25 @@ fn execute_differential_refresh_inner(
             let params = build_execute_params(&resolved.source_oids, prev_frontier, new_frontier);
             let execute_sql = format!("EXECUTE {stmt_name}({params})");
 
+            let spill = MergeSpill::start(measure_spill);
             let n = Spi::connect_mut(|client| {
                 let result = client
                     .update(&execute_sql, None, &[])
                     .map_err(|e| PgTrickleError::SpiError(format!("[MERGE-PREPARED] {}", e)))?;
                 Ok::<usize, PgTrickleError>(result.len())
             })?;
+            temp_blks_written = spill.finish();
             (n, "merge_prepared")
         } else {
             // ── MERGE path (default for small deltas) ───────────────────
+            let spill = MergeSpill::start(measure_spill);
             let n = Spi::connect_mut(|client| {
                 let result = client
-                    .update(&resolved.merge_sql, None, &[])
+                    .update(&merge_sql, None, &[])
                     .map_err(|e| PgTrickleError::SpiError(format!("[MERGE] {}", e)))?;
                 Ok::<usize, PgTrickleError>(result.len())
             })?;
+            temp_blks_written = spill.finish();
             (n, "merge")
         };
         Ok((
@@ -5114,13 +5067,8 @@ fn execute_differential_refresh_inner(
     // (which costs 0.5–7ms), we enqueue the cleanup work and execute it
     // at the start of the NEXT refresh.  The cleanup uses the min-frontier
     // approach to safely handle shared change buffers across multiple STs.
-    let cleanup_source_oids = MERGE_TEMPLATE_CACHE.with(|cache| {
-        let map = cache.borrow();
-        map.peek(&st.pgt_id)
-            .map(|entry| entry.source_oids.clone())
-            .unwrap_or_default()
-    });
-
+    // Oversized and concrete templates may never enter the L1 cache.
+    let cleanup_source_oids = resolved.source_oids;
     if !cleanup_source_oids.is_empty() {
         PENDING_CLEANUP.with(|q| {
             q.borrow_mut().push(PendingCleanup {
@@ -5131,20 +5079,6 @@ fn execute_differential_refresh_inner(
     }
 
     let t3 = Instant::now();
-
-    // PH-E2: Query pg_stat_statements for temp file spill metrics.
-    // Store in thread-local for the scheduler to read after this function returns.
-    let spill_threshold = crate::config::pg_trickle_spill_threshold_blocks();
-    let temp_blks_written = if spill_threshold > 0 {
-        let temp_blks = crate::monitor::query_temp_file_usage(name)
-            .map(|(_read, written)| written)
-            .unwrap_or(0);
-        set_last_temp_blks_written(temp_blks);
-        temp_blks
-    } else {
-        set_last_temp_blks_written(-1);
-        -1
-    };
 
     // Determine cache path and hint tier for profiling
     let cache_path = if was_cache_hit {
@@ -5167,20 +5101,22 @@ fn execute_differential_refresh_inner(
     };
 
     // Emit timing breakdown for profiling
-    pgrx::info!(
-        "[PGS_PROFILE] decision={:.2}ms generate+build={:.2}ms merge_exec={:.2}ms cleanup_enqueue={:.2}ms total={:.2}ms affected={} phantom_cleanup={} delta_est={} mode=INCR path={} hints={} strategy={}",
-        t_decision.as_secs_f64() * 1000.0,
-        t1.duration_since(t0).as_secs_f64() * 1000.0,
-        t2.duration_since(t1).as_secs_f64() * 1000.0,
-        t3.duration_since(t2).as_secs_f64() * 1000.0,
-        (t_decision.as_secs_f64() + t3.duration_since(t0).as_secs_f64()) * 1000.0,
-        merge_count,
-        phantom_cleanup_count,
-        total_change_count,
-        cache_path,
-        hint_tier,
-        strategy_label,
-    );
+    if log_profile {
+        pgrx::info!(
+            "[PGS_PROFILE] decision={:.2}ms generate+build={:.2}ms merge_exec={:.2}ms cleanup_enqueue={:.2}ms total={:.2}ms affected={} phantom_cleanup={} delta_est={} mode=INCR path={} hints={} strategy={}",
+            t_decision.as_secs_f64() * 1000.0,
+            t1.duration_since(t0).as_secs_f64() * 1000.0,
+            t2.duration_since(t1).as_secs_f64() * 1000.0,
+            t3.duration_since(t2).as_secs_f64() * 1000.0,
+            (t_decision.as_secs_f64() + t3.duration_since(t0).as_secs_f64()) * 1000.0,
+            merge_count,
+            phantom_cleanup_count,
+            total_change_count,
+            cache_path,
+            hint_tier,
+            strategy_label,
+        );
+    }
 
     // PERF-2 (v0.31.0): Plan-aware delta routing log.
     // When adaptive_merge_strategy = true, log a recommendation if the
@@ -5247,8 +5183,18 @@ fn execute_differential_refresh_inner(
     if materializes_delta && merge_count == 0 && phantom_cleanup_count == 0 {
         crate::api::output_delta::record_empty_apply(st.pgt_id);
     }
-    // Preserve the legacy work counter independently of proven empty output capture.
-    let effective_count = (merge_count as i64).max(1);
+    // A nonempty CDC window can produce no target writes. Do not turn
+    // consumed input into a synthetic insert. Keep a conservative signal
+    // for repair-only work and effects we cannot observe on the target.
+    let effective_count = if user_triggers_active
+        || phantom_cleanup_count > 0
+        || st.st_partition_key.is_some()
+        || is_distributed_st
+    {
+        (merge_count as i64).max(1)
+    } else {
+        merge_count as i64
+    };
     crate::refresh::set_last_ann_churn_operations(if user_triggers_active {
         None
     } else {
@@ -5391,6 +5337,20 @@ fn execute_differential_refresh_inner(
             serde_json::json!(st.contract_generation),
         );
         fields.insert("merge_strategy".into(), serde_json::json!(strategy_label));
+        if let Some(stats) = vector_stats {
+            let repair = stats.rescan_groups_requested.is_some();
+            fields.insert(
+                "vector_agg".into(),
+                serde_json::json!({
+                    "rescan_selected": repair,
+                    "rescan_groups_requested": stats.rescan_groups_requested.unwrap_or(0),
+                    "rescan_rows_read": (!repair).then_some(0),
+                    "rescan_ms": (!repair).then_some(0.0),
+                    "finalize_ms": stats.finalize_time.as_secs_f64() * 1000.0,
+                    "apply_ms": stats.apply_time.as_secs_f64() * 1000.0,
+                }),
+            );
+        }
         if let Some(rebase) = centroid_rebase {
             fields.insert("centroid_rebase".into(), rebase);
         }
@@ -5530,6 +5490,8 @@ fn execute_differential_refresh_inner(
     if let Some((_, accumulator, ..)) = &vector_runtime {
         super::forget_scratch_cache_entries(accumulator);
     }
+    // Publish only after all fallible post-apply work has succeeded.
+    set_last_temp_blks_written(temp_blks_written);
     Ok((effective_count, 0))
 }
 
@@ -5708,6 +5670,17 @@ fn build_exact_invariant_sql(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_aggregate_saturation_probe_limits() {
+        let probe = |changes| saturation::probe_sql(changes, "group by g", "a.b", "s\"t", 42);
+        for changes in [0, 1, 9] {
+            assert!(probe(changes).is_none());
+        }
+        assert!(saturation::probe_sql(10, "SELECT 1", "a", "b", 42).is_none());
+        assert!(probe(10).unwrap().contains(r#"FROM "a.b"."s""t" LIMIT 11"#));
+        assert!(probe(i64::MAX).unwrap().contains("LIMIT ALL"));
+    }
 
     #[test]
     fn test_independent_union_all_changes_use_combined_denominator() {

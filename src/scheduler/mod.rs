@@ -3046,19 +3046,21 @@ fn has_stream_table_source_changes(st: &StreamTableMeta) -> bool {
             // CALCULATED downstreams stall indefinitely because they never
             // detect the "upstream refreshed" signal.
             //
-            // Compare `last_refresh_at` timestamps: if the upstream has
-            // refreshed more recently than we have, we should re-evaluate.
-            // A NoData run on our side advances our own `last_refresh_at`
-            // past the upstream's, preventing re-triggering until the
-            // upstream refreshes again.
+            // A differential apply can consume input without writing output.
+            // In that case last_refresh_at is only a liveness signal. Preserve
+            // the FULL refresh fallback above, including for empty captures.
             let upstream_refreshed_since = Spi::get_one::<bool>(&format!(
                 "SELECT EXISTS ( \
                    SELECT 1 \
                    FROM pgtrickle.pgt_stream_tables upstream \
                    JOIN pgtrickle.pgt_stream_tables us ON us.pgt_id = {my_id} \
                    WHERE upstream.pgt_relid = {up_relid}::oid \
-                     AND upstream.last_refresh_at \
-                         > COALESCE(us.last_refresh_at, '-infinity'::timestamptz) \
+                     AND CASE WHEN upstream.effective_refresh_mode = 'DIFFERENTIAL' \
+                         THEN upstream.data_timestamp > COALESCE(\
+                             us.last_refresh_at, us.data_timestamp, '-infinity'::timestamptz) \
+                         ELSE upstream.last_refresh_at > COALESCE(\
+                             us.last_refresh_at, '-infinity'::timestamptz) \
+                         END \
                  )",
                 my_id = st.pgt_id,
                 up_relid = dep.source_relid.to_u32(),
@@ -3315,6 +3317,31 @@ fn iterate_to_fixpoint(
 }
 
 // ── COORD-10/11/12/13/14 — moved to citus.rs sub-module ──────────────────
+
+/// Only measured executions can advance or clear a stream's streak.
+/// Return the observed count before consuming a completed streak.
+fn record_merge_spill(
+    counters: &mut HashMap<i64, i32>,
+    pgt_id: i64,
+    blocks: i64,
+    threshold: i32,
+    limit: i32,
+) -> Option<i32> {
+    if blocks < 0 || threshold <= 0 {
+        return None;
+    }
+    if blocks <= i64::from(threshold) {
+        counters.remove(&pgt_id);
+        return None;
+    }
+    let count = counters.entry(pgt_id).or_default();
+    *count += 1;
+    let observed = *count;
+    if observed >= limit {
+        counters.remove(&pgt_id);
+    }
+    Some(observed)
+}
 
 /// Refresh a single (non-group) stream table with full retry handling.
 ///
@@ -3708,11 +3735,11 @@ fn refresh_single_st(
             let spill_threshold = config::pg_trickle_spill_threshold_blocks();
             if spill_threshold > 0 {
                 let temp_blks = refresh::take_last_temp_blks_written();
-                if temp_blks > spill_threshold as i64 {
-                    let count = spill_counters.entry(pgt_id).or_insert(0);
-                    *count += 1;
-                    let limit = config::pg_trickle_spill_consecutive_limit();
-                    if *count >= limit {
+                let limit = config::pg_trickle_spill_consecutive_limit();
+                if let Some(count) =
+                    record_merge_spill(spill_counters, pgt_id, temp_blks, spill_threshold, limit)
+                {
+                    if count >= limit {
                         pgrx::warning!(
                             "pg_trickle: {}.{} spilled for {} consecutive refreshes \
                              ({} temp blocks > {} threshold) — forcing FULL refresh",
@@ -3728,12 +3755,11 @@ fn refresh_single_st(
                             &st.pgt_name,
                             temp_blks,
                             spill_threshold as i64,
-                            *count,
+                            count,
                             limit,
                             st.pooler_compatibility_mode,
                         );
                         let _ = StreamTableMeta::mark_for_reinitialize(st.pgt_id);
-                        *count = 0;
                     } else {
                         log!(
                             "pg_trickle: {}.{} spilled ({} temp blocks > {} threshold, \
@@ -3746,11 +3772,7 @@ fn refresh_single_st(
                             limit,
                         );
                     }
-                } else if temp_blks >= 0 {
-                    // Non-spilling refresh: reset counter.
-                    spill_counters.remove(&pgt_id);
                 }
-                // temp_blks == -1 means detection was disabled/unavailable; leave counter as-is.
             }
         }
         RefreshOutcome::RetryableFailure => {
@@ -5252,6 +5274,27 @@ mod tests {
     use super::*;
     use crate::dag::{ExecutionUnitDag, ExecutionUnitId};
     use std::collections::VecDeque;
+
+    #[test]
+    fn test_spill_streak_uses_independent_measured_executions() {
+        let mut counters = HashMap::new();
+        for blocks in [150, 0, 0] {
+            assert_ne!(
+                record_merge_spill(&mut counters, 1, blocks, 100, 3),
+                Some(3)
+            );
+        }
+        assert!(counters.is_empty());
+        assert_eq!(record_merge_spill(&mut counters, 1, 150, 100, 3), Some(1));
+        assert_eq!(record_merge_spill(&mut counters, 2, 150, 100, 3), Some(1));
+        assert_eq!(record_merge_spill(&mut counters, 1, -1, 100, 3), None);
+        assert_eq!(record_merge_spill(&mut counters, 1, 150, 0, 3), None);
+        assert_eq!(record_merge_spill(&mut counters, 1, 150, 100, 3), Some(2));
+        assert_eq!(record_merge_spill(&mut counters, 1, 150, 100, 3), Some(3));
+        assert_eq!(record_merge_spill(&mut counters, 1, 150, 100, 3), Some(1));
+        assert_eq!(record_merge_spill(&mut counters, 2, 100, 100, 3), None);
+        assert!(!counters.contains_key(&2));
+    }
 
     #[test]
     fn test_catch_worker_error_preserves_rust_panic_payload() {

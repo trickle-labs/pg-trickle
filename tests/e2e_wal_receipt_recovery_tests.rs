@@ -716,6 +716,43 @@ async fn run_update_to_null_case(mode: &str) {
         cdc_mode(&db, &source).await.as_deref(),
         Some(expected_mode.as_str())
     );
+    if mode == "wal" {
+        // The scheduler is still paused for both consumers. Inspect a key
+        // move and single-image changes from one transaction before cleanup.
+        let mut tx = db.pool.begin().await.unwrap();
+        for sql in [
+            format!("UPDATE {source} SET id = 2, value = 'moved-key' WHERE id = 1"),
+            format!("INSERT INTO {source} VALUES (3, 'temporary')"),
+            format!("DELETE FROM {source} WHERE id = 3"),
+        ] {
+            sqlx::query(AssertSqlSafe(sql))
+                .execute(&mut *tx)
+                .await
+                .unwrap();
+        }
+        let moved_xid: String = sqlx::query_scalar("SELECT pg_current_xact_id()::xid::text")
+            .fetch_one(&mut *tx)
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+        wait_for_receipt(&db.pool, oid, "ACKNOWLEDGED", "moved-key").await;
+        let images: (String, bool, bool) = sqlx::query_as(AssertSqlSafe(format!(
+            "SELECT string_agg(action::text || id::text, ',' ORDER BY change_id), \
+                    bool_and(source_commit_at IS NOT DISTINCT FROM \
+                        CASE WHEN current_setting('track_commit_timestamp') = 'on' \
+                             THEN pg_xact_commit_timestamp(source_xid) END), \
+                    count(DISTINCT lsn) = 1 \
+             FROM {buffer} WHERE source_xid::text = $1 AND action <> 'S'"
+        )))
+        .bind(moved_xid)
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
+        assert_eq!(images, ("D1,I2,I3,D3".into(), true, true));
+        db.refresh_st(&stream).await;
+        assert_eq!(exact_diff(&db.pool, &stream, &source).await, 0);
+        wait_for_cdc_mode(&db, &source, "WAL").await;
+    }
     eprintln!(
         "[Q1172] capture={expected_mode} xid={xid} result={actual:?} refresh=DIFFERENTIAL parity=exact"
     );

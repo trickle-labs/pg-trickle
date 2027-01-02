@@ -7,6 +7,55 @@ mod common;
 
 use common::TestDb;
 
+#[tokio::test]
+async fn test_scheduler_poll_returns_only_pending_failure_payloads() {
+    use sqlx::Row;
+
+    let db = TestDb::with_catalog().await;
+    db.execute(
+        "INSERT INTO pgtrickle.pgt_scheduler_jobs
+             (job_id, dag_version, unit_key, unit_kind, member_pgt_ids,
+              member_recovery_generations, root_pgt_id, scheduler_pid, status,
+              outcome_detail, member_failure_recorded)
+         SELECT i, 1, 'job-' || i, 'atomic_group', ARRAY[i, i + 100],
+                ARRAY[3, 7], i, 42,
+                CASE i WHEN 1 THEN 'RUNNING' WHEN 2 THEN 'SUCCEEDED'
+                       WHEN 3 THEN 'RETRYABLE_FAILED' WHEN 4 THEN 'CANCELLED'
+                       WHEN 5 THEN 'PERMANENT_FAILED' WHEN 6 THEN 'PERMANENT_FAILED'
+                       ELSE 'QUEUED' END, repeat('x', 8192), i = 6
+         FROM generate_series(1, 32) i",
+    )
+    .await;
+
+    for count in [1_i64, 8, 32] {
+        let mut ids: Vec<_> = (1..=count).rev().collect();
+        ids.push(99); // Vanished job, absent from an otherwise successful poll.
+        let rows = sqlx::query(include_str!("../src/scheduler/poll_jobs.sql"))
+            .bind(ids)
+            .fetch_all(&db.pool)
+            .await
+            .unwrap();
+        assert_eq!(rows.len(), count as usize);
+        for row in rows {
+            let id = row.get::<i64, _>(0);
+            assert!((1..=count).contains(&id));
+            let pending = row.get::<bool, _>(2);
+            let detail = row.get::<Option<String>, _>(3);
+            let members = row.get::<Option<Vec<i64>>, _>(4);
+            let generations = row.get::<Option<Vec<i64>>, _>(5);
+            assert_eq!(pending, id == 5);
+            if pending {
+                assert_eq!(row.get::<String, _>(1), "PERMANENT_FAILED");
+                assert_eq!(detail.unwrap().len(), 8192);
+                assert_eq!(members.unwrap(), [5, 105]);
+                assert_eq!(generations.unwrap(), [3, 7]);
+            } else {
+                assert!(detail.is_none() && members.is_none() && generations.is_none());
+            }
+        }
+    }
+}
+
 // ── Schema & Table Existence ───────────────────────────────────────────────
 
 #[tokio::test]

@@ -4,7 +4,7 @@
 
 # GUC Reference — pg_trickle
 
-**168 configuration parameters** extracted from `src/config/`.
+**169 configuration parameters** extracted from `src/config/`.
 
 See [docs/CONFIGURATION.md](CONFIGURATION.md) for full descriptions and usage examples.
 
@@ -85,6 +85,7 @@ See [docs/CONFIGURATION.md](CONFIGURATION.md) for full descriptions and usage ex
 | `pg_trickle.log_delta_sql` | `bool` | `false` | **Do not enable in production** — every refresh will emit potentially large SQL strings to the server log. |
 | `pg_trickle.log_format` | `text` | `"text"` | - `"text"` (default): Standard PostgreSQL log format. |
 | `pg_trickle.log_merge_sql` | `bool` | `false` | Intended for debugging MERGE query generation only. |
+| `pg_trickle.log_refresh_profile` | `bool` | `false` | Emit detailed differential refresh timings at INFO level (off by default). |
 | `pg_trickle.matview_polling` | `bool` | `false` | When `true`, materialized views referenced in DIFFERENTIAL/IMMEDIATE defining queries will be supported via a snapshot-comparison approach (same mechanism as foreign table polling). |
 | `pg_trickle.max_buffer_rows` | `int4` | `1000000` | Set to 0 to disable the limit. |
 | `pg_trickle.max_bulk_api_items` | `int4` | `256` | Maximum items accepted by a bulk API call. |

@@ -895,7 +895,7 @@ fn generate_delta_query_impl(
     ctx.set_source_key_columns(result.tree.source_key_columns_used());
 
     // ST-ST-4: Resolve which sources are STs for proper buffer table routing.
-    ctx.set_st_source_pgt_ids(resolve_st_source_pgt_ids(&source_oids));
+    ctx.set_st_source_pgt_ids(resolve_st_source_pgt_ids(&source_oids)?);
 
     // C-4 (v0.54.0): Validate that all ST sources have entries in both frontiers.
     //
@@ -1607,7 +1607,7 @@ pub fn generate_delta_query_cached(
         ctx.set_source_key_columns(result.tree.source_key_columns_used());
 
         // ST-ST-4: Resolve which sources are STs for proper buffer table routing.
-        ctx.set_st_source_pgt_ids(resolve_st_source_pgt_ids(&source_oids));
+        ctx.set_st_source_pgt_ids(resolve_st_source_pgt_ids(&source_oids)?);
 
         // CITUS-4: Pre-resolve stable buffer names so the scan generator
         // does not need to call SPI during SQL generation.
@@ -1902,16 +1902,10 @@ fn resolve_deferred_keys_for_sources(
 ///
 /// Returns a map of `table_oid → pgt_id` for sources that are stream tables.
 /// Base tables (no entry in `pgt_stream_tables`) are not included.
-fn resolve_st_source_pgt_ids(source_oids: &[u32]) -> HashMap<u32, i64> {
-    let mut map = HashMap::new();
-    for &oid in source_oids {
-        if let Some(pgt_id) =
-            crate::catalog::StreamTableMeta::pgt_id_for_relid(pgrx::pg_sys::Oid::from(oid))
-        {
-            map.insert(oid, pgt_id);
-        }
-    }
-    map
+fn resolve_st_source_pgt_ids(source_oids: &[u32]) -> Result<HashMap<u32, i64>, PgTrickleError> {
+    // The parsed leaves may differ from the registered edges. Classify the
+    // actual plan in one statement and retain the executor's final OID check.
+    crate::catalog::StreamTableMeta::pgt_ids_for_relids(source_oids)
 }
 
 /// CITUS-4: Resolve the change buffer base name for each source OID.

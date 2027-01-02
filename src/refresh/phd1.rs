@@ -757,7 +757,7 @@ pub fn cleanup_cross_cycle_phantoms(
 }
 
 #[cfg(test)]
-mod tests {
+mod unit_tests {
     #[test]
     fn test_reconciliation_query_removes_only_unused_false_join_suffix() {
         use crate::dvm::operators::test_helpers::*;
@@ -1030,8 +1030,67 @@ mod tests {
 
 #[cfg(feature = "pg_test")]
 #[pgrx::pg_schema]
-mod pg_tests {
+mod tests {
     use super::*;
+
+    #[pgrx::pg_test]
+    fn test_join_baselines_use_latest_completed_change() {
+        Spi::run("CREATE TEMP TABLE join_history_st (id int)").unwrap();
+        Spi::run(
+            "INSERT INTO pgtrickle.pgt_stream_tables \
+             (pgt_relid, pgt_name, pgt_schema, defining_query, defining_search_path, \
+              defining_query_hash) VALUES ('join_history_st'::regclass, 'join_history_st', \
+              'pg_temp', 'SELECT 1', 'public', 42)",
+        )
+        .unwrap();
+        let id = Spi::get_one::<i64>(
+            "SELECT pgt_id FROM pgtrickle.pgt_stream_tables \
+             WHERE pgt_relid = 'join_history_st'::regclass",
+        )
+        .unwrap()
+        .unwrap();
+        let check = |exact, reconciled| {
+            assert_eq!(has_exact_join_baseline(id, 1).unwrap(), exact);
+            assert_eq!(has_reconciled_baseline(id, 1).unwrap(), reconciled);
+        };
+        // All rows have identical timestamps. Only refresh_id orders the proofs.
+        let insert = |action: &str, status: &str, generation: i64, plan: i64| {
+            Spi::run_with_args(
+                "INSERT INTO pgtrickle.pgt_refresh_history \
+                 (pgt_id, data_timestamp, start_time, action, status, contract_generation, \
+                  plan_identity) VALUES ($1, now(), now(), $2, $3, $4, $5)",
+                &[
+                    id.into(),
+                    action.into(),
+                    status.into(),
+                    generation.into(),
+                    plan.into(),
+                ],
+            )
+            .unwrap();
+        };
+        check(false, false);
+        insert("FULL", "COMPLETED", 1, 42);
+        check(true, false);
+        insert("REINITIALIZE", "COMPLETED", 1, 42);
+        insert("NO_DATA", "COMPLETED", 2, 99);
+        insert("DIFFERENTIAL", "FAILED", 2, 99);
+        check(true, true);
+        insert("REINITIALIZE", "COMPLETED", 2, 42);
+        check(false, false);
+        insert("REINITIALIZE", "COMPLETED", 1, 99);
+        check(false, false);
+        insert("DIFFERENTIAL", "COMPLETED", 1, 42);
+        check(false, false);
+        insert("REINITIALIZE", "COMPLETED", 1, 42);
+        check(true, true);
+        Spi::run_with_args(
+            "DELETE FROM pgtrickle.pgt_refresh_history WHERE pgt_id = $1",
+            &[id.into()],
+        )
+        .unwrap();
+        check(false, false);
+    }
 
     #[pgrx::pg_test]
     fn test_reconciliation_drift_probe_handles_nulls_and_duplicate_rows() {
