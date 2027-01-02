@@ -497,7 +497,11 @@ def run_configuration(
     env["PGT_RELEASE_MIN_POSTMASTER_START_EPOCH"] = str(time.time())
     env["PGT_EXPECTED_POSTGRES_VERSION"] = config["postgres_version"]
     historical_package = None
-    if "e2e_timescaledb_recovery_tests::test_timescaledb_pg_trickle_upgrade_from_v01100_preserves_pending_cdc" in expected_cases:
+    legacy_upgrade_cases = {
+        "e2e_timescaledb_recovery_tests::test_timescaledb_pg_trickle_upgrade_from_v01100_preserves_pending_cdc",
+        "e2e_timescaledb_recovery_tests::test_timescaledb_pg_trickle_upgrade_from_v01100_timescaledb_first",
+    }
+    if legacy_upgrade_cases.intersection(expected_cases):
         historical_dir, historical_package = stage_pg_trickle_upgrade_source(report_dir, platform_name)
         env["PGS_UPGRADE_HISTORICAL_DIR"] = str(historical_dir)
     if config["kind"] == "timescaledb":
