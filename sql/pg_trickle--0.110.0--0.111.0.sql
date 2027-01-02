@@ -10,4 +10,5 @@ CREATE INDEX IF NOT EXISTS idx_hist_pgt_completed_full
     ON pgtrickle.pgt_refresh_history (pgt_id, refresh_id DESC)
     WHERE status = 'COMPLETED'
       AND end_time IS NOT NULL
-      AND strategy = 'FULL';
+      AND (action = 'FULL' OR merge_strategy_used = 'FULL')
+      AND rows_inserted > 0;
