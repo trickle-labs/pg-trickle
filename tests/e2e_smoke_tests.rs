@@ -50,6 +50,21 @@ async fn test_container_starts_with_extension_image() {
     );
 }
 
+#[test]
+fn test_image_reference_preserves_registry_port() {
+    let remote = "registry.example:5000/pg-trickle/e2e";
+    for (reference, name, tag) in [
+        ("pg_trickle_e2e", "pg_trickle_e2e", "latest"),
+        ("pg_trickle_e2e:task", "pg_trickle_e2e", "task"),
+        (remote, remote, "latest"),
+        ("registry.example:5000/pg-trickle/e2e:task", remote, "task"),
+    ] {
+        let (actual_name, actual_tag) = e2e::image::parse(reference);
+        assert_eq!(actual_name, name, "{reference}");
+        assert_eq!(actual_tag, tag, "{reference}");
+    }
+}
+
 #[tokio::test]
 async fn test_create_extension_succeeds() {
     let db = E2eDb::new().await.with_extension().await;

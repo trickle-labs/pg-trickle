@@ -1,0 +1,59 @@
+{
+  "schema": "pg-trickle-test-invocation-v1",
+  "invocation_id": "0012-shard-2-serial-a995b97f",
+  "seq": 12,
+  "label": "shard-2-serial",
+  "runner": "nextest",
+  "run_id": "53296555139",
+  "run_attempt": "1",
+  "commit_sha": "ed45249af8a41e6d2642ac360d453bd66964468e",
+  "job_name": "e2e-sensitive-gate",
+  "command": [
+    "cargo",
+    "nextest",
+    "run",
+    "--profile",
+    "ci",
+    "--retries",
+    "0",
+    "--no-fail-fast",
+    "--test-threads",
+    "1",
+    "--test",
+    "e2e_v043_tests",
+    "-E",
+    "test(=test_t_a44_10_insert_correctness)"
+  ],
+  "exit_code": 0,
+  "status": "ok",
+  "error": null,
+  "expected_targets": [],
+  "expected_cases": [],
+  "missing_expected_cases": [],
+  "allow_zero_tests": false,
+  "attempt": 1,
+  "junit_file": "0012-shard-2-serial-a995b97f.junit.xml",
+  "junit_sha256": "0f8c7ceb83fe93ccf9c343e6badca6792a99f187993e1060892509ab0271947c",
+  "counts": {
+    "tests": 1,
+    "passed": 1,
+    "failed": 0,
+    "errors": 0,
+    "skipped": 0,
+    "flaky_reruns": 0
+  },
+  "observed_cases": [
+    {
+      "id": "e2e_v043_tests::test_t_a44_10_insert_correctness",
+      "classname": "pg_trickle::e2e_v043_tests",
+      "name": "test_t_a44_10_insert_correctness",
+      "status": "passed",
+      "time": 2.992,
+      "attempts": [
+        "passed"
+      ]
+    }
+  ],
+  "started_at": "2027-01-02T13:25:05.459546+00:00",
+  "completed_at": "2027-01-02T13:25:08.944782+00:00"
+}

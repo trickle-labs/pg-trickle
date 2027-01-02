@@ -1,0 +1,43 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuites name="nextest-run" tests="38" skipped="0" failures="0" errors="0" uuid="15950654-930b-4139-ad38-543a3fde9926" timestamp="2027-01-02T12:49:25.893+00:00" time="264.720">
+    <testsuite name="pg_trickle::e2e_scheduler_tests" tests="38" skipped="0" errors="0" failures="0">
+        <testcase name="test_adaptive_workers_scales_up_when_long_refresh_blocks_unrelated_unit" classname="pg_trickle::e2e_scheduler_tests" timestamp="2027-01-02T12:49:25.893+00:00" time="19.892"/>
+        <testcase name="test_cdc_hold_pause_preserves_dml_until_resume" classname="pg_trickle::e2e_scheduler_tests" timestamp="2027-01-02T12:49:45.785+00:00" time="5.445"/>
+        <testcase name="test_manual_full_fallback_after_new_commit_does_not_replay" classname="pg_trickle::e2e_scheduler_tests" timestamp="2027-01-02T12:49:51.231+00:00" time="4.576"/>
+        <testcase name="test_parallel_long_refresh_does_not_stall_unrelated_stream_table" classname="pg_trickle::e2e_scheduler_tests" timestamp="2027-01-02T12:49:55.807+00:00" time="18.251"/>
+        <testcase name="test_pause_resume_scheduler_basic" classname="pg_trickle::e2e_scheduler_tests" timestamp="2027-01-02T12:50:14.058+00:00" time="4.349"/>
+        <testcase name="test_pause_scheduler_drain_timeout" classname="pg_trickle::e2e_scheduler_tests" timestamp="2027-01-02T12:50:18.407+00:00" time="6.986"/>
+        <testcase name="test_scheduled_reinitialize_arms_automatic_partition_retention" classname="pg_trickle::e2e_scheduler_tests" timestamp="2027-01-02T12:50:25.393+00:00" time="8.697"/>
+        <testcase name="test_scheduler_balanced_refresh_does_not_dispatch_calculated_child" classname="pg_trickle::e2e_scheduler_tests" timestamp="2027-01-02T12:50:34.090+00:00" time="6.421"/>
+        <testcase name="test_scheduler_clock_auto_cron_expires_without_writes" classname="pg_trickle::e2e_scheduler_tests" timestamp="2027-01-02T12:50:40.511+00:00" time="8.721"/>
+        <testcase name="test_scheduler_clock_auto_duration_expires_without_writes" classname="pg_trickle::e2e_scheduler_tests" timestamp="2027-01-02T12:50:49.232+00:00" time="8.642"/>
+        <testcase name="test_scheduler_clock_auto_interval_expires_without_writes" classname="pg_trickle::e2e_scheduler_tests" timestamp="2027-01-02T12:50:57.874+00:00" time="8.761"/>
+        <testcase name="test_scheduler_clock_full_duration_expires_without_writes" classname="pg_trickle::e2e_scheduler_tests" timestamp="2027-01-02T12:51:06.636+00:00" time="8.747"/>
+        <testcase name="test_scheduler_fallback_baseline_does_not_replay_upstream_changes" classname="pg_trickle::e2e_scheduler_tests" timestamp="2027-01-02T12:51:15.383+00:00" time="5.097"/>
+        <testcase name="test_scheduler_fanout_deduplicates_buffer_scan" classname="pg_trickle::e2e_scheduler_tests" timestamp="2027-01-02T12:51:20.480+00:00" time="4.904"/>
+        <testcase name="test_scheduler_fanout_shared_matview_changes_refresh_both_consumers" classname="pg_trickle::e2e_scheduler_tests" timestamp="2027-01-02T12:51:25.385+00:00" time="6.493"/>
+        <testcase name="test_scheduler_full_baseline_does_not_replay_upstream_changes" classname="pg_trickle::e2e_scheduler_tests" timestamp="2027-01-02T12:51:31.878+00:00" time="5.096"/>
+        <testcase name="test_scheduler_full_fallback_after_blocked_writer_does_not_replay" classname="pg_trickle::e2e_scheduler_tests" timestamp="2027-01-02T12:51:36.974+00:00" time="4.202"/>
+        <testcase name="test_scheduler_fused_chain_equal_and_longer_consumer_schedules" classname="pg_trickle::e2e_scheduler_tests" timestamp="2027-01-02T12:51:41.175+00:00" time="6.399"/>
+        <testcase name="test_scheduler_fused_chain_preserves_backlog_and_frontier" classname="pg_trickle::e2e_scheduler_tests" timestamp="2027-01-02T12:51:47.575+00:00" time="8.051"/>
+        <testcase name="test_scheduler_fused_chain_rescans_use_complete_bounded_history" classname="pg_trickle::e2e_scheduler_tests" timestamp="2027-01-02T12:51:55.625+00:00" time="8.113"/>
+        <testcase name="test_scheduler_fused_chain_same_job_propagation_calculated_consumer" classname="pg_trickle::e2e_scheduler_tests" timestamp="2027-01-02T12:52:03.739+00:00" time="6.638"/>
+        <testcase name="test_scheduler_fused_chain_shorter_consumer_preserves_producer_schedule" classname="pg_trickle::e2e_scheduler_tests" timestamp="2027-01-02T12:52:10.377+00:00" time="8.643"/>
+        <testcase name="test_scheduler_idle_polling_clients_do_not_trigger_load_shedding" classname="pg_trickle::e2e_scheduler_tests" timestamp="2027-01-02T12:52:19.021+00:00" time="9.930"/>
+        <testcase name="test_scheduler_inline_full_refresh_insert_error_rolls_back_partial_refresh" classname="pg_trickle::e2e_scheduler_tests" timestamp="2027-01-02T12:52:28.950+00:00" time="5.096"/>
+        <testcase name="test_scheduler_inline_full_refresh_lock_timeout_does_not_crash_server" classname="pg_trickle::e2e_scheduler_tests" timestamp="2027-01-02T12:52:34.047+00:00" time="5.503"/>
+        <testcase name="test_scheduler_legacy_cte_fusion_setting_preserves_cdc" classname="pg_trickle::e2e_scheduler_tests" timestamp="2027-01-02T12:52:39.550+00:00" time="8.120"/>
+        <testcase name="test_scheduler_missing_frontier_baseline_does_not_replay_upstream_changes" classname="pg_trickle::e2e_scheduler_tests" timestamp="2027-01-02T12:52:47.670+00:00" time="4.899"/>
+        <testcase name="test_scheduler_nonfanout_snapshot_poll_failure_isolated" classname="pg_trickle::e2e_scheduler_tests" timestamp="2027-01-02T12:52:52.569+00:00" time="6.481"/>
+        <testcase name="test_scheduler_paused_atomic_member_stays_stale_until_resume" classname="pg_trickle::e2e_scheduler_tests" timestamp="2027-01-02T12:52:59.050+00:00" time="10.685"/>
+        <testcase name="test_scheduler_prunes_expired_jobs_during_runtime" classname="pg_trickle::e2e_scheduler_tests" timestamp="2027-01-02T12:53:09.735+00:00" time="3.484"/>
+        <testcase name="test_scheduler_records_and_cleans_up_effective_full_fallback" classname="pg_trickle::e2e_scheduler_tests" timestamp="2027-01-02T12:53:13.219+00:00" time="5.742"/>
+        <testcase name="test_scheduler_reinitialize_after_blocked_writer_does_not_replay" classname="pg_trickle::e2e_scheduler_tests" timestamp="2027-01-02T12:53:18.962+00:00" time="4.089"/>
+        <testcase name="test_scheduler_reinitialize_baseline_does_not_replay_upstream_changes" classname="pg_trickle::e2e_scheduler_tests" timestamp="2027-01-02T12:53:23.051+00:00" time="4.761"/>
+        <testcase name="test_scheduler_reinitialize_partitioned_multistatement_writer_exact" classname="pg_trickle::e2e_scheduler_tests" timestamp="2027-01-02T12:53:27.812+00:00" time="4.015"/>
+        <testcase name="test_scheduler_reinitializes_non_superuser_view_without_crash_loop" classname="pg_trickle::e2e_scheduler_tests" timestamp="2027-01-02T12:53:31.827+00:00" time="3.928"/>
+        <testcase name="test_scheduler_reinitializes_on_inner_nested_view_replace" classname="pg_trickle::e2e_scheduler_tests" timestamp="2027-01-02T12:53:35.755+00:00" time="4.857"/>
+        <testcase name="test_scheduler_retries_full_when_upstream_is_locked" classname="pg_trickle::e2e_scheduler_tests" timestamp="2027-01-02T12:53:40.612+00:00" time="4.955"/>
+        <testcase name="test_scheduler_unchanged_upstream_baseline_preserves_counts" classname="pg_trickle::e2e_scheduler_tests" timestamp="2027-01-02T12:53:45.567+00:00" time="5.046"/>
+    </testsuite>
+</testsuites>

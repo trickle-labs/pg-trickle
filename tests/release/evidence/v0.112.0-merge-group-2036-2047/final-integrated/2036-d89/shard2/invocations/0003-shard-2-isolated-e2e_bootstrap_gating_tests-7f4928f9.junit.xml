@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuites name="nextest-run" tests="18" skipped="0" failures="0" errors="0" uuid="fff706c4-bfb2-4a59-b6ab-f65acc491af6" timestamp="2027-01-02T12:47:26.773+00:00" time="53.404">
+    <testsuite name="pg_trickle::e2e_bootstrap_gating_tests" tests="18" skipped="0" errors="0" failures="0">
+        <testcase name="test_bootstrap_gate_status_affected_stream_tables" classname="pg_trickle::e2e_bootstrap_gating_tests" timestamp="2027-01-02T12:47:26.774+00:00" time="3.375"/>
+        <testcase name="test_bootstrap_gate_status_empty_by_default" classname="pg_trickle::e2e_bootstrap_gating_tests" timestamp="2027-01-02T12:47:30.149+00:00" time="2.682"/>
+        <testcase name="test_bootstrap_gate_status_returns_expected_columns" classname="pg_trickle::e2e_bootstrap_gating_tests" timestamp="2027-01-02T12:47:32.831+00:00" time="2.690"/>
+        <testcase name="test_bootstrap_gate_status_ungated_duration" classname="pg_trickle::e2e_bootstrap_gating_tests" timestamp="2027-01-02T12:47:35.522+00:00" time="2.763"/>
+        <testcase name="test_gate_source_inserts_gate_record" classname="pg_trickle::e2e_bootstrap_gating_tests" timestamp="2027-01-02T12:47:38.285+00:00" time="2.728"/>
+        <testcase name="test_gate_source_is_idempotent" classname="pg_trickle::e2e_bootstrap_gating_tests" timestamp="2027-01-02T12:47:41.013+00:00" time="2.767"/>
+        <testcase name="test_gate_source_nonexistent_table_errors" classname="pg_trickle::e2e_bootstrap_gating_tests" timestamp="2027-01-02T12:47:43.780+00:00" time="2.739"/>
+        <testcase name="test_idempotent_gate_preserves_state" classname="pg_trickle::e2e_bootstrap_gating_tests" timestamp="2027-01-02T12:47:46.519+00:00" time="2.703"/>
+        <testcase name="test_idempotent_gate_refreshes_timestamp" classname="pg_trickle::e2e_bootstrap_gating_tests" timestamp="2027-01-02T12:47:49.222+00:00" time="2.752"/>
+        <testcase name="test_manual_refresh_not_blocked_by_gate" classname="pg_trickle::e2e_bootstrap_gating_tests" timestamp="2027-01-02T12:47:51.974+00:00" time="2.733"/>
+        <testcase name="test_manual_refresh_works_through_full_lifecycle" classname="pg_trickle::e2e_bootstrap_gating_tests" timestamp="2027-01-02T12:47:54.707+00:00" time="2.833"/>
+        <testcase name="test_multiple_sources_gated" classname="pg_trickle::e2e_bootstrap_gating_tests" timestamp="2027-01-02T12:47:57.540+00:00" time="2.726"/>
+        <testcase name="test_regate_after_ungate" classname="pg_trickle::e2e_bootstrap_gating_tests" timestamp="2027-01-02T12:48:00.266+00:00" time="2.720"/>
+        <testcase name="test_regate_lifecycle_clears_ungated_at" classname="pg_trickle::e2e_bootstrap_gating_tests" timestamp="2027-01-02T12:48:02.986+00:00" time="2.732"/>
+        <testcase name="test_scheduler_logs_skip_when_source_gated" classname="pg_trickle::e2e_bootstrap_gating_tests" timestamp="2027-01-02T12:48:05.717+00:00" time="6.234"/>
+        <testcase name="test_source_gates_empty_by_default" classname="pg_trickle::e2e_bootstrap_gating_tests" timestamp="2027-01-02T12:48:11.952+00:00" time="2.770"/>
+        <testcase name="test_source_gates_returns_gated_source" classname="pg_trickle::e2e_bootstrap_gating_tests" timestamp="2027-01-02T12:48:14.722+00:00" time="2.709"/>
+        <testcase name="test_ungate_source_clears_gate" classname="pg_trickle::e2e_bootstrap_gating_tests" timestamp="2027-01-02T12:48:17.431+00:00" time="2.746"/>
+    </testsuite>
+</testsuites>

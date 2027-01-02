@@ -1,0 +1,198 @@
+{
+  "schema": "pg-trickle-test-invocation-v1",
+  "invocation_id": "0010-shard-2-isolated-e2e_shadow_primitives_tests-4c55aaa7",
+  "seq": 10,
+  "label": "shard-2-isolated-e2e_shadow_primitives_tests",
+  "runner": "nextest",
+  "run_id": "53301460350",
+  "run_attempt": "1",
+  "commit_sha": "db9937b91bccc10d61cece42dd98b3fe477b61ea",
+  "job_name": "e2e-sensitive-gate",
+  "command": [
+    "cargo",
+    "nextest",
+    "run",
+    "--profile",
+    "ci",
+    "--test",
+    "e2e_shadow_primitives_tests",
+    "--test-threads",
+    "1",
+    "--retries",
+    "0",
+    "-E",
+    "not test(/^e2e::oracle::/) & not test(/^dvm_fuzz::/)"
+  ],
+  "exit_code": 0,
+  "status": "ok",
+  "error": null,
+  "expected_targets": [],
+  "expected_cases": [],
+  "missing_expected_cases": [],
+  "allow_zero_tests": false,
+  "attempt": 1,
+  "junit_file": "0010-shard-2-isolated-e2e_shadow_primitives_tests-4c55aaa7.junit.xml",
+  "junit_sha256": "13592a37f6dc2e65e2585b9a59bfc89e1823d185de21d2a3cd5ca4cf3aaedac0",
+  "counts": {
+    "tests": 15,
+    "passed": 15,
+    "failed": 0,
+    "errors": 0,
+    "skipped": 0,
+    "flaky_reruns": 0
+  },
+  "observed_cases": [
+    {
+      "id": "e2e_shadow_primitives_tests::test_po1_imported_builder_aborts_when_helper_dies_before_pin_commit",
+      "classname": "pg_trickle::e2e_shadow_primitives_tests",
+      "name": "test_po1_imported_builder_aborts_when_helper_dies_before_pin_commit",
+      "status": "passed",
+      "time": 3.688,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_shadow_primitives_tests::test_po1_late_inheritance_attach_changes_plain_source_and_requires_ddl_guard",
+      "classname": "pg_trickle::e2e_shadow_primitives_tests",
+      "name": "test_po1_late_inheritance_attach_changes_plain_source_and_requires_ddl_guard",
+      "status": "passed",
+      "time": 2.873,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_shadow_primitives_tests::test_po1_partition_attach_after_export_is_visible_and_requires_ineligibility",
+      "classname": "pg_trickle::e2e_shadow_primitives_tests",
+      "name": "test_po1_partition_attach_after_export_is_visible_and_requires_ineligibility",
+      "status": "passed",
+      "time": 2.855,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_shadow_primitives_tests::test_po1_prepared_transaction_blocks_snapshot_fence_until_resolution",
+      "classname": "pg_trickle::e2e_shadow_primitives_tests",
+      "name": "test_po1_prepared_transaction_blocks_snapshot_fence_until_resolution",
+      "status": "passed",
+      "time": 2.799,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_shadow_primitives_tests::test_po1_queued_ddl_forces_builder_nowait_abort",
+      "classname": "pg_trickle::e2e_shadow_primitives_tests",
+      "name": "test_po1_queued_ddl_forces_builder_nowait_abort",
+      "status": "passed",
+      "time": 2.818,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_shadow_primitives_tests::test_po1_repeatable_read_discovery_negative_control_misses_pre_fence_writer",
+      "classname": "pg_trickle::e2e_shadow_primitives_tests",
+      "name": "test_po1_repeatable_read_discovery_negative_control_misses_pre_fence_writer",
+      "status": "passed",
+      "time": 2.756,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_shadow_primitives_tests::test_po1_snapshot_export_handoff_blocks_ddl_and_preserves_frontier",
+      "classname": "pg_trickle::e2e_shadow_primitives_tests",
+      "name": "test_po1_snapshot_export_handoff_blocks_ddl_and_preserves_frontier",
+      "status": "passed",
+      "time": 2.962,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_shadow_primitives_tests::test_po2_wal_pin_advances_boundary_and_unlogged_capture_is_not_durable",
+      "classname": "pg_trickle::e2e_shadow_primitives_tests",
+      "name": "test_po2_wal_pin_advances_boundary_and_unlogged_capture_is_not_durable",
+      "status": "passed",
+      "time": 2.785,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_shadow_primitives_tests::test_po3_advisory_lock_does_not_refresh_an_old_snapshot",
+      "classname": "pg_trickle::e2e_shadow_primitives_tests",
+      "name": "test_po3_advisory_lock_does_not_refresh_an_old_snapshot",
+      "status": "passed",
+      "time": 2.77,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_shadow_primitives_tests::test_po3_pin_registration_serializes_after_gc_lock_owner",
+      "classname": "pg_trickle::e2e_shadow_primitives_tests",
+      "name": "test_po3_pin_registration_serializes_after_gc_lock_owner",
+      "status": "passed",
+      "time": 2.768,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_shadow_primitives_tests::test_po3_retention_operations_serialize_before_observing_frontier",
+      "classname": "pg_trickle::e2e_shadow_primitives_tests",
+      "name": "test_po3_retention_operations_serialize_before_observing_frontier",
+      "status": "passed",
+      "time": 3.099,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_shadow_primitives_tests::test_po4_cutover_reader_old_snapshot_join_and_open_cursor_semantics",
+      "classname": "pg_trickle::e2e_shadow_primitives_tests",
+      "name": "test_po4_cutover_reader_old_snapshot_join_and_open_cursor_semantics",
+      "status": "passed",
+      "time": 2.864,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_shadow_primitives_tests::test_po4_long_read_committed_statement_resolves_target_with_old_snapshot",
+      "classname": "pg_trickle::e2e_shadow_primitives_tests",
+      "name": "test_po4_long_read_committed_statement_resolves_target_with_old_snapshot",
+      "status": "passed",
+      "time": 2.831,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_shadow_primitives_tests::test_po4_prepared_and_plpgsql_plans_replan_after_retirement",
+      "classname": "pg_trickle::e2e_shadow_primitives_tests",
+      "name": "test_po4_prepared_and_plpgsql_plans_replan_after_retirement",
+      "status": "passed",
+      "time": 2.887,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_shadow_primitives_tests::test_po4_retirement_and_cached_plan_resolution_are_serialized_by_relation_locks",
+      "classname": "pg_trickle::e2e_shadow_primitives_tests",
+      "name": "test_po4_retirement_and_cached_plan_resolution_are_serialized_by_relation_locks",
+      "status": "passed",
+      "time": 2.855,
+      "attempts": [
+        "passed"
+      ]
+    }
+  ],
+  "started_at": "2027-01-02T13:57:15.300591+00:00",
+  "completed_at": "2027-01-02T13:58:03.820387+00:00"
+}
