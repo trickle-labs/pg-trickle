@@ -4507,6 +4507,8 @@ impl RefreshRecord {
                                 COALESCE(previous.breach_streak, 0) AS old_breach_streak,
                                 COALESCE(previous.recovery_streak, 0) AS old_recovery_streak,
                                 COALESCE(previous.infeasibility_streak, 0) AS old_infeasibility_streak,
+                                COALESCE(previous.feasibility_recovery_streak, 0) AS old_feasible,
+                                previous.infeasible_since AS old_since,
                                 previous.sla_status AS old_status,
                                 previous.breach_started_at AS old_breach_started_at,
                                 (SELECT last_settled_refresh_id FROM previous) AS old_last_refresh_id,
@@ -4544,7 +4546,11 @@ impl RefreshRecord {
                                 CASE WHEN NOT eligible THEN 0
                                      WHEN NOT fresh THEN old_infeasibility_streak
                                      WHEN infeasible THEN LEAST(old_infeasibility_streak + 1, 3)
-                                     ELSE 0 END AS infeasibility_streak
+                                     ELSE 0 END AS infeasibility_streak,
+                                CASE WHEN NOT eligible THEN 0
+                                     WHEN NOT fresh THEN old_feasible
+                                     WHEN NOT infeasible THEN LEAST(old_feasible + 1, 3)
+                                     ELSE 0 END AS feasibility_recovery_streak
                            FROM observation
                      ), verdict AS (
                          SELECT streaks.*,
@@ -4552,7 +4558,9 @@ impl RefreshRecord {
                                   WHEN NOT exact_evidence THEN 'EVIDENCE_UNAVAILABLE'
                                   WHEN NOT eligible THEN 'INSUFFICIENT_DATA'
                                   WHEN NOT fresh AND old_status IS NOT NULL THEN old_status
-                                  WHEN infeasibility_streak >= 3 THEN 'INFEASIBLE'
+                                  WHEN infeasibility_streak >= 3
+                                    OR (old_status = 'INFEASIBLE' AND feasibility_recovery_streak < 3)
+                                    THEN 'INFEASIBLE'
                                   WHEN breach_streak >= 3 THEN 'BREACHING'
                                   WHEN old_status = 'BREACHING' AND recovery_streak < 3 THEN 'BREACHING'
                                   WHEN exceeds THEN 'AT_RISK'
@@ -4565,12 +4573,15 @@ impl RefreshRecord {
                                 last_sample, p50, p95, p99, sla_status,
                                 CASE WHEN exact_evidence THEN 'EXACT' ELSE 'UNAVAILABLE' END AS evidence_state,
                                 breach_streak, recovery_streak, infeasibility_streak,
+                                feasibility_recovery_streak,
+                                CASE WHEN sla_status = 'INFEASIBLE'
+                                     THEN COALESCE(old_since, clock_timestamp()) END AS infeasible_since,
                                 CASE WHEN NOT eligible OR sla_status = 'MEETING' THEN NULL
                                      WHEN NOT fresh THEN old_breach_started_at
                                      WHEN exceeds THEN COALESCE(old_breach_started_at, clock_timestamp())
                                      ELSE old_breach_started_at END AS breach_started_at,
                                 minimum_cost_ms,
-                                CASE WHEN infeasibility_streak > 0
+                                CASE WHEN infeasibility_streak > 0 OR sla_status = 'INFEASIBLE'
                                      THEN 'FASTEST_COMPATIBLE_REFRESH_EXCEEDS_TARGET' ELSE NULL END AS infeasibility_reason,
                                 COALESCE(next_due_at,
                                          clock_timestamp() + freshness_deadline_ms * interval '1 millisecond') AS next_due_at,
@@ -4609,6 +4620,8 @@ impl RefreshRecord {
                             recovery_streak = computed.recovery_streak,
                             breach_started_at = computed.breach_started_at,
                             infeasibility_streak = computed.infeasibility_streak,
+                            feasibility_recovery_streak = computed.feasibility_recovery_streak,
+                            infeasible_since = computed.infeasible_since,
                             minimum_cost_ms = computed.minimum_cost_ms,
                             infeasibility_reason = computed.infeasibility_reason,
                             next_due_at = COALESCE(f.next_due_at, computed.next_due_at),
@@ -4653,14 +4666,16 @@ impl RefreshRecord {
                       sample_count, last_settled_refresh_id, last_sample_ms,
                       p50_freshness_ms, p95_freshness_ms, p99_freshness_ms,
                       sla_status, evidence_state, breach_streak, recovery_streak,
-                      breach_started_at, infeasibility_streak, minimum_cost_ms,
+                      breach_started_at, infeasibility_streak, feasibility_recovery_streak,
+                      infeasible_since, minimum_cost_ms,
                       infeasibility_reason, next_due_at, last_decision_at,
                       last_input_snapshot)
                      SELECT pgt_id, 1, defining_query_hash, freshness_deadline_ms,
                             sample_count, last_refresh_id, last_sample,
                             p50, p95, p99,
                             sla_status, evidence_state, breach_streak, recovery_streak,
-                            breach_started_at, infeasibility_streak, minimum_cost_ms,
+                            breach_started_at, infeasibility_streak, feasibility_recovery_streak,
+                            infeasible_since, minimum_cost_ms,
                             infeasibility_reason, next_due_at, clock_timestamp(),
                             last_input_snapshot
                        FROM computed
@@ -4680,6 +4695,8 @@ impl RefreshRecord {
                          recovery_streak = EXCLUDED.recovery_streak,
                          breach_started_at = EXCLUDED.breach_started_at,
                          infeasibility_streak = EXCLUDED.infeasibility_streak,
+                         feasibility_recovery_streak = EXCLUDED.feasibility_recovery_streak,
+                         infeasible_since = EXCLUDED.infeasible_since,
                          minimum_cost_ms = EXCLUDED.minimum_cost_ms,
                          infeasibility_reason = EXCLUDED.infeasibility_reason,
                          next_due_at = COALESCE(pgtrickle.pgt_freshness_controller_state.next_due_at,

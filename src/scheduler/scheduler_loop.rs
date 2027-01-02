@@ -2289,20 +2289,27 @@ mod tests {
             (107, "AT_RISK", None),
             (108, "AT_RISK", None),
             (109, "INFEASIBLE", Some(FreshnessInfeasible)),
+            (110, "INFEASIBLE", None),
+            (111, "INFEASIBLE", None),
+            (112, "MEETING", Some(FreshnessRecovered)),
         ] {
             for tick in 0..3 {
                 let before = state;
-                let exceeds = !(104..=106).contains(&token);
+                let exceeds = matches!(token, 101..=103 | 107..=109);
                 state.observe_breach_sample(token, exceeds);
-                let cost = FiniteMs::new(if token >= 107 { 200 } else { 10 });
+                let slow = (107..=109).contains(&token);
+                let cost = FiniteMs::new(if slow { 200 } else { 10 });
                 state.observe_infeasible_sample(token, Some(cost), FiniteMs::new(100), 20);
                 if tick > 0 {
                     assert_eq!(state, before);
                 }
-                assert_eq!(state.is_infeasible(), status == "INFEASIBLE");
+                let still_infeasible =
+                    previous == "INFEASIBLE" && state.infeasible_recovery_streak < 3;
+                let infeasible = state.is_infeasible() || still_infeasible;
+                assert_eq!(infeasible, status == "INFEASIBLE");
                 let recovering = previous == "BREACHING" && state.recovery_streak < 3;
                 let breaching = state.is_breaching() || recovering;
-                assert_eq!(breaching && !state.is_infeasible(), status == "BREACHING");
+                assert_eq!(breaching && !infeasible, status == "BREACHING");
                 assert_eq!(
                     super::freshness_transition(Some(previous), status),
                     if tick == 0 { event } else { None }

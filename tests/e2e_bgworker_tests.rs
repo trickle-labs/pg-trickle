@@ -3033,16 +3033,19 @@ async fn test_scheduler_sla_counts_each_settlement_once() {
 
     // Roll the window forward atomically at the start of each phase. The
     // other observations each add one settled row with a greater refresh ID.
-    for (step, (status, breach, recovery, infeasible)) in [
-        ("AT_RISK", 1, 0, 0),
-        ("AT_RISK", 2, 0, 0),
-        ("BREACHING", 3, 0, 0),
-        ("BREACHING", 0, 1, 0),
-        ("BREACHING", 0, 2, 0),
-        ("MEETING", 0, 3, 0),
-        ("AT_RISK", 1, 0, 1),
-        ("AT_RISK", 2, 0, 2),
-        ("INFEASIBLE", 3, 0, 3),
+    for (step, (status, breach, recovery, infeasible, feasible)) in [
+        ("AT_RISK", 1, 0, 0, 1),
+        ("AT_RISK", 2, 0, 0, 2),
+        ("BREACHING", 3, 0, 0, 3),
+        ("BREACHING", 0, 1, 0, 3),
+        ("BREACHING", 0, 2, 0, 3),
+        ("MEETING", 0, 3, 0, 3),
+        ("AT_RISK", 1, 0, 1, 0),
+        ("AT_RISK", 2, 0, 2, 0),
+        ("INFEASIBLE", 3, 0, 3, 0),
+        ("INFEASIBLE", 0, 1, 0, 1),
+        ("INFEASIBLE", 0, 2, 0, 2),
+        ("MEETING", 0, 3, 0, 3),
     ]
     .into_iter()
     .enumerate()
@@ -3096,8 +3099,10 @@ async fn test_scheduler_sla_counts_each_settlement_once() {
                 )
                 .await;
             assert!(observed, "step {step}, tick {tick}");
-            let (actual, b, r, i, timestamp): (String, i16, i16, i16, i64) = sqlx::query_as(
+            type Decision = (String, i16, i16, i16, i16, bool, i64);
+            let (actual, b, r, i, f, timed, timestamp): Decision = sqlx::query_as(
                 "SELECT sla_status, breach_streak, recovery_streak, infeasibility_streak,
+                        feasibility_recovery_streak, infeasible_since IS NOT NULL,
                         (extract(epoch FROM updated_at) * 1000000)::bigint
                    FROM pgtrickle.pgt_freshness_controller_state WHERE last_settled_refresh_id = $1",
             )
@@ -3105,9 +3110,17 @@ async fn test_scheduler_sla_counts_each_settlement_once() {
             .fetch_one(&db.pool)
             .await
             .unwrap();
+            let timed_expected = status == "INFEASIBLE";
             assert_eq!(
-                (actual.as_str(), b, r, i),
-                (status, breach, recovery, infeasible),
+                (actual.as_str(), b, r, i, f, timed),
+                (
+                    status,
+                    breach,
+                    recovery,
+                    infeasible,
+                    feasible,
+                    timed_expected
+                ),
                 "step {step}, tick {tick}"
             );
             last_update = timestamp;
@@ -3137,7 +3150,8 @@ async fn test_scheduler_sla_counts_each_settlement_once() {
         [
             "freshness_breach",
             "freshness_recovered",
-            "freshness_infeasible"
+            "freshness_infeasible",
+            "freshness_recovered"
         ]
     );
 }
