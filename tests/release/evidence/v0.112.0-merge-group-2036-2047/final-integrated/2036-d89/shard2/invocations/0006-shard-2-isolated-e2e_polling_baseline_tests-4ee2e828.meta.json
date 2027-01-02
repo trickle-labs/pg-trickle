@@ -1,0 +1,58 @@
+{
+  "schema": "pg-trickle-test-invocation-v1",
+  "invocation_id": "0006-shard-2-isolated-e2e_polling_baseline_tests-4ee2e828",
+  "seq": 6,
+  "label": "shard-2-isolated-e2e_polling_baseline_tests",
+  "runner": "nextest",
+  "run_id": "53295572780",
+  "run_attempt": "1",
+  "commit_sha": "d89cc40980d09176017375eb5b99ece5aa36113e",
+  "job_name": "e2e-sensitive-gate",
+  "command": [
+    "cargo",
+    "nextest",
+    "run",
+    "--profile",
+    "ci",
+    "--test",
+    "e2e_polling_baseline_tests",
+    "--test-threads",
+    "1",
+    "--retries",
+    "0",
+    "-E",
+    "not test(/^e2e::oracle::/) & not test(/^dvm_fuzz::/)"
+  ],
+  "exit_code": 0,
+  "status": "ok",
+  "error": null,
+  "expected_targets": [],
+  "expected_cases": [],
+  "missing_expected_cases": [],
+  "allow_zero_tests": false,
+  "attempt": 1,
+  "junit_file": "0006-shard-2-isolated-e2e_polling_baseline_tests-4ee2e828.junit.xml",
+  "junit_sha256": "7b49fa65cb4db84f72bca948b88c43df8b14c5dd61f71aa8ed8d68fe9921a5f0",
+  "counts": {
+    "tests": 1,
+    "passed": 1,
+    "failed": 0,
+    "errors": 0,
+    "skipped": 0,
+    "flaky_reruns": 0
+  },
+  "observed_cases": [
+    {
+      "id": "e2e_polling_baseline_tests::test_polling_full_baseline_does_not_replay_materialized_changes",
+      "classname": "pg_trickle::e2e_polling_baseline_tests",
+      "name": "test_polling_full_baseline_does_not_replay_materialized_changes",
+      "status": "passed",
+      "time": 5.328,
+      "attempts": [
+        "passed"
+      ]
+    }
+  ],
+  "started_at": "2027-01-02T12:49:12.604781+00:00",
+  "completed_at": "2027-01-02T12:49:21.386474+00:00"
+}

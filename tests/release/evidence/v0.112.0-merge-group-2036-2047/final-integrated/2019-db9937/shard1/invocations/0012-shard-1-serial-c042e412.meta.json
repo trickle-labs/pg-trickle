@@ -1,0 +1,185 @@
+{
+  "schema": "pg-trickle-test-invocation-v1",
+  "invocation_id": "0012-shard-1-serial-c042e412",
+  "seq": 12,
+  "label": "shard-1-serial",
+  "runner": "nextest",
+  "run_id": "53301460350",
+  "run_attempt": "1",
+  "commit_sha": "db9937b91bccc10d61cece42dd98b3fe477b61ea",
+  "job_name": "e2e-sensitive-gate",
+  "command": [
+    "cargo",
+    "nextest",
+    "run",
+    "--profile",
+    "ci",
+    "--retries",
+    "0",
+    "--no-fail-fast",
+    "--test-threads",
+    "1",
+    "--test",
+    "e2e_wal_receipt_recovery_tests",
+    "--test",
+    "e2e_lsn_contract_tests",
+    "--test",
+    "e2e_property_circular_tests",
+    "--test",
+    "e2e_v0878_security_tests",
+    "-E",
+    "test(=test_wal_recovery_before_receipt_commit_preserves_committed_changes) | test(=test_wal_recovery_after_receipt_commit_before_ack_converges_once) | test(=test_wal_recovery_after_apply_before_ack_does_not_reapply) | test(=test_wal_recovery_after_slot_advance_finishes_acknowledgement) | test(=test_wal_receipt_commit_order_preserves_late_old_lsn_transaction) | test(=test_wal_trigger_fallback_received_receipt_requires_rebaseline) | test(=test_wal_trigger_fallback_undecoded_commit_requires_rebaseline) | test(=test_wal_recovery_semantic_controls_are_detected) | test(=test_lsn_manual_refresh_own_writes_visible_in_caller_transaction) | test(=test_lsn_manual_refresh_fixed_snapshots_preserve_frontier) | test(=test_lsn_scheduler_cdc_holdback_recovers_after_long_writer) | test(=test_prop_monotone_cycle_small_graph_converges) | test(=test_v0878_revoked_source_preserves_state_and_stages)"
+  ],
+  "exit_code": 0,
+  "status": "ok",
+  "error": null,
+  "expected_targets": [],
+  "expected_cases": [],
+  "missing_expected_cases": [],
+  "allow_zero_tests": false,
+  "attempt": 1,
+  "junit_file": "0012-shard-1-serial-c042e412.junit.xml",
+  "junit_sha256": "d28f2e2edb5916c065f553947a640c5124d703fa8cba4777b0b9e1f12bb9c6c7",
+  "counts": {
+    "tests": 13,
+    "passed": 13,
+    "failed": 0,
+    "errors": 0,
+    "skipped": 0,
+    "flaky_reruns": 0
+  },
+  "observed_cases": [
+    {
+      "id": "e2e_lsn_contract_tests::test_lsn_manual_refresh_fixed_snapshots_preserve_frontier",
+      "classname": "pg_trickle::e2e_lsn_contract_tests",
+      "name": "test_lsn_manual_refresh_fixed_snapshots_preserve_frontier",
+      "status": "passed",
+      "time": 3.115,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_lsn_contract_tests::test_lsn_manual_refresh_own_writes_visible_in_caller_transaction",
+      "classname": "pg_trickle::e2e_lsn_contract_tests",
+      "name": "test_lsn_manual_refresh_own_writes_visible_in_caller_transaction",
+      "status": "passed",
+      "time": 3.094,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_lsn_contract_tests::test_lsn_scheduler_cdc_holdback_recovers_after_long_writer",
+      "classname": "pg_trickle::e2e_lsn_contract_tests",
+      "name": "test_lsn_scheduler_cdc_holdback_recovers_after_long_writer",
+      "status": "passed",
+      "time": 5.469,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_property_circular_tests::test_prop_monotone_cycle_small_graph_converges",
+      "classname": "pg_trickle::e2e_property_circular_tests",
+      "name": "test_prop_monotone_cycle_small_graph_converges",
+      "status": "passed",
+      "time": 20.419,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_v0878_security_tests::test_v0878_revoked_source_preserves_state_and_stages",
+      "classname": "pg_trickle::e2e_v0878_security_tests",
+      "name": "test_v0878_revoked_source_preserves_state_and_stages",
+      "status": "passed",
+      "time": 3.043,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_wal_receipt_recovery_tests::test_wal_receipt_commit_order_preserves_late_old_lsn_transaction",
+      "classname": "pg_trickle::e2e_wal_receipt_recovery_tests",
+      "name": "test_wal_receipt_commit_order_preserves_late_old_lsn_transaction",
+      "status": "passed",
+      "time": 4.476,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_wal_receipt_recovery_tests::test_wal_recovery_after_apply_before_ack_does_not_reapply",
+      "classname": "pg_trickle::e2e_wal_receipt_recovery_tests",
+      "name": "test_wal_recovery_after_apply_before_ack_does_not_reapply",
+      "status": "passed",
+      "time": 5.996,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_wal_receipt_recovery_tests::test_wal_recovery_after_receipt_commit_before_ack_converges_once",
+      "classname": "pg_trickle::e2e_wal_receipt_recovery_tests",
+      "name": "test_wal_recovery_after_receipt_commit_before_ack_converges_once",
+      "status": "passed",
+      "time": 5.301,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_wal_receipt_recovery_tests::test_wal_recovery_after_slot_advance_finishes_acknowledgement",
+      "classname": "pg_trickle::e2e_wal_receipt_recovery_tests",
+      "name": "test_wal_recovery_after_slot_advance_finishes_acknowledgement",
+      "status": "passed",
+      "time": 5.355,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_wal_receipt_recovery_tests::test_wal_recovery_before_receipt_commit_preserves_committed_changes",
+      "classname": "pg_trickle::e2e_wal_receipt_recovery_tests",
+      "name": "test_wal_recovery_before_receipt_commit_preserves_committed_changes",
+      "status": "passed",
+      "time": 6.275,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_wal_receipt_recovery_tests::test_wal_recovery_semantic_controls_are_detected",
+      "classname": "pg_trickle::e2e_wal_receipt_recovery_tests",
+      "name": "test_wal_recovery_semantic_controls_are_detected",
+      "status": "passed",
+      "time": 22.273,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_wal_receipt_recovery_tests::test_wal_trigger_fallback_received_receipt_requires_rebaseline",
+      "classname": "pg_trickle::e2e_wal_receipt_recovery_tests",
+      "name": "test_wal_trigger_fallback_received_receipt_requires_rebaseline",
+      "status": "passed",
+      "time": 7.071,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_wal_receipt_recovery_tests::test_wal_trigger_fallback_undecoded_commit_requires_rebaseline",
+      "classname": "pg_trickle::e2e_wal_receipt_recovery_tests",
+      "name": "test_wal_trigger_fallback_undecoded_commit_requires_rebaseline",
+      "status": "passed",
+      "time": 7.076,
+      "attempts": [
+        "passed"
+      ]
+    }
+  ],
+  "started_at": "2027-01-02T14:17:02.790076+00:00",
+  "completed_at": "2027-01-02T14:18:42.306054+00:00"
+}

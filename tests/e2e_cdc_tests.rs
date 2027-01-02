@@ -243,20 +243,493 @@ async fn test_cdc_replaced_capture_function_recovers_then_resumes_differential()
         pending_barriers > 0,
         "the first consumer's recovery must preserve the barrier for its peer"
     );
+}
 
+#[cfg(not(feature = "light-e2e"))]
+#[tokio::test]
+async fn test_cdc_legacy_capture_recovery_commits_frontiers_and_resumes_differential() {
+    let db = E2eDb::new().await.with_extension().await;
+    db.execute("CREATE TABLE cdc_replaced_src (id INT PRIMARY KEY, val TEXT)")
+        .await;
+    db.execute("INSERT INTO cdc_replaced_src VALUES (1, 'initial')")
+        .await;
+    db.create_st(
+        "cdc_replaced_st",
+        "SELECT id, val FROM cdc_replaced_src",
+        "1m",
+        "DIFFERENTIAL",
+    )
+    .await;
+    db.create_st(
+        "cdc_replaced_peer",
+        "SELECT id, val FROM cdc_replaced_src",
+        "1m",
+        "DIFFERENTIAL",
+    )
+    .await;
+    db.refresh_st("cdc_replaced_st").await;
     db.refresh_st("cdc_replaced_peer").await;
-    let peer_action: String = db
+    db.execute(
+        "SELECT pgtrickle.set_orchestration_mode('public.cdc_replaced_st'::regclass, 'EXTERNAL')",
+    )
+    .await;
+    db.execute(
+        "SELECT pgtrickle.set_orchestration_mode('public.cdc_replaced_peer'::regclass, 'EXTERNAL')",
+    )
+    .await;
+
+    let source_oid = db.table_oid("cdc_replaced_src").await as i64;
+    let stable_buffer = db.change_buffer_table(source_oid).await;
+    let legacy_buffer = format!("pgtrickle_changes.changes_{source_oid}");
+    // Deliberately model a historical installation with the OID-named buffer,
+    // registry key, and no pgt_change_tracking row.
+    db.execute(&format!(
+        "CREATE TABLE {legacy_buffer} (LIKE {stable_buffer} INCLUDING ALL)"
+    ))
+    .await;
+    db.execute(&format!(
+        "INSERT INTO {legacy_buffer} SELECT * FROM {stable_buffer}"
+    ))
+    .await;
+    db.execute(&format!(
+        "UPDATE pgtrickle.pgt_change_buffers SET buffer_key = 'changes_{source_oid}' \
+         WHERE source_kind = 'BASE' AND source_id = {source_oid}"
+    ))
+    .await;
+    let stable_name: String = db
+        .query_scalar(&format!(
+            "SELECT source_stable_name FROM pgtrickle.pgt_change_tracking \
+             WHERE source_relid = {source_oid}::oid"
+        ))
+        .await;
+    let stable_truncate_trigger =
+        format!("pg_trickle_cdc_truncate_{stable_name}").replace('"', "\"\"");
+    db.execute(&format!(
+        "DELETE FROM pgtrickle.pgt_change_tracking WHERE source_relid = {source_oid}::oid"
+    ))
+    .await;
+    db.execute("SELECT pgtrickle.rebuild_cdc_triggers()").await;
+    db.execute(&format!(
+        "DROP TRIGGER \"{stable_truncate_trigger}\" ON public.cdc_replaced_src"
+    ))
+    .await;
+    db.execute(&format!(
+        "CREATE TRIGGER pg_trickle_cdc_truncate_{source_oid} AFTER TRUNCATE \
+         ON public.cdc_replaced_src FOR EACH STATEMENT \
+         EXECUTE FUNCTION pgtrickle_changes.pg_trickle_cdc_truncate_fn_{source_oid}()"
+    ))
+    .await;
+    let tracking_rows: i64 = db
+        .query_scalar(&format!(
+            "SELECT count(*) FROM pgtrickle.pgt_change_tracking WHERE source_relid = {source_oid}::oid"
+        ))
+        .await;
+    assert_eq!(tracking_rows, 0, "legacy fixture must have no tracking row");
+    let registered_buffer: String = db
+        .query_scalar(&format!(
+            "SELECT buffer_key FROM pgtrickle.pgt_change_buffers \
+             WHERE source_kind = 'BASE' AND source_id = {source_oid}"
+        ))
+        .await;
+    assert_eq!(registered_buffer, format!("changes_{source_oid}"));
+    let legacy_buffer_oid: Option<i64> = db
+        .query_scalar_opt(&format!("SELECT '{legacy_buffer}'::regclass::oid::bigint"))
+        .await;
+    assert!(
+        legacy_buffer_oid.is_some(),
+        "registered legacy buffer exists"
+    );
+    db.execute("INSERT INTO cdc_replaced_src VALUES (2, 'before protected recovery')")
+        .await;
+    let target_frontier_before: String = db
+        .query_scalar(&format!(
+            "SELECT frontier->'sources'->'{source_oid}'->>'lsn' \
+             FROM pgtrickle.pgt_stream_tables WHERE pgt_name = 'cdc_replaced_st'"
+        ))
+        .await;
+    let peer_frontier_before: String = db
+        .query_scalar(&format!(
+            "SELECT frontier->'sources'->'{source_oid}'->>'lsn' \
+             FROM pgtrickle.pgt_stream_tables WHERE pgt_name = 'cdc_replaced_peer'"
+        ))
+        .await;
+    let pending_before = |frontier: String| {
+        let pool = db.pool.clone();
+        let query = sqlx::AssertSqlSafe(format!(
+            "SELECT change_id, lsn::text, action::text, source_xid::text \
+             FROM {legacy_buffer} WHERE lsn > $1::pg_lsn ORDER BY change_id"
+        ));
+        async move {
+            sqlx::query_as::<_, (i64, String, String, Option<String>)>(query)
+                .bind(frontier)
+                .fetch_all(&pool)
+                .await
+                .unwrap()
+        }
+    };
+    let target_pending_before = pending_before(target_frontier_before.clone()).await;
+    let peer_pending_before = pending_before(peer_frontier_before.clone()).await;
+    assert!(
+        !target_pending_before.is_empty() && !peer_pending_before.is_empty(),
+        "the committed source write must remain outstanding for both consumers"
+    );
+    let pgt_id: i64 = db
         .query_scalar(
-            "SELECT h.action || '|' || h.status FROM pgtrickle.pgt_refresh_history h \
-             JOIN pgtrickle.pgt_stream_tables st USING (pgt_id) \
-             WHERE st.pgt_name = 'cdc_replaced_peer' \
-             ORDER BY h.refresh_id DESC LIMIT 1",
+            "SELECT pgt_id FROM pgtrickle.pgt_stream_tables WHERE pgt_name = 'cdc_replaced_st'",
         )
         .await;
-    assert_eq!(peer_action, "FULL|COMPLETED");
+    let peer_pgt_id: i64 = db
+        .query_scalar(
+            "SELECT pgt_id FROM pgtrickle.pgt_stream_tables WHERE pgt_name = 'cdc_replaced_peer'",
+        )
+        .await;
+    db.execute(
+        "UPDATE pgtrickle.pgt_stream_tables SET needs_reinit = TRUE \
+         WHERE pgt_name IN ('cdc_replaced_st', 'cdc_replaced_peer')",
+    )
+    .await;
+    db.execute(&format!(
+        "CREATE FUNCTION public.cdc_reinit_late_barrier() RETURNS trigger \
+         LANGUAGE plpgsql AS $$ BEGIN \
+             IF NEW.pgt_id IN ({pgt_id}, {peer_pgt_id}) AND NEW.status = 'RUNNING' THEN \
+                 PERFORM pg_catalog.set_config('pgt_pr2033.refresh_id', NEW.refresh_id::text, true); \
+                 IF NEW.pgt_id = {pgt_id} AND NEW.action IN ('FULL', 'REINITIALIZE') THEN \
+                     INSERT INTO {legacy_buffer} (lsn, action, __pgt_row_id, source_xid) \
+                     VALUES (pg_catalog.pg_current_wal_insert_lsn(), 'T', \
+                             pgtrickle.encode_row_id_v3('SYNTHETIC', ROW({source_oid}::int8)), \
+                             pg_catalog.pg_current_xact_id()::xid); \
+                 END IF; \
+             END IF; \
+             RETURN NEW; \
+         END $$"
+    ))
+    .await;
+    db.execute(
+        "CREATE TRIGGER cdc_reinit_late_barrier AFTER INSERT ON pgtrickle.pgt_refresh_history \
+         FOR EACH ROW EXECUTE FUNCTION public.cdc_reinit_late_barrier()",
+    )
+    .await;
+
+    // Hold a different checked-out backend so post-commit observations cannot
+    // reuse the recovery transaction's connection.
+    let mut observer = db.pool.acquire().await.unwrap();
+    let observer_pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(&mut *observer)
+        .await
+        .unwrap();
+    let mut recovery = db.pool.begin().await.unwrap();
+    let recovery_pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(&mut *recovery)
+        .await
+        .unwrap();
+    assert_ne!(
+        observer_pid, recovery_pid,
+        "provenance observer is independent"
+    );
+    let recovery_xid: String =
+        sqlx::query_scalar("SELECT pg_catalog.pg_current_xact_id()::xid::text")
+            .fetch_one(&mut *recovery)
+            .await
+            .unwrap();
+    sqlx::query(
+        "SELECT * FROM pgtrickle.refresh_graph_strict(\
+             ARRAY['public.cdc_replaced_st'::regclass], \
+             (SELECT graph_digest FROM pgtrickle.graph_contract(\
+                 ARRAY['public.cdc_replaced_st'::regclass])), 'ALLOW')",
+    )
+    .execute(&mut *recovery)
+    .await
+    .unwrap();
+    let recovery_refresh_id: i64 =
+        sqlx::query_scalar("SELECT current_setting('pgt_pr2033.refresh_id')::bigint")
+            .fetch_one(&mut *recovery)
+            .await
+            .unwrap();
+    let (
+        pre_action,
+        pre_status,
+        pre_visibility_xid,
+        pre_tuple_xmin,
+        pre_visible_at,
+        source_commit_at,
+    ): (
+        String,
+        String,
+        Option<String>,
+        String,
+        Option<String>,
+        Option<String>,
+    ) = sqlx::query_as(
+        "SELECT h.action, h.status, h.visibility_xid::text, h.xmin::text, \
+                h.visible_at::text, h.source_commit_at::text \
+         FROM pgtrickle.pgt_refresh_history h WHERE h.refresh_id = $1 AND h.pgt_id = $2",
+    )
+    .bind(recovery_refresh_id)
+    .bind(pgt_id)
+    .fetch_one(&mut *recovery)
+    .await
+    .unwrap();
+    assert_eq!(pre_action, "REINITIALIZE");
+    assert_eq!(pre_status, "COMPLETED");
+    assert_eq!(pre_visibility_xid.as_deref(), Some(recovery_xid.as_str()));
+    assert!(pre_visible_at.is_none(), "visibility settles after commit");
+    assert!(
+        source_commit_at.is_some(),
+        "the committed source CDC obligation makes this recovery eligible for visibility settlement"
+    );
+    // The history trigger emits a valid T row after the graph has fixed its
+    // immutable source cut, in the same recovery transaction.
+    let recovery_markers: Vec<(i64, String)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        "SELECT change_id, lsn::text FROM {legacy_buffer} \
+         WHERE action = 'T' AND source_xid = $1::xid ORDER BY change_id"
+    )))
+    .bind(&recovery_xid)
+    .fetch_all(&mut *recovery)
+    .await
+    .unwrap();
+    assert_eq!(
+        recovery_markers.len(),
+        1,
+        "one exact recovery marker exists"
+    );
+    let (marker_change_id, same_transaction_barrier) = recovery_markers[0].clone();
+    recovery.commit().await.unwrap();
+
+    let action: String = sqlx::query_scalar(
+        "SELECT action || '|' || status FROM pgtrickle.pgt_refresh_history WHERE refresh_id = $1",
+    )
+    .bind(recovery_refresh_id)
+    .fetch_one(&db.pool)
+    .await
+    .unwrap();
+    assert_eq!(action, "REINITIALIZE|COMPLETED");
+    let (effective_mode, needs_reinit): (String, bool) = sqlx::query_as(
+        "SELECT effective_refresh_mode, needs_reinit \
+         FROM pgtrickle.pgt_stream_tables WHERE pgt_name = 'cdc_replaced_st'",
+    )
+    .fetch_one(&db.pool)
+    .await
+    .unwrap();
+    assert_eq!(effective_mode, "FULL");
+    assert!(!needs_reinit);
+    let (tick_watermark, stored_frontier): (String, String) = sqlx::query_as(
+        "SELECT h.tick_watermark_lsn::text, \
+                st.frontier->'sources'->($1::oid::text)->>'lsn' \
+         FROM pgtrickle.pgt_refresh_history h JOIN pgtrickle.pgt_stream_tables st USING (pgt_id) \
+         WHERE h.refresh_id = $2",
+    )
+    .bind(source_oid)
+    .bind(recovery_refresh_id)
+    .fetch_one(&db.pool)
+    .await
+    .unwrap();
+    let settled = db
+        .wait_for_condition(
+            "scheduler settles the exact protected recovery history row",
+            &format!(
+                "SELECT EXISTS (SELECT 1 FROM pgtrickle.pgt_refresh_history \
+                 WHERE refresh_id = {recovery_refresh_id} AND action = 'REINITIALIZE' \
+                   AND status = 'COMPLETED' AND visible_at IS NOT NULL \
+                   AND visibility_xid = '{recovery_xid}'::xid \
+                   AND xmin::text <> '{pre_tuple_xmin}')"
+            ),
+            std::time::Duration::from_secs(20),
+            std::time::Duration::from_millis(50),
+        )
+        .await;
+    assert!(
+        settled,
+        "periodic metadata maintenance must settle the recovery row"
+    );
+    let (post_action, post_status, post_visibility_xid, post_tuple_xmin, post_visible_at): (
+        String,
+        String,
+        Option<String>,
+        String,
+        Option<String>,
+    ) = sqlx::query_as(
+        "SELECT action, status, visibility_xid::text, xmin::text, visible_at::text \
+         FROM pgtrickle.pgt_refresh_history WHERE refresh_id = $1 AND pgt_id = $2",
+    )
+    .bind(recovery_refresh_id)
+    .bind(pgt_id)
+    .fetch_one(&mut *observer)
+    .await
+    .unwrap();
+    assert_eq!(post_action, "REINITIALIZE");
+    assert_eq!(post_status, "COMPLETED");
+    assert_eq!(post_visibility_xid.as_deref(), Some(recovery_xid.as_str()));
+    assert!(post_visible_at.is_some());
+    assert_ne!(
+        post_tuple_xmin, pre_tuple_xmin,
+        "settlement created a later tuple version"
+    );
+    let result_rows: Vec<(i32, String)> =
+        sqlx::query_as("SELECT id, val FROM cdc_replaced_st ORDER BY id")
+            .fetch_all(&db.pool)
+            .await
+            .unwrap();
+    eprintln!(
+        "pgt_pr2033_recovery_observation source_oid={source_oid} recovery_xid={recovery_xid} refresh_id={recovery_refresh_id} marker_change_id={marker_change_id} marker_lsn={same_transaction_barrier} marker_xid={recovery_xid} graph_bound={tick_watermark} target_frontier_before={target_frontier_before} target_pending_before={target_pending_before:?} peer_frontier_before={peer_frontier_before} peer_pending_before={peer_pending_before:?} stored_frontier={stored_frontier} visibility_xid={post_visibility_xid:?} tuple_xmin_before={pre_tuple_xmin} tuple_xmin_after={post_tuple_xmin} visible_at={post_visible_at:?} effective_mode={effective_mode} needs_reinit={needs_reinit} result_rows={result_rows:?} observer_pid={observer_pid} recovery_pid={recovery_pid}"
+    );
+    let marker_above_graph_cut: bool = sqlx::query_scalar("SELECT $1::pg_lsn > $2::pg_lsn")
+        .bind(&same_transaction_barrier)
+        .bind(&tick_watermark)
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
+    assert!(
+        marker_above_graph_cut,
+        "same-transaction recovery marker must be above the immutable graph cut"
+    );
+    let covers_recovery_barrier: bool = sqlx::query_scalar("SELECT $1::pg_lsn >= $2::pg_lsn")
+        .bind(&stored_frontier)
+        .bind(&same_transaction_barrier)
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
+    assert!(
+        covers_recovery_barrier,
+        "durable frontier covers the same-transaction barrier"
+    );
+    let mut expected_peer_obligations = peer_pending_before.clone();
+    expected_peer_obligations.push((
+        marker_change_id,
+        same_transaction_barrier.clone(),
+        "T".to_owned(),
+        Some(recovery_xid.clone()),
+    ));
+    expected_peer_obligations.sort_by_key(|row| row.0);
+    let expected_peer_ids: Vec<i64> = expected_peer_obligations.iter().map(|row| row.0).collect();
+    let retained_peer_obligations: Vec<(i64, String, String, Option<String>)> =
+        sqlx::query_as(sqlx::AssertSqlSafe(format!(
+            "SELECT change_id, lsn::text, action::text, source_xid::text FROM {legacy_buffer} \
+             WHERE change_id = ANY($1::bigint[]) ORDER BY change_id"
+        )))
+        .bind(&expected_peer_ids)
+        .fetch_all(&db.pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        retained_peer_obligations, expected_peer_obligations,
+        "the lagging peer retains every exact pre-recovery CDC row and the recovery marker"
+    );
+    let peer_frontier_after: String = db
+        .query_scalar(&format!(
+            "SELECT frontier->'sources'->'{source_oid}'->>'lsn' \
+             FROM pgtrickle.pgt_stream_tables WHERE pgt_name = 'cdc_replaced_peer'"
+        ))
+        .await;
+    assert_eq!(
+        peer_frontier_after, peer_frontier_before,
+        "recovering one consumer must not advance its peer's frontier"
+    );
+    let peer_needs_reinit: bool = db
+        .query_scalar(
+            "SELECT needs_reinit FROM pgtrickle.pgt_stream_tables \
+             WHERE pgt_name = 'cdc_replaced_peer'",
+        )
+        .await;
+    assert!(
+        peer_needs_reinit,
+        "recovering one consumer must leave the peer's recovery state unchanged"
+    );
+    db.assert_st_matches_query(
+        "public.cdc_replaced_st",
+        "SELECT id, val FROM cdc_replaced_src",
+    )
+    .await;
+    let pending_recovery_barrier: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "SELECT count(*) FROM {legacy_buffer} \
+         WHERE action = 'T' AND source_xid = $1::xid AND lsn = $2::pg_lsn"
+    )))
+    .bind(&recovery_xid)
+    .bind(&same_transaction_barrier)
+    .fetch_one(&db.pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        pending_recovery_barrier, 1,
+        "the first consumer's recovery must preserve its exact barrier for its peer"
+    );
+
+    let mut peer_recovery = db.pool.begin().await.unwrap();
+    sqlx::query(
+        "SELECT * FROM pgtrickle.refresh_graph_strict(\
+             ARRAY['public.cdc_replaced_peer'::regclass], \
+             (SELECT graph_digest FROM pgtrickle.graph_contract(\
+                 ARRAY['public.cdc_replaced_peer'::regclass])), 'ALLOW')",
+    )
+    .execute(&mut *peer_recovery)
+    .await
+    .unwrap();
+    let peer_refresh_id: i64 =
+        sqlx::query_scalar("SELECT current_setting('pgt_pr2033.refresh_id')::bigint")
+            .fetch_one(&mut *peer_recovery)
+            .await
+            .unwrap();
+    let peer_action: String = sqlx::query_scalar(
+        "SELECT action || '|' || status FROM pgtrickle.pgt_refresh_history \
+         WHERE refresh_id = $1 AND pgt_id = $2",
+    )
+    .bind(peer_refresh_id)
+    .bind(peer_pgt_id)
+    .fetch_one(&mut *peer_recovery)
+    .await
+    .unwrap();
+    assert_eq!(peer_action, "REINITIALIZE|COMPLETED");
+    peer_recovery.commit().await.unwrap();
     e2e::oracle::assert_effective_refresh_mode(&db, "cdc_replaced_peer", "FULL")
         .await
         .unwrap();
+    let peer_stored_frontier: String = db
+        .query_scalar(&format!(
+            "SELECT frontier->'sources'->'{source_oid}'->>'lsn' \
+             FROM pgtrickle.pgt_stream_tables WHERE pgt_name = 'cdc_replaced_peer'"
+        ))
+        .await;
+    let peer_covers_recovery_barrier: bool = sqlx::query_scalar("SELECT $1::pg_lsn >= $2::pg_lsn")
+        .bind(&peer_stored_frontier)
+        .bind(&same_transaction_barrier)
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
+    assert!(
+        peer_covers_recovery_barrier,
+        "the peer's committed recovery frontier covers the preserved barrier"
+    );
+    let (peer_effective_mode, peer_needs_reinit_after): (String, bool) = sqlx::query_as(
+        "SELECT effective_refresh_mode, needs_reinit FROM pgtrickle.pgt_stream_tables \
+             WHERE pgt_name = 'cdc_replaced_peer'",
+    )
+    .fetch_one(&db.pool)
+    .await
+    .unwrap();
+    assert_eq!(peer_effective_mode, "FULL");
+    assert!(!peer_needs_reinit_after);
+    let retained_after_peer_recovery: Vec<i64> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "SELECT change_id FROM {legacy_buffer} WHERE change_id = ANY($1::bigint[]) ORDER BY change_id"
+    )))
+    .bind(&expected_peer_ids)
+    .fetch_all(&db.pool)
+    .await
+    .unwrap();
+    assert!(
+        retained_after_peer_recovery.is_empty(),
+        "shared buffer cleanup may remove these CDC rows after both consumers advance"
+    );
+    let peer_result_rows: Vec<(i32, String)> =
+        sqlx::query_as("SELECT id, val FROM cdc_replaced_peer ORDER BY id")
+            .fetch_all(&db.pool)
+            .await
+            .unwrap();
+    assert_eq!(
+        peer_result_rows,
+        vec![
+            (1, "initial".to_owned()),
+            (2, "before protected recovery".to_owned())
+        ]
+    );
     db.assert_st_matches_query(
         "public.cdc_replaced_peer",
         "SELECT id, val FROM cdc_replaced_src",
@@ -265,17 +738,41 @@ async fn test_cdc_replaced_capture_function_recovers_then_resumes_differential()
 
     db.execute("INSERT INTO cdc_replaced_src VALUES (3, 'captured after rebuild')")
         .await;
+    let mut differential_refresh_ids = Vec::new();
     for st_name in ["cdc_replaced_st", "cdc_replaced_peer"] {
-        db.refresh_st(st_name).await;
-        let action: String = db
-            .query_scalar(&format!(
-                "SELECT action FROM pgtrickle.pgt_refresh_history h \
-                 JOIN pgtrickle.pgt_stream_tables st USING (pgt_id) \
-                 WHERE st.pgt_name = '{st_name}' \
-                 ORDER BY h.refresh_id DESC LIMIT 1"
-            ))
-            .await;
+        let stream_table_id = if st_name == "cdc_replaced_st" {
+            pgt_id
+        } else {
+            peer_pgt_id
+        };
+        let mut differential = db.pool.begin().await.unwrap();
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "SELECT * FROM pgtrickle.refresh_graph_strict(\
+                 ARRAY['public.{st_name}'::regclass], \
+                 (SELECT graph_digest FROM pgtrickle.graph_contract(\
+                     ARRAY['public.{st_name}'::regclass])), 'ALLOW')"
+        )))
+        .execute(&mut *differential)
+        .await
+        .unwrap();
+        let refresh_id: i64 =
+            sqlx::query_scalar("SELECT current_setting('pgt_pr2033.refresh_id')::bigint")
+                .fetch_one(&mut *differential)
+                .await
+                .unwrap();
+        let (action, status): (String, String) = sqlx::query_as(
+            "SELECT action, status FROM pgtrickle.pgt_refresh_history \
+             WHERE refresh_id = $1 AND pgt_id = $2",
+        )
+        .bind(refresh_id)
+        .bind(stream_table_id)
+        .fetch_one(&mut *differential)
+        .await
+        .unwrap();
         assert_eq!(action, "DIFFERENTIAL");
+        assert_eq!(status, "COMPLETED");
+        differential.commit().await.unwrap();
+        differential_refresh_ids.push((st_name, refresh_id));
         e2e::oracle::assert_effective_refresh_mode(&db, st_name, "DIFFERENTIAL")
             .await
             .unwrap();
@@ -285,6 +782,35 @@ async fn test_cdc_replaced_capture_function_recovers_then_resumes_differential()
         )
         .await;
     }
+    let differential_result_rows: Vec<(i32, String)> =
+        sqlx::query_as("SELECT id, val FROM cdc_replaced_st ORDER BY id")
+            .fetch_all(&db.pool)
+            .await
+            .unwrap();
+    assert_eq!(
+        differential_result_rows,
+        vec![
+            (1, "initial".to_owned()),
+            (2, "before protected recovery".to_owned()),
+            (3, "captured after rebuild".to_owned())
+        ]
+    );
+    let peer_differential_result_rows: Vec<(i32, String)> =
+        sqlx::query_as("SELECT id, val FROM cdc_replaced_peer ORDER BY id")
+            .fetch_all(&db.pool)
+            .await
+            .unwrap();
+    assert_eq!(peer_differential_result_rows, differential_result_rows);
+    db.execute("DROP TRIGGER cdc_reinit_late_barrier ON pgtrickle.pgt_refresh_history")
+        .await;
+    db.execute("DROP FUNCTION public.cdc_reinit_late_barrier()")
+        .await;
+    eprintln!(
+        "pgt_pr2033_peer_observation refresh_id={peer_refresh_id} action={peer_action} frontier_before={peer_frontier_before} frontier_after_target_recovery={peer_frontier_after} frontier_after_peer_recovery={peer_stored_frontier} effective_mode={peer_effective_mode} needs_reinit_after_peer_recovery={peer_needs_reinit_after} peer_pending_before={peer_pending_before:?} retained_after_target_recovery={retained_peer_obligations:?} retained_after_peer_recovery={retained_after_peer_recovery:?} result_rows={peer_result_rows:?}"
+    );
+    eprintln!(
+        "pgt_pr2033_differential_observation refresh_ids={differential_refresh_ids:?} target_result_rows={differential_result_rows:?} peer_result_rows={peer_differential_result_rows:?}"
+    );
 }
 
 #[tokio::test]

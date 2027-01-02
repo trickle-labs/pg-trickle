@@ -1,0 +1,118 @@
+{
+  "schema": "pg-trickle-test-invocation-v1",
+  "invocation_id": "0009-shard-2-isolated-e2e_shadow_lifecycle_tests-e7b04855",
+  "seq": 9,
+  "label": "shard-2-isolated-e2e_shadow_lifecycle_tests",
+  "runner": "nextest",
+  "run_id": "53296555139",
+  "run_attempt": "1",
+  "commit_sha": "ed45249af8a41e6d2642ac360d453bd66964468e",
+  "job_name": "e2e-sensitive-gate",
+  "command": [
+    "cargo",
+    "nextest",
+    "run",
+    "--profile",
+    "ci",
+    "--test",
+    "e2e_shadow_lifecycle_tests",
+    "--test-threads",
+    "1",
+    "--retries",
+    "0",
+    "-E",
+    "not test(/^e2e::oracle::/) & not test(/^dvm_fuzz::/)"
+  ],
+  "exit_code": 0,
+  "status": "ok",
+  "error": null,
+  "expected_targets": [],
+  "expected_cases": [],
+  "missing_expected_cases": [],
+  "allow_zero_tests": false,
+  "attempt": 1,
+  "junit_file": "0009-shard-2-isolated-e2e_shadow_lifecycle_tests-e7b04855.junit.xml",
+  "junit_sha256": "8c6423c87b365194efb8b411b3d1a58a0d9d5efa572777802d00763b8c29ae2a",
+  "counts": {
+    "tests": 7,
+    "passed": 7,
+    "failed": 0,
+    "errors": 0,
+    "skipped": 0,
+    "flaky_reruns": 0
+  },
+  "observed_cases": [
+    {
+      "id": "e2e_shadow_lifecycle_tests::test_shadow_lifecycle_cancel_shadow_refresh_api_and_authorization",
+      "classname": "pg_trickle::e2e_shadow_lifecycle_tests",
+      "name": "test_shadow_lifecycle_cancel_shadow_refresh_api_and_authorization",
+      "status": "passed",
+      "time": 3.655,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_shadow_lifecycle_tests::test_shadow_lifecycle_drop_st_survives_and_reaper_cleans_abandoned_and_respects_lock",
+      "classname": "pg_trickle::e2e_shadow_lifecycle_tests",
+      "name": "test_shadow_lifecycle_drop_st_survives_and_reaper_cleans_abandoned_and_respects_lock",
+      "status": "passed",
+      "time": 33.768,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_shadow_lifecycle_tests::test_shadow_lifecycle_pin_blocks_partitioned_buffer_gc",
+      "classname": "pg_trickle::e2e_shadow_lifecycle_tests",
+      "name": "test_shadow_lifecycle_pin_blocks_partitioned_buffer_gc",
+      "status": "passed",
+      "time": 3.116,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_shadow_lifecycle_tests::test_shadow_lifecycle_pin_blocks_sibling_gc_and_compaction",
+      "classname": "pg_trickle::e2e_shadow_lifecycle_tests",
+      "name": "test_shadow_lifecycle_pin_blocks_sibling_gc_and_compaction",
+      "status": "passed",
+      "time": 3.336,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_shadow_lifecycle_tests::test_shadow_lifecycle_pin_blocks_skip_changes_and_upstream_st_buffer",
+      "classname": "pg_trickle::e2e_shadow_lifecycle_tests",
+      "name": "test_shadow_lifecycle_pin_blocks_skip_changes_and_upstream_st_buffer",
+      "status": "passed",
+      "time": 3.931,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_shadow_lifecycle_tests::test_shadow_lifecycle_retention_lock_serialization_blocks_concurrent_gc",
+      "classname": "pg_trickle::e2e_shadow_lifecycle_tests",
+      "name": "test_shadow_lifecycle_retention_lock_serialization_blocks_concurrent_gc",
+      "status": "passed",
+      "time": 3.189,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_shadow_lifecycle_tests::test_shadow_lifecycle_schema_privileges_and_gucs",
+      "classname": "pg_trickle::e2e_shadow_lifecycle_tests",
+      "name": "test_shadow_lifecycle_schema_privileges_and_gucs",
+      "status": "passed",
+      "time": 2.942,
+      "attempts": [
+        "passed"
+      ]
+    }
+  ],
+  "started_at": "2027-01-02T13:22:36.512555+00:00",
+  "completed_at": "2027-01-02T13:23:34.878001+00:00"
+}
