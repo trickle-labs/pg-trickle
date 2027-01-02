@@ -6,6 +6,7 @@ import re
 
 import check_ann_release_payload
 import release_qualification_plan
+import timescaledb_compatibility
 import v0_108_3_release_gate as prior
 
 
@@ -456,6 +457,7 @@ def check_timescaledb_contract(contract: dict) -> None:
     workflow = (prior.ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8")
     dockerfile = (prior.ROOT / "tests/Dockerfile.release-e2e").read_text(encoding="utf-8")
     version = "2.32.3"
+    configuration_id = "timescaledb-pg18.7-2.32.3"
     suite = suites.get(f"timescaledb-{version}", {})
     cases = suite.get("required_cases", [])
     prior.shared.require(
@@ -473,17 +475,21 @@ def check_timescaledb_contract(contract: dict) -> None:
         f"timescaledb {version} must run every required safety case against the candidate package",
     )
     prior.shared.require(
-        "PGS_E2E_BASE_IMAGE=pg_trickle_release_candidate:local tests/build_e2e_timescaledb_image.sh"
-        in workflow
-        and f'timescaledb_version: "{version}"' in workflow,
+        f"compatibility_configuration_id: {configuration_id}" in workflow
+        and 'PGS_E2E_BASE_IMAGE=pg_trickle_release_candidate:local tests/build_e2e_timescaledb_image.sh \\\n              "${{ matrix.compatibility_configuration_id }}"' in workflow,
         f"timescaledb {version} image must derive from the candidate package",
     )
     check_timescaledb_runtime_base(workflow, dockerfile)
 
 
 def check_timescaledb_runtime_base(workflow: str, dockerfile: str) -> None:
+    configuration = timescaledb_compatibility.configuration(
+        timescaledb_compatibility.load_matrix(), "timescaledb-pg18.7-2.32.3"
+    )
     prior.shared.require(
-        'if [[ "${{ matrix.image_mode }}" == "timescaledb" ]]; then\n            POSTGRES_BASE_IMAGE=postgres:18.7\n          fi' in workflow
+        configuration["postgres_version"] == "18.7"
+        and configuration["timescaledb_version"] == "2.32.3"
+        and 'POSTGRES_BASE_IMAGE="$(python3 scripts/timescaledb_compatibility.py show \\\n              "${{ matrix.compatibility_configuration_id }}" base_image)"' in workflow
         and '--build-arg "POSTGRES_BASE_IMAGE=${POSTGRES_BASE_IMAGE}"' in workflow
         and "ARG POSTGRES_BASE_IMAGE=postgres:18.6\nFROM ${POSTGRES_BASE_IMAGE}" in dockerfile,
         "TimescaleDB qualification must use a PostgreSQL 18.7 candidate image",

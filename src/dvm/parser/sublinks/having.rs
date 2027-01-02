@@ -13,6 +13,22 @@ use super::*;
 /// generated Filter SQL references the already-computed column instead of trying to
 /// re-invoke the aggregate function.
 pub(crate) fn rewrite_having_expr(expr: &Expr, aggregates: &[AggExpr]) -> Expr {
+    rewrite_having_with_groups(expr, aggregates, &HashMap::new())
+}
+
+pub(super) fn rewrite_having_with_groups(
+    expr: &Expr,
+    aggregates: &[AggExpr],
+    groups: &HashMap<String, String>,
+) -> Expr {
+    if !groups.is_empty()
+        && let Some(alias) = groups.get(&expr.to_sql())
+    {
+        return Expr::ColumnRef {
+            table_alias: None,
+            column_name: alias.clone(),
+        };
+    }
     match expr {
         Expr::FuncCall { func_name, args } => {
             let name_lower = func_name.to_lowercase();
@@ -56,14 +72,14 @@ pub(crate) fn rewrite_having_expr(expr: &Expr, aggregates: &[AggExpr]) -> Expr {
                 func_name: func_name.clone(),
                 args: args
                     .iter()
-                    .map(|a| rewrite_having_expr(a, aggregates))
+                    .map(|a| rewrite_having_with_groups(a, aggregates, groups))
                     .collect(),
             }
         }
         Expr::BinaryOp { op, left, right } => Expr::BinaryOp {
             op: op.clone(),
-            left: Box::new(rewrite_having_expr(left, aggregates)),
-            right: Box::new(rewrite_having_expr(right, aggregates)),
+            left: Box::new(rewrite_having_with_groups(left, aggregates, groups)),
+            right: Box::new(rewrite_having_with_groups(right, aggregates, groups)),
         },
         _ => expr.clone(),
     }

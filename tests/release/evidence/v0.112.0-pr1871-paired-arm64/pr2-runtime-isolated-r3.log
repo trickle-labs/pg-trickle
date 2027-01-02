@@ -1,0 +1,47 @@
+Full E2E run id: full-e2e-16549-1798377316
+warning: pgrx-pg-sys@0.18.0: In file included from /private/tmp/pg-trickle3-pr1871/target/debug/build/pgrx-pg-sys/709c2c67096657d0/out/pgrx-cshim.c:15:
+warning: pgrx-pg-sys@0.18.0: In file included from /private/tmp/pg-trickle3-pr1871/target/debug/build/pgrx-pg-sys/709c2c67096657d0/out/pgrx-cshim-static-pg18.c:1:
+warning: pgrx-pg-sys@0.18.0: In file included from /private/tmp/pg-trickle3-pr1871/vendor/pgrx-pg-sys/include/pg18.h:14:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/funcapi.h:21:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/executor/executor.h:17:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/executor/execdesc.h:18:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/nodes/execnodes.h:32:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/access/tupconvert.h:20:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/executor/tuptable.h:18:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/access/htup_details.h:21:
+warning: pgrx-pg-sys@0.18.0: /opt/homebrew/include/postgresql@18/server/storage/bufpage.h:329:44: warning: unused parameter 'page' [-Wunused-parameter]
+warning: pgrx-pg-sys@0.18.0:   329 | PageValidateSpecialPointer(const PageData *page)
+warning: pgrx-pg-sys@0.18.0:       |                                            ^
+warning: pgrx-pg-sys@0.18.0: In file included from /private/tmp/pg-trickle3-pr1871/target/debug/build/pgrx-pg-sys/709c2c67096657d0/out/pgrx-cshim.c:15:
+warning: pgrx-pg-sys@0.18.0: In file included from /private/tmp/pg-trickle3-pr1871/target/debug/build/pgrx-pg-sys/709c2c67096657d0/out/pgrx-cshim-static-pg18.c:1:
+warning: pgrx-pg-sys@0.18.0: In file included from /private/tmp/pg-trickle3-pr1871/vendor/pgrx-pg-sys/include/pg18.h:14:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/funcapi.h:21:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/executor/executor.h:17:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/executor/execdesc.h:18:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/nodes/execnodes.h:35:
+warning: pgrx-pg-sys@0.18.0: /opt/homebrew/include/postgresql@18/server/lib/ilist.h:537:29: warning: unused parameter 'head' [-Wunused-parameter]
+warning: pgrx-pg-sys@0.18.0:   537 | dlist_next_node(dlist_head *head, dlist_node *node)
+warning: pgrx-pg-sys@0.18.0:       |                             ^
+warning: pgrx-pg-sys@0.18.0: /opt/homebrew/include/postgresql@18/server/lib/ilist.h:547:29: warning: unused parameter 'head' [-Wunused-parameter]
+warning: pgrx-pg-sys@0.18.0:   547 | dlist_prev_node(dlist_head *head, dlist_node *node)
+warning: pgrx-pg-sys@0.18.0:       |                             ^
+warning: pgrx-pg-sys@0.18.0: /opt/homebrew/include/postgresql@18/server/lib/ilist.h:1054:29: warning: unused parameter 'head' [-Wunused-parameter]
+warning: pgrx-pg-sys@0.18.0:  1054 | slist_next_node(slist_head *head, slist_node *node)
+warning: pgrx-pg-sys@0.18.0:       |                             ^
+warning: pgrx-pg-sys@0.18.0: In file included from /private/tmp/pg-trickle3-pr1871/target/debug/build/pgrx-pg-sys/709c2c67096657d0/out/pgrx-cshim.c:15:
+warning: pgrx-pg-sys@0.18.0: In file included from /private/tmp/pg-trickle3-pr1871/target/debug/build/pgrx-pg-sys/709c2c67096657d0/out/pgrx-cshim-static-pg18.c:1:
+warning: pgrx-pg-sys@0.18.0: In file included from /private/tmp/pg-trickle3-pr1871/vendor/pgrx-pg-sys/include/pg18.h:25:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/access/heapam.h:23:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/access/tableam.h:24:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/storage/read_stream.h:17:
+warning: pgrx-pg-sys@0.18.0: /opt/homebrew/include/postgresql@18/server/storage/bufmgr.h:406:26: warning: unused parameter 'buffer' [-Wunused-parameter]
+warning: pgrx-pg-sys@0.18.0:   406 | BufferGetPageSize(Buffer buffer)
+warning: pgrx-pg-sys@0.18.0:       |                          ^
+warning: pgrx-pg-sys@0.18.0: 5 warnings generated.
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.21s
+────────────
+ Nextest run ID 67c3c58e-9fa6-46d2-87ed-1ca6e0b38b5b with nextest profile: default
+    Starting 1 test across 1 binary (15 tests skipped)
+        PASS [   3.629s] (1/1) pg_trickle::e2e_timescaledb_tests test_timescaledb_chunk_rollover_ingest_refresh_smoke
+────────────
+     Summary [   3.629s] 1 test run: 1 passed, 15 skipped

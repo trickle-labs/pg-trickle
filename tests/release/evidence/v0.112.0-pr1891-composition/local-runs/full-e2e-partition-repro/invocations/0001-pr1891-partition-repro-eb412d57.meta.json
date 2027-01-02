@@ -1,0 +1,56 @@
+{
+  "schema": "pg-trickle-test-invocation-v1",
+  "invocation_id": "0001-pr1891-partition-repro-eb412d57",
+  "seq": 1,
+  "label": "pr1891-partition-repro",
+  "runner": "nextest",
+  "run_id": "full-e2e-partition-repro-20261229",
+  "run_attempt": "1",
+  "commit_sha": "6f96304c587dbd20993da9282a9b76004e01213f",
+  "job_name": "pr1891-partition-repro",
+  "command": [
+    "cargo",
+    "nextest",
+    "run",
+    "--profile",
+    "ci",
+    "--test",
+    "e2e_partition_tests",
+    "test_partitioned_st_hash_custom_modulus",
+    "--retries",
+    "0",
+    "--no-fail-fast"
+  ],
+  "exit_code": 0,
+  "status": "ok",
+  "error": null,
+  "expected_targets": [],
+  "expected_cases": [],
+  "missing_expected_cases": [],
+  "allow_zero_tests": false,
+  "attempt": 1,
+  "junit_file": "0001-pr1891-partition-repro-eb412d57.junit.xml",
+  "junit_sha256": "920ead09447b33fa3968d11154a9b8cd97624d8dd1479d0f6d21199df241452c",
+  "counts": {
+    "tests": 1,
+    "passed": 1,
+    "failed": 0,
+    "errors": 0,
+    "skipped": 0,
+    "flaky_reruns": 0
+  },
+  "observed_cases": [
+    {
+      "id": "e2e_partition_tests::test_partitioned_st_hash_custom_modulus",
+      "classname": "pg_trickle::e2e_partition_tests",
+      "name": "test_partitioned_st_hash_custom_modulus",
+      "status": "passed",
+      "time": 5.073,
+      "attempts": [
+        "passed"
+      ]
+    }
+  ],
+  "started_at": "2026-12-29T04:40:15.644738+00:00",
+  "completed_at": "2026-12-29T04:40:46.352840+00:00"
+}

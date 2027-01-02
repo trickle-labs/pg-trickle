@@ -120,13 +120,19 @@ rules:
       # IMPORTANT: Semgrep's Rust AST does not support matching attribute annotations
       # (#[test], #[cfg(test)]) combined with fn/mod declarations in pattern-not-inside.
       # The reliable approach is to match the *named* test module bodies directly.
-      # All test modules in this codebase use the well-known names `tests` or `pg_tests`.
+      # Test modules use the names `tests`, `pg_tests`, or `unit_tests`.
+      # `unit_tests` is used for #[cfg(test)] Rust-only modules when pgrx's
+      # #[pg_schema] module must use the schema name `tests`.
       - pattern-not-inside: |
           mod tests {
             ...
           }
       - pattern-not-inside: |
           mod pg_tests {
+            ...
+          }
+      - pattern-not-inside: |
+          mod unit_tests {
             ...
           }
     paths:

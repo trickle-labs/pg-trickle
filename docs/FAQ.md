@@ -2724,10 +2724,9 @@ missing and the test binary aborts:
 dyld[66617]: symbol not found in flat namespace '_CacheMemoryContext'
 ```
 
-**Use `just test-unit`** — it automatically detects macOS 26+ and injects a
-stub library (`libpg_stub.dylib`) via `DYLD_INSERT_LIBRARIES`. The stub
-provides NULL/no-op definitions for the ~28 PostgreSQL symbols; they are never
-called during unit tests (pure Rust logic only).
+Run `just test-unit`. Its wrapper preloads `libpg_stub.dylib` on macOS
+and `libpg_stub.so` on Linux so the standalone test binary can resolve
+PostgreSQL symbols.
 
 This does **not** affect integration tests, E2E tests, `just lint`,
 `just build`, or the extension running inside PostgreSQL.

@@ -23,6 +23,8 @@
 //! }
 //! ```
 
+use testcontainers::core::{WaitFor, wait::LogWaitStrategy};
+
 // ── Light-E2E feature gate ─────────────────────────────────────────────
 // When the `light-e2e` feature is active, use the lightweight harness that
 // bind-mounts `cargo pgrx package` output into a stock PostgreSQL container.
@@ -31,8 +33,12 @@ mod light;
 #[cfg(feature = "light-e2e")]
 pub use light::E2eDb;
 
+#[cfg_attr(feature = "light-e2e", allow(dead_code))]
+#[path = "../common/e2e_image.rs"]
+pub mod image;
 pub mod oracle;
 pub mod property_support;
+pub mod timescaledb;
 
 // ── Full E2E harness (default) ─────────────────────────────────────────
 use sqlx::PgPool;
@@ -46,14 +52,19 @@ use std::sync::{
 #[cfg(not(feature = "light-e2e"))]
 use testcontainers::{
     ContainerAsync, ContainerRequest, GenericImage, ImageExt,
-    core::{IntoContainerPort, Mount, WaitFor, error::TestcontainersError},
+    core::{IntoContainerPort, Mount, error::TestcontainersError},
     runners::AsyncRunner,
 };
 
-#[cfg(not(feature = "light-e2e"))]
-const IMAGE_NAME: &str = "pg_trickle_e2e";
-#[cfg(not(feature = "light-e2e"))]
-const IMAGE_TAG: &str = "latest";
+const POSTGRES_INIT_COMPLETE_LOG: &str = "PostgreSQL init process complete; ready for start up.";
+
+// The ordinary ready log can come from the temporary initdb postmaster.
+pub(crate) fn postgres_ready_wait() -> WaitFor {
+    WaitFor::log(LogWaitStrategy::stdout_or_stderr(
+        POSTGRES_INIT_COMPLETE_LOG,
+    ))
+}
+
 #[cfg(not(feature = "light-e2e"))]
 static SHARED_DB_COUNTER: AtomicUsize = AtomicUsize::new(1);
 #[cfg(not(feature = "light-e2e"))]
@@ -186,21 +197,6 @@ async fn drop_database_if_exists(admin_cs: &str, db_name: &str) {
 }
 
 #[cfg(not(feature = "light-e2e"))]
-fn e2e_image() -> (String, String) {
-    match std::env::var("PGS_E2E_IMAGE") {
-        Ok(val) if !val.is_empty() => {
-            // Split "name:tag" — default to "latest" if no colon
-            if let Some((name, tag)) = val.split_once(':') {
-                (name.to_string(), tag.to_string())
-            } else {
-                (val, "latest".to_string())
-            }
-        }
-        _ => (IMAGE_NAME.to_string(), IMAGE_TAG.to_string()),
-    }
-}
-
-#[cfg(not(feature = "light-e2e"))]
 fn coverage_mount() -> Option<Mount> {
     match std::env::var("PGS_E2E_COVERAGE_DIR") {
         Ok(dir) if !dir.is_empty() => Some(Mount::bind_mount(dir, "/coverage")),
@@ -298,6 +294,12 @@ async fn assert_docker_image_exists(name: &str, tag: &str) {
         .output()
         .await
         .expect("Failed to run `docker image ls` — is Docker running?");
+    assert!(
+        output.status.success(),
+        "Failed to list Docker image {name}:{tag} ({}): {}",
+        output.status,
+        String::from_utf8_lossy(&output.stderr)
+    );
     let found = std::str::from_utf8(&output.stdout)
         .unwrap_or("")
         .lines()
@@ -312,14 +314,36 @@ async fn assert_docker_image_exists(name: &str, tag: &str) {
     }
 }
 
+// Keep the first testcontainers error intact, including nested Docker response details.
+pub(super) fn container_start_error(context: &str, detail: &str) -> String {
+    let lower = detail.to_ascii_lowercase();
+    let hint = if lower.contains("failed to bind host port")
+        || lower.contains("port is already allocated")
+        || lower.contains("ports are not available")
+        || (lower.contains("listen tcp") && lower.contains("bind: address already in use"))
+    {
+        "Docker could not publish the host port. Check Docker port mappings and host listeners."
+    } else if lower.contains("no such image") || lower.contains("manifest unknown") {
+        "Docker image missing. Check the selected image name and tag."
+    } else {
+        "Container startup failed."
+    };
+    format!("{context}: {hint}\n{detail}")
+}
+
 #[cfg(not(feature = "light-e2e"))]
 async fn start_e2e_image(
     image: ContainerRequest<GenericImage>,
-) -> testcontainers::core::error::Result<ContainerAsync<GenericImage>> {
+    context: &str,
+) -> ContainerAsync<GenericImage> {
     match std::env::var("PGS_E2E_PLATFORM") {
         Ok(platform) if !platform.is_empty() => image.with_platform(platform).start().await,
         _ => image.start().await,
     }
+    .unwrap_or_else(|error| {
+        let detail = format!("{error:?}");
+        panic!("{}", container_start_error(context, &detail))
+    })
 }
 
 #[cfg(not(feature = "light-e2e"))]
@@ -328,7 +352,10 @@ async fn mapped_postgres_port(container: &ContainerAsync<GenericImage>) -> u16 {
     let mut remaining = 30;
     loop {
         match container.get_host_port_ipv4(5432_u16.tcp()).await {
-            Ok(port) => return port,
+            Ok(port) => {
+                wait_for_postgres_host_port(port).await;
+                return port;
+            }
             Err(TestcontainersError::PortNotExposed { .. }) if remaining > 0 => {
                 remaining -= 1;
                 tokio::time::sleep(std::time::Duration::from_secs(1)).await;
@@ -350,6 +377,49 @@ async fn mapped_postgres_port(container: &ContainerAsync<GenericImage>) -> u16 {
             }
         }
     }
+}
+
+pub(crate) async fn wait_for_postgres_host_port(port: u16) {
+    let port_string = port.to_string();
+    let mut last_error = String::from("pg_isready did not succeed");
+    for attempt in 1..=30 {
+        match tokio::process::Command::new("pg_isready")
+            .args([
+                "-q",
+                "-h",
+                "127.0.0.1",
+                "-p",
+                &port_string,
+                "-U",
+                "postgres",
+                "-d",
+                "postgres",
+            ])
+            .output()
+            .await
+        {
+            Ok(output) if output.status.success() => return,
+            Ok(output) => {
+                last_error = format!(
+                    "pg_isready exit {}: {}{}",
+                    output.status,
+                    String::from_utf8_lossy(&output.stdout),
+                    String::from_utf8_lossy(&output.stderr)
+                )
+                .trim()
+                .to_owned();
+            }
+            Err(error) => {
+                panic!("Failed to run pg_isready for mapped PostgreSQL port {port}: {error}");
+            }
+        }
+        if attempt < 30 {
+            tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+        }
+    }
+    panic!(
+        "Mapped PostgreSQL port {port} did not become ready after 30 pg_isready checks: {last_error}"
+    );
 }
 
 #[cfg(not(feature = "light-e2e"))]
@@ -504,11 +574,7 @@ async fn create_extension_template(admin_connection_string: &str, port: u16) -> 
     // CREATE EXTENSION also creates cluster-wide predefined roles.  The E2E
     // binaries share one PostgreSQL instance, so serialize template
     // installation across test-binary processes.
-    let lock_pool = PgPoolOptions::new()
-        .max_connections(1)
-        .connect(admin_connection_string)
-        .await
-        .unwrap_or_else(|e| panic!("Failed to connect for template lock: {e}"));
+    let lock_pool = E2eDb::connect_with_retry(admin_connection_string, 15).await;
     let mut template_lock = lock_pool
         .acquire()
         .await
@@ -529,11 +595,8 @@ async fn create_extension_template(admin_connection_string: &str, port: u16) -> 
     create_database(admin_connection_string, template_name).await;
 
     // Step 2 — install the extension on the template database.
-    let template_pool = PgPoolOptions::new()
-        .max_connections(1)
-        .connect(&connection_string(port, template_name))
-        .await
-        .unwrap_or_else(|e| panic!("Failed to connect to template DB for extension init: {e}"));
+    let template_pool =
+        E2eDb::connect_with_retry(&connection_string(port, template_name), 15).await;
 
     sqlx::query("CREATE EXTENSION pg_trickle CASCADE")
         .execute(&template_pool)
@@ -638,22 +701,19 @@ async fn shared_container() -> &'static SharedContainer {
                 };
             }
 
-            let (img_name, img_tag) = e2e_image();
+            let (img_name, img_tag) = image::configured();
             assert_docker_image_exists(&img_name, &img_tag).await;
             let run_id = std::env::var("PGT_E2E_RUN_ID").ok();
-            // The official PostgreSQL entrypoint briefly starts a private
-            // bootstrap server whose log has the ordinary ready message. The
-            // ASan image is leak-checked at runtime, so wait for its final
-            // TCP listener instead of racing that temporary server shutdown.
-            let ready_log = if img_name.contains("_asan") {
-                "listening on IPv4 address \"0.0.0.0\""
+            // ASan is leak-checked at runtime, so wait for its final TCP listener.
+            let ready = if img_name.contains("_asan") {
+                WaitFor::message_on_stderr("listening on IPv4 address \"0.0.0.0\"")
             } else {
-                "database system is ready to accept connections"
+                postgres_ready_wait()
             };
 
             let mut image = GenericImage::new(img_name, img_tag)
                 .with_exposed_port(5432_u16.tcp())
-                .with_wait_for(WaitFor::message_on_stderr(ready_log))
+                .with_wait_for(ready)
                 .with_env_var("POSTGRES_PASSWORD", "postgres")
                 .with_env_var("POSTGRES_DB", "postgres")
                 .with_label("com.pgtrickle.test", "true")
@@ -677,10 +737,8 @@ async fn shared_container() -> &'static SharedContainer {
                 ]);
             }
 
-            let container = start_e2e_image(with_mutation_package(image)).await.expect(
-                "Failed to start shared pg_trickle E2E container. \
-                 Did you run ./tests/build_e2e_image.sh first?",
-            );
+            let container =
+                start_e2e_image(with_mutation_package(image), "shared pg_trickle E2E").await;
 
             // Register an atexit handler to stop+remove the shared container
             // when the test binary exits.  This complements Ryuk in case Ryuk
@@ -842,6 +900,7 @@ impl E2eDb {
             "pg_trickle_test",
             false,
             IsolationLevel::DedicatedRestartable,
+            None,
         )
         .await
     }
@@ -854,6 +913,18 @@ impl E2eDb {
             "pg_trickle_dedicated",
             false,
             IsolationLevel::DedicatedInstance,
+            None,
+        )
+        .await
+    }
+
+    /// Start a dedicated instance with explicit PostgreSQL command arguments.
+    pub async fn new_dedicated_instance_with_postgres_args(args: &[&str]) -> Self {
+        Self::new_with_db_and_isolation(
+            "pg_trickle_dedicated",
+            false,
+            IsolationLevel::DedicatedInstance,
+            Some(args),
         )
         .await
     }
@@ -864,6 +935,7 @@ impl E2eDb {
             "pg_trickle_qualification_disabled",
             true,
             IsolationLevel::DedicatedInstance,
+            None,
         )
         .await
     }
@@ -946,8 +1018,7 @@ impl E2eDb {
     /// - 256 MB shared memory (`--shm-size`)
     /// - PostgreSQL tuning: `work_mem`, `effective_cache_size`,
     ///   `synchronous_commit = off`, `max_wal_size`
-    /// - `log_min_messages = info` so `[PGS_PROFILE]` lines appear
-    ///   in the container log
+    /// - Differential refresh profiles at INFO level in the container log
     ///
     /// For CPU pinning (further reduces variance), run the benchmark
     /// with Docker CPU constraints externally:
@@ -1005,18 +1076,19 @@ impl E2eDb {
         db_name: &str,
         disable_output_delta_qualification: bool,
         isolation: IsolationLevel,
+        extra_postgres_args: Option<&[&str]>,
     ) -> Self {
-        let (img_name, img_tag) = e2e_image();
+        let (img_name, img_tag) = image::configured();
         assert_docker_image_exists(&img_name, &img_tag).await;
         let run_id = std::env::var("PGT_E2E_RUN_ID").ok();
-        let ready_log = if img_name.contains("_asan") {
-            "listening on IPv4 address \"0.0.0.0\""
+        let ready = if img_name.contains("_asan") {
+            WaitFor::message_on_stderr("listening on IPv4 address \"0.0.0.0\"")
         } else {
-            "database system is ready to accept connections"
+            postgres_ready_wait()
         };
         let mut image = GenericImage::new(img_name, img_tag)
             .with_exposed_port(5432_u16.tcp())
-            .with_wait_for(WaitFor::message_on_stderr(ready_log))
+            .with_wait_for(ready)
             .with_env_var("POSTGRES_PASSWORD", "postgres")
             .with_env_var("POSTGRES_DB", db_name)
             .with_label("com.pgtrickle.test", "true")
@@ -1033,7 +1105,9 @@ impl E2eDb {
             image = image.with_mount(mount);
         }
 
-        if disable_output_delta_qualification {
+        if let Some(args) = extra_postgres_args {
+            image = image.with_cmd(args.iter().copied());
+        } else if disable_output_delta_qualification {
             image = image.with_cmd([
                 "postgres",
                 "-c",
@@ -1041,10 +1115,8 @@ impl E2eDb {
             ]);
         }
 
-        let container = start_e2e_image(with_mutation_package(image)).await.expect(
-            "Failed to start pg_trickle E2E container. \
-                     Did you run ./tests/build_e2e_image.sh first?",
-        );
+        let container =
+            start_e2e_image(with_mutation_package(image), "dedicated pg_trickle E2E").await;
 
         let port = mapped_postgres_port(&container).await;
 
@@ -1073,14 +1145,12 @@ impl E2eDb {
 
     /// Internal: start a bench-specific container with SHM and PG tuning.
     async fn new_with_db_bench(db_name: &str) -> Self {
-        let (img_name, img_tag) = e2e_image();
+        let (img_name, img_tag) = image::configured();
         assert_docker_image_exists(&img_name, &img_tag).await;
         let run_id = std::env::var("PGT_E2E_RUN_ID").ok();
         let mut image = GenericImage::new(img_name, img_tag)
             .with_exposed_port(5432_u16.tcp())
-            .with_wait_for(WaitFor::message_on_stderr(
-                "database system is ready to accept connections",
-            ))
+            .with_wait_for(postgres_ready_wait())
             .with_env_var("POSTGRES_PASSWORD", "postgres")
             .with_env_var("POSTGRES_DB", db_name)
             .with_label("com.pgtrickle.test", "true")
@@ -1098,10 +1168,7 @@ impl E2eDb {
             image = image.with_mount(mount);
         }
 
-        let container = start_e2e_image(with_mutation_package(image)).await.expect(
-            "Failed to start bench container. \
-             Did you run ./tests/build_e2e_image.sh first?",
-        );
+        let container = start_e2e_image(with_mutation_package(image), "bench").await;
 
         let port = mapped_postgres_port(&container).await;
 
@@ -1168,7 +1235,9 @@ impl E2eDb {
             .await;
         db.execute("ALTER SYSTEM SET autovacuum_vacuum_cost_limit = '1000'")
             .await;
-        // Enable INFO logging so [PGS_PROFILE] lines appear in server stderr
+        // Benchmark readers parse both [PGS_PROFILE] and [PGS_VECTOR_AGG].
+        db.execute("ALTER SYSTEM SET pg_trickle.log_refresh_profile = on")
+            .await;
         db.execute("ALTER SYSTEM SET log_min_messages = 'info'")
             .await;
         // Raise the scheduler tick interval to its maximum so the background
@@ -1178,6 +1247,8 @@ impl E2eDb {
         db.execute("ALTER SYSTEM SET pg_trickle.scheduler_interval_ms = '60000'")
             .await;
         db.reload_config_and_wait().await;
+        db.wait_for_setting("pg_trickle.log_refresh_profile", "on")
+            .await;
 
         db
     }
@@ -1474,7 +1545,9 @@ pub struct VectorAggregateProfile {
     pub max_page_bytes: u64,
     pub read_ms: f64,
     pub reduce_ms: f64,
-    pub rescan_ms: f64,
+    pub rescan_selected: bool,
+    pub rescan_ms: Option<f64>,
+    pub finalize_ms: f64,
     pub apply_ms: f64,
 }
 
@@ -1520,7 +1593,19 @@ pub async fn extract_last_vector_profile(container_id: &str) -> Option<VectorAgg
         max_page_bytes: integer("max_page_bytes")?,
         read_ms: decimal("read_ms")?,
         reduce_ms: decimal("reduce_ms")?,
-        rescan_ms: decimal("rescan_ms")?,
+        rescan_selected: line
+            .split_once("rescan_selected=")?
+            .1
+            .split_whitespace()
+            .next()?
+            .parse()
+            .ok()?,
+        rescan_ms: if line.contains("rescan_ms=unavailable") {
+            None
+        } else {
+            Some(decimal("rescan_ms")?)
+        },
+        finalize_ms: decimal("finalize_ms")?,
         apply_ms: decimal("apply_ms")?,
     })
 }

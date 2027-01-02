@@ -86,10 +86,13 @@ pub(crate) fn has_reconciled_baseline(
         return Ok(false);
     }
     let valid = Spi::get_one_with_args::<bool>(
-        "SELECT COALESCE((SELECT contract_generation = $2 AND merge_strategy_used IN \
-         ('explicit_dml_reconciled', 'explicit_dml_exact_join', 'reconciliation_delta') \
+        "SELECT COALESCE((SELECT contract_generation = $2 AND \
+         plan_identity = (SELECT defining_query_hash FROM pgtrickle.pgt_stream_tables WHERE pgt_id = $1) AND \
+         (action = 'REINITIALIZE' OR merge_strategy_used IN \
+         ('explicit_dml_reconciled', 'explicit_dml_exact_join', 'reconciliation_delta', 'graph_join_verified')) \
          FROM pgtrickle.pgt_refresh_history \
-         WHERE pgt_id = $1 AND status = 'COMPLETED' ORDER BY refresh_id DESC LIMIT 1), false)",
+         WHERE pgt_id = $1 AND status = 'COMPLETED' AND action <> 'NO_DATA' \
+         ORDER BY refresh_id DESC LIMIT 1), false)",
         &[pgt_id.into(), contract_generation.into()],
     )
     .map_err(|e| {
@@ -100,7 +103,7 @@ pub(crate) fn has_reconciled_baseline(
 
 /// Return `true` when the latest completed refresh for `pgt_id` under the exact
 /// same `contract_generation` established a verified baseline (either via a
-/// `FULL` refresh or an exact/reconciled differential apply). A `NO_DATA`
+/// `FULL`/`REINITIALIZE` refresh or an exact/reconciled differential apply. A `NO_DATA`
 /// refresh leaves the table unchanged, so it neither proves nor voids one.
 pub(crate) fn has_exact_join_baseline(
     pgt_id: i64,
@@ -111,9 +114,11 @@ pub(crate) fn has_exact_join_baseline(
     }
     Spi::connect(|client| {
         let rows = client.select(
-            "SELECT action, merge_strategy_used, contract_generation \
-             FROM pgtrickle.pgt_refresh_history \
-             WHERE pgt_id = $1 AND status = 'COMPLETED' AND action <> 'NO_DATA' \
+            "SELECT h.action, h.merge_strategy_used, h.contract_generation, \
+                    h.plan_identity = st.defining_query_hash \
+             FROM pgtrickle.pgt_refresh_history h \
+             JOIN pgtrickle.pgt_stream_tables st USING (pgt_id) \
+             WHERE h.pgt_id = $1 AND h.status = 'COMPLETED' AND h.action <> 'NO_DATA' \
              ORDER BY refresh_id DESC LIMIT 1",
             None,
             &[pgt_id.into()],
@@ -123,14 +128,17 @@ pub(crate) fn has_exact_join_baseline(
                 let action = row.get::<String>(1)?;
                 let strategy = row.get::<String>(2)?;
                 let recorded_gen = row.get::<i64>(3)?;
+                let identity_matches = row.get::<bool>(4)?.unwrap_or(false);
                 Ok(recorded_gen == Some(contract_generation)
-                    && (action.as_deref() == Some("FULL")
+                    && identity_matches
+                    && (matches!(action.as_deref(), Some("FULL" | "REINITIALIZE"))
                         || matches!(
                             strategy.as_deref(),
                             Some(
                                 "explicit_dml_reconciled"
                                     | "explicit_dml_exact_join"
                                     | "reconciliation_delta"
+                                    | "graph_join_verified"
                             )
                         )))
             }
@@ -548,6 +556,30 @@ pub fn cleanup_cross_cycle_phantoms(
     stream_table_name: &str,
     defining_query: &str,
 ) -> Result<i64, PgTrickleError> {
+    Ok(reconcile_join(st, stream_table_name, defining_query)?.affected_rows())
+}
+
+pub(crate) enum JoinReconciliation {
+    Verified,
+    Repair(i64),
+}
+
+impl JoinReconciliation {
+    pub(crate) fn affected_rows(&self) -> i64 {
+        match self {
+            Self::Verified => 0,
+            Self::Repair(rows) => *rows,
+        }
+    }
+}
+
+/// Only a complete negative drift probe proves agreement. A repair that
+/// happened to affect zero rows does not establish a baseline.
+pub(crate) fn reconcile_join(
+    st: &crate::catalog::StreamTableMeta,
+    stream_table_name: &str,
+    defining_query: &str,
+) -> Result<JoinReconciliation, PgTrickleError> {
     let pgt_id = st.pgt_id;
     let user_cols = crate::dvm::get_defining_query_columns(defining_query)?;
     let (row_id_expr, row_id_is_complete) =
@@ -613,7 +645,7 @@ pub fn cleanup_cross_cycle_phantoms(
         pgrx::debug1!(
             "[pg_trickle] EC01-2 timing pgt_id={pgt_id} drift=false materialize_ms=0 probe_ms={probe_ms:.3} delete_ms=0 insert_ms=0",
         );
-        return Ok(0);
+        return Ok(JoinReconciliation::Verified);
     }
 
     // Materialise drift under the same owner context before the bounded repair.
@@ -746,11 +778,11 @@ pub fn cleanup_cross_cycle_phantoms(
         );
     }
 
-    Ok(total)
+    Ok(JoinReconciliation::Repair(total))
 }
 
 #[cfg(test)]
-mod tests {
+mod unit_tests {
     #[test]
     fn test_reconciliation_query_removes_only_unused_false_join_suffix() {
         use crate::dvm::operators::test_helpers::*;
@@ -1023,8 +1055,67 @@ mod tests {
 
 #[cfg(feature = "pg_test")]
 #[pgrx::pg_schema]
-mod pg_tests {
+mod tests {
     use super::*;
+
+    #[pgrx::pg_test]
+    fn test_join_baselines_use_latest_completed_change() {
+        Spi::run("CREATE TEMP TABLE join_history_st (id int)").unwrap();
+        Spi::run(
+            "INSERT INTO pgtrickle.pgt_stream_tables \
+             (pgt_relid, pgt_name, pgt_schema, defining_query, defining_search_path, \
+              defining_query_hash) VALUES ('join_history_st'::regclass, 'join_history_st', \
+              'pg_temp', 'SELECT 1', 'public', 42)",
+        )
+        .unwrap();
+        let id = Spi::get_one::<i64>(
+            "SELECT pgt_id FROM pgtrickle.pgt_stream_tables \
+             WHERE pgt_relid = 'join_history_st'::regclass",
+        )
+        .unwrap()
+        .unwrap();
+        let check = |exact, reconciled| {
+            assert_eq!(has_exact_join_baseline(id, 1).unwrap(), exact);
+            assert_eq!(has_reconciled_baseline(id, 1).unwrap(), reconciled);
+        };
+        // All rows have identical timestamps. Only refresh_id orders the proofs.
+        let insert = |action: &str, status: &str, generation: i64, plan: i64| {
+            Spi::run_with_args(
+                "INSERT INTO pgtrickle.pgt_refresh_history \
+                 (pgt_id, data_timestamp, start_time, action, status, contract_generation, \
+                  plan_identity) VALUES ($1, now(), now(), $2, $3, $4, $5)",
+                &[
+                    id.into(),
+                    action.into(),
+                    status.into(),
+                    generation.into(),
+                    plan.into(),
+                ],
+            )
+            .unwrap();
+        };
+        check(false, false);
+        insert("FULL", "COMPLETED", 1, 42);
+        check(true, false);
+        insert("REINITIALIZE", "COMPLETED", 1, 42);
+        insert("NO_DATA", "COMPLETED", 2, 99);
+        insert("DIFFERENTIAL", "FAILED", 2, 99);
+        check(true, true);
+        insert("REINITIALIZE", "COMPLETED", 2, 42);
+        check(false, false);
+        insert("REINITIALIZE", "COMPLETED", 1, 99);
+        check(false, false);
+        insert("DIFFERENTIAL", "COMPLETED", 1, 42);
+        check(false, false);
+        insert("REINITIALIZE", "COMPLETED", 1, 42);
+        check(true, true);
+        Spi::run_with_args(
+            "DELETE FROM pgtrickle.pgt_refresh_history WHERE pgt_id = $1",
+            &[id.into()],
+        )
+        .unwrap();
+        check(false, false);
+    }
 
     #[pgrx::pg_test]
     fn test_reconciliation_drift_probe_handles_nulls_and_duplicate_rows() {

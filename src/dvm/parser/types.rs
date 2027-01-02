@@ -54,7 +54,7 @@ impl StatisticalAggSupport {
 }
 
 /// A SQL expression (simplified representation).
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Expr {
     /// A column reference: `table.column` or just `column`.
     ColumnRef {
@@ -103,6 +103,11 @@ impl Expr {
                 Some(alias) => {
                     append_quoted_ident(buf, alias);
                     buf.push('.');
+                    append_quoted_ident(buf, column_name);
+                }
+                // PostgreSQL folds bare identifiers to lowercase. A rescan
+                // must read the same column as the quoted change image.
+                None if column_name.bytes().any(|b| b.is_ascii_uppercase()) => {
                     append_quoted_ident(buf, column_name);
                 }
                 None => buf.push_str(column_name),
@@ -235,6 +240,17 @@ fn append_quoted_ident(buf: &mut String, name: &str) {
 #[cfg(test)]
 mod expr_sql_tests {
     use super::*;
+
+    #[test]
+    fn test_unqualified_rescan_keeps_case_distinct_columns() {
+        let column = |name: &str| Expr::ColumnRef {
+            table_alias: None,
+            column_name: name.into(),
+        };
+        assert_eq!(column("v").to_sql(), "v");
+        assert_eq!(column("V").to_sql(), "\"V\"");
+        assert_eq!(column("A\"b").to_sql(), "\"A\"\"b\"");
+    }
 
     #[test]
     fn to_sql_escapes_quoted_alias_and_column_without_changing_sql() {
@@ -1924,6 +1940,18 @@ pub(crate) fn apply_column_aliases(columns: &[String], aliases: &[String]) -> Ve
         .collect()
 }
 
+/// Keep aggregate aliases (also used for auxiliary state) distinct from input
+/// keys, as in SELECT k AS bucket, count(*) AS k FROM t GROUP BY k.
+pub(crate) fn aggregate_group_names(group_by: &[Expr], aggregates: &[AggExpr]) -> Vec<String> {
+    let mut keys = group_by.iter().map(Expr::output_name).collect::<Vec<_>>();
+    if aggregates.iter().any(|agg| keys.contains(&agg.alias)) {
+        keys.extend(aggregates.iter().map(|agg| agg.alias.clone()));
+        keys = crate::dvm::diff::unique_positional_column_names(&keys);
+        keys.truncate(group_by.len());
+    }
+    keys
+}
+
 impl OpTree {
     /// Get the alias for this node (used in CTE naming).
     pub fn alias(&self) -> &str {
@@ -2265,13 +2293,11 @@ impl OpTree {
     /// matching the storage table's column names.
     pub fn group_by_columns(&self) -> Option<Vec<String>> {
         match self {
-            OpTree::Aggregate { group_by, .. } => {
-                if group_by.is_empty() {
-                    None
-                } else {
-                    Some(group_by.iter().map(|e| e.output_name()).collect())
-                }
-            }
+            OpTree::Aggregate {
+                group_by,
+                aggregates,
+                ..
+            } => (!group_by.is_empty()).then(|| aggregate_group_names(group_by, aggregates)),
             OpTree::Project {
                 child,
                 aliases,
@@ -2665,7 +2691,7 @@ impl OpTree {
                 ..
             } => {
                 columns.reserve(group_by.len() + aggregates.len());
-                columns.extend(group_by.iter().map(Expr::output_name));
+                columns.extend(aggregate_group_names(group_by, aggregates));
                 columns.extend(aggregates.iter().map(|aggregate| aggregate.alias.clone()));
             }
             OpTree::Distinct { child } => child.append_output_columns(columns),

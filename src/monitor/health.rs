@@ -936,7 +936,7 @@ fn health_summary() -> TableIterator<
             .select(
                 "SELECT \
                      count(*) FILTER (WHERE stale = true)::int, \
-                     max(staleness_seconds)::float8 \
+                     EXTRACT(EPOCH FROM max(staleness))::float8 \
                  FROM pgtrickle.stream_tables_info",
                 None,
                 &[],

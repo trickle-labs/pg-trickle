@@ -1,0 +1,6 @@
+Starting shared PostgreSQL 18.6-alpine container for DVM integration tests...
+Shared integration container 8af55b42f260 ready on port 59887
+
+═══════════════════════════════════════════════════
+ Running batched DVM suites (11 targets)
+═══════════════════════════════════════════════════

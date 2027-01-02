@@ -126,6 +126,36 @@ async fn wait_for_scheduler_refresh(db: &E2eDb, pgt_name: &str, timeout: Duratio
     }
 }
 
+async fn assert_scheduled_differential_refresh(
+    db: &E2eDb,
+    pgt_name: &str,
+    previous_id: i64,
+    initial_data_timestamp: Option<String>,
+    query: &str,
+) {
+    let refreshed = db
+        .wait_for_auto_refresh_since(pgt_name, initial_data_timestamp, Duration::from_secs(60))
+        .await;
+    assert!(refreshed, "Scheduler did not refresh {pgt_name}");
+
+    let differential_completed: bool = db
+        .query_scalar(&format!(
+            "SELECT EXISTS ( \
+             SELECT 1 FROM pgtrickle.pgt_refresh_history h \
+             JOIN pgtrickle.pgt_stream_tables st USING (pgt_id) \
+             WHERE st.pgt_name = '{pgt_name}' AND h.refresh_id > {previous_id} \
+             AND h.initiated_by = 'SCHEDULER' AND h.action = 'DIFFERENTIAL' \
+             AND h.status = 'COMPLETED' AND NOT h.was_full_fallback \
+             AND COALESCE(UPPER(h.merge_strategy_used), '') NOT IN ('', 'FULL') )"
+        ))
+        .await;
+    assert!(
+        differential_completed,
+        "{pgt_name}: scheduler did not complete a non-fallback differential refresh"
+    );
+    db.assert_st_matches_query(pgt_name, query).await;
+}
+
 // ── Tests ──────────────────────────────────────────────────────────────────
 
 #[tokio::test]
@@ -1002,6 +1032,91 @@ async fn test_auto_refresh_differential_with_cdc() {
     // Verify data correctness between source and ST
     db.assert_st_matches_query("public.buf_st", "SELECT id, val FROM buf_src")
         .await;
+}
+
+/// Keep the playground's grouped join/window query correct on scheduler refresh.
+#[tokio::test]
+async fn test_scheduler_grouped_join_window_refreshes_differential() {
+    let db = E2eDb::new_on_postgres_db().await.with_extension().await;
+    configure_fast_scheduler(&db).await;
+    db.execute("CREATE TABLE scheduler_products (id INT PRIMARY KEY, category TEXT, name TEXT)")
+        .await;
+    db.execute(
+        "CREATE TABLE scheduler_orders (id SERIAL PRIMARY KEY, product_id INT REFERENCES scheduler_products(id), quantity INT)",
+    )
+    .await;
+    db.execute(
+        "INSERT INTO scheduler_products VALUES \
+         (1, 'Hardware', 'Widget'), (2, 'Hardware', 'Gadget'), \
+         (3, 'Software', 'License')",
+    )
+    .await;
+    db.execute(
+        "INSERT INTO scheduler_orders (product_id, quantity) VALUES \
+         (1, 5), (2, 3), (3, 2)",
+    )
+    .await;
+
+    let query = "SELECT p.category, p.name AS product_name, \
+                 SUM(o.quantity) AS total_sold, \
+                 RANK() OVER (PARTITION BY category ORDER BY SUM(o.quantity) DESC) AS rnk \
+                 FROM public.scheduler_orders o \
+                 JOIN public.scheduler_products p ON p.id = o.product_id \
+                 GROUP BY p.category, p.name";
+    db.create_st("scheduler_top_products", query, "1s", "DIFFERENTIAL")
+        .await;
+    db.assert_st_matches_query("scheduler_top_products", query)
+        .await;
+
+    let first_id: i64 = db
+        .query_scalar(
+            "SELECT COALESCE(MAX(h.refresh_id), 0) \
+             FROM pgtrickle.pgt_refresh_history h \
+             JOIN pgtrickle.pgt_stream_tables st USING (pgt_id) \
+             WHERE st.pgt_name = 'scheduler_top_products'",
+        )
+        .await;
+    let first_timestamp: Option<String> = db
+        .query_scalar_opt(
+            "SELECT data_timestamp::text FROM pgtrickle.pgt_stream_tables \
+             WHERE pgt_name = 'scheduler_top_products'",
+        )
+        .await;
+    db.execute("INSERT INTO scheduler_orders (product_id, quantity) VALUES (2, 8)")
+        .await;
+    assert_scheduled_differential_refresh(
+        &db,
+        "scheduler_top_products",
+        first_id,
+        first_timestamp,
+        query,
+    )
+    .await;
+
+    let second_id: i64 = db
+        .query_scalar(
+            "SELECT COALESCE(MAX(h.refresh_id), 0) \
+             FROM pgtrickle.pgt_refresh_history h \
+             JOIN pgtrickle.pgt_stream_tables st USING (pgt_id) \
+             WHERE st.pgt_name = 'scheduler_top_products'",
+        )
+        .await;
+    let second_timestamp: Option<String> = db
+        .query_scalar_opt(
+            "SELECT data_timestamp::text FROM pgtrickle.pgt_stream_tables \
+             WHERE pgt_name = 'scheduler_top_products'",
+        )
+        .await;
+    db.execute("UPDATE scheduler_products SET name = 'Gadget Pro' WHERE id = 2")
+        .await;
+    assert_scheduled_differential_refresh(
+        &db,
+        "scheduler_top_products",
+        second_id,
+        second_timestamp,
+        query,
+    )
+    .await;
 }
 
 /// Verify the scheduler correctly handles two healthy STs, refreshing both.
@@ -2592,10 +2707,6 @@ async fn test_scheduler_backfills_cost_model_and_scans_buffer_guard_while_locked
             "SELECT pgt_id FROM pgtrickle.pgt_stream_tables WHERE pgt_name = 'locked_full_1605_st'",
         )
         .await;
-    db.execute(&format!(
-        "DELETE FROM pgtrickle.pgt_cost_model_summary WHERE pgt_id = {locked_pgt_id}"
-    ))
-    .await;
 
     respawn_scheduler_for_test(&db, "R2 retry witness").await;
 
@@ -2612,6 +2723,24 @@ async fn test_scheduler_backfills_cost_model_and_scans_buffer_guard_while_locked
     .execute(&mut *catalog_lock_tx)
     .await
     .expect("lock pgt_stream_tables row");
+
+    // Clear the summary only after the catalog lock is held so any in-flight
+    // refresh or backfill has finished before the retry witness begins.
+    db.execute(&format!(
+        "DELETE FROM pgtrickle.pgt_cost_model_summary WHERE pgt_id = {locked_pgt_id}"
+    ))
+    .await;
+    let summary_absent_after_lock: bool = db
+        .query_scalar(&format!(
+            "SELECT NOT EXISTS ( \
+                 SELECT 1 FROM pgtrickle.pgt_cost_model_summary WHERE pgt_id = {locked_pgt_id} \
+             )"
+        ))
+        .await;
+    assert!(
+        summary_absent_after_lock,
+        "R2 retry witness must start without a cost-model summary while the catalog row is locked"
+    );
 
     db.execute("INSERT INTO public.unrelated_1605_src VALUES (5, 50)")
         .await;
@@ -2880,5 +3009,135 @@ async fn test_backpressure_alert_preserves_consecutive_cycle_contract() {
     assert!(
         alert["pending_rows"].as_i64().unwrap_or(0) >= 1050,
         "expected >= 1050 pending rows in payload: {alert}"
+    );
+}
+
+/// #1918: let the real maintenance loop observe each settlement repeatedly.
+/// Wait for committed decisions instead of inferring tick counts from sleeps.
+#[tokio::test]
+async fn test_scheduler_sla_counts_each_settlement_once() {
+    let db = E2eDb::new_on_postgres_db().await.with_extension().await;
+    configure_fast_scheduler(&db).await;
+    assert_eq!(db.show_setting("track_commit_timestamp").await, "on");
+    db.execute("CREATE TABLE sla_src (id int PRIMARY KEY)")
+        .await;
+    db.execute(
+        "SELECT pgtrickle.create_stream_table('sla_st', 'SELECT id FROM sla_src',
+             target_freshness => '1 hour', refresh_mode => 'DIFFERENTIAL')",
+    )
+    .await;
+    let mut listener = sqlx::postgres::PgListener::connect(db.connection_string())
+        .await
+        .unwrap();
+    listener.listen("pg_trickle_alert").await.unwrap();
+
+    // Roll the window forward atomically at the start of each phase. The
+    // other observations each add one settled row with a greater refresh ID.
+    for (step, (status, breach, recovery, infeasible)) in [
+        ("AT_RISK", 1, 0, 0),
+        ("AT_RISK", 2, 0, 0),
+        ("BREACHING", 3, 0, 0),
+        ("BREACHING", 0, 1, 0),
+        ("BREACHING", 0, 2, 0),
+        ("MEETING", 0, 3, 0),
+        ("AT_RISK", 1, 0, 1),
+        ("AT_RISK", 2, 0, 2),
+        ("INFEASIBLE", 3, 0, 3),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut tx = db.pool.begin().await.unwrap();
+        let count = if step % 3 == 0 {
+            sqlx::query(
+                "UPDATE pgtrickle.pgt_refresh_history SET start_time = '2000-01-01'
+                  WHERE pgt_id = (SELECT pgt_id FROM pgtrickle.pgt_stream_tables
+                                  WHERE pgt_name = 'sla_st')",
+            )
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+            20
+        } else {
+            1
+        };
+        let token: i64 = sqlx::query_scalar(
+            "WITH added AS (
+                 INSERT INTO pgtrickle.pgt_refresh_history
+                     (pgt_id, data_timestamp, start_time, action, status, plan_identity,
+                      commit_to_visible_ms, duration_ms)
+                 SELECT pgt_id, now(), now(), 'DIFFERENTIAL', 'COMPLETED', defining_query_hash,
+                        $2, $3
+                   FROM pgtrickle.pgt_stream_tables CROSS JOIN generate_series(1, $1)
+                  WHERE pgt_name = 'sla_st' RETURNING refresh_id
+             ) SELECT max(refresh_id) FROM added",
+        )
+        .bind(count)
+        .bind(if recovery > 0 { 10.0 } else { 5_000_000.0 })
+        .bind(if infeasible > 0 { 4_000_000.0 } else { 1.0 })
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+        tx.commit().await.unwrap();
+
+        let mut last_update = 0_i64;
+        for tick in 0..3 {
+            let condition = format!(
+                "SELECT EXISTS (SELECT FROM pgtrickle.pgt_freshness_controller_state
+                  WHERE last_settled_refresh_id = {token}
+                    AND (extract(epoch FROM updated_at) * 1000000)::bigint > {last_update})"
+            );
+            let observed = db
+                .wait_for_condition(
+                    "new SLA maintenance decision",
+                    &condition,
+                    Duration::from_secs(20),
+                    Duration::from_millis(50),
+                )
+                .await;
+            assert!(observed, "step {step}, tick {tick}");
+            let (actual, b, r, i, timestamp): (String, i16, i16, i16, i64) = sqlx::query_as(
+                "SELECT sla_status, breach_streak, recovery_streak, infeasibility_streak,
+                        (extract(epoch FROM updated_at) * 1000000)::bigint
+                   FROM pgtrickle.pgt_freshness_controller_state WHERE last_settled_refresh_id = $1",
+            )
+            .bind(token)
+            .fetch_one(&db.pool)
+            .await
+            .unwrap();
+            assert_eq!(
+                (actual.as_str(), b, r, i),
+                (status, breach, recovery, infeasible),
+                "step {step}, tick {tick}"
+            );
+            last_update = timestamp;
+        }
+    }
+
+    // A marker on the same channel bounds the read and catches duplicate alerts.
+    db.execute("NOTIFY pg_trickle_alert, 'end-sla-trace'").await;
+    let alerts = tokio::time::timeout(Duration::from_secs(10), async {
+        let mut alerts = Vec::new();
+        loop {
+            let notice = listener.recv().await.unwrap();
+            if notice.payload() == "end-sla-trace" {
+                return alerts;
+            }
+            let payload: serde_json::Value = serde_json::from_str(notice.payload()).unwrap();
+            let event = payload["event"].as_str().unwrap();
+            if payload["pgt_name"] == "sla_st" && event.starts_with("freshness_") {
+                alerts.push(event.to_owned());
+            }
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        alerts,
+        [
+            "freshness_breach",
+            "freshness_recovered",
+            "freshness_infeasible"
+        ]
     );
 }

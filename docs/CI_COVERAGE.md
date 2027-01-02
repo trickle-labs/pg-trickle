@@ -130,6 +130,16 @@ tests and ten repetition passes. The push-only smoke job is a post-merge gate.
 | DAG performance matrices | Daily/manual `ci.yml` DAG benchmark jobs |
 | Soak, multi-database and Citus chaos | Daily/manual `stability-tests.yml` |
 | Extended fuzz exploration | `fuzz-nightly.yml` daily and `dvm-tiers.yml` extended weekly; ready-PR corpus replay stays |
+| Real TimescaleDB compatibility matrix, plus native PostgreSQL controls | `timescaledb-compatibility.yml`: targeted Tier A on relevant PR paths; complete Tier B weekly and manual; exact-package Tier C is integrated with `release.yml` |
+
+The TimescaleDB workflow uses the declarative matrix in
+[`tests/release/timescaledb-compatibility-matrix.json`](../tests/release/timescaledb-compatibility-matrix.json).
+Its PR path filter selects only compatibility infrastructure and related
+runtime/E2E changes; ordinary PostgreSQL CI remains independent of the optional
+TimescaleDB images. Each selected configuration retains its exact-case report,
+image/package provenance, and zero-retry execution log. See
+[`docs/integrations/timescaledb-compatibility.md`](integrations/timescaledb-compatibility.md)
+for the configuration IDs, run commands, and qualification boundaries.
 
 Repository maintainers own scheduled-failure triage. The author of the
 introducing change owns the fix once identified. A correctness failure must

@@ -11,6 +11,7 @@ import re
 import struct
 import subprocess
 import sys
+import tarfile
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -412,7 +413,85 @@ def verify_provenance(
     return provenance
 
 
+def verify_published_release_payload(
+    *,
+    package_dir: Path,
+    archive_path: Path,
+    expected_commit: str,
+    expected_archive_sha256: str,
+) -> dict[str, object]:
+    """Bind an installed release-bundle payload to its published archive identity."""
+    if hashlib.sha256(archive_path.read_bytes()).hexdigest() != expected_archive_sha256:
+        raise ValueError("published release package archive SHA-256 mismatch")
+    _assert_no_payload_symlinks(package_dir)
+    installed_files = payload_files(package_dir)
+    archive_files: list[dict[str, object]] = []
+    with tarfile.open(archive_path, "r:gz") as archive:
+        roots = {name.split("/", 1)[0] for name in archive.getnames() if "/" in name}
+        if len(roots) != 1:
+            raise ValueError("published release archive has ambiguous package roots")
+        root = roots.pop()
+        identity_members = [member for member in archive.getmembers() if member.name == f"{root}/release-candidate.json"]
+        if len(identity_members) != 1:
+            raise ValueError("published release archive is missing a unique release-candidate.json")
+        identity_stream = archive.extractfile(identity_members[0])
+        if identity_stream is None:
+            raise ValueError("could not read published release candidate identity")
+        identity = json.loads(identity_stream.read())
+        if not isinstance(identity, dict) or not isinstance(identity.get("build_provenance"), dict):
+            raise ValueError("published release package identity is malformed")
+        if (
+            identity.get("candidate_commit") != expected_commit
+            or identity.get("build_kind") != "exact-release"
+            or identity.get("feature_scope") != "default-release"
+            or identity.get("build_provenance", {}).get("cargo_profile") != "release"
+            or identity.get("build_provenance", {}).get("instrumentation") != "none"
+        ):
+            raise ValueError("published release package identity or build provenance mismatch")
+        for member in archive.getmembers():
+            if (member.issym() or member.islnk()) and (
+                member.name.startswith(f"{root}/lib/") or member.name.startswith(f"{root}/extension/")
+            ):
+                raise ValueError(f"published release payload contains a link: {member.name}")
+            if not member.isfile():
+                continue
+            if member.name.startswith(f"{root}/lib/"):
+                relative = "usr/lib/postgresql/18/lib/" + member.name[len(f"{root}/lib/"):]
+            elif member.name.startswith(f"{root}/extension/"):
+                relative = "usr/share/postgresql/18/extension/" + member.name[len(f"{root}/extension/"):]
+            else:
+                continue
+            stream = archive.extractfile(member)
+            if stream is None:
+                raise ValueError(f"could not read release payload member {member.name}")
+            data = stream.read()
+            archive_files.append({"path": relative, "bytes": len(data), "sha256": hashlib.sha256(data).hexdigest()})
+    archive_files.sort(key=lambda item: str(item["path"]))
+    if archive_files != installed_files:
+        raise ValueError("installed package payload differs from the published release archive")
+    library = package_dir / "usr/lib/postgresql/18/lib/pg_trickle.so"
+    elf = parse_elf64_metadata(library)
+    if elf["instrumentation"] != "none":
+        raise ValueError("published release package contains instrumented pg_trickle binary")
+    version = _parse_control_version(package_dir)
+    return {
+        "provenance_kind": "published-release-archive",
+        "candidate_commit": expected_commit,
+        "archive_sha256": expected_archive_sha256,
+        "payload_digest": payload_digest(installed_files),
+        "files": installed_files,
+        "extension_version": version,
+        "platform": elf["platform"],
+        "arch": elf["arch"],
+        "elf": elf,
+        "build_kind": identity["build_kind"],
+        "feature_scope": identity["feature_scope"],
+    }
+
+
 _IMAGE_PG_MARKER = "---PG_TRICKLE_PG_VERSION---"
+_IMAGE_PGT_CONTROL_MARKER = "---PG_TRICKLE_PGT_CONTROL---"
+_IMAGE_PGT_SO_MARKER = "---PG_TRICKLE_PGT_SO---"
 _IMAGE_VECTOR_CONTROL_MARKER = "---PG_TRICKLE_VECTOR_CONTROL---"
 _IMAGE_VECTOR_SO_MARKER = "---PG_TRICKLE_VECTOR_SO---"
 _IMAGE_EXT_CONTROL_MARKER = "---PG_TRICKLE_EXT_CONTROL---"
@@ -548,6 +627,27 @@ def verify_pgvector_image_output(
     )
 
 
+def verify_pgtrickle_image_output(
+    *,
+    output: str,
+    provenance: dict[str, object],
+    expected_pg_major: int = 18,
+) -> dict[str, object]:
+    """Verify a stock PostgreSQL E2E image against the exact pg_trickle package."""
+    return _verify_extension_image_output(
+        output=output,
+        provenance=provenance,
+        extension_label="pg_trickle",
+        control_name="pg_trickle.control",
+        expected_extension_version=str(provenance.get("extension_version", "")),
+        expected_so_path="/usr/lib/postgresql/18/lib/pg_trickle.so",
+        control_marker=_IMAGE_PGT_CONTROL_MARKER,
+        so_marker=_IMAGE_PGT_SO_MARKER,
+        version_result_key="pg_trickle_version",
+        expected_pg_major=expected_pg_major,
+    )
+
+
 def verify_timescaledb_image_output(
     *,
     output: str,
@@ -644,6 +744,31 @@ def verify_pgvector_image(
     )
 
 
+def verify_pgtrickle_image(
+    *,
+    image: str,
+    provenance: dict[str, object],
+    expected_pg_major: int = 18,
+    platform: str | None = None,
+) -> dict[str, object]:
+    """Inspect a stock PostgreSQL E2E image against the exact pg_trickle package."""
+    return _verify_extension_image(
+        image=image,
+        provenance=provenance,
+        control_path="/usr/share/postgresql/18/extension/pg_trickle.control",
+        so_path="/usr/lib/postgresql/18/lib/pg_trickle.so",
+        control_marker=_IMAGE_PGT_CONTROL_MARKER,
+        so_marker=_IMAGE_PGT_SO_MARKER,
+        cmd_name="verify-e2e-image",
+        platform=platform,
+        output_verifier=lambda out: verify_pgtrickle_image_output(
+            output=out,
+            provenance=provenance,
+            expected_pg_major=expected_pg_major,
+        ),
+    )
+
+
 def verify_timescaledb_image(
     *,
     image: str,
@@ -729,6 +854,10 @@ def main(argv: list[str] | None = None) -> int:
     ts_p.add_argument("--image", required=True)
     add_verify_args(ts_p, "--expected-timescaledb-version")
 
+    e2e_p = sub.add_parser("verify-e2e-image", help="Verify stock PostgreSQL E2E image matches verified provenance")
+    e2e_p.add_argument("--image", required=True)
+    add_verify_args(e2e_p)
+
     args = parser.parse_args(argv)
     if args.command == "emit":
         commit = args.candidate_commit or _git_output(args.repo_root.resolve(), "rev-parse", "HEAD")
@@ -793,6 +922,18 @@ def main(argv: list[str] | None = None) -> int:
         )
         print(
             f"TimescaleDB image identity OK: image={args.image} timescaledb={img_result['timescaledb_version']} "
+            f"files={img_result['verified_files']} digest={img_result['payload_digest'][:12]}"
+        )
+        return 0
+    if args.command == "verify-e2e-image":
+        img_result = verify_pgtrickle_image(
+            image=args.image,
+            provenance=provenance,
+            expected_pg_major=args.expected_pg_major,
+            platform=args.expected_platform,
+        )
+        print(
+            f"E2E image identity OK: image={args.image} pg_trickle={img_result['pg_trickle_version']} "
             f"files={img_result['verified_files']} digest={img_result['payload_digest'][:12]}"
         )
         return 0

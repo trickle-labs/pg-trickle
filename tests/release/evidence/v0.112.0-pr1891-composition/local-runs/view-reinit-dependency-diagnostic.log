@@ -1,0 +1,104 @@
+Candidate provenance OK: commit=7260228fd091 platform=linux/arm64 pg=18.7 digest=f09fd29d7056
+Running light-E2E shard 1/1 with 1 test targets
+  e2e_view_tests
+Light-E2E run id: light-e2e-67467-1798540352
+Creating shared light-E2E PostgreSQL container...
+PGT_ACTUAL_POSTGRESQL_VERSION=18.6 (Debian 18.6-1.pgdg13+2)
+WARNING:  pg_trickle: loaded without shared_preload_libraries. Background scheduler and shared memory are disabled. Add 'pg_trickle' to shared_preload_libraries in postgresql.conf for full functionality.
+Shared container 51d386ebf6cd ready on port 58217 (template: pgt_ext_template_shared)
+warning: pgrx-pg-sys@0.18.0: In file included from /private/tmp/pg-trickle3-pr1891/target/debug/build/pgrx-pg-sys/2e08ef2c0f164459/out/pgrx-cshim.c:15:
+warning: pgrx-pg-sys@0.18.0: In file included from /private/tmp/pg-trickle3-pr1891/target/debug/build/pgrx-pg-sys/2e08ef2c0f164459/out/pgrx-cshim-static-pg18.c:1:
+warning: pgrx-pg-sys@0.18.0: In file included from /private/tmp/pg-trickle3-pr1891/vendor/pgrx-pg-sys/include/pg18.h:14:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/funcapi.h:21:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/executor/executor.h:17:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/executor/execdesc.h:18:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/nodes/execnodes.h:32:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/access/tupconvert.h:20:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/executor/tuptable.h:18:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/access/htup_details.h:21:
+warning: pgrx-pg-sys@0.18.0: /opt/homebrew/include/postgresql@18/server/storage/bufpage.h:329:44: warning: unused parameter 'page' [-Wunused-parameter]
+warning: pgrx-pg-sys@0.18.0:   329 | PageValidateSpecialPointer(const PageData *page)
+warning: pgrx-pg-sys@0.18.0:       |                                            ^
+warning: pgrx-pg-sys@0.18.0: In file included from /private/tmp/pg-trickle3-pr1891/target/debug/build/pgrx-pg-sys/2e08ef2c0f164459/out/pgrx-cshim.c:15:
+warning: pgrx-pg-sys@0.18.0: In file included from /private/tmp/pg-trickle3-pr1891/target/debug/build/pgrx-pg-sys/2e08ef2c0f164459/out/pgrx-cshim-static-pg18.c:1:
+warning: pgrx-pg-sys@0.18.0: In file included from /private/tmp/pg-trickle3-pr1891/vendor/pgrx-pg-sys/include/pg18.h:14:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/funcapi.h:21:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/executor/executor.h:17:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/executor/execdesc.h:18:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/nodes/execnodes.h:35:
+warning: pgrx-pg-sys@0.18.0: /opt/homebrew/include/postgresql@18/server/lib/ilist.h:537:29: warning: unused parameter 'head' [-Wunused-parameter]
+warning: pgrx-pg-sys@0.18.0:   537 | dlist_next_node(dlist_head *head, dlist_node *node)
+warning: pgrx-pg-sys@0.18.0:       |                             ^
+warning: pgrx-pg-sys@0.18.0: /opt/homebrew/include/postgresql@18/server/lib/ilist.h:547:29: warning: unused parameter 'head' [-Wunused-parameter]
+warning: pgrx-pg-sys@0.18.0:   547 | dlist_prev_node(dlist_head *head, dlist_node *node)
+warning: pgrx-pg-sys@0.18.0:       |                             ^
+warning: pgrx-pg-sys@0.18.0: /opt/homebrew/include/postgresql@18/server/lib/ilist.h:1054:29: warning: unused parameter 'head' [-Wunused-parameter]
+warning: pgrx-pg-sys@0.18.0:  1054 | slist_next_node(slist_head *head, slist_node *node)
+warning: pgrx-pg-sys@0.18.0:       |                             ^
+warning: pgrx-pg-sys@0.18.0: In file included from /private/tmp/pg-trickle3-pr1891/target/debug/build/pgrx-pg-sys/2e08ef2c0f164459/out/pgrx-cshim.c:15:
+warning: pgrx-pg-sys@0.18.0: In file included from /private/tmp/pg-trickle3-pr1891/target/debug/build/pgrx-pg-sys/2e08ef2c0f164459/out/pgrx-cshim-static-pg18.c:1:
+warning: pgrx-pg-sys@0.18.0: In file included from /private/tmp/pg-trickle3-pr1891/vendor/pgrx-pg-sys/include/pg18.h:25:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/access/heapam.h:23:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/access/tableam.h:24:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/storage/read_stream.h:17:
+warning: pgrx-pg-sys@0.18.0: /opt/homebrew/include/postgresql@18/server/storage/bufmgr.h:406:26: warning: unused parameter 'buffer' [-Wunused-parameter]
+warning: pgrx-pg-sys@0.18.0:   406 | BufferGetPageSize(Buffer buffer)
+warning: pgrx-pg-sys@0.18.0:       |                          ^
+warning: pgrx-pg-sys@0.18.0: 5 warnings generated.
+   Compiling pg_trickle v0.111.0 (/private/tmp/pg-trickle3-pr1891)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 2.12s
+────────────
+ Nextest run ID 14c99d99-0edb-4f6c-b27f-c6871a9b0038 with nextest profile: default
+    Starting 29 tests across 1 binary (3 tests skipped)
+        PASS [   0.676s] ( 1/29) pg_trickle::e2e_view_tests test_view_inline_dependency_registered
+        PASS [   0.696s] ( 2/29) pg_trickle::e2e_view_tests test_view_inline_column_renamed
+        PASS [   0.698s] ( 3/29) pg_trickle::e2e_view_tests test_view_inline_alter_query_nested_view_registers_all_views
+        PASS [   0.790s] ( 4/29) pg_trickle::e2e_view_tests test_view_inline_chained_inner_using_proves_merged_key
+        PASS [   0.589s] ( 5/29) pg_trickle::e2e_view_tests test_view_inline_diff_basic
+        PASS [   0.651s] ( 6/29) pg_trickle::e2e_view_tests test_view_inline_diff_two_views
+        PASS [   0.649s] ( 7/29) pg_trickle::e2e_view_tests test_view_inline_diff_update_delete
+        PASS [   0.595s] ( 8/29) pg_trickle::e2e_view_tests test_view_inline_diff_with_aggregation
+        PASS [   0.564s] ( 9/29) pg_trickle::e2e_view_tests test_view_inline_diff_with_filter
+        PASS [   0.483s] (10/29) pg_trickle::e2e_view_tests test_view_inline_full_mode
+        PASS [   0.493s] (11/29) pg_trickle::e2e_view_tests test_view_inline_diff_with_join
+        PASS [   0.463s] (12/29) pg_trickle::e2e_view_tests test_view_inline_matview_allowed_in_full
+        PASS [   0.417s] (13/29) pg_trickle::e2e_view_tests test_view_inline_matview_rejected
+        PASS [   0.575s] (14/29) pg_trickle::e2e_view_tests test_view_inline_nested_view
+        PASS [   0.659s] (15/29) pg_trickle::e2e_view_tests test_view_inline_nested_view_dependency_registered
+        PASS [   0.651s] (16/29) pg_trickle::e2e_view_tests test_view_inline_nested_view_dropped_cascade
+        PASS [   0.529s] (17/29) pg_trickle::e2e_view_tests test_view_inline_nested_view_preexisting_catalog_detected
+        PASS [   0.505s] (18/29) pg_trickle::e2e_view_tests test_view_inline_original_query_stored
+        PASS [   0.669s] (19/29) pg_trickle::e2e_view_tests test_view_inline_nested_view_replaced
+        PASS [   0.626s] (20/29) pg_trickle::e2e_view_tests test_view_inline_non_superuser_reinit_without_catalog_select
+        PASS [   0.616s] (21/29) pg_trickle::e2e_view_tests test_view_inline_outer_view_swaps_inner_view_syncs_deps
+        FAIL [   0.508s] (22/29) pg_trickle::e2e_view_tests test_view_inline_sublink_nested_view_replaced
+  stdout ───
+
+    running 1 test
+    test test_view_inline_sublink_nested_view_replaced ... FAILED
+
+    failures:
+
+    failures:
+        test_view_inline_sublink_nested_view_replaced
+
+    test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 31 filtered out; finished in 0.50s
+
+  stderr ───
+    captured dependencies: ["vi_sub_base=id"]
+
+    thread 'test_view_inline_sublink_nested_view_replaced' (32577466) panicked at tests/e2e/mod.rs:1643:33:
+    SQL failed: error returned from database: invalid argument: cannot safely reinitialize public.vi_sub_st: the rewritten query changed its registered sources or captured columns; use ALTER STREAM TABLE to reconcile its dependencies at line 56
+    SQL: SELECT pgtrickle.refresh_stream_table('vi_sub_st')
+    note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+  Cancelling due to test failure: 3 tests still running
+        PASS [   0.444s] (23/29) pg_trickle::e2e_view_tests test_view_inline_truncate_base
+        PASS [   0.621s] (24/29) pg_trickle::e2e_view_tests test_view_inline_using_preserves_results_privileges_and_rollback
+        PASS [   0.641s] (25/29) pg_trickle::e2e_view_tests test_view_inline_using_quoted_key_preserves_outer_join_results
+────────────
+     Summary [   4.033s] 25/29 tests run: 24 passed, 1 failed, 3 skipped
+        FAIL [   0.508s] (22/29) pg_trickle::e2e_view_tests test_view_inline_sublink_nested_view_replaced
+warning: 4/29 tests were not run due to test failure (run with --no-fail-fast to run all tests, or run with --max-fail)
+error: test run failed
+Cleaning up light-E2E containers for run light-e2e-67467-1798540352

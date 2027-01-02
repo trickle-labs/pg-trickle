@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuites name="nextest-run" tests="1" skipped="0" failures="0" errors="0" uuid="5e898bbd-624a-4eaa-a026-da9eaccd9100" timestamp="2027-01-02T12:49:16.053+00:00" time="5.329">
+    <testsuite name="pg_trickle::e2e_polling_baseline_tests" tests="1" skipped="0" errors="0" failures="0">
+        <testcase name="test_polling_full_baseline_does_not_replay_materialized_changes" classname="pg_trickle::e2e_polling_baseline_tests" timestamp="2027-01-02T12:49:16.053+00:00" time="5.328"/>
+    </testsuite>
+</testsuites>

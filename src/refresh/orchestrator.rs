@@ -435,20 +435,10 @@ pub(crate) fn batch_update_cost_model_summary() {
 /// (so current view definitions are resolved at execution time), then
 /// re-runs the rewrite pipeline to store the updated inlined query.
 pub fn execute_reinitialize_refresh(st: &StreamTableMeta) -> Result<(i64, i64), PgTrickleError> {
-    // Materialize the stored user query first so PostgreSQL resolves its
-    // current dependencies under the captured search path.
-    let refresh_st = if let Some(original_query) = &st.original_query {
-        let mut refresh_st = st.clone();
-        refresh_st.defining_query = original_query.clone();
-        refresh_st
-    } else {
-        st.clone()
-    };
-    let result = crate::refresh::merge::execute_full_refresh_target(&refresh_st)?;
-
-    // Replace the inlined query and all query-derived state in this same
-    // transaction after the target reflects the current source definitions.
+    // Validate the rewritten source and capture inventory before touching the
+    // target; the scheduler may commit a handled failure after a subtransaction.
     let updated = crate::api::reinit_rewrite_if_needed(st)?;
+    let result = crate::refresh::merge::execute_full_refresh_target(&updated)?;
     // A missed partition DDL notification is recovered through this protected
     // FULL rebuild. Only after the new output is materialized may its durable
     // source ancestry be promoted to the observed committed partition tree.
@@ -536,7 +526,7 @@ mod tests {
              SELECT $1, now(), now() - interval '1 minute',
                     now() - interval '1 minute' + interval '20 milliseconds',
                     'DIFFERENTIAL', 'COMPLETED', 1, 10, 'delete_insert', false
-               FROM generate_series(1, 10)",
+               FROM generate_series(1, 5000)",
             "INSERT INTO pgtrickle.pgt_refresh_history
                 (pgt_id, data_timestamp, start_time, end_time, action, status,
                  rows_inserted, delta_row_count, merge_strategy_used, was_full_fallback)
@@ -558,6 +548,21 @@ mod tests {
             (avg_full_ms - 180.0).abs() < 0.01,
             "expected recent effective FULL average, got {avg_full_ms}"
         );
+        assert!((avg_diff_ms - 2.0).abs() < 0.01, "{avg_diff_ms}");
+        assert_eq!(sample_count, 10);
+
+        // The newest effective FULL by refresh_id started before the reset.
+        // Five older IDs still qualify beyond the long differential run.
+        Spi::run_with_args(
+            "UPDATE pgtrickle.pgt_refresh_summary
+                SET stats_reset_at = now() - interval '10 minutes'
+              WHERE pgt_id = $1",
+            &[pgt_id.into()],
+        )
+        .expect("reset statistics window");
+        update_cost_model_summary_for_st(pgt_id).expect("refresh summary after reset");
+        let (avg_full_ms, avg_diff_ms, sample_count) = read_cost_summary(pgt_id);
+        assert!((avg_full_ms - 100.0).abs() < 0.01, "{avg_full_ms}");
         assert!((avg_diff_ms - 2.0).abs() < 0.01, "{avg_diff_ms}");
         assert_eq!(sample_count, 10);
 

@@ -619,6 +619,21 @@ Each tick of the main loop performs the following steps inside a single transact
 6. **Slot health** — Check replication slot health and emit `NOTIFY` alerts.
 7. **Prune retry state** — Remove backoff entries for STs that no longer exist.
 
+#### Parallel ready order
+
+Parallel dispatch traverses the execution-unit graph afresh on each tick.
+Kahn's algorithm uses a newly seeded hash map, so independent roots can
+appear in different orders on successive ticks. The stable sort preserves
+that tick's input order for ties. Pinning one order until the graph changes
+could repeatedly favor the same roots under a tight worker budget.
+
+IMMEDIATE closures ignore tier and come first. Consistency groups and fused
+chains share the next priority, followed by singletons and cyclic components.
+Within each non-IMMEDIATE class, the most urgent member determines the
+unit's tier. Missing tier data defaults to Hot. Capacity applies after sorting,
+and deferred units prevent premature component reset. See the
+[ready-queue measurements](../plans/performance/REPORT_SCHEDULER_READY_QUEUE.md).
+
 #### Two-Stage Eligibility Evaluation (#1681)
 
 Both sequential and parallel dispatch separate cheap eligibility checks from

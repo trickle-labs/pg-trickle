@@ -1,0 +1,5 @@
+{
+  "calls": [],
+  "query": "SELECT bucket,region,samples FROM regional WHERE samples>0",
+  "requested": "DIFFERENTIAL"
+}

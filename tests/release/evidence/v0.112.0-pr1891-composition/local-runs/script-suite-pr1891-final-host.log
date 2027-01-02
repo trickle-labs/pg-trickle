@@ -1,0 +1,102 @@
+test "$(printf %s "8faa30419d08d9d222d458726715edb86d937ea29179d2a3f492323a9c74931e" | wc -c)" -eq 64
+cc -std=c11 -Wall -Wextra -Werror -pedantic -O2 -DSOURCE_SHA='"8faa30419d08d9d222d458726715edb86d937ea29179d2a3f492323a9c74931e"'  -DTOOL_NAME='"binary-multiset/1.0"' verify.c -o "/var/folders/vq/593qxcm57l90w1dlpywl_7nw0000gn/T/tmpwe1no2eh/verify" $(pkg-config --cflags --libs libcrypto)
+test "/var/folders/vq/593qxcm57l90w1dlpywl_7nw0000gn/T/tmpwe1no2eh/faults" != binary-multiset
+cc -std=c11 -Wall -Wextra -Werror -pedantic -O2 -DSOURCE_SHA='"8faa30419d08d9d222d458726715edb86d937ea29179d2a3f492323a9c74931e"'  -DTOOL_NAME='"fault-test"' faults.c -o "/var/folders/vq/593qxcm57l90w1dlpywl_7nw0000gn/T/tmpwe1no2eh/faults" $(pkg-config --cflags --libs libcrypto)
+{
+  "changed": [],
+  "left_only": [
+    "$.routines.pgtrickle.shadow_build_status()"
+  ],
+  "right_only": []
+}
+{
+  "changed": [],
+  "left_only": [],
+  "right_only": []
+}
+Queue selection proposed **scheduler**, running **full** (observation only). Proposed 44 of 105 sensitive binaries.
+Queue selection proposed **scheduler**, running **scheduler** (nightly health verified). Proposed 44 of 105 sensitive binaries.
+Queue selection proposed **scheduler**, running **full** (nightly health fallback). Proposed 44 of 105 sensitive binaries.
+Queue selection proposed **scheduler**, running **full** (full fallback: OSError). Proposed 44 of 105 sensitive binaries.
+Queue selection proposed **full**, running **full** (observation only).
+Queue selection proposed **bounded**, running **bounded** (nightly health verified).
+Queue selection proposed **full**, running **full** (observation only).
+Queue selection proposed **bounded**, running **bounded** (nightly health verified).
+   Running unittests src/lib.rs (target/debug/deps/pg_trickle-123)
+running 4 tests
+test mod_a::t1 ... ok
+test mod_a::t2 ... log line before outcome
+ok
+test mod_a::t3 ... ignored, requires feature
+test mod_a::t4_panic - should panic ... ok
+test result: ok. 3 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.12s
+
+Benchmark regression check (threshold: 10%, minimum absolute increase: 50.0 ns)
+Compared 1 benchmark(s) from /var/folders/vq/593qxcm57l90w1dlpywl_7nw0000gn/T/tmpqfdu5lw3/criterion
+
+Below materiality floor (reported, not gated):
+  frontier_json/serialize_1    base=  121.9 ns  new=  138.1 ns  ▲ +13.3%
+
+OK: all 1 benchmark(s) within threshold (10%) or below the 50.0 ns floor
+ERROR: Criterion output dir not found: /var/folders/vq/593qxcm57l90w1dlpywl_7nw0000gn/T/tmprjmpt878/missing
+pg_trickle_e2e_pgvector:0.8.7 image ID: image-id
+pg_trickle_e2e_pgvector:1.0.0 image ID: image-id
+pgvector 0.8.7 -> 1.0.0 upgrade witness passed
+pg_trickle_e2e_pgvector:0.8.7 image ID: 
+pg_trickle_e2e_pgvector:1.0.0 image ID: 
+=== Qualification suite: pgvector-0.8.7 (started 2026-12-29T10:47:43.819389+00:00) ===
+=== Qualification suite: pgvector-0.8.7 -> failed in 0.0s (completed 2026-12-29T10:47:43.819491+00:00) ===
+=== Qualification suite: pgvector-catalog-upgrade (started 2026-12-29T10:47:43.819544+00:00) ===
+=== Qualification suite: pgvector-catalog-upgrade -> passed in 0.0s (completed 2026-12-29T10:47:43.819613+00:00) ===
+=== Exact-package centroid cost: 384 dimensions, 1 changed rows, warm cache, serial writer ===
+=== Exact-package centroid cost: 384 dimensions, 1 changed rows, cold cache, serial writer ===
+=== Exact-package centroid cost: 384 dimensions, 1 changed rows, warm cache, concurrent writer ===
+=== Exact-package centroid cost: 384 dimensions, 2500 changed rows, warm cache, serial writer ===
+=== Exact-package centroid cost: 384 dimensions, 2500 changed rows, cold cache, serial writer ===
+=== Exact-package centroid cost: 384 dimensions, 2500 changed rows, warm cache, concurrent writer ===
+Criterion paired comparison: pass (1 benchmark(s), threshold 10%, absolute floor 250 ns)
+=== Exact-package live RAG: 100000 rows, 768 dimensions ===
+{"candidate_commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "cases": [{"batch_latency_seconds": {"application": {"p50": 1.0}, "differential": {"p50": 0.8}, "periodic_full": {"p50": 5.0}}, "candidate_commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "cycles": 3, "dimensions": 768, "initial_corpora_exact": {"application": true, "differential": true, "periodic_full": true}, "metadata": {"pg_trickle": "0.109.0", "pgvector": "1.0.0", "postgres": "18.6"}, "package_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "rows": 100000, "samples": [{"corpora_exact": {"application": true, "differential": true, "periodic_full": true}, "retrieval": {"application": {"forced_plan_used_ann_index": false, "metrics": {"forced_recall_at_k": 0.85, "hybrid_recall_at_10": 1.0, "hybrid_underfill": 0, "recall_at_k": 0.9}, "planner_used_ann_index": false}, "differential": {"forced_plan_used_ann_index": true, "metrics": {"forced_recall_at_k": 0.85, "hybrid_recall_at_10": 1.0, "hybrid_underfill": 0, "recall_at_k": 0.9}, "planner_used_ann_index": true}, "periodic_full": {"forced_plan_used_ann_index": false, "metrics": {"forced_recall_at_k": 0.85, "hybrid_recall_at_10": 1.0, "hybrid_underfill": 0, "recall_at_k": 0.9}, "planner_used_ann_index": false}}}]}], "dimensions": [768], "package_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "raw_evidence_files": ["tmpr5p_p017/raw/live-rag-100k-768-checkpoint.json", "tmpr5p_p017/raw/live-rag-100k-768-docker-stats.jsonl"], "rows": [100000], "selected_cases": [[100000, 768]], "shard_id": "live-rag-100k-768", "status": "complete", "workload": "10,000/100,000-document mixed update/insert/delete corpus, 384/768/1536 dimensions"}
+{"command": ["cargo", "nextest", "run", "--profile", "ci", "--retries", "0", "--test", "catalog_tests", "--test", "extension_tests", "--test", "monitoring_tests", "--test", "smoke_tests", "--test", "resilience_tests", "--test", "scenario_tests", "--test", "workflow_tests", "--test", "property_tests"], "exit_code": 1, "seconds": 0.0}
+{"command": ["bash", "scripts/run_dvm_integration_tests.sh", "pg18"], "exit_code": 0, "seconds": 0.0}
+=== Exact-package centroid cost: 384 dimensions, 1 changed rows, warm cache, serial writer ===
+=== Exact-package centroid cost: 384 dimensions, 1 changed rows, warm cache, serial writer ===
+PGT_ACTUAL_POSTGRESQL_VERSION=18.0
+Centroid cost case 384D / 1 changed rows passed; 1 resource samples retained at tmphgt6d7kz/centroid-cost-warm-serial-384-batch-1-docker-stats.jsonl
+PGT_ACTUAL_POSTGRESQL_VERSION=18.0
+Centroid cost case 384D / 1 changed rows passed; 1 resource samples retained at tmp8ciy0uor/centroid-cost-warm-serial-384-batch-1-docker-stats.jsonl
+Criterion paired comparison: invalid_measurement (0 benchmark(s), threshold 10%, absolute floor 250 ns)
+invalid: baseline and candidate preload library contents do not match
+Criterion paired comparison: invalid_measurement (0 benchmark(s), threshold 10%, absolute floor 250 ns)
+invalid: baseline and candidate preload library contents do not match
+Criterion paired comparison: invalid_measurement (0 benchmark(s), threshold 10%, absolute floor 250 ns)
+invalid: [Errno 17] File exists: '/private/var/folders/vq/593qxcm57l90w1dlpywl_7nw0000gn/T/tmp3uxgoyv9/target/.criterion-release.lock'
+Criterion paired comparison: invalid_measurement (0 benchmark(s), threshold 10%, absolute floor 250 ns)
+invalid: stop first runner
+Criterion paired comparison: invalid_measurement (0 benchmark(s), threshold 10%, absolute floor 250 ns)
+invalid: baseline and candidate benchmark builds must use the same Criterion version (baseline='0.5.1', candidate='0.5.2')
+Criterion paired comparison: invalid_measurement (0 benchmark(s), threshold 10%, absolute floor 250 ns)
+invalid: measurement already exists: /private/var/folders/vq/593qxcm57l90w1dlpywl_7nw0000gn/T/tmp8zvxbtvp/results/criterion.json
+Criterion paired comparison: pass (1 benchmark(s), threshold 10%, absolute floor 250 ns)
+Criterion paired comparison: invalid_measurement (0 benchmark(s), threshold 10%, absolute floor 250 ns)
+invalid: Command '['bash', '/private/var/folders/vq/593qxcm57l90w1dlpywl_7nw0000gn/T/tmpobvshfsu/scripts/run_benchmarks.sh', 'diff_operators', '--']' returned non-zero exit status 2.
+Criterion paired comparison: regression (1 benchmark(s), threshold 10%, absolute floor 250 ns)
+regression: group/benchmark median delta=301.0 ns (+15.05%), material pairs=3/3
+Criterion paired comparison: pass (1 benchmark(s), threshold 10%, absolute floor 250 ns)
+warning: group/benchmark has material pair(s) below the median gate: [1]
+Criterion paired comparison: invalid_measurement (0 benchmark(s), threshold 10%, absolute floor 250 ns)
+invalid: baseline measurement 1 has a missing or malformed preload library identity
+Criterion paired comparison: pass (1 benchmark(s), threshold 10%, absolute floor 250 ns)
+=== Exact-package subscriptions: 100000 rows, 384 dimensions, 10 subscriptions, analyzed, trigger-free ===
+=== Exact-package subscriptions: 100000 rows, 384 dimensions, 10 subscriptions, analyzed, trigger-free ===
+=== Exact-package subscriptions: 100000 rows, 384 dimensions, 10 subscriptions, analyzed, trigger-free ===
+=== Exact-package subscriptions: 100000 rows, 384 dimensions, 10 subscriptions, analyzed, small_batch ===
+=== Exact-package subscriptions: 100000 rows, 384 dimensions, 10 subscriptions, analyzed, small_batch ===
+=== Exact-package subscriptions: 100000 rows, 384 dimensions, 10 subscriptions, analyzed, trigger-free ===
+=== Exact-package subscriptions: 100000 rows, 384 dimensions, 10 subscriptions, analyzed, trigger-free ===
+=== Exact-package subscriptions: 100000 rows, 384 dimensions, 10 subscriptions, analyzed, trigger-free ===
+=== Exact-package subscriptions: 100000 rows, 384 dimensions, 10 subscriptions, analyzed, trigger-free ===
+=== Exact-package subscriptions: 100000 rows, 384 dimensions, 10 subscriptions, analyzed, trigger-free ===
+=== Exact-package subscriptions: 100000 rows, 384 dimensions, 10 subscriptions, analyzed, trigger-free ===
+Checked 222 SQL signatures and 156 migrations for 0.111.0
+Checked 222 SQL signatures and 156 migrations for 0.111.0

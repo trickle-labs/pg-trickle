@@ -21,7 +21,9 @@ impl TraceConfig {
             cases: env_usize("PGS_PROP_CASES", DEFAULT_CASES),
             cycles: env_usize("PGS_PROP_CYCLES", DEFAULT_CYCLES),
             initial_rows: env_usize("PGS_PROP_INITIAL_ROWS", DEFAULT_INITIAL_ROWS),
-            seed_override: env_u64("PGS_PROP_SEED"),
+            seed_override: std::env::var_os("PGS_PROP_SEED").and_then(|raw| {
+                parse_seed(raw.to_str().expect("PGS_PROP_SEED must be valid Unicode"))
+            }),
         }
     }
 
@@ -44,21 +46,23 @@ fn env_usize(name: &str, default: usize) -> usize {
         .unwrap_or(default)
 }
 
-fn env_u64(name: &str) -> Option<u64> {
-    let raw = std::env::var(name).ok()?;
+pub fn parse_seed(raw: &str) -> Option<u64> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return None;
     }
 
-    if let Some(hex) = trimmed
+    let seed = if let Some(hex) = trimmed
         .strip_prefix("0x")
         .or_else(|| trimmed.strip_prefix("0X"))
     {
-        u64::from_str_radix(hex, 16).ok()
+        u64::from_str_radix(hex, 16)
     } else {
-        trimmed.parse::<u64>().ok()
-    }
+        trimmed.parse::<u64>()
+    };
+    Some(seed.unwrap_or_else(|e| {
+        panic!("invalid PGS_PROP_SEED {raw:?} (expected decimal or 0x-prefixed u64): {e}")
+    }))
 }
 
 #[derive(Debug, Clone)]

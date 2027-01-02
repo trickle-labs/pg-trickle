@@ -1,0 +1,108 @@
+{
+  "schema": "pg-trickle-test-invocation-v1",
+  "invocation_id": "0003-shard-1-isolated-e2e_drain_mode_tests-ad653553",
+  "seq": 3,
+  "label": "shard-1-isolated-e2e_drain_mode_tests",
+  "runner": "nextest",
+  "run_id": "53295572780",
+  "run_attempt": "1",
+  "commit_sha": "d89cc40980d09176017375eb5b99ece5aa36113e",
+  "job_name": "e2e-sensitive-gate",
+  "command": [
+    "cargo",
+    "nextest",
+    "run",
+    "--profile",
+    "ci",
+    "--test",
+    "e2e_drain_mode_tests",
+    "--test-threads",
+    "1",
+    "--retries",
+    "0",
+    "-E",
+    "not test(/^e2e::oracle::/) & not test(/^dvm_fuzz::/)"
+  ],
+  "exit_code": 0,
+  "status": "ok",
+  "error": null,
+  "expected_targets": [],
+  "expected_cases": [],
+  "missing_expected_cases": [],
+  "allow_zero_tests": false,
+  "attempt": 1,
+  "junit_file": "0003-shard-1-isolated-e2e_drain_mode_tests-ad653553.junit.xml",
+  "junit_sha256": "3be82a8fc5714ed4c6dc67165eb481b248e64360e750b2e2b515cf82ca44320f",
+  "counts": {
+    "tests": 6,
+    "passed": 6,
+    "failed": 0,
+    "errors": 0,
+    "skipped": 0,
+    "flaky_reruns": 0
+  },
+  "observed_cases": [
+    {
+      "id": "e2e_drain_mode_tests::test_drain_buffer_accumulates_during_drain",
+      "classname": "pg_trickle::e2e_drain_mode_tests",
+      "name": "test_drain_buffer_accumulates_during_drain",
+      "status": "passed",
+      "time": 4.619,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_drain_mode_tests::test_drain_idle_returns_true",
+      "classname": "pg_trickle::e2e_drain_mode_tests",
+      "name": "test_drain_idle_returns_true",
+      "status": "passed",
+      "time": 3.462,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_drain_mode_tests::test_drain_is_drained_when_idle",
+      "classname": "pg_trickle::e2e_drain_mode_tests",
+      "name": "test_drain_is_drained_when_idle",
+      "status": "passed",
+      "time": 3.463,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_drain_mode_tests::test_drain_resume_catches_up",
+      "classname": "pg_trickle::e2e_drain_mode_tests",
+      "name": "test_drain_resume_catches_up",
+      "status": "passed",
+      "time": 4.531,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_drain_mode_tests::test_drain_timeout_returns_false_or_true",
+      "classname": "pg_trickle::e2e_drain_mode_tests",
+      "name": "test_drain_timeout_returns_false_or_true",
+      "status": "passed",
+      "time": 3.468,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_drain_mode_tests::test_drain_under_workload",
+      "classname": "pg_trickle::e2e_drain_mode_tests",
+      "name": "test_drain_under_workload",
+      "status": "passed",
+      "time": 4.604,
+      "attempts": [
+        "passed"
+      ]
+    }
+  ],
+  "started_at": "2027-01-02T12:45:46.849172+00:00",
+  "completed_at": "2027-01-02T12:46:15.048960+00:00"
+}

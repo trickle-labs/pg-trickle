@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuites name="nextest-run" tests="1" skipped="0" failures="0" errors="0" uuid="11e25286-7614-49e3-94b4-8a9b59ccdd4e" timestamp="2026-12-29T08:25:01.275+01:00" time="2.062">
+    <testsuite name="pg_trickle::e2e_ddl_event_tests" tests="1" skipped="0" errors="0" failures="0">
+        <testcase name="test_alter_column_type_suspends_with_reason_code" classname="pg_trickle::e2e_ddl_event_tests" timestamp="2026-12-29T08:25:01.276+01:00" time="2.060"/>
+    </testsuite>
+</testsuites>

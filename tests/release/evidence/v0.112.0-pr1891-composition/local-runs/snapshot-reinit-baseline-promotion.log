@@ -1,0 +1,64 @@
+Candidate provenance OK: commit=7260228fd091 platform=linux/arm64 pg=18.7 digest=ccfbde1858b4
+Running light-E2E shard 1/1 with 1 test targets
+  e2e_snapshot_consistency_tests
+Light-E2E run id: light-e2e-48662-1798538889
+Creating shared light-E2E PostgreSQL container...
+PGT_ACTUAL_POSTGRESQL_VERSION=18.6 (Debian 18.6-1.pgdg13+2)
+WARNING:  pg_trickle: loaded without shared_preload_libraries. Background scheduler and shared memory are disabled. Add 'pg_trickle' to shared_preload_libraries in postgresql.conf for full functionality.
+Shared container c983cc7ebc07 ready on port 58213 (template: pgt_ext_template_shared)
+warning: pgrx-pg-sys@0.18.0: In file included from /private/tmp/pg-trickle3-pr1891/target/debug/build/pgrx-pg-sys/2e08ef2c0f164459/out/pgrx-cshim.c:15:
+warning: pgrx-pg-sys@0.18.0: In file included from /private/tmp/pg-trickle3-pr1891/target/debug/build/pgrx-pg-sys/2e08ef2c0f164459/out/pgrx-cshim-static-pg18.c:1:
+warning: pgrx-pg-sys@0.18.0: In file included from /private/tmp/pg-trickle3-pr1891/vendor/pgrx-pg-sys/include/pg18.h:14:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/funcapi.h:21:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/executor/executor.h:17:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/executor/execdesc.h:18:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/nodes/execnodes.h:32:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/access/tupconvert.h:20:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/executor/tuptable.h:18:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/access/htup_details.h:21:
+warning: pgrx-pg-sys@0.18.0: /opt/homebrew/include/postgresql@18/server/storage/bufpage.h:329:44: warning: unused parameter 'page' [-Wunused-parameter]
+warning: pgrx-pg-sys@0.18.0:   329 | PageValidateSpecialPointer(const PageData *page)
+warning: pgrx-pg-sys@0.18.0:       |                                            ^
+warning: pgrx-pg-sys@0.18.0: In file included from /private/tmp/pg-trickle3-pr1891/target/debug/build/pgrx-pg-sys/2e08ef2c0f164459/out/pgrx-cshim.c:15:
+warning: pgrx-pg-sys@0.18.0: In file included from /private/tmp/pg-trickle3-pr1891/target/debug/build/pgrx-pg-sys/2e08ef2c0f164459/out/pgrx-cshim-static-pg18.c:1:
+warning: pgrx-pg-sys@0.18.0: In file included from /private/tmp/pg-trickle3-pr1891/vendor/pgrx-pg-sys/include/pg18.h:14:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/funcapi.h:21:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/executor/executor.h:17:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/executor/execdesc.h:18:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/nodes/execnodes.h:35:
+warning: pgrx-pg-sys@0.18.0: /opt/homebrew/include/postgresql@18/server/lib/ilist.h:537:29: warning: unused parameter 'head' [-Wunused-parameter]
+warning: pgrx-pg-sys@0.18.0:   537 | dlist_next_node(dlist_head *head, dlist_node *node)
+warning: pgrx-pg-sys@0.18.0:       |                             ^
+warning: pgrx-pg-sys@0.18.0: /opt/homebrew/include/postgresql@18/server/lib/ilist.h:547:29: warning: unused parameter 'head' [-Wunused-parameter]
+warning: pgrx-pg-sys@0.18.0:   547 | dlist_prev_node(dlist_head *head, dlist_node *node)
+warning: pgrx-pg-sys@0.18.0:       |                             ^
+warning: pgrx-pg-sys@0.18.0: /opt/homebrew/include/postgresql@18/server/lib/ilist.h:1054:29: warning: unused parameter 'head' [-Wunused-parameter]
+warning: pgrx-pg-sys@0.18.0:  1054 | slist_next_node(slist_head *head, slist_node *node)
+warning: pgrx-pg-sys@0.18.0:       |                             ^
+warning: pgrx-pg-sys@0.18.0: In file included from /private/tmp/pg-trickle3-pr1891/target/debug/build/pgrx-pg-sys/2e08ef2c0f164459/out/pgrx-cshim.c:15:
+warning: pgrx-pg-sys@0.18.0: In file included from /private/tmp/pg-trickle3-pr1891/target/debug/build/pgrx-pg-sys/2e08ef2c0f164459/out/pgrx-cshim-static-pg18.c:1:
+warning: pgrx-pg-sys@0.18.0: In file included from /private/tmp/pg-trickle3-pr1891/vendor/pgrx-pg-sys/include/pg18.h:25:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/access/heapam.h:23:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/access/tableam.h:24:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/storage/read_stream.h:17:
+warning: pgrx-pg-sys@0.18.0: /opt/homebrew/include/postgresql@18/server/storage/bufmgr.h:406:26: warning: unused parameter 'buffer' [-Wunused-parameter]
+warning: pgrx-pg-sys@0.18.0:   406 | BufferGetPageSize(Buffer buffer)
+warning: pgrx-pg-sys@0.18.0:       |                          ^
+warning: pgrx-pg-sys@0.18.0: 5 warnings generated.
+   Compiling pg_trickle v0.111.0 (/private/tmp/pg-trickle3-pr1891)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 3.45s
+────────────
+ Nextest run ID d7695ec1-bae4-4880-8def-9e094233582d with nextest profile: default
+    Starting 9 tests across 1 binary (3 tests skipped)
+        PASS [   6.188s] (1/9) pg_trickle::e2e_snapshot_consistency_tests test_cross_source_atomic_diamond_snapshot
+        PASS [   6.281s] (2/9) pg_trickle::e2e_snapshot_consistency_tests test_cross_source_interleaved_mutations_converge
+        PASS [   6.328s] (3/9) pg_trickle::e2e_snapshot_consistency_tests test_cross_source_diamond_convergence
+        PASS [   6.331s] (4/9) pg_trickle::e2e_snapshot_consistency_tests test_cross_source_multi_round_no_drift
+        PASS [   3.506s] (5/9) pg_trickle::e2e_snapshot_consistency_tests test_cross_source_two_st_overlapping_sources
+        PASS [   3.768s] (6/9) pg_trickle::e2e_snapshot_consistency_tests test_snapshot_restore_immediate_rejects_rewind_without_mutating_state
+        PASS [   3.815s] (7/9) pg_trickle::e2e_snapshot_consistency_tests test_snapshot_restore_after_cdc_cleanup_reinitializes_from_sources
+        PASS [   5.516s] (8/9) pg_trickle::e2e_snapshot_consistency_tests test_snapshot_restore_behind_frontier_with_retained_cdc_reinitializes
+        PASS [   8.746s] (9/9) pg_trickle::e2e_snapshot_consistency_tests test_snapshot_restore_same_frontier_preserves_join_baseline_and_downstream
+────────────
+     Summary [  18.463s] 9 tests run: 9 passed, 3 skipped
+Cleaning up light-E2E containers for run light-e2e-48662-1798538889

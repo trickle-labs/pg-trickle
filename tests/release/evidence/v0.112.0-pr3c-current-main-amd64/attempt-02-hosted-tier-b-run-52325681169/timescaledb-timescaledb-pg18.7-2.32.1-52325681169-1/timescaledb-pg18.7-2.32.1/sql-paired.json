@@ -1,0 +1,14 @@
+{
+  "calls": [
+    {
+      "kind": "f",
+      "oid": "19418",
+      "owner": "timescaledb",
+      "return": "timestamp with time zone",
+      "signature": "time_bucket(interval,timestamp with time zone)",
+      "volatility": "i"
+    }
+  ],
+  "query": "SELECT time_bucket(interval '1 hour',r.ts) AS bucket, count(*) AS n FROM readings r JOIN flags f ON f.ts=r.ts WHERE f.enabled GROUP BY 1",
+  "requested": "DIFFERENTIAL"
+}

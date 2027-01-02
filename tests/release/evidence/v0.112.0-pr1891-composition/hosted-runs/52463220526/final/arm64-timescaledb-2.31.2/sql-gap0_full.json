@@ -1,0 +1,14 @@
+{
+  "calls": [
+    {
+      "kind": "f",
+      "oid": "19586",
+      "owner": "timescaledb",
+      "return": "timestamp with time zone",
+      "signature": "time_bucket_gapfill(interval,timestamp with time zone,text,timestamp with time zone,timestamp with time zone)",
+      "volatility": "v"
+    }
+  ],
+  "query": "SELECT time_bucket_gapfill(interval '1 hour',ts,'UTC'::text,timestamptz '2024-03-01 08:00+00',timestamptz '2024-03-01 16:00+00') AS bucket, device, avg(v) AS result FROM readings\n            WHERE ts>=timestamptz '2024-03-01 08:00+00' AND ts<timestamptz '2024-03-01 16:00+00' GROUP BY 1,2",
+  "requested": "FULL"
+}

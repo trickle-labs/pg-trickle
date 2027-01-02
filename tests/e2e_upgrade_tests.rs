@@ -170,6 +170,7 @@ async fn test_upgrade_catalog_indexes_present() {
         ("pgt_stream_tables", "idx_pgt_name"),
         ("pgt_snapshots", "idx_pgt_snapshots_pgt_id"),
         ("pgt_dependencies", "idx_deps_source"),
+        ("pgt_refresh_history", "idx_hist_pgt_completed_full"),
     ];
 
     for (table, index) in &expected_indexes {
@@ -1101,13 +1102,133 @@ async fn test_upgrade_preserves_existing_vector_expression_index() {
     )
     .await;
     db.execute("CREATE INDEX upgrade_existing_ann ON upgrade_index_st USING hnsw ((embedding::vector(3)) vector_l2_ops)").await;
-    let before: (i64, i64, String) = sqlx::query_as("SELECT c.oid::bigint, pg_relation_filenode(c.oid)::bigint, format_type(a.atttypid, a.atttypmod) FROM pg_class c JOIN pg_attribute a ON a.attrelid='upgrade_index_st'::regclass AND a.attname='embedding' WHERE c.oid='upgrade_existing_ann'::regclass")
-        .fetch_one(&db.pool).await.expect("inspect pre-upgrade index and type");
+
+    async fn index_state(db: &E2eDb) -> serde_json::Value {
+        db.query_scalar(
+            r#"
+                SELECT jsonb_build_object(
+                    'index_oid', idx.oid::bigint,
+                    'filenode', pg_relation_filenode(idx.oid)::bigint,
+                    'definition', pg_get_indexdef(idx.oid),
+                    'access_method', am.amname,
+                    'operator_class', format('%I.%I', opn.nspname, op.opcname),
+                    'vector_column_type', format_type(a.atttypid, a.atttypmod),
+                    'valid', i.indisvalid, 'ready', i.indisready, 'live', i.indislive
+                )
+                FROM pg_class idx
+                JOIN pg_index i ON i.indexrelid = idx.oid
+                JOIN pg_am am ON am.oid = idx.relam
+                JOIN pg_opclass op ON op.oid = i.indclass[0]
+                JOIN pg_namespace opn ON opn.oid = op.opcnamespace
+                JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attname = 'embedding'
+                WHERE idx.oid = 'upgrade_existing_ann'::regclass
+            "#,
+        )
+        .await
+    }
+
+    fn assert_index_contract(expected: &serde_json::Value, actual: &serde_json::Value) {
+        for field in [
+            "index_oid",
+            "definition",
+            "access_method",
+            "operator_class",
+            "vector_column_type",
+        ] {
+            assert_eq!(expected[field], actual[field], "ANN index {field} changed");
+        }
+        for field in ["valid", "ready", "live"] {
+            assert_eq!(expected[field], true, "ANN index was not {field}");
+            assert_eq!(actual[field], true, "ANN index is not {field}");
+        }
+    }
+
+    async fn assert_indexed_search(db: &E2eDb, vector: &str, expected_id: i32) {
+        let mut tx = db.pool.begin().await.expect("begin ANN plan check");
+        sqlx::query("SET LOCAL enable_seqscan = off")
+            .execute(&mut *tx)
+            .await
+            .expect("force ANN index eligibility");
+        let plan: serde_json::Value = sqlx::query_scalar(
+            r#"
+                EXPLAIN (FORMAT JSON)
+                SELECT id FROM upgrade_index_st
+                ORDER BY (embedding::vector(3)) <-> $1::vector
+                LIMIT 1
+            "#,
+        )
+        .bind(vector)
+        .fetch_one(&mut *tx)
+        .await
+        .expect("explain vector search");
+        assert!(
+            plan.to_string().contains("upgrade_existing_ann"),
+            "pre-existing ANN index must remain planner-eligible: {plan}"
+        );
+        let nearest: i32 = sqlx::query_scalar(
+            r#"
+                SELECT id FROM upgrade_index_st
+                ORDER BY (embedding::vector(3)) <-> $1::vector
+                LIMIT 1
+            "#,
+        )
+        .bind(vector)
+        .fetch_one(&mut *tx)
+        .await
+        .expect("run indexed vector search");
+        assert_eq!(nearest, expected_id, "indexed vector search result changed");
+        tx.rollback().await.expect("end ANN plan check");
+    }
+
+    let before_migration = index_state(&db).await;
+    assert_eq!(before_migration["access_method"], "hnsw");
+    assert_eq!(before_migration["operator_class"], "public.vector_l2_ops");
+    assert_eq!(before_migration["vector_column_type"], "vector(3)");
+    assert_indexed_search(&db, "[1,0,0]", 1).await;
+    db.assert_st_matches_query(
+        "upgrade_index_st",
+        "SELECT id, embedding FROM upgrade_index_src",
+    )
+    .await;
     install_candidate(&mut db, true).await;
     db.execute(UPDATE_TO_CURRENT).await;
-    db.execute("SELECT pgtrickle.resume_all()").await;
-    db.execute("UPDATE upgrade_index_src SET embedding='[0,0,1]' WHERE id=2")
+
+    // Migration itself must preserve the live index file. Recovery is a
+    // separate authorized operation and may rebuild it while preserving the
+    // logical index contract.
+    let after_migration = index_state(&db).await;
+    assert_index_contract(&before_migration, &after_migration);
+    assert_eq!(
+        before_migration["filenode"], after_migration["filenode"],
+        "extension migration must preserve the existing ANN index filenode"
+    );
+    assert_indexed_search(&db, "[1,0,0]", 1).await;
+    db.assert_st_matches_query(
+        "upgrade_index_st",
+        "SELECT id, embedding FROM upgrade_index_src",
+    )
+    .await;
+
+    let stale_request: i64 = db
+        .query_scalar(
+            "SELECT pgtrickle.request_ann_maintenance(\
+                'upgrade_index_st'::regclass::oid, 'upgrade_existing_ann'::regclass::oid)",
+        )
         .await;
+    let requested_filenode: i64 = sqlx::query_scalar(
+        "SELECT index_filenode::bigint FROM pgtrickle.pgt_ann_maintenance_requests \
+         WHERE request_id = $1",
+    )
+    .bind(stale_request)
+    .fetch_one(&db.pool)
+    .await
+    .expect("read requested index incarnation");
+    assert_eq!(
+        after_migration["filenode"].as_i64(),
+        Some(requested_filenode),
+        "maintenance request must bind to the post-migration physical index"
+    );
+
     let (previous, legacy_unbound): (i64, bool) = sqlx::query_as(
         "SELECT max(h.refresh_id), bool_and(h.contract_generation IS NULL) \
          FROM pgtrickle.pgt_refresh_history h JOIN pgtrickle.pgt_stream_tables s USING (pgt_id) \
@@ -1120,53 +1241,191 @@ async fn test_upgrade_preserves_existing_vector_expression_index() {
         legacy_unbound,
         "migration must leave pre-upgrade history unbound"
     );
+
+    // Hold the per-stream scheduler barrier across both explicit refreshes.
+    // pause_scheduler drains admitted jobs before returning; resume_all only
+    // releases the upgrade's global capture gate and leaves this node paused.
+    db.execute("SELECT pgtrickle.pause_scheduler(ARRAY['public.upgrade_index_st'])")
+        .await;
+    db.execute("SELECT pgtrickle.resume_all()").await;
+    let active_jobs: i64 = db
+        .query_scalar(
+            r#"
+                SELECT count(*) FROM pgtrickle.pgt_scheduler_jobs j
+                JOIN pgtrickle.pgt_stream_tables s ON j.member_pgt_ids && ARRAY[s.pgt_id]
+                WHERE s.pgt_name = 'upgrade_index_st' AND j.status IN ('QUEUED', 'RUNNING')
+            "#,
+        )
+        .await;
+    assert_eq!(
+        active_jobs, 0,
+        "scheduler pause must drain this stream table"
+    );
+    let after_resume: i64 = db
+        .query_scalar(
+            r#"
+                SELECT COALESCE(max(h.refresh_id), 0)
+                FROM pgtrickle.pgt_refresh_history h
+                JOIN pgtrickle.pgt_stream_tables s USING (pgt_id)
+                WHERE s.pgt_name = 'upgrade_index_st'
+            "#,
+        )
+        .await;
+    assert_eq!(
+        after_resume, previous,
+        "scheduler must not recover or maintain the stream table before the explicit refresh"
+    );
+
+    db.execute("UPDATE upgrade_index_src SET embedding='[0,0,1]' WHERE id=2")
+        .await;
+    let before_reinitialize = index_state(&db).await;
+    assert_index_contract(&after_migration, &before_reinitialize);
+    assert_eq!(
+        after_migration["filenode"], before_reinitialize["filenode"],
+        "source-only writes must not replace the stream table's ANN index"
+    );
     db.execute_seq(&[
         "SET pg_trickle.refresh_strategy = 'differential'",
         "SET pg_trickle.differential_max_change_ratio = 0",
         "SELECT pgtrickle.refresh_stream_table('upgrade_index_st')",
     ])
     .await;
-    let differential: bool = sqlx::query_scalar(
-        "SELECT h.refresh_id > $1 AND h.action='DIFFERENTIAL' AND h.status='COMPLETED' \
-                AND NOT h.was_full_fallback AND h.contract_generation = s.contract_generation \
+    let (recovery_id, action, status, strategy, mode, needs_reinit): (
+        i64,
+        String,
+        String,
+        String,
+        String,
+        bool,
+    ) = sqlx::query_as(
+        "SELECT h.refresh_id, h.action, h.status, h.merge_strategy_used, \
+                s.effective_refresh_mode, s.needs_reinit \
          FROM pgtrickle.pgt_refresh_history h JOIN pgtrickle.pgt_stream_tables s USING (pgt_id) \
          WHERE s.pgt_name='upgrade_index_st' ORDER BY h.refresh_id DESC LIMIT 1",
     )
-    .bind(previous)
     .fetch_one(&db.pool)
     .await
-    .expect("inspect upgraded refresh");
-    assert!(differential, "upgraded stream must refresh differentially");
-    let after: (i64, i64, String, bool) = sqlx::query_as("SELECT c.oid::bigint, pg_relation_filenode(c.oid)::bigint, format_type(a.atttypid, a.atttypmod), i.indisvalid AND i.indisready FROM pg_class c JOIN pg_index i ON i.indexrelid=c.oid JOIN pg_attribute a ON a.attrelid='upgrade_index_st'::regclass AND a.attname='embedding' WHERE c.oid='upgrade_existing_ann'::regclass")
-        .fetch_one(&db.pool).await.expect("inspect post-upgrade index and type");
-    assert_eq!((after.0, after.1, after.2), before);
+    .expect("inspect protected upgrade recovery");
+    assert!(recovery_id > previous, "upgrade recovery did not complete");
+    assert_eq!(
+        (
+            action.as_str(),
+            status.as_str(),
+            strategy.as_str(),
+            mode.as_str(),
+            needs_reinit
+        ),
+        ("REINITIALIZE", "COMPLETED", "FULL", "FULL", false),
+        "legacy upgrade state must be protected before differential maintenance"
+    );
+    let baseline_equal: bool = db.query_scalar("SELECT NOT EXISTS ((SELECT id, embedding FROM upgrade_index_st EXCEPT ALL SELECT id, embedding FROM upgrade_index_src) UNION ALL (SELECT id, embedding FROM upgrade_index_src EXCEPT ALL SELECT id, embedding FROM upgrade_index_st))").await;
     assert!(
-        after.3,
-        "pre-existing ANN index must remain valid and ready"
+        baseline_equal,
+        "protected upgrade recovery must match the source"
+    );
+
+    let after_reinitialize = index_state(&db).await;
+    assert_index_contract(&after_migration, &after_reinitialize);
+    assert_ne!(
+        after_migration["filenode"], after_reinitialize["filenode"],
+        "the protected REINITIALIZE must be the operation that rewrites the index"
+    );
+    assert_indexed_search(&db, "[0,0,1]", 2).await;
+    db.assert_st_matches_query(
+        "upgrade_index_st",
+        "SELECT id, embedding FROM upgrade_index_src",
+    )
+    .await;
+
+    let stale_status: serde_json::Value =
+        sqlx::query_scalar("SELECT pgtrickle.ann_maintenance_request($1)")
+            .bind(stale_request)
+            .fetch_one(&db.pool)
+            .await
+            .expect("inspect maintenance intent after physical index replacement");
+    assert_eq!(stale_status["identity_current"], false);
+    let stale_claim =
+        sqlx::query_scalar::<_, serde_json::Value>("SELECT pgtrickle.claim_ann_maintenance($1)")
+            .bind(stale_request)
+            .fetch_one(&db.pool)
+            .await;
+    assert!(
+        stale_claim.is_err(),
+        "a stale index-incarnation request must not claim the replacement index"
+    );
+    let (request_state, claim_count): (String, i64) = sqlx::query_as(
+        r#"
+            SELECT r.state, count(c.request_id)
+            FROM pgtrickle.pgt_ann_maintenance_requests r
+            LEFT JOIN pgtrickle.pgt_ann_maintenance_claims c ON c.request_id = r.request_id
+            WHERE r.request_id = $1
+            GROUP BY r.state
+        "#,
+    )
+    .bind(stale_request)
+    .fetch_one(&db.pool)
+    .await
+    .expect("verify stale request remains unclaimed");
+    assert_eq!((request_state.as_str(), claim_count), ("REQUESTED", 0));
+
+    db.execute_seq(&[
+        "SET pg_trickle.refresh_strategy = 'differential'",
+        "SET pg_trickle.differential_max_change_ratio = 0",
+        "UPDATE upgrade_index_src SET embedding='[0,0,2]' WHERE id=2",
+        "SELECT pgtrickle.refresh_stream_table('upgrade_index_st')",
+    ])
+    .await;
+    let (refresh_id, action, status, was_full_fallback, contract_matches): (
+        i64,
+        String,
+        String,
+        bool,
+        bool,
+    ) = sqlx::query_as(
+        "SELECT h.refresh_id, h.action, h.status, h.was_full_fallback, \
+                h.contract_generation = s.contract_generation \
+         FROM pgtrickle.pgt_refresh_history h JOIN pgtrickle.pgt_stream_tables s USING (pgt_id) \
+         WHERE s.pgt_name='upgrade_index_st' ORDER BY h.refresh_id DESC LIMIT 1",
+    )
+    .fetch_one(&db.pool)
+    .await
+    .expect("inspect post-recovery differential refresh");
+    assert_eq!(
+        (
+            refresh_id > recovery_id,
+            action.as_str(),
+            status.as_str(),
+            was_full_fallback,
+            contract_matches
+        ),
+        (true, "DIFFERENTIAL", "COMPLETED", false, true),
+        "upgraded stream must catch up differentially after protected recovery"
+    );
+    let after_differential = index_state(&db).await;
+    assert_index_contract(&after_reinitialize, &after_differential);
+    assert_eq!(
+        after_reinitialize["filenode"], after_differential["filenode"],
+        "ordinary differential maintenance must preserve the rebuilt index filenode"
+    );
+    println!(
+        "ANN upgrade filenodes: before migration={}, after migration={}, after protected REINITIALIZE={}, after differential={}",
+        before_migration["filenode"],
+        after_migration["filenode"],
+        after_reinitialize["filenode"],
+        after_differential["filenode"],
     );
     let equal: bool = db.query_scalar("SELECT NOT EXISTS ((SELECT id, embedding FROM upgrade_index_st EXCEPT ALL SELECT id, embedding FROM upgrade_index_src) UNION ALL (SELECT id, embedding FROM upgrade_index_src EXCEPT ALL SELECT id, embedding FROM upgrade_index_st))").await;
     assert!(equal, "upgraded stream must match the source");
-    let mut tx = db
-        .pool
-        .begin()
-        .await
-        .expect("begin upgraded index plan check");
-    sqlx::query("SET LOCAL enable_seqscan = off")
-        .execute(&mut *tx)
-        .await
-        .expect("force index eligibility");
-    let plan: serde_json::Value = sqlx::query_scalar("EXPLAIN (FORMAT JSON) SELECT id FROM upgrade_index_st ORDER BY (embedding::vector(3)) <-> '[1,0,0]'::vector LIMIT 1")
-        .fetch_one(&mut *tx).await.expect("explain upgraded vector search");
-    assert!(
-        plan.to_string().contains("upgrade_existing_ann"),
-        "upgraded index must remain eligible: {plan}"
-    );
-    tx.rollback().await.expect("end upgraded plan check");
+    assert_indexed_search(&db, "[0,0,2]", 2).await;
+    db.assert_st_matches_query(
+        "upgrade_index_st",
+        "SELECT id, embedding FROM upgrade_index_src",
+    )
+    .await;
 }
 
 /// A real catalog upgrade must leave old join history unbound so it cannot
-/// authorize reuse of the current rowwise baseline. The first post-upgrade
-/// differential refresh reconciles that baseline; the next may use exact join.
+/// authorize reuse of a baseline whose legacy source topology is unknown.
 #[cfg(not(feature = "light-e2e"))]
 #[tokio::test]
 #[ignore]
@@ -1199,14 +1458,17 @@ async fn test_upgrade_v1083_rowwise_keyless_join_reconciles_legacy_baseline() {
         );
     }
 
-    async fn refresh_without_full(db: &E2eDb) {
-        db.execute(
+    async fn refresh_with_policy(db: &E2eDb, policy: &str) -> Result<(), sqlx::Error> {
+        sqlx::query(
             "SELECT * FROM pgtrickle.refresh_graph_strict(\
                  ARRAY['public.upgrade_rowwise_st'::regclass], \
                  (SELECT graph_digest FROM pgtrickle.graph_contract(\
-                     ARRAY['public.upgrade_rowwise_st'::regclass])), 'ERROR')",
+                     ARRAY['public.upgrade_rowwise_st'::regclass])), $1)",
         )
-        .await;
+        .bind(policy)
+        .execute(&db.pool)
+        .await
+        .map(|_| ())
     }
 
     async fn source_frontier_advanced(db: &E2eDb, previous: &str) -> bool {
@@ -1226,17 +1488,33 @@ async fn test_upgrade_v1083_rowwise_keyless_join_reconciles_legacy_baseline() {
         .expect("compare upgraded source frontier")
     }
 
-    async fn latest_completed_strategy_and_generation(db: &E2eDb) -> (String, Option<i64>) {
+    async fn latest_refresh_state(
+        db: &E2eDb,
+    ) -> (
+        i64,
+        String,
+        String,
+        String,
+        bool,
+        String,
+        String,
+        Option<i64>,
+        i64,
+        bool,
+    ) {
         sqlx::query_as(
-            "SELECT h.merge_strategy_used, h.contract_generation \
+            "SELECT h.refresh_id, h.action, h.status, h.merge_strategy_used, \
+                    h.was_full_fallback, s.requested_refresh_mode, \
+                    s.effective_refresh_mode, h.contract_generation, s.contract_generation, \
+                    h.plan_identity = s.defining_query_hash \
              FROM pgtrickle.pgt_refresh_history h \
              JOIN pgtrickle.pgt_stream_tables s USING (pgt_id) \
-             WHERE s.pgt_name = 'upgrade_rowwise_st' AND h.status = 'COMPLETED' \
+             WHERE s.pgt_name = 'upgrade_rowwise_st' \
              ORDER BY h.refresh_id DESC LIMIT 1",
         )
         .fetch_one(&db.pool)
         .await
-        .expect("read latest completed refresh history")
+        .expect("read latest refresh state")
     }
 
     let mut db = E2eDb::new_dedicated().await;
@@ -1296,23 +1574,67 @@ async fn test_upgrade_v1083_rowwise_keyless_join_reconciles_legacy_baseline() {
              WHERE pgt_name = 'upgrade_rowwise_st'",
         )
         .await;
+    // Legacy nullable provenance columns may have no default for recovery barriers.
+    let left_source_oid = db.table_oid("upgrade_rowwise_left").await;
+    let right_source_oid = db.table_oid("upgrade_rowwise_right").await;
+    let left_buffer = db.change_buffer_table(i64::from(left_source_oid)).await;
+    let right_buffer = db.change_buffer_table(i64::from(right_source_oid)).await;
+    for buffer in [&left_buffer, &right_buffer] {
+        db.execute(&format!(
+            "ALTER TABLE {buffer} ALTER COLUMN source_xid DROP DEFAULT"
+        ))
+        .await;
+    }
 
     install_candidate(&mut db, true).await;
     db.execute(UPDATE_TO_CURRENT).await;
     db.execute("SELECT pgtrickle.resume_all()").await;
     db.execute("SELECT pgtrickle.rebuild_cdc_triggers()").await;
-
-    let (legacy_history_unbound, needs_reinit, generation): (bool, bool, i64) = sqlx::query_as(
-        "SELECT count(h.refresh_id) > 0 AND bool_and(h.contract_generation IS NULL), \
-                    s.needs_reinit, s.contract_generation \
-             FROM pgtrickle.pgt_stream_tables s \
-             LEFT JOIN pgtrickle.pgt_refresh_history h USING (pgt_id) \
-             WHERE s.pgt_name = 'upgrade_rowwise_st' \
-             GROUP BY s.needs_reinit, s.contract_generation",
+    for buffer in [&left_buffer, &right_buffer] {
+        let legacy_source_xid_shape: bool = sqlx::query_scalar(
+            "SELECT EXISTS(\
+                 SELECT 1 FROM pg_catalog.pg_attribute a \
+                 WHERE a.attrelid = $1::regclass AND a.attname = 'source_xid' \
+                   AND NOT a.attnotnull AND NOT a.atthasdef)",
+        )
+        .bind(buffer)
+        .fetch_one(&db.pool)
+        .await
+        .expect("inspect migrated source_xid column");
+        assert!(
+            legacy_source_xid_shape,
+            "legacy change buffer should regain nullable source_xid without a default"
+        );
+    }
+    let legacy_topology_unknown: bool = sqlx::query_scalar(
+        "SELECT bool_and(\
+             NOT (d.column_snapshot ? 'source_kind') \
+             AND NOT (d.column_snapshot ? 'is_hypertable') \
+             AND NOT (d.column_snapshot ? 'partition_descendant_oids')) \
+         FROM pgtrickle.pgt_dependencies d \
+         JOIN pgtrickle.pgt_stream_tables s USING (pgt_id) \
+         WHERE s.pgt_name = 'upgrade_rowwise_st' AND d.source_type = 'TABLE'",
     )
     .fetch_one(&db.pool)
     .await
-    .expect("inspect upgraded rowwise baseline");
+    .expect("inspect legacy topology metadata");
+    assert!(
+        legacy_topology_unknown,
+        "the 0.108.3 source snapshots must route recovery through conservative CDC rebuild"
+    );
+
+    let (legacy_history_unbound, needs_reinit, previous_refresh_id): (bool, bool, i64) =
+        sqlx::query_as(
+            "SELECT count(h.refresh_id) > 0 AND bool_and(h.contract_generation IS NULL), \
+                    s.needs_reinit, max(h.refresh_id) \
+             FROM pgtrickle.pgt_stream_tables s \
+             LEFT JOIN pgtrickle.pgt_refresh_history h USING (pgt_id) \
+             WHERE s.pgt_name = 'upgrade_rowwise_st' \
+             GROUP BY s.needs_reinit",
+        )
+        .fetch_one(&db.pool)
+        .await
+        .expect("inspect upgraded rowwise baseline");
     assert!(
         legacy_history_unbound,
         "the real migration must leave old refreshes unbound"
@@ -1328,44 +1650,228 @@ async fn test_upgrade_v1083_rowwise_keyless_join_reconciles_legacy_baseline() {
         .execute(&db.pool)
         .await
         .expect("mutate source after upgrade");
-    refresh_without_full(&db).await;
-    let (first_strategy, first_generation) = latest_completed_strategy_and_generation(&db).await;
-    assert_eq!(first_strategy, "explicit_dml_reconciled");
-    assert_eq!(first_generation, Some(generation));
-    assert_row_images_match_query(&db, query).await;
-    let first_rows: i64 = db
-        .query_scalar("SELECT count(*) FROM upgrade_rowwise_st")
+    let change_buffer = db
+        .change_buffer_table(db.table_oid("upgrade_rowwise_right").await as i64)
+        .await;
+    let pending_before_rejected_refresh: i64 = db
+        .query_scalar(&format!("SELECT count(*) FROM {change_buffer}"))
+        .await;
+    assert!(
+        pending_before_rejected_refresh > 0,
+        "updated source CDC is pending"
+    );
+    let error = refresh_with_policy(&db, "ERROR")
+        .await
+        .expect_err("unproven legacy topology must reject implicit FULL recovery");
+    assert!(error.to_string().contains("PGT_EXT_FULL_POLICY"), "{error}");
+    let (frontier_after_rejection, needs_reinit_after_rejection): (String, bool) = sqlx::query_as(
+        "SELECT frontier::text, needs_reinit FROM pgtrickle.pgt_stream_tables \
+         WHERE pgt_name = 'upgrade_rowwise_st'",
+    )
+    .fetch_one(&db.pool)
+    .await
+    .expect("read state after policy rejection");
+    assert_eq!(frontier_after_rejection, previous_frontier);
+    assert!(!needs_reinit_after_rejection);
+    let pending_after_rejected_refresh: i64 = db
+        .query_scalar(&format!("SELECT count(*) FROM {change_buffer}"))
         .await;
     assert_eq!(
-        first_rows, 3,
-        "reconciliation preserves duplicate multiplicity"
-    );
-    let first_frontier: String = db.query_scalar(frontier_sql).await;
-    assert!(
-        source_frontier_advanced(&db, &previous_frontier).await,
-        "first refresh must advance the source frontier"
+        pending_after_rejected_refresh,
+        pending_before_rejected_refresh
     );
 
+    refresh_with_policy(&db, "ALLOW")
+        .await
+        .expect("allow explicit protected upgrade recovery");
+    let (
+        recovery_id,
+        recovery_action,
+        recovery_status,
+        recovery_strategy,
+        recovery_fallback,
+        requested_mode,
+        effective_mode,
+        recovery_generation,
+        current_generation,
+        recovery_plan_matches,
+    ) = latest_refresh_state(&db).await;
+    assert_eq!(
+        (
+            recovery_action.as_str(),
+            recovery_status.as_str(),
+            recovery_strategy.as_str(),
+            recovery_fallback,
+            requested_mode.as_str(),
+            effective_mode.as_str(),
+        ),
+        (
+            "REINITIALIZE",
+            "COMPLETED",
+            "FULL",
+            false,
+            "DIFFERENTIAL",
+            "FULL"
+        ),
+        "legacy topology must recover through a protected FULL baseline"
+    );
+    assert!(
+        recovery_id > previous_refresh_id,
+        "recovery did not complete"
+    );
+    assert!(
+        recovery_generation == Some(current_generation) && recovery_plan_matches,
+        "protected recovery history must bind to the promoted query and topology contract"
+    );
+    assert_row_images_match_query(&db, query).await;
+    assert!(
+        source_frontier_advanced(&db, &previous_frontier).await,
+        "protected recovery must advance the source frontier"
+    );
+
+    let recovery_state: (bool, String, String, i64, String) = sqlx::query_as(
+        "SELECT s.needs_reinit, s.requested_refresh_mode, s.effective_refresh_mode, \
+                s.contract_generation, string_agg(DISTINCT d.cdc_mode::text, ',') \
+         FROM pgtrickle.pgt_stream_tables s \
+         JOIN pgtrickle.pgt_dependencies d USING (pgt_id) \
+         WHERE s.pgt_name = 'upgrade_rowwise_st' GROUP BY s.pgt_id",
+    )
+    .fetch_one(&db.pool)
+    .await
+    .expect("inspect state after protected recovery");
+    assert_eq!(
+        (
+            recovery_state.0,
+            recovery_state.1.as_str(),
+            recovery_state.2.as_str(),
+            recovery_state.3,
+            recovery_state.4.as_str(),
+        ),
+        (false, "DIFFERENTIAL", "FULL", current_generation, "TRIGGER"),
+        "protected FULL recovery must preserve the configured differential mode and trigger capture"
+    );
+    let mut pending_truncates = Vec::new();
+    for table in ["upgrade_rowwise_left", "upgrade_rowwise_right"] {
+        let oid = db.table_oid(table).await as i64;
+        let buffer = db.change_buffer_table(oid).await;
+        let frontier_lsn: String = sqlx::query_scalar(
+            "SELECT (frontier->'sources'->$1)->>'lsn' FROM pgtrickle.pgt_stream_tables \
+             WHERE pgt_name = 'upgrade_rowwise_st'",
+        )
+        .bind(oid.to_string())
+        .fetch_one(&db.pool)
+        .await
+        .expect("read source frontier LSN");
+        let count_sql =
+            format!("SELECT count(*) FROM {buffer} WHERE action = 'T' AND lsn > $1::pg_lsn");
+        let count: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(count_sql.as_str()))
+            .bind(&frontier_lsn)
+            .fetch_one(&db.pool)
+            .await
+            .expect("count post-frontier truncate barriers");
+        pending_truncates.push((table, frontier_lsn, count));
+    }
+    assert!(
+        pending_truncates.iter().all(|(_, _, count)| *count == 0),
+        "protected recovery frontier must cover every capture discontinuity marker: {pending_truncates:?}"
+    );
+
+    let pre_maintenance_frontier: String = db.query_scalar(frontier_sql).await;
     sqlx::query("UPDATE upgrade_rowwise_right SET label = 'exact' WHERE id = 1")
         .execute(&db.pool)
         .await
         .expect("mutate source after reconciled baseline");
-    refresh_without_full(&db).await;
-    let (resumed_strategy, resumed_generation) =
-        latest_completed_strategy_and_generation(&db).await;
-    assert_eq!(resumed_strategy, "explicit_dml_exact_join");
-    assert_eq!(resumed_generation, Some(generation));
-    assert_row_images_match_query(&db, query).await;
-    let resumed_rows: i64 = db
-        .query_scalar("SELECT count(*) FROM upgrade_rowwise_st")
-        .await;
+    refresh_with_policy(&db, "ERROR")
+        .await
+        .expect("ordinary maintenance after recovery must remain differential");
+    let (
+        first_maintenance_id,
+        maintenance_action,
+        maintenance_status,
+        maintenance_strategy,
+        was_full_fallback,
+        maintenance_requested_mode,
+        maintenance_effective_mode,
+        maintenance_generation,
+        current_generation,
+        maintenance_plan_matches,
+    ) = latest_refresh_state(&db).await;
     assert_eq!(
-        resumed_rows, 3,
-        "exact join preserves duplicate multiplicity"
+        (
+            maintenance_action.as_str(),
+            maintenance_status.as_str(),
+            maintenance_strategy.as_str(),
+            was_full_fallback,
+            maintenance_requested_mode.as_str(),
+            maintenance_effective_mode.as_str(),
+            maintenance_generation,
+        ),
+        (
+            "DIFFERENTIAL",
+            "COMPLETED",
+            "explicit_dml_exact_join",
+            false,
+            "DIFFERENTIAL",
+            "DIFFERENTIAL",
+            Some(current_generation),
+        ),
+        "the protected baseline must permit exact keyless join maintenance"
+    );
+    assert!(maintenance_plan_matches);
+    assert!(first_maintenance_id > recovery_id);
+    assert_row_images_match_query(&db, query).await;
+    let first_maintenance_frontier: String = db.query_scalar(frontier_sql).await;
+
+    sqlx::query("UPDATE upgrade_rowwise_right SET label = 'resumed' WHERE id = 1")
+        .execute(&db.pool)
+        .await
+        .expect("mutate source after differential reconciliation");
+    refresh_with_policy(&db, "ERROR")
+        .await
+        .expect("exact join maintenance must remain differential");
+    let (
+        second_maintenance_id,
+        action,
+        status,
+        strategy,
+        was_full_fallback,
+        requested_mode,
+        effective_mode,
+        history_generation,
+        current_generation,
+        history_plan_matches,
+    ) = latest_refresh_state(&db).await;
+    assert_eq!(
+        (
+            action.as_str(),
+            status.as_str(),
+            strategy.as_str(),
+            was_full_fallback,
+            requested_mode.as_str(),
+            effective_mode.as_str(),
+            history_generation,
+        ),
+        (
+            "DIFFERENTIAL",
+            "COMPLETED",
+            "explicit_dml_exact_join",
+            false,
+            "DIFFERENTIAL",
+            "DIFFERENTIAL",
+            Some(current_generation),
+        ),
+        "exact keyless join maintenance must use the current reconciled generation"
+    );
+    assert!(second_maintenance_id > first_maintenance_id);
+    assert!(history_plan_matches);
+    assert_row_images_match_query(&db, query).await;
+    assert!(
+        source_frontier_advanced(&db, &pre_maintenance_frontier).await,
+        "differential refresh must advance the source frontier"
     );
     assert!(
-        source_frontier_advanced(&db, &first_frontier).await,
-        "resumed exact refresh must advance the source frontier"
+        source_frontier_advanced(&db, &first_maintenance_frontier).await,
+        "exact join refresh must advance the source frontier"
     );
 }
 
@@ -1583,9 +2089,68 @@ async fn test_upgrade_ann_epoch_handles_old_catalog_and_rollback() {
         .expect("refresh after upgrade");
     let epoch: i64 = sqlx::query_scalar("SELECT ann_refresh_epoch FROM pgtrickle.pgt_stream_tables WHERE pgt_name='upgrade_epoch_stream'").fetch_one(&mut *conn).await.expect("read final epoch");
     assert!(epoch > 0);
-    let operations: i64 = sqlx::query_scalar("SELECT ann_churn_operations FROM pgtrickle.pgt_stream_tables WHERE pgt_name='upgrade_epoch_stream'")
-        .fetch_one(&mut *conn).await.expect("read upgraded churn");
-    assert!(operations > 0);
+    let (action, strategy, mode, needs_reinit): (String, String, String, bool) = sqlx::query_as(
+        "SELECT h.action, h.merge_strategy_used, s.effective_refresh_mode, s.needs_reinit \
+         FROM pgtrickle.pgt_refresh_history h \
+         JOIN pgtrickle.pgt_stream_tables s USING (pgt_id) \
+         WHERE s.pgt_name='upgrade_epoch_stream' AND h.status='COMPLETED' \
+         ORDER BY h.refresh_id DESC LIMIT 1",
+    )
+    .fetch_one(&mut *conn)
+    .await
+    .expect("read protected upgrade recovery result");
+    assert_eq!(
+        (
+            action.as_str(),
+            strategy.as_str(),
+            mode.as_str(),
+            needs_reinit
+        ),
+        ("REINITIALIZE", "FULL", "FULL", false)
+    );
+    let exact: bool = sqlx::query_scalar(
+        "SELECT (SELECT array_agg(id ORDER BY id) FROM upgrade_epoch_source) \
+         IS NOT DISTINCT FROM (SELECT array_agg(id ORDER BY id) FROM upgrade_epoch_stream)",
+    )
+    .fetch_one(&mut *conn)
+    .await
+    .expect("compare upgraded source and stream table as multisets");
+    assert!(
+        exact,
+        "protected upgrade recovery did not match source rows"
+    );
+
+    sqlx::query("INSERT INTO upgrade_epoch_source VALUES (4)")
+        .execute(&mut *conn)
+        .await
+        .expect("insert after protected upgrade recovery");
+    sqlx::query("SELECT pgtrickle.refresh_stream_table('upgrade_epoch_stream')")
+        .execute(&mut *conn)
+        .await
+        .expect("refresh differentially after protected upgrade recovery");
+    let (action, strategy, operations): (String, String, i64) = sqlx::query_as(
+        "SELECT h.action, h.merge_strategy_used, s.ann_churn_operations FROM pgtrickle.pgt_refresh_history h \
+         JOIN pgtrickle.pgt_stream_tables s USING (pgt_id) \
+         WHERE s.pgt_name='upgrade_epoch_stream' AND h.status='COMPLETED' \
+         ORDER BY h.refresh_id DESC LIMIT 1",
+    )
+    .fetch_one(&mut *conn)
+    .await
+    .expect("read post-upgrade differential result");
+    assert_eq!(action, "DIFFERENTIAL");
+    assert_eq!(strategy, "APPEND_ONLY");
+    assert!(
+        operations > 0,
+        "expected differential churn after protected recovery"
+    );
+    let exact: bool = sqlx::query_scalar(
+        "SELECT (SELECT array_agg(id ORDER BY id) FROM upgrade_epoch_source) \
+         IS NOT DISTINCT FROM (SELECT array_agg(id ORDER BY id) FROM upgrade_epoch_stream)",
+    )
+    .fetch_one(&mut *conn)
+    .await
+    .expect("compare post-upgrade source and stream table as multisets");
+    assert!(exact, "differential catch-up did not match source rows");
     sqlx::query("INSERT INTO upgrade_epoch_immediate_source VALUES (2)")
         .execute(&mut *conn)
         .await
@@ -2287,15 +2852,20 @@ async fn test_upgrade_chain_stream_tables_survive() {
 #[tokio::test]
 #[ignore]
 async fn test_upgrade_partition_retention_on_existing_stream() {
-    if !upgrade_image_available()
-        || std::env::var("PGS_UPGRADE_FROM").ok().as_deref() != Some("0.110.1")
-    {
-        eprintln!("SKIP: requires the 0.110.1 to 0.110.2 upgrade image");
+    let from = std::env::var("PGS_UPGRADE_FROM").unwrap_or_default();
+    let to = std::env::var("PGS_UPGRADE_TO").unwrap_or_default();
+    if !matches!(
+        (from.as_str(), to.as_str()),
+        ("0.110.0", "0.111.0") | ("0.110.1", "0.110.2")
+    ) {
+        eprintln!("SKIP: no partition retention fixture for {from} to {to}");
         return;
     }
     let db = E2eDb::new_without_extension().await;
-    db.execute("CREATE EXTENSION pg_trickle VERSION '0.110.1' CASCADE")
-        .await;
+    db.execute(&format!(
+        "CREATE EXTENSION pg_trickle VERSION '{from}' CASCADE"
+    ))
+    .await;
     e2e::disable_scheduler(&db).await;
     db.execute("CREATE TABLE upgrade_retention_src (id INT NOT NULL, d DATE NOT NULL, amount INT NOT NULL, PRIMARY KEY (id,d)) PARTITION BY RANGE (d)").await;
     db.execute("CREATE TABLE upgrade_retention_old PARTITION OF upgrade_retention_src FOR VALUES FROM ('2025-01-01') TO ('2026-01-01')").await;
@@ -2324,45 +2894,23 @@ async fn test_upgrade_partition_retention_on_existing_stream() {
     .fetch_all(&db.pool)
     .await
     .expect("capture retained baseline before upgrade");
-    // Model a prior retained installation with the capture guarantees it needs.
-    db.execute("CREATE FUNCTION pgtrickle.retention_upgrade_fixture(text,text,text,text) RETURNS void LANGUAGE c SECURITY DEFINER SET search_path TO pgtrickle, pg_catalog, pg_temp AS '$libdir/pg_trickle', 'set_stream_table_partition_retention_wrapper'").await;
-    db.execute("SELECT pgtrickle.retention_upgrade_fixture('upgrade_sealed_st', 'RETAIN', 'd', '2026-01-01')").await;
-    db.execute("DROP FUNCTION pgtrickle.retention_upgrade_fixture(text,text,text,text)")
+    if from == "0.110.0" {
+        // The published predecessor has retention APIs and automatic capture.
+        db.execute(
+            "SELECT pgtrickle.set_stream_table_partition_retention('upgrade_retention_st','OFF')",
+        )
         .await;
-    db.execute("ALTER EVENT TRIGGER pg_trickle_ddl_tracker DISABLE")
-        .await;
-    db.execute("ALTER EVENT TRIGGER pg_trickle_drop_tracker DISABLE")
-        .await;
-    db.execute("ALTER TABLE upgrade_sealed_src DETACH PARTITION upgrade_sealed_old")
-        .await;
-    db.execute("ALTER EVENT TRIGGER pg_trickle_ddl_tracker ENABLE")
-        .await;
-    db.execute("ALTER EVENT TRIGGER pg_trickle_drop_tracker ENABLE")
-        .await;
-    let (sealed_id, hash, source_oid, lower, upper): (i64, i64, i64, i32, i32) = sqlx::query_as("SELECT pgt_id, defining_query_hash, 'upgrade_sealed_src'::regclass::oid::bigint, DATE '2025-01-01' - DATE '2000-01-01', DATE '2026-01-01' - DATE '2000-01-01' FROM pgtrickle.pgt_stream_tables WHERE pgt_name = 'upgrade_sealed_st'")
-        .fetch_one(&db.pool).await.expect("read sealed fixture identity");
-    // Simulate a prior installation with already-sealed aggregate history.
-    let sealed = serde_json::json!({
-        "version": 1, "mode": "RETAIN", "candidate": {
-            "output_column": "d", "bucket": "EXACT", "source_type_oid": 1082,
-            "source_oid": source_oid, "source_column": "d"
-        }, "cutoff": {"kind": "DATE", "value": upper}, "query_hash": hash,
-        "sealed": [{"lower": {"kind": "DATE", "value": lower}, "upper": {"kind": "DATE", "value": upper}}]
-    });
-    sqlx::query("UPDATE pgtrickle.pgt_dependencies SET column_snapshot = jsonb_set(column_snapshot, '{partition_retention}', $1::jsonb) WHERE pgt_id = $2")
-        .bind(sealed).bind(sealed_id).execute(&db.pool).await.expect("install sealed upgrade fixture");
-    sqlx::query("UPDATE pgtrickle.pgt_stream_tables SET needs_reinit = false WHERE pgt_id = $1")
-        .bind(sealed_id)
-        .execute(&db.pool)
-        .await
-        .expect("mark sealed fixture consistent");
-    let before: bool = db.query_scalar("SELECT to_regprocedure('pgtrickle.set_stream_table_partition_retention(text,text,text,text)') IS NULL").await;
-    assert!(before);
-    db.execute("ALTER EXTENSION pg_trickle UPDATE TO '0.110.2'")
+        db.execute("SELECT pgtrickle.set_stream_table_partition_retention('upgrade_sealed_st','RETAIN','d','2026-01-01')").await;
+        db.execute("ALTER TABLE upgrade_sealed_src DETACH PARTITION upgrade_sealed_old")
+            .await;
+    } else {
+        install_legacy_sealed_fixture(&db).await;
+    }
+    db.execute(&format!("ALTER EXTENSION pg_trickle UPDATE TO '{to}'"))
         .await;
     let installed: (String, bool) = sqlx::query_as("SELECT extversion, EXISTS (SELECT 1 FROM pg_catalog.pg_event_trigger WHERE evtname = 'pg_trickle_ddl_start_tracker' AND evtevent = 'ddl_command_start') FROM pg_catalog.pg_extension WHERE extname = 'pg_trickle'")
         .fetch_one(&db.pool).await.expect("inspect upgraded extension");
-    assert_eq!(installed, ("0.110.2".into(), true));
+    assert_eq!(installed, (to, true));
     let status: serde_json::Value = db
         .query_scalar(
             "SELECT pgtrickle.get_stream_table_partition_retention('upgrade_retention_st')",
@@ -2438,6 +2986,43 @@ async fn test_upgrade_partition_retention_on_existing_stream() {
             .await
             .expect("read retained output after rejected FULL");
     assert_eq!(retained, expected);
+}
+
+async fn install_legacy_sealed_fixture(db: &E2eDb) {
+    // Model a prior retained installation with the capture guarantees it needs.
+    db.execute("CREATE FUNCTION pgtrickle.retention_upgrade_fixture(text,text,text,text) RETURNS void LANGUAGE c SECURITY DEFINER SET search_path TO pgtrickle, pg_catalog, pg_temp AS '$libdir/pg_trickle', 'set_stream_table_partition_retention_wrapper'").await;
+    db.execute("SELECT pgtrickle.retention_upgrade_fixture('upgrade_sealed_st', 'RETAIN', 'd', '2026-01-01')").await;
+    db.execute("DROP FUNCTION pgtrickle.retention_upgrade_fixture(text,text,text,text)")
+        .await;
+    db.execute("ALTER EVENT TRIGGER pg_trickle_ddl_tracker DISABLE")
+        .await;
+    db.execute("ALTER EVENT TRIGGER pg_trickle_drop_tracker DISABLE")
+        .await;
+    db.execute("ALTER TABLE upgrade_sealed_src DETACH PARTITION upgrade_sealed_old")
+        .await;
+    db.execute("ALTER EVENT TRIGGER pg_trickle_ddl_tracker ENABLE")
+        .await;
+    db.execute("ALTER EVENT TRIGGER pg_trickle_drop_tracker ENABLE")
+        .await;
+    let (sealed_id, hash, source_oid, lower, upper): (i64, i64, i64, i32, i32) = sqlx::query_as("SELECT pgt_id, defining_query_hash, 'upgrade_sealed_src'::regclass::oid::bigint, DATE '2025-01-01' - DATE '2000-01-01', DATE '2026-01-01' - DATE '2000-01-01' FROM pgtrickle.pgt_stream_tables WHERE pgt_name = 'upgrade_sealed_st'")
+        .fetch_one(&db.pool).await.expect("read sealed fixture identity");
+    // Simulate a prior installation with already-sealed aggregate history.
+    let sealed = serde_json::json!({
+        "version": 1, "mode": "RETAIN", "candidate": {
+            "output_column": "d", "bucket": "EXACT", "source_type_oid": 1082,
+            "source_oid": source_oid, "source_column": "d"
+        }, "cutoff": {"kind": "DATE", "value": upper}, "query_hash": hash,
+        "sealed": [{"lower": {"kind": "DATE", "value": lower}, "upper": {"kind": "DATE", "value": upper}}]
+    });
+    sqlx::query("UPDATE pgtrickle.pgt_dependencies SET column_snapshot = jsonb_set(column_snapshot, '{partition_retention}', $1::jsonb) WHERE pgt_id = $2")
+        .bind(sealed).bind(sealed_id).execute(&db.pool).await.expect("install sealed upgrade fixture");
+    sqlx::query("UPDATE pgtrickle.pgt_stream_tables SET needs_reinit = false WHERE pgt_id = $1")
+        .bind(sealed_id)
+        .execute(&db.pool)
+        .await
+        .expect("mark sealed fixture consistent");
+    let before: bool = db.query_scalar("SELECT to_regprocedure('pgtrickle.set_stream_table_partition_retention(text,text,text,text)') IS NULL").await;
+    assert!(before);
 }
 
 // ══════════════════════════════════════════════════════════════════════
@@ -2610,6 +3195,26 @@ async fn test_upgrade_chain_function_parity_with_fresh_install() {
     ))
     .await;
 
+    let check_receipt_index = |pool: &sqlx::PgPool| {
+        let pool = pool.clone();
+        async move {
+            let keys: Vec<String> = sqlx::query_scalar(
+                "SELECT pg_catalog.pg_get_indexdef(i.indexrelid, k, false) \
+                 FROM pg_catalog.pg_index i \
+                 CROSS JOIN LATERAL generate_series(1, i.indnkeyatts::int) AS k \
+                 WHERE i.indexrelid = 'pgtrickle.pgt_wal_receipts_pending_idx'::regclass \
+                   AND i.indisvalid ORDER BY k",
+            )
+            .fetch_all(&pool)
+            .await
+            .expect("read WAL receipt index keys");
+            assert_eq!(keys, ["source_relid", "status", "receipt_id"]);
+        }
+    };
+    if to_version == "0.111.0" {
+        check_receipt_index(&db.pool).await;
+    }
+
     let fetch_routines = |pool: &sqlx::PgPool| {
         let pool = pool.clone();
         async move {
@@ -2641,6 +3246,30 @@ async fn test_upgrade_chain_function_parity_with_fresh_install() {
         .map(|(sig, ..)| sig.as_str())
         .collect();
 
+    // Exercise the pending index on a real upgraded catalog without exposing
+    // a future extension version in the package. Once the migration ships,
+    // inspect the index installed by ALTER EXTENSION itself.
+    let full_index_sql =
+        "SELECT pg_get_indexdef('pgtrickle.idx_hist_pgt_completed_full'::regclass)";
+    let upgraded_index = if to_version == CURRENT_PG_TRICKLE_VERSION {
+        let mut tx = db.pool.begin().await.unwrap();
+        if to_version == "0.111.0" {
+            let migration = include_str!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/sql/deferred/pg_trickle--0.111.0--0.112.0.sql"
+            ));
+            sqlx::raw_sql(migration).execute(&mut *tx).await.unwrap();
+        }
+        let definition: String = sqlx::query_scalar(full_index_sql)
+            .fetch_one(&mut *tx)
+            .await
+            .expect("effective FULL index on upgraded catalog");
+        tx.rollback().await.unwrap();
+        Some(definition)
+    } else {
+        None
+    };
+
     // Now do a fresh install *at the same SQL version* for comparison:
     // Drop and recreate to get fresh install counts
     db.execute("DROP EXTENSION pg_trickle CASCADE").await;
@@ -2648,6 +3277,18 @@ async fn test_upgrade_chain_function_parity_with_fresh_install() {
         "CREATE EXTENSION pg_trickle VERSION '{to_version}' CASCADE"
     ))
     .await;
+
+    if to_version == "0.111.0" {
+        check_receipt_index(&db.pool).await;
+    }
+
+    if let Some(upgraded) = upgraded_index {
+        let fresh: String = db.query_scalar(full_index_sql).await;
+        assert_eq!(
+            upgraded, fresh,
+            "effective FULL index differs after upgrade"
+        );
+    }
 
     let fresh_routines = fetch_routines(&db.pool).await;
     let fresh_sigs: Vec<&str> = fresh_routines
@@ -4860,4 +5501,235 @@ async fn test_upgrade_chain_immediate_nested_join_union_all_issue_1762() {
     assert_eq!(diff_action, "DIFFERENTIAL");
     assert!(!diff_fallback);
     db.assert_st_matches_query("upg_diff_1762_st", query).await;
+}
+
+/// Preserve the published v0.111.0 window bug across a library replacement,
+/// then verify that an explicit rebuild repairs both a stream and its consumer.
+#[cfg(not(feature = "light-e2e"))]
+#[tokio::test]
+#[ignore = "requires the verified v0.111.0 package and a current candidate package"]
+async fn test_upgrade_v0111_stale_grouped_window_requires_reinitialize() {
+    async fn refresh_differential(db: &E2eDb, table: &str) {
+        let sql = format!("SELECT pgtrickle.refresh_stream_table('{table}')");
+        db.execute_seq(&["SET pg_trickle.refresh_strategy = 'differential'", &sql])
+            .await;
+    }
+
+    async fn matches_expected(db: &E2eDb, table: &str) -> bool {
+        db.query_scalar(&format!(
+            "SELECT NOT EXISTS (\
+                (SELECT k, grp, total, r FROM {table} EXCEPT ALL \
+                 SELECT k, grp, total, r FROM grouped_expected) \
+                UNION ALL \
+                (SELECT k, grp, total, r FROM grouped_expected EXCEPT ALL \
+                 SELECT k, grp, total, r FROM {table}))"
+        ))
+        .await
+    }
+
+    async fn source_lsns(db: &E2eDb) -> String {
+        db.query_scalar(
+            "SELECT (SELECT jsonb_object_agg(key, value->>'lsn') FROM jsonb_each(frontier->'sources'))::text \
+             FROM pgtrickle.pgt_stream_tables WHERE pgt_schema = 'public' AND pgt_name = 'grouped_mapped'",
+        )
+        .await
+    }
+
+    async fn pending_changes_after_frontier(db: &E2eDb, table: &str) -> i64 {
+        let (pgt_id, frontier): (i64, serde_json::Value) = sqlx::query_as(
+            "SELECT pgt_id, frontier FROM pgtrickle.pgt_stream_tables \
+             WHERE pgt_schema = 'public' AND pgt_name = $1",
+        )
+        .bind(table)
+        .fetch_one(&db.pool)
+        .await
+        .expect("read consumer frontier");
+        let sources: Vec<(String, String, i64)> = sqlx::query_as(
+            "SELECT cb.buffer_key, cb.source_kind, cb.source_id \
+             FROM pgtrickle.pgt_dependencies d \
+             JOIN pgtrickle.pgt_change_buffers cb ON \
+                  (cb.source_kind = 'BASE' AND cb.source_id = d.source_relid::bigint) \
+               OR (cb.source_kind = 'STREAM_TABLE' AND cb.source_id = \
+                   (SELECT upstream.pgt_id FROM pgtrickle.pgt_stream_tables upstream \
+                    WHERE upstream.pgt_relid = d.source_relid)) \
+             WHERE d.pgt_id = $1",
+        )
+        .bind(pgt_id)
+        .fetch_all(&db.pool)
+        .await
+        .expect("read consumer source buffers");
+
+        let mut pending = 0;
+        for (buffer_key, source_kind, source_id) in sources {
+            let frontier_key = if source_kind == "BASE" {
+                source_id.to_string()
+            } else {
+                format!("pgt_{source_id}")
+            };
+            let lsn = frontier["sources"][frontier_key]["lsn"]
+                .as_str()
+                .expect("consumer frontier contains each source");
+            let buffer: String = sqlx::query_scalar(
+                "SELECT format('%I.%I', \
+                        COALESCE(NULLIF(current_setting('pg_trickle.change_buffer_schema', true), ''), \
+                                 'pgtrickle_changes'), $1)",
+            )
+            .bind(buffer_key)
+            .fetch_one(&db.pool)
+            .await
+            .expect("qualify source buffer");
+            pending += sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(format!(
+                "SELECT count(*)::bigint FROM {buffer} WHERE lsn > $1::pg_lsn"
+            )))
+            .bind(lsn)
+            .fetch_one(&db.pool)
+            .await
+            .expect("count records beyond consumer frontier");
+        }
+        pending
+    }
+
+    let historical = std::env::var("PGS_UPGRADE_V0111_DIR")
+        .expect("set PGS_UPGRADE_V0111_DIR to the verified v0.111.0 package");
+    let candidate = std::env::var("PGT_EXTENSION_DIR")
+        .expect("set PGT_EXTENSION_DIR to the packaged candidate extension");
+    let mut db = E2eDb::new_dedicated().await;
+    db.execute("DROP EXTENSION IF EXISTS pg_trickle CASCADE")
+        .await;
+    switch_upgrade_files(
+        &mut db,
+        &format!("{historical}/lib/pg_trickle.so"),
+        &format!("{historical}/extension"),
+        false,
+    )
+    .await;
+    db.execute("CREATE EXTENSION pg_trickle VERSION '0.111.0' CASCADE")
+        .await;
+    db.execute_seq(&[
+        "CREATE TABLE grouped_source (id int PRIMARY KEY, grp text, k text, v int)",
+        "INSERT INTO grouped_source VALUES (1,'A','p',3),(2,'A','q',3),(3,NULL,'p',2),(4,'B','q',4)",
+        "CREATE VIEW grouped_expected AS SELECT grp AS k, k AS grp, sum(v) AS total, rank() OVER (PARTITION BY grp ORDER BY sum(v) DESC, k) AS r FROM grouped_source GROUP BY grp,k",
+    ])
+    .await;
+    db.create_st(
+        "grouped_mapped",
+        "SELECT grp AS k, k AS grp, sum(v) AS total, rank() OVER (PARTITION BY grp ORDER BY sum(v) DESC, k) AS r FROM grouped_source GROUP BY grp,k",
+        "24h",
+        "DIFFERENTIAL",
+    )
+    .await;
+    db.create_st(
+        "grouped_consumer",
+        "SELECT k, grp, total, r FROM grouped_mapped",
+        "24h",
+        "DIFFERENTIAL",
+    )
+    .await;
+    db.execute("UPDATE grouped_source SET grp = NULL WHERE id = 2")
+        .await;
+    refresh_differential(&db, "grouped_mapped").await;
+    refresh_differential(&db, "grouped_consumer").await;
+    let historical_count: i64 = db.query_scalar("SELECT count(*) FROM grouped_mapped").await;
+    assert_eq!(
+        historical_count, 5,
+        "v0.111.0 must reproduce the published stale row"
+    );
+    assert!(!matches_expected(&db, "grouped_mapped").await);
+    assert!(!matches_expected(&db, "grouped_consumer").await);
+
+    switch_upgrade_files(
+        &mut db,
+        &format!("{candidate}/usr/lib/postgresql/18/lib/pg_trickle.so"),
+        &format!("{candidate}/usr/share/postgresql/18/extension"),
+        true,
+    )
+    .await;
+    e2e::attest_release_installation(db.container_id());
+    let candidate_loaded: bool = db
+        .query_scalar(
+            "SELECT extversion = '0.111.0' AND pgtrickle.version() = extversion \
+         FROM pg_extension WHERE extname = 'pg_trickle'",
+        )
+        .await;
+    assert!(
+        candidate_loaded,
+        "the candidate library must preserve the installed v0.111.0 catalog"
+    );
+    db.execute("SELECT pgtrickle.resume_all()").await;
+    let before_noop = source_lsns(&db).await;
+    let pending_before = pending_changes_after_frontier(&db, "grouped_mapped").await
+        + pending_changes_after_frontier(&db, "grouped_consumer").await;
+    refresh_differential(&db, "grouped_mapped").await;
+    refresh_differential(&db, "grouped_consumer").await;
+    let (action, status, fallback): (String, String, bool) = sqlx::query_as(
+        "SELECT h.action, h.status, h.was_full_fallback FROM pgtrickle.pgt_refresh_history h \
+         JOIN pgtrickle.pgt_stream_tables s USING (pgt_id) \
+         WHERE s.pgt_name = 'grouped_mapped' ORDER BY refresh_id DESC LIMIT 1",
+    )
+    .fetch_one(&db.pool)
+    .await
+    .expect("read no-change refresh history");
+    assert_eq!(
+        (action.as_str(), status.as_str(), fallback),
+        ("NO_DATA", "COMPLETED", false)
+    );
+    assert!(
+        !matches_expected(&db, "grouped_mapped").await,
+        "no-change differential refresh must not conceal stale committed rows"
+    );
+    let after_noop = source_lsns(&db).await;
+    let pending_after = pending_changes_after_frontier(&db, "grouped_mapped").await
+        + pending_changes_after_frontier(&db, "grouped_consumer").await;
+    assert_eq!(
+        before_noop, after_noop,
+        "no-op refresh must not advance the source frontier"
+    );
+    assert_eq!(
+        pending_before, 0,
+        "the old state has no unconsumed CDC rows"
+    );
+    assert_eq!(
+        pending_after, 0,
+        "the no-change refresh leaves no unconsumed CDC rows"
+    );
+    assert!(
+        !matches_expected(&db, "grouped_consumer").await,
+        "no-change differential refresh must leave the downstream's stale rows visible"
+    );
+
+    db.execute("SELECT pgtrickle.reinitialize_stream_table('grouped_mapped')")
+        .await;
+    refresh_differential(&db, "grouped_mapped").await;
+    db.execute("SELECT pgtrickle.reinitialize_stream_table('grouped_consumer')")
+        .await;
+    refresh_differential(&db, "grouped_consumer").await;
+    assert!(matches_expected(&db, "grouped_mapped").await);
+    assert!(matches_expected(&db, "grouped_consumer").await);
+    let both_reinitialized: bool = db.query_scalar(
+        "WITH latest AS (\
+             SELECT DISTINCT ON (s.pgt_name) s.pgt_name, h.action, h.status, h.merge_strategy_used \
+             FROM pgtrickle.pgt_refresh_history h JOIN pgtrickle.pgt_stream_tables s USING (pgt_id) \
+             WHERE s.pgt_name IN ('grouped_mapped', 'grouped_consumer') ORDER BY s.pgt_name, h.refresh_id DESC \
+         ) SELECT count(*) = 2 AND bool_and(action = 'REINITIALIZE' AND status = 'COMPLETED' AND merge_strategy_used = 'FULL') FROM latest",
+    ).await;
+    assert!(
+        both_reinitialized,
+        "the root and downstream must each record a completed protected rebuild"
+    );
+
+    db.execute("UPDATE grouped_source SET v = 4 WHERE id = 1")
+        .await;
+    refresh_differential(&db, "grouped_mapped").await;
+    refresh_differential(&db, "grouped_consumer").await;
+    assert!(matches_expected(&db, "grouped_mapped").await);
+    assert!(matches_expected(&db, "grouped_consumer").await);
+    let latest_is_differential: bool = db.query_scalar(
+        "SELECT h.action = 'DIFFERENTIAL' AND h.status = 'COMPLETED' AND NOT h.was_full_fallback \
+         FROM pgtrickle.pgt_refresh_history h JOIN pgtrickle.pgt_stream_tables s USING (pgt_id) \
+         WHERE s.pgt_name = 'grouped_mapped' ORDER BY h.refresh_id DESC LIMIT 1",
+    ).await;
+    assert!(
+        latest_is_differential,
+        "repair must preserve later differential maintenance"
+    );
 }

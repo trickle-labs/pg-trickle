@@ -94,7 +94,7 @@ When a defining query joins multiple source tables:
 | `JSON_AGG(x)` | ❌ No | Order-dependent; use FULL mode |
 | `PERCENTILE_CONT(f) WITHIN GROUP (ORDER BY x)` | ❌ No | Requires global sort |
 | `MODE()` | ❌ No | Requires global frequency computation |
-| Custom user-defined aggregates | ⚠️ Maybe | Supported if the aggregate provides `sfunc` + `finalfunc` that pg_trickle can decompose; marked `STRICT` aggregates are rejected |
+| Custom user-defined aggregates | ⚠️ Conditional | Eligible calls use group rescans. TimescaleDB `histogram` requires a matching column `IS NOT NULL` filter. See [time-series SQL qualification](integrations/timescaledb-compatibility.md#time-series-sql-qualification-1665). |
 
 ---
 

@@ -8,6 +8,7 @@
 | Document | Purpose |
 |---|---|
 | [ROADMAP.md](../ROADMAP.md) | Current release milestones and feature backlog |
+| [PLAN_0_112_0.md](PLAN_0_112_0.md) | Planned v0.112.0 TimescaleDB hypertable source compatibility |
 | [PLAN_0_111_0.md](PLAN_0_111_0.md) | v0.111.0 scheduler efficiency, refresh-engine performance and engineering reliability |
 | [roadmap/](../roadmap/) | Per-version detailed roadmap files |
 | [PLAN_0_110_0.md](PLAN_0_110_0.md) | v0.110.0 core-engine performance, reliability and engineering efficiency |
@@ -18,6 +19,13 @@
 | [docs/ARCHITECTURE.md](../docs/ARCHITECTURE.md) | System architecture and design overview |
 | [INDEX.md](INDEX.md) | Full index of all plans, assessments, and ADRs |
 | [adrs/](adrs/) | Architecture Decision Records |
+
+## Suspended research
+
+[Availability-preserving FULL handoff](performance/REPORT_FULL_REFRESH_PROGRAMME_SUSPENSION.md)
+indexes decisions, preserved evidence, outstanding obligations and resumption
+criteria. The [original design](PLAN_FULL_REFRESH_AVAILABILITY.md) remains
+the contract reference. No release depends on feature delivery.
 
 ## Key Architecture Docs
 

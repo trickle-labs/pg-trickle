@@ -1,0 +1,149 @@
+{
+  "files": [
+    {
+      "bytes": 1606,
+      "path": "README.md",
+      "sha256": "cca3d9563883c90350fa90c2c3562ef285fcdf47861427c848410186fc2b4dba"
+    },
+    {
+      "bytes": 27628,
+      "path": "attempt-01-platform-image-selection/execution.log",
+      "sha256": "8ef7fc330d949763b82faf031609591a5f7be61154d83af12d3773c2bdf5940d"
+    },
+    {
+      "bytes": 37672,
+      "path": "attempt-01-platform-image-selection/qualification.json",
+      "sha256": "85a68464b09aab0dbfc53d7ab241b40f004ff7e7219216d5f4c123eb972fee5a"
+    },
+    {
+      "bytes": 16922,
+      "path": "attempt-02-platform-oracle-smoke/execution.log",
+      "sha256": "4e14e3dc6f99e51518ba0b724f9c9821988520dc448caf4f75286e4f32f9931c"
+    },
+    {
+      "bytes": 37681,
+      "path": "attempt-02-platform-oracle-smoke/qualification.json",
+      "sha256": "282e46ab5dcf6f21bfefb9616907e41670ac6edf7eff89bfc5f624d88d7eda2f"
+    },
+    {
+      "bytes": 11434,
+      "path": "attempt-03-report-attestation/execution.log",
+      "sha256": "8d09841b08fa5f2c19bcb1a0899b1297a536924e6427e00f40e1ff396ab89df9"
+    },
+    {
+      "bytes": 39332,
+      "path": "attempt-03-report-attestation/qualification.json",
+      "sha256": "853f7542582e8bc7939bed906ade536da204fa0022f44b180a74847c716824c2"
+    },
+    {
+      "bytes": 937,
+      "path": "attempt-04-ci-report-mode/execution.log",
+      "sha256": "c9b41c8d855bb19a1f9cde4e6195d0b16dddaffcb8f1209ff02359430047983d"
+    },
+    {
+      "bytes": 37944,
+      "path": "attempt-04-ci-report-mode/qualification.json",
+      "sha256": "d0b9fdc3c25a710ad517bfe126e766fc517216a01e77d710005552cd5f079187"
+    },
+    {
+      "bytes": 15696,
+      "path": "attempt-05-trigger-inventory/execution.log",
+      "sha256": "164c797818a6d20aff9528ad2a31a5443e62f70491279aa8ae3a403c5134ceed"
+    },
+    {
+      "bytes": 39368,
+      "path": "attempt-05-trigger-inventory/qualification.json",
+      "sha256": "d1b022913470223b05396056ea358edffe103996c9cbef3a922eb94e018ccdc8"
+    },
+    {
+      "bytes": 21034,
+      "path": "attempt-06-root-chunk-inventory/execution.log",
+      "sha256": "3e4dab411c44d93b1017ca39c4b7d1bd9063b23dbbd8f31079dd9e08245dbdb3"
+    },
+    {
+      "bytes": 39368,
+      "path": "attempt-06-root-chunk-inventory/qualification.json",
+      "sha256": "b30682f200961fd76b29ed7823786e8c81cb0543c8767d0982ac2aa7a9bcdb8f"
+    },
+    {
+      "bytes": 31706,
+      "path": "baseline-summary.json",
+      "sha256": "ed79d592641ec01b1c19f9c8b871ea5bda4c4f71ab1d21860475a4925249b779"
+    },
+    {
+      "bytes": 8460,
+      "path": "postgres-pg18.7-no-timescaledb/execution.log",
+      "sha256": "b33afef693fec8a6e558e188b177c74c5f003a284f63785edf9dc9d43aecd35e"
+    },
+    {
+      "bytes": 100070,
+      "path": "postgres-pg18.7-no-timescaledb/installation.json.gz",
+      "sha256": "23bcbca7e48ce31a7da2698be0c01dbb4ea72611e41b1ebc518e6846e35ed228"
+    },
+    {
+      "bytes": 37719,
+      "path": "postgres-pg18.7-no-timescaledb/qualification.json",
+      "sha256": "b2207816a594c527da5cd0c12b7d818dad1e3c53752998e1d51aacc357974da8"
+    },
+    {
+      "bytes": 11451,
+      "path": "timescaledb-pg18.7-2.31.2/execution.log",
+      "sha256": "ea9f2db649e12fde7b0ba40c8aba76dd2505733e082082ca1874431339e94eb5"
+    },
+    {
+      "bytes": 183437,
+      "path": "timescaledb-pg18.7-2.31.2/installation.json.gz",
+      "sha256": "de30c80d612f461ce3ce339d3f6b2744e7622f31a5e8b8b8bcae22a6b6a397fa"
+    },
+    {
+      "bytes": 1595,
+      "path": "timescaledb-pg18.7-2.31.2/performance-smoke.json",
+      "sha256": "ea44bcc55ef380b17925ba6f6e27117c095c2deaaea3c04cf76ecefca9dd2778"
+    },
+    {
+      "bytes": 41040,
+      "path": "timescaledb-pg18.7-2.31.2/qualification.json",
+      "sha256": "412146aac48d0612fc19b00c36d1c4b8440b81f7255d505232b1586ab18e3da2"
+    },
+    {
+      "bytes": 11373,
+      "path": "timescaledb-pg18.7-2.32.1/execution.log",
+      "sha256": "3e48249f801b5055edd02212f854b0e609525b106565a012640bdc4490ed9704"
+    },
+    {
+      "bytes": 183451,
+      "path": "timescaledb-pg18.7-2.32.1/installation.json.gz",
+      "sha256": "cd7db9ef8ff016e962d885a02de660effce25d1e844aff1b72a8b5b02fe46670"
+    },
+    {
+      "bytes": 1621,
+      "path": "timescaledb-pg18.7-2.32.1/performance-smoke.json",
+      "sha256": "f202c9254513bc88f224c69269a3dcc33c34386b2baf074f323b25ce465d3a71"
+    },
+    {
+      "bytes": 41066,
+      "path": "timescaledb-pg18.7-2.32.1/qualification.json",
+      "sha256": "f91f2f29c694e2d60bb75f4ca97939916f7e62bfcedd8f7fda2a6a999b2b37c5"
+    },
+    {
+      "bytes": 11039,
+      "path": "timescaledb-pg18.7-2.32.3/execution.log",
+      "sha256": "305da10319d8a55b3dd63f583fef11b7b54054134de82182e5602dcd1b87b18c"
+    },
+    {
+      "bytes": 183423,
+      "path": "timescaledb-pg18.7-2.32.3/installation.json.gz",
+      "sha256": "e45c792e09b4411192c24bf39a2ee6c00fd9fe6945aec660e6f01e11e2f375e1"
+    },
+    {
+      "bytes": 1589,
+      "path": "timescaledb-pg18.7-2.32.3/performance-smoke.json",
+      "sha256": "c99c4cbb03837fc8b50e0beccde066392f551fbe8e06db9b137b7ff92d7fea93"
+    },
+    {
+      "bytes": 41053,
+      "path": "timescaledb-pg18.7-2.32.3/qualification.json",
+      "sha256": "33218d1d30b0885f8b34ddb43daa7f3f85da70a042fb2990a8df07b312304d6d"
+    }
+  ]
+}

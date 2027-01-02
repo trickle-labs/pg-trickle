@@ -50,6 +50,13 @@ const DIAMOND_INVARIANTS: [(&str, &str); 3] = [
     ),
 ];
 
+#[test]
+#[should_panic(expected = "invalid PGS_PROP_SEED")]
+fn test_trace_seed_rejects_scientific_notation_instead_of_using_defaults() {
+    // Some seq implementations print large integers in scientific notation.
+    e2e::property_support::parse_seed("2.02612e+09");
+}
+
 #[tokio::test]
 async fn test_prop_linear_3_layer_mixed_trace() {
     let config = TraceConfig::from_env();

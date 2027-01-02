@@ -1,0 +1,270 @@
+Full E2E run id: full-e2e-79376-1798246112
+warning: pgrx-pg-sys@0.18.0: In file included from /Users/grove/projects/pg-trickle1/target/debug/build/pgrx-pg-sys/709c2c67096657d0/out/pgrx-cshim.c:15:
+warning: pgrx-pg-sys@0.18.0: In file included from /Users/grove/projects/pg-trickle1/target/debug/build/pgrx-pg-sys/709c2c67096657d0/out/pgrx-cshim-static-pg18.c:1:
+warning: pgrx-pg-sys@0.18.0: In file included from /Users/grove/projects/pg-trickle1/vendor/pgrx-pg-sys/include/pg18.h:14:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/funcapi.h:21:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/executor/executor.h:17:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/executor/execdesc.h:18:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/nodes/execnodes.h:32:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/access/tupconvert.h:20:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/executor/tuptable.h:18:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/access/htup_details.h:21:
+warning: pgrx-pg-sys@0.18.0: /opt/homebrew/include/postgresql@18/server/storage/bufpage.h:329:44: warning: unused parameter 'page' [-Wunused-parameter]
+warning: pgrx-pg-sys@0.18.0:   329 | PageValidateSpecialPointer(const PageData *page)
+warning: pgrx-pg-sys@0.18.0:       |                                            ^
+warning: pgrx-pg-sys@0.18.0: In file included from /Users/grove/projects/pg-trickle1/target/debug/build/pgrx-pg-sys/709c2c67096657d0/out/pgrx-cshim.c:15:
+warning: pgrx-pg-sys@0.18.0: In file included from /Users/grove/projects/pg-trickle1/target/debug/build/pgrx-pg-sys/709c2c67096657d0/out/pgrx-cshim-static-pg18.c:1:
+warning: pgrx-pg-sys@0.18.0: In file included from /Users/grove/projects/pg-trickle1/vendor/pgrx-pg-sys/include/pg18.h:14:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/funcapi.h:21:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/executor/executor.h:17:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/executor/execdesc.h:18:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/nodes/execnodes.h:35:
+warning: pgrx-pg-sys@0.18.0: /opt/homebrew/include/postgresql@18/server/lib/ilist.h:537:29: warning: unused parameter 'head' [-Wunused-parameter]
+warning: pgrx-pg-sys@0.18.0:   537 | dlist_next_node(dlist_head *head, dlist_node *node)
+warning: pgrx-pg-sys@0.18.0:       |                             ^
+warning: pgrx-pg-sys@0.18.0: /opt/homebrew/include/postgresql@18/server/lib/ilist.h:547:29: warning: unused parameter 'head' [-Wunused-parameter]
+warning: pgrx-pg-sys@0.18.0:   547 | dlist_prev_node(dlist_head *head, dlist_node *node)
+warning: pgrx-pg-sys@0.18.0:       |                             ^
+warning: pgrx-pg-sys@0.18.0: /opt/homebrew/include/postgresql@18/server/lib/ilist.h:1054:29: warning: unused parameter 'head' [-Wunused-parameter]
+warning: pgrx-pg-sys@0.18.0:  1054 | slist_next_node(slist_head *head, slist_node *node)
+warning: pgrx-pg-sys@0.18.0:       |                             ^
+warning: pgrx-pg-sys@0.18.0: In file included from /Users/grove/projects/pg-trickle1/target/debug/build/pgrx-pg-sys/709c2c67096657d0/out/pgrx-cshim.c:15:
+warning: pgrx-pg-sys@0.18.0: In file included from /Users/grove/projects/pg-trickle1/target/debug/build/pgrx-pg-sys/709c2c67096657d0/out/pgrx-cshim-static-pg18.c:1:
+warning: pgrx-pg-sys@0.18.0: In file included from /Users/grove/projects/pg-trickle1/vendor/pgrx-pg-sys/include/pg18.h:25:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/access/heapam.h:23:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/access/tableam.h:24:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/storage/read_stream.h:17:
+warning: pgrx-pg-sys@0.18.0: /opt/homebrew/include/postgresql@18/server/storage/bufmgr.h:406:26: warning: unused parameter 'buffer' [-Wunused-parameter]
+warning: pgrx-pg-sys@0.18.0:   406 | BufferGetPageSize(Buffer buffer)
+warning: pgrx-pg-sys@0.18.0:       |                          ^
+warning: pgrx-pg-sys@0.18.0: 5 warnings generated.
+   Compiling pg_trickle v0.111.0 (/Users/grove/projects/pg-trickle1)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 12.95s
+────────────
+ Nextest run ID 0b828eaf-89f9-4da8-a0f8-aca99ce0d391 with nextest profile: default
+    Starting 10 tests across 2 binaries (15 tests skipped)
+{"type":"suite","event":"started","test_count":2,"nextest":{"crate":"pg_trickle","test_binary":"e2e_hypertable_tests","kind":"test"}}
+{"type":"test","event":"started","name":"pg_trickle::e2e_hypertable_tests$test_timescaledb_hypertable_wal_admission_blocked_and_conversion_recovers"}
+{"type":"suite","event":"ok","passed":0,"failed":0,"ignored":2,"measured":0,"filtered_out":12,"exec_time":0,"nextest":{"crate":"pg_trickle","test_binary":"e2e_hypertable_tests","kind":"test"}}
+{"type":"suite","event":"started","test_count":2,"nextest":{"crate":"pg_trickle","test_binary":"e2e_hypertable_tests","kind":"test"}}
+{"type":"test","event":"started","name":"pg_trickle::e2e_hypertable_tests$test_timescaledb_hypertable_immediate_rejected_and_conversion_contained"}
+{"type":"suite","event":"ok","passed":0,"failed":0,"ignored":2,"measured":0,"filtered_out":12,"exec_time":0,"nextest":{"crate":"pg_trickle","test_binary":"e2e_hypertable_tests","kind":"test"}}
+        FAIL [   1.650s] ( 1/10) pg_trickle::e2e_hypertable_tests test_timescaledb_hypertable_immediate_rejected_and_conversion_contained
+  output ───
+
+    running 1 test
+
+    thread 'test_timescaledb_hypertable_immediate_rejected_and_conversion_contained' (12087847) panicked at tests/e2e_hypertable_tests.rs:716:10:
+    start TimescaleDB E2E container: Client(PullImage { descriptor: "pg_trickle_e2e_timescaledb:timescaledb-pg18.7-2.32.3", err: DockerResponseServerError { status_code: 404, message: "pull access denied for pg_trickle_e2e_timescaledb, repository does not exist or may require 'docker login'" } })
+    note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+    test test_timescaledb_hypertable_immediate_rejected_and_conversion_contained ... FAILED
+
+    failures:
+
+    failures:
+        test_timescaledb_hypertable_immediate_rejected_and_conversion_contained
+
+    test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 13 filtered out; finished in 1.63s
+
+
+{"type":"suite","event":"started","test_count":2,"nextest":{"crate":"pg_trickle","test_binary":"e2e_hypertable_tests","kind":"test"}}
+{"type":"test","event":"failed","name":"pg_trickle::e2e_hypertable_tests$test_timescaledb_hypertable_immediate_rejected_and_conversion_contained","exec_time":1.649713666,"stdout":"\nthread 'test_timescaledb_hypertable_immediate_rejected_and_conversion_contained' (12087847) panicked at tests/e2e_hypertable_tests.rs:716:10:\nstart TimescaleDB E2E container: Client(PullImage { descriptor: \"pg_trickle_e2e_timescaledb:timescaledb-pg18.7-2.32.3\", err: DockerResponseServerError { status_code: 404, message: \"pull access denied for pg_trickle_e2e_timescaledb, repository does not exist or may require 'docker login'\" } })\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n"}
+        FAIL [   1.650s] ( 2/10) pg_trickle::e2e_hypertable_tests test_timescaledb_hypertable_wal_admission_blocked_and_conversion_recovers
+  output ───
+
+    running 1 test
+
+    thread 'test_timescaledb_hypertable_wal_admission_blocked_and_conversion_recovers' (12087846) panicked at tests/e2e_hypertable_tests.rs:716:10:
+    start TimescaleDB E2E container: Client(PullImage { descriptor: "pg_trickle_e2e_timescaledb:timescaledb-pg18.7-2.32.3", err: DockerResponseServerError { status_code: 404, message: "pull access denied for pg_trickle_e2e_timescaledb, repository does not exist or may require 'docker login'" } })
+    note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+    test test_timescaledb_hypertable_wal_admission_blocked_and_conversion_recovers ... FAILED
+
+    failures:
+
+    failures:
+        test_timescaledb_hypertable_wal_admission_blocked_and_conversion_recovers
+
+    test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 13 filtered out; finished in 1.63s
+
+
+{"type":"test","event":"failed","name":"pg_trickle::e2e_hypertable_tests$test_timescaledb_hypertable_wal_admission_blocked_and_conversion_recovers","exec_time":1.650105458,"stdout":"\nthread 'test_timescaledb_hypertable_wal_admission_blocked_and_conversion_recovers' (12087846) panicked at tests/e2e_hypertable_tests.rs:716:10:\nstart TimescaleDB E2E container: Client(PullImage { descriptor: \"pg_trickle_e2e_timescaledb:timescaledb-pg18.7-2.32.3\", err: DockerResponseServerError { status_code: 404, message: \"pull access denied for pg_trickle_e2e_timescaledb, repository does not exist or may require 'docker login'\" } })\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n"}
+{"type":"suite","event":"started","test_count":8,"nextest":{"crate":"pg_trickle","test_binary":"e2e_timescaledb_tests","kind":"test"}}
+{"type":"test","event":"started","name":"pg_trickle::e2e_timescaledb_tests$test_timescaledb_chunk_rollover_ingest_refresh_smoke"}
+{"type":"suite","event":"ok","passed":0,"failed":0,"ignored":8,"measured":0,"filtered_out":3,"exec_time":0,"nextest":{"crate":"pg_trickle","test_binary":"e2e_timescaledb_tests","kind":"test"}}
+{"type":"suite","event":"started","test_count":8,"nextest":{"crate":"pg_trickle","test_binary":"e2e_timescaledb_tests","kind":"test"}}
+{"type":"test","event":"started","name":"pg_trickle::e2e_timescaledb_tests$test_timescaledb_chunk_rollover_differential_vs_uncertain_recovery"}
+{"type":"suite","event":"ok","passed":0,"failed":0,"ignored":8,"measured":0,"filtered_out":3,"exec_time":0,"nextest":{"crate":"pg_trickle","test_binary":"e2e_timescaledb_tests","kind":"test"}}
+        FAIL [   1.689s] ( 3/10) pg_trickle::e2e_timescaledb_tests test_timescaledb_chunk_rollover_ingest_refresh_smoke
+  output ───
+
+    running 1 test
+
+    thread 'test_timescaledb_chunk_rollover_ingest_refresh_smoke' (12087969) panicked at tests/e2e/mod.rs:681:81:
+    Failed to start shared pg_trickle E2E container. Did you run ./tests/build_e2e_image.sh first?: Client(PullImage { descriptor: "pg_trickle_e2e_timescaledb:timescaledb-pg18.7-2.32.3", err: DockerResponseServerError { status_code: 404, message: "pull access denied for pg_trickle_e2e_timescaledb, repository does not exist or may require 'docker login'" } })
+    note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+    test test_timescaledb_chunk_rollover_ingest_refresh_smoke ... FAILED
+
+    failures:
+
+    failures:
+        test_timescaledb_chunk_rollover_ingest_refresh_smoke
+
+    test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 10 filtered out; finished in 1.65s
+
+
+{"type":"suite","event":"started","test_count":8,"nextest":{"crate":"pg_trickle","test_binary":"e2e_timescaledb_tests","kind":"test"}}
+{"type":"test","event":"failed","name":"pg_trickle::e2e_timescaledb_tests$test_timescaledb_chunk_rollover_ingest_refresh_smoke","exec_time":1.6890071660000001,"stdout":"\nthread 'test_timescaledb_chunk_rollover_ingest_refresh_smoke' (12087969) panicked at tests/e2e/mod.rs:681:81:\nFailed to start shared pg_trickle E2E container. Did you run ./tests/build_e2e_image.sh first?: Client(PullImage { descriptor: \"pg_trickle_e2e_timescaledb:timescaledb-pg18.7-2.32.3\", err: DockerResponseServerError { status_code: 404, message: \"pull access denied for pg_trickle_e2e_timescaledb, repository does not exist or may require 'docker login'\" } })\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n"}
+{"type":"test","event":"started","name":"pg_trickle::e2e_timescaledb_tests$test_timescaledb_columnstore_mixed_joins_keyless_bulk_and_cascades"}
+        FAIL [   1.692s] ( 4/10) pg_trickle::e2e_timescaledb_tests test_timescaledb_chunk_rollover_differential_vs_uncertain_recovery
+  output ───
+
+    running 1 test
+
+    thread 'test_timescaledb_chunk_rollover_differential_vs_uncertain_recovery' (12087968) panicked at tests/e2e/mod.rs:681:81:
+    Failed to start shared pg_trickle E2E container. Did you run ./tests/build_e2e_image.sh first?: Client(PullImage { descriptor: "pg_trickle_e2e_timescaledb:timescaledb-pg18.7-2.32.3", err: DockerResponseServerError { status_code: 404, message: "pull access denied for pg_trickle_e2e_timescaledb, repository does not exist or may require 'docker login'" } })
+    note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+    test test_timescaledb_chunk_rollover_differential_vs_uncertain_recovery ... FAILED
+
+    failures:
+
+    failures:
+        test_timescaledb_chunk_rollover_differential_vs_uncertain_recovery
+
+    test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 10 filtered out; finished in 1.66s
+
+
+{"type":"test","event":"failed","name":"pg_trickle::e2e_timescaledb_tests$test_timescaledb_chunk_rollover_differential_vs_uncertain_recovery","exec_time":1.6923591249999999,"stdout":"\nthread 'test_timescaledb_chunk_rollover_differential_vs_uncertain_recovery' (12087968) panicked at tests/e2e/mod.rs:681:81:\nFailed to start shared pg_trickle E2E container. Did you run ./tests/build_e2e_image.sh first?: Client(PullImage { descriptor: \"pg_trickle_e2e_timescaledb:timescaledb-pg18.7-2.32.3\", err: DockerResponseServerError { status_code: 404, message: \"pull access denied for pg_trickle_e2e_timescaledb, repository does not exist or may require 'docker login'\" } })\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n"}
+{"type":"test","event":"started","name":"pg_trickle::e2e_timescaledb_tests$test_timescaledb_repro_1656_auto_row_cdc_rebuild_columnstore_and_heap_control"}
+        FAIL [   1.567s] ( 5/10) pg_trickle::e2e_timescaledb_tests test_timescaledb_repro_1656_auto_row_cdc_rebuild_columnstore_and_heap_control
+  output ───
+
+    running 1 test
+
+    thread 'test_timescaledb_repro_1656_auto_row_cdc_rebuild_columnstore_and_heap_control' (12088128) panicked at tests/e2e/mod.rs:681:81:
+    Failed to start shared pg_trickle E2E container. Did you run ./tests/build_e2e_image.sh first?: Client(PullImage { descriptor: "pg_trickle_e2e_timescaledb:timescaledb-pg18.7-2.32.3", err: DockerResponseServerError { status_code: 404, message: "pull access denied for pg_trickle_e2e_timescaledb, repository does not exist or may require 'docker login'" } })
+    note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+    test test_timescaledb_repro_1656_auto_row_cdc_rebuild_columnstore_and_heap_control ... FAILED
+
+    failures:
+
+    failures:
+        test_timescaledb_repro_1656_auto_row_cdc_rebuild_columnstore_and_heap_control
+
+    test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 10 filtered out; finished in 1.53s
+
+
+{"type":"test","event":"failed","name":"pg_trickle::e2e_timescaledb_tests$test_timescaledb_repro_1656_auto_row_cdc_rebuild_columnstore_and_heap_control","exec_time":1.5673595,"stdout":"\nthread 'test_timescaledb_repro_1656_auto_row_cdc_rebuild_columnstore_and_heap_control' (12088128) panicked at tests/e2e/mod.rs:681:81:\nFailed to start shared pg_trickle E2E container. Did you run ./tests/build_e2e_image.sh first?: Client(PullImage { descriptor: \"pg_trickle_e2e_timescaledb:timescaledb-pg18.7-2.32.3\", err: DockerResponseServerError { status_code: 404, message: \"pull access denied for pg_trickle_e2e_timescaledb, repository does not exist or may require 'docker login'\" } })\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n"}
+{"type":"test","event":"started","name":"pg_trickle::e2e_timescaledb_tests$test_timescaledb_repro_1657_drop_detach_zero_dml_and_detached_write_isolation"}
+        FAIL [   1.889s] ( 6/10) pg_trickle::e2e_timescaledb_tests test_timescaledb_columnstore_mixed_joins_keyless_bulk_and_cascades
+  output ───
+
+    running 1 test
+
+    thread 'test_timescaledb_columnstore_mixed_joins_keyless_bulk_and_cascades' (12088129) panicked at tests/e2e/mod.rs:681:81:
+    Failed to start shared pg_trickle E2E container. Did you run ./tests/build_e2e_image.sh first?: Client(PullImage { descriptor: "pg_trickle_e2e_timescaledb:timescaledb-pg18.7-2.32.3", err: DockerResponseServerError { status_code: 404, message: "pull access denied for pg_trickle_e2e_timescaledb, repository does not exist or may require 'docker login'" } })
+    note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+    test test_timescaledb_columnstore_mixed_joins_keyless_bulk_and_cascades ... FAILED
+
+    failures:
+
+    failures:
+        test_timescaledb_columnstore_mixed_joins_keyless_bulk_and_cascades
+
+    test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 10 filtered out; finished in 1.85s
+
+
+{"type":"test","event":"failed","name":"pg_trickle::e2e_timescaledb_tests$test_timescaledb_columnstore_mixed_joins_keyless_bulk_and_cascades","exec_time":1.888972666,"stdout":"\nthread 'test_timescaledb_columnstore_mixed_joins_keyless_bulk_and_cascades' (12088129) panicked at tests/e2e/mod.rs:681:81:\nFailed to start shared pg_trickle E2E container. Did you run ./tests/build_e2e_image.sh first?: Client(PullImage { descriptor: \"pg_trickle_e2e_timescaledb:timescaledb-pg18.7-2.32.3\", err: DockerResponseServerError { status_code: 404, message: \"pull access denied for pg_trickle_e2e_timescaledb, repository does not exist or may require 'docker login'\" } })\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n"}
+{"type":"test","event":"started","name":"pg_trickle::e2e_timescaledb_tests$test_timescaledb_rollback_concurrency_restart_and_extension_order"}
+        FAIL [   2.915s] ( 7/10) pg_trickle::e2e_timescaledb_tests test_timescaledb_repro_1657_drop_detach_zero_dml_and_detached_write_isolation
+  output ───
+
+    running 1 test
+
+    thread 'test_timescaledb_repro_1657_drop_detach_zero_dml_and_detached_write_isolation' (12088276) panicked at tests/e2e/mod.rs:681:81:
+    Failed to start shared pg_trickle E2E container. Did you run ./tests/build_e2e_image.sh first?: Client(PullImage { descriptor: "pg_trickle_e2e_timescaledb:timescaledb-pg18.7-2.32.3", err: DockerResponseServerError { status_code: 404, message: "pull access denied for pg_trickle_e2e_timescaledb, repository does not exist or may require 'docker login'" } })
+    note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+    test test_timescaledb_repro_1657_drop_detach_zero_dml_and_detached_write_isolation ... FAILED
+
+    failures:
+
+    failures:
+        test_timescaledb_repro_1657_drop_detach_zero_dml_and_detached_write_isolation
+
+    test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 10 filtered out; finished in 2.88s
+
+
+{"type":"test","event":"failed","name":"pg_trickle::e2e_timescaledb_tests$test_timescaledb_repro_1657_drop_detach_zero_dml_and_detached_write_isolation","exec_time":2.9148375829999997,"stdout":"\nthread 'test_timescaledb_repro_1657_drop_detach_zero_dml_and_detached_write_isolation' (12088276) panicked at tests/e2e/mod.rs:681:81:\nFailed to start shared pg_trickle E2E container. Did you run ./tests/build_e2e_image.sh first?: Client(PullImage { descriptor: \"pg_trickle_e2e_timescaledb:timescaledb-pg18.7-2.32.3\", err: DockerResponseServerError { status_code: 404, message: \"pull access denied for pg_trickle_e2e_timescaledb, repository does not exist or may require 'docker login'\" } })\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n"}
+{"type":"test","event":"started","name":"pg_trickle::e2e_timescaledb_tests$test_timescaledb_scheduled_zero_dml_drop_detach_and_concurrency"}
+        FAIL [   4.214s] ( 8/10) pg_trickle::e2e_timescaledb_tests test_timescaledb_rollback_concurrency_restart_and_extension_order
+  output ───
+
+    running 1 test
+
+    thread 'test_timescaledb_rollback_concurrency_restart_and_extension_order' (12088322) panicked at tests/e2e/mod.rs:1045:77:
+    Failed to start pg_trickle E2E container. Did you run ./tests/build_e2e_image.sh first?: Client(PullImage { descriptor: "pg_trickle_e2e_timescaledb:timescaledb-pg18.7-2.32.3", err: DockerResponseServerError { status_code: 404, message: "pull access denied for pg_trickle_e2e_timescaledb, repository does not exist or may require 'docker login'" } })
+    note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+    test test_timescaledb_rollback_concurrency_restart_and_extension_order ... FAILED
+
+    failures:
+
+    failures:
+        test_timescaledb_rollback_concurrency_restart_and_extension_order
+
+    test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 10 filtered out; finished in 4.19s
+
+
+{"type":"test","event":"failed","name":"pg_trickle::e2e_timescaledb_tests$test_timescaledb_rollback_concurrency_restart_and_extension_order","exec_time":4.214458875,"stdout":"\nthread 'test_timescaledb_rollback_concurrency_restart_and_extension_order' (12088322) panicked at tests/e2e/mod.rs:1045:77:\nFailed to start pg_trickle E2E container. Did you run ./tests/build_e2e_image.sh first?: Client(PullImage { descriptor: \"pg_trickle_e2e_timescaledb:timescaledb-pg18.7-2.32.3\", err: DockerResponseServerError { status_code: 404, message: \"pull access denied for pg_trickle_e2e_timescaledb, repository does not exist or may require 'docker login'\" } })\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n"}
+{"type":"test","event":"started","name":"pg_trickle::e2e_timescaledb_tests$test_timescaledb_trusted_classification_roles_and_negative_controls"}
+        FAIL [   3.365s] ( 9/10) pg_trickle::e2e_timescaledb_tests test_timescaledb_scheduled_zero_dml_drop_detach_and_concurrency
+  output ───
+
+    running 1 test
+
+    thread 'test_timescaledb_scheduled_zero_dml_drop_detach_and_concurrency' (12088440) panicked at tests/e2e/mod.rs:1045:77:
+    Failed to start pg_trickle E2E container. Did you run ./tests/build_e2e_image.sh first?: Client(PullImage { descriptor: "pg_trickle_e2e_timescaledb:timescaledb-pg18.7-2.32.3", err: DockerResponseServerError { status_code: 404, message: "pull access denied for pg_trickle_e2e_timescaledb, repository does not exist or may require 'docker login'" } })
+    note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+    test test_timescaledb_scheduled_zero_dml_drop_detach_and_concurrency ... FAILED
+
+    failures:
+
+    failures:
+        test_timescaledb_scheduled_zero_dml_drop_detach_and_concurrency
+
+    test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 10 filtered out; finished in 3.33s
+
+
+{"type":"test","event":"failed","name":"pg_trickle::e2e_timescaledb_tests$test_timescaledb_scheduled_zero_dml_drop_detach_and_concurrency","exec_time":3.364602125,"stdout":"\nthread 'test_timescaledb_scheduled_zero_dml_drop_detach_and_concurrency' (12088440) panicked at tests/e2e/mod.rs:1045:77:\nFailed to start pg_trickle E2E container. Did you run ./tests/build_e2e_image.sh first?: Client(PullImage { descriptor: \"pg_trickle_e2e_timescaledb:timescaledb-pg18.7-2.32.3\", err: DockerResponseServerError { status_code: 404, message: \"pull access denied for pg_trickle_e2e_timescaledb, repository does not exist or may require 'docker login'\" } })\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n"}
+        FAIL [   2.464s] (10/10) pg_trickle::e2e_timescaledb_tests test_timescaledb_trusted_classification_roles_and_negative_controls
+  output ───
+
+    running 1 test
+
+    thread 'test_timescaledb_trusted_classification_roles_and_negative_controls' (12088493) panicked at tests/e2e/mod.rs:681:81:
+    Failed to start shared pg_trickle E2E container. Did you run ./tests/build_e2e_image.sh first?: Client(PullImage { descriptor: "pg_trickle_e2e_timescaledb:timescaledb-pg18.7-2.32.3", err: DockerResponseServerError { status_code: 404, message: "pull access denied for pg_trickle_e2e_timescaledb, repository does not exist or may require 'docker login'" } })
+    note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+    test test_timescaledb_trusted_classification_roles_and_negative_controls ... FAILED
+
+    failures:
+
+    failures:
+        test_timescaledb_trusted_classification_roles_and_negative_controls
+
+    test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 10 filtered out; finished in 2.43s
+
+
+{"type":"test","event":"failed","name":"pg_trickle::e2e_timescaledb_tests$test_timescaledb_trusted_classification_roles_and_negative_controls","exec_time":2.463977875,"stdout":"\nthread 'test_timescaledb_trusted_classification_roles_and_negative_controls' (12088493) panicked at tests/e2e/mod.rs:681:81:\nFailed to start shared pg_trickle E2E container. Did you run ./tests/build_e2e_image.sh first?: Client(PullImage { descriptor: \"pg_trickle_e2e_timescaledb:timescaledb-pg18.7-2.32.3\", err: DockerResponseServerError { status_code: 404, message: \"pull access denied for pg_trickle_e2e_timescaledb, repository does not exist or may require 'docker login'\" } })\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n"}
+────────────
+     Summary [  11.916s] 10 tests run: 0 passed, 10 failed, 15 skipped
+        FAIL [   1.650s] ( 1/10) pg_trickle::e2e_hypertable_tests test_timescaledb_hypertable_immediate_rejected_and_conversion_contained
+        FAIL [   1.650s] ( 2/10) pg_trickle::e2e_hypertable_tests test_timescaledb_hypertable_wal_admission_blocked_and_conversion_recovers
+        FAIL [   1.689s] ( 3/10) pg_trickle::e2e_timescaledb_tests test_timescaledb_chunk_rollover_ingest_refresh_smoke
+        FAIL [   1.692s] ( 4/10) pg_trickle::e2e_timescaledb_tests test_timescaledb_chunk_rollover_differential_vs_uncertain_recovery
+        FAIL [   1.567s] ( 5/10) pg_trickle::e2e_timescaledb_tests test_timescaledb_repro_1656_auto_row_cdc_rebuild_columnstore_and_heap_control
+        FAIL [   1.889s] ( 6/10) pg_trickle::e2e_timescaledb_tests test_timescaledb_columnstore_mixed_joins_keyless_bulk_and_cascades
+        FAIL [   2.915s] ( 7/10) pg_trickle::e2e_timescaledb_tests test_timescaledb_repro_1657_drop_detach_zero_dml_and_detached_write_isolation
+        FAIL [   4.214s] ( 8/10) pg_trickle::e2e_timescaledb_tests test_timescaledb_rollback_concurrency_restart_and_extension_order
+        FAIL [   3.365s] ( 9/10) pg_trickle::e2e_timescaledb_tests test_timescaledb_scheduled_zero_dml_drop_detach_and_concurrency
+        FAIL [   2.464s] (10/10) pg_trickle::e2e_timescaledb_tests test_timescaledb_trusted_classification_roles_and_negative_controls
+{"type":"suite","event":"failed","passed":0,"failed":2,"ignored":2,"measured":0,"filtered_out":10,"exec_time":3.299819124,"nextest":{"crate":"pg_trickle","test_binary":"e2e_hypertable_tests","kind":"test"}}
+{"type":"suite","event":"failed","passed":0,"failed":8,"ignored":8,"measured":0,"filtered_out":18446744073709551611,"exec_time":19.795574915,"nextest":{"crate":"pg_trickle","test_binary":"e2e_timescaledb_tests","kind":"test"}}
+error: test run failed

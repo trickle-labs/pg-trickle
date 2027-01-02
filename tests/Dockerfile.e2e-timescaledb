@@ -1,10 +1,14 @@
 # Layer a pinned upstream TimescaleDB extension onto an already-built
 # pg_trickle test or release-candidate image without modifying pg_trickle's
 # installed files or default non-TimescaleDB images.
-ARG TIMESCALEDB_IMAGE=timescale/timescaledb-ha:pg18.7-ts2.32.3@sha256:ebb821389902d579c8c9ed87d2b2e1b7c40e252acca45f4a3391a825ff81a0bd
+ARG TIMESCALEDB_IMAGE
 ARG PGS_E2E_BASE_IMAGE=pg_trickle_e2e:latest
 FROM ${TIMESCALEDB_IMAGE} AS timescaledb
 FROM ${PGS_E2E_BASE_IMAGE}
+ARG TIMESCALEDB_IMAGE
+ARG PGS_E2E_BASE_IMAGE
+LABEL com.pgtrickle.timescaledb.base-image=${TIMESCALEDB_IMAGE}
+LABEL com.pgtrickle.e2e.base-image=${PGS_E2E_BASE_IMAGE}
 USER root
 COPY --from=timescaledb /usr/share/postgresql/18/extension/timescaledb* /usr/share/postgresql/18/extension/
 COPY --from=timescaledb /usr/lib/postgresql/18/lib/timescaledb* /usr/lib/postgresql/18/lib/

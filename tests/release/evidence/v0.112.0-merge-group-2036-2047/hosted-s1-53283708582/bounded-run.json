@@ -1,0 +1,11 @@
+{
+  "image": "sha256:9eb5a44e15668edcf3643c191f85c6fec8ddb37e00c0cc4be73acd084c29b53e",
+  "exit_code": 1,
+  "stop_reason": null,
+  "measurement_errors": [],
+  "exited_container_samples": [],
+  "supervision_error": null,
+  "peak_memory_bytes": 1940426752,
+  "elapsed_seconds": 703.9184914290004,
+  "conservative_used_bytes": 3382217808
+}

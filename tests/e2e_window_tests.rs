@@ -1241,6 +1241,99 @@ async fn test_ec03_coalesce_window_data_correctness() {
 
 // ── G1.2: Partition key change tests ─────────────────────────────────
 
+#[tokio::test]
+async fn test_window_differential_renamed_group_key_preserves_rank() {
+    let db = E2eDb::new().await.with_extension().await;
+    e2e::disable_scheduler(&db).await;
+    db.execute("CREATE TABLE ranked_products (id int PRIMARY KEY, category text, name text)")
+        .await;
+    db.execute("CREATE TABLE ranked_orders (id int PRIMARY KEY, product_id int, qty int)")
+        .await;
+    db.execute("INSERT INTO ranked_products VALUES (1,'A','a'),(2,'A','b'),(3,'B','c')")
+        .await;
+    db.execute("INSERT INTO ranked_orders VALUES (1,1,1),(2,2,3),(3,3,1)")
+        .await;
+    let query = "SELECT p.category, p.name AS product_name, sum(o.qty) AS sold, \
+                 rank() OVER (PARTITION BY category ORDER BY sum(o.qty) DESC) AS rnk \
+                 FROM ranked_orders o JOIN ranked_products p ON p.id=o.product_id \
+                 GROUP BY p.category,p.name";
+    db.create_st("ranked", query, "1h", "DIFFERENTIAL").await;
+    for change in [
+        "INSERT INTO ranked_orders VALUES (4,1,2)",
+        "UPDATE ranked_products SET name='new',category='B' WHERE id=1",
+        "DELETE FROM ranked_orders WHERE id=3",
+    ] {
+        db.execute(change).await;
+        refresh_window_st_differential(&db, "ranked").await;
+        assert_window_refresh_was_differential(&db, "ranked").await;
+        db.assert_st_matches_query("ranked", query).await;
+    }
+}
+
+#[tokio::test]
+async fn test_window_grouped_projection_preserves_partition_changes() {
+    let db = E2eDb::new().await.with_extension().await;
+    e2e::disable_scheduler(&db).await;
+    db.execute("CREATE TABLE ranked_keys(id int PRIMARY KEY, grp text, k text, v int, \"V\" int)")
+        .await;
+    db.execute(
+        "INSERT INTO ranked_keys VALUES (1,'A','p',3,1),(2,'A','q',3,5),(3,NULL,'p',2,8),(4,'B','q',4,1)",
+    )
+    .await;
+    let queries = [
+        ("swapped", "grp AS k,k AS grp", "grp", "k"),
+        ("shadowed", "grp,upper(k) AS k", "grp", "upper(k)"),
+        ("quoted_key", "grp,k AS \"K\",k", "grp", "k"),
+        ("aggregate_partition", "grp,k", "sum(v)", "k,grp"),
+        ("repeated", "grp AS h,k AS j,k AS n", "grp", "k"),
+        ("duplicate_key", "grp,k,k AS n", "grp", "k"),
+        ("ordered", "grp AS h,k AS j", "grp", "lower(k)"),
+        ("scalar_key", "grp,upper(k) AS j", "grp", "upper(k)"),
+        ("nested_sum", "grp AS h,k AS j", "grp", "sum(v)+1"),
+        ("computed_partition", "grp,k", "lower(grp)", "k"),
+    ]
+    .map(|(name, keys, partition, order)| {
+        (
+            name,
+            format!(
+                "SELECT {keys},sum(v) AS total,rank() OVER (PARTITION BY {partition} \
+                 ORDER BY sum(v) DESC,{order}) AS r FROM ranked_keys GROUP BY grp,k"
+            ),
+        )
+    });
+    let mut queries = Vec::from(queries);
+    queries.extend([
+        ("case_sensitive", "SELECT grp,k,sum(v) AS s,sum(\"V\") AS y, \
+            rank() OVER(PARTITION BY grp ORDER BY sum(v) DESC,k) AS r FROM ranked_keys GROUP BY grp,k".into()),
+        ("quoted_input", "SELECT grp,abs(\"V\") AS magnitude,sum(v) AS total, \
+            rank() OVER(PARTITION BY grp ORDER BY sum(v) DESC,abs(\"V\")) AS r FROM ranked_keys GROUP BY grp,\"V\"".into()),
+        ("mixed_case", "SELECT grp,abs(\"V\") AS magnitude,v,sum(id) AS total, \
+            rank() OVER(PARTITION BY grp ORDER BY sum(id) DESC,abs(\"V\")) AS r FROM ranked_keys GROUP BY grp,\"V\",v".into()),
+    ]);
+    for (name, query) in &queries {
+        db.create_st(name, query, "1h", "DIFFERENTIAL").await;
+    }
+    for change in [
+        "UPDATE ranked_keys SET grp=NULL WHERE id=2",
+        "UPDATE ranked_keys SET k='z' WHERE id=3",
+        "UPDATE ranked_keys SET v=v+1 WHERE id=2",
+        "DELETE FROM ranked_keys WHERE id=1",
+    ] {
+        db.execute(change).await;
+        for (name, query) in &queries {
+            refresh_window_st_differential(&db, name).await;
+            let evidence =
+                e2e::timescaledb::assert_differential_refresh(&db, name, "DIFFERENTIAL").await;
+            assert_eq!(
+                evidence.strategy.as_deref(),
+                Some("explicit_dml"),
+                "{name}: {evidence:?}"
+            );
+            db.assert_st_matches_query(name, query).await;
+        }
+    }
+}
+
 /// Test that UPDATE on a PARTITION BY key column correctly moves a row
 /// between partitions and recomputes both old and new partitions.
 ///

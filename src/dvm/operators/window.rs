@@ -15,7 +15,7 @@
 //!    otherwise replace every affected partition.
 
 use crate::dvm::diff::{DiffContext, DiffResult, col_list, prefixed_col_list, quote_ident};
-use crate::dvm::parser::{AggFunc, Expr, OpTree, WindowExpr};
+use crate::dvm::parser::{Expr, OpTree, WindowExpr};
 use crate::dvm::schema::RelationSchema;
 use crate::error::PgTrickleError;
 
@@ -135,76 +135,51 @@ fn key_match_condition(left: &str, right: &str, columns: &[String], hash_safe: b
     }
 }
 
-/// Build a mapping from aggregate SQL expressions (uppercased) to their
-/// output aliases.
-///
-/// When a Window sits on top of an Aggregate (e.g., `RANK() OVER (ORDER BY SUM(val))`),
-/// the window function's ORDER BY references aggregate expressions that no longer exist
-/// in the pre-aggregated current_input CTE. This mapping allows the window diff to
-/// rewrite `SUM(val)` → `dept_total` (the aggregate's output alias) so the
-/// recomputed CTE references the correct columns.
-fn build_agg_alias_map(child: &OpTree) -> std::collections::HashMap<String, String> {
-    let mut map = std::collections::HashMap::new();
-    // Look through transparent wrappers to find the Aggregate node
-    let node = match child {
-        OpTree::Filter { child, .. } | OpTree::Subquery { child, .. } => child.as_ref(),
-        other => other,
-    };
-    if let OpTree::Aggregate { aggregates, .. } = node {
-        for agg in aggregates {
-            // Build the SQL form of this aggregate: e.g., SUM(val).
-            // Strip table qualifiers from arguments so the key matches even
-            // when the argument is written as `SUM(oi.quantity)` in the
-            // source query.  The lookup side (render_window_sql) also strips
-            // qualifiers, so both sides are normalised.
-            let agg_sql = match &agg.function {
-                AggFunc::CountStar => "COUNT(*)".to_string(),
-                _ => {
-                    let arg_sql = agg
-                        .argument
-                        .as_ref()
-                        .map_or(String::new(), |e| e.strip_qualifier().to_sql());
-                    format!("{}({})", agg.function.sql_name(), arg_sql)
-                }
-            };
-            // Use uppercase key for case-insensitive matching
-            map.insert(agg_sql.to_uppercase(), agg.alias.clone());
-        }
+fn group_alias<'a>(
+    aliases: &std::collections::HashMap<Expr, &'a str>,
+    expr: &Expr,
+) -> Option<&'a str> {
+    if aliases.is_empty() {
+        return None;
     }
-    map
+    aliases
+        .get(expr)
+        .or_else(|| aliases.get(&expr.strip_qualifier()))
+        .copied()
 }
 
-/// Render a window function expression back to SQL, replacing aggregate
-/// expressions in ORDER BY / PARTITION BY with their aliases from the
-/// aggregate child. This is needed when the Window sits on top of an
-/// Aggregate (e.g., `RANK() OVER (ORDER BY SUM(val))` becomes
-/// `RANK() OVER (ORDER BY "dept_total")`).
-///
-/// The `agg_map` keys are uppercased for case-insensitive matching.
-fn render_window_sql(
-    w: &WindowExpr,
-    agg_map: &std::collections::HashMap<String, String>,
+/// Resolve grouped inputs before descending into scalar functions and arithmetic.
+fn window_input_sql(
+    expr: &Expr,
+    group_aliases: &std::collections::HashMap<Expr, &str>,
+    relation: Option<&str>,
 ) -> String {
-    // Always render manually (no early return for agg_map.is_empty()) so that
-    // we can strip table qualifiers from every expression.  Within the
-    // recomputed-input CTE all columns are referenced by their bare output
-    // names (the pass-through aliases), never by the original table-qualified
-    // form from the source query.
-
-    /// Resolve an expression against the aggregate alias map (case-insensitive).
-    fn resolve(sql: &str, m: &std::collections::HashMap<String, String>) -> String {
-        m.get(&sql.to_uppercase())
-            .map_or_else(|| sql.to_string(), |alias| quote_ident(alias))
+    let column = |name: &str| match relation {
+        Some(rel) => format!("{rel}.{}", quote_ident(name)),
+        None => quote_ident(name),
+    };
+    let input = |e| window_input_sql(e, group_aliases, relation);
+    if let Some(alias) = group_alias(group_aliases, expr) {
+        return column(alias);
     }
+    match expr {
+        Expr::ColumnRef { column_name, .. } => column(column_name),
+        Expr::BinaryOp { op, left, right } => format!("({} {op} {})", input(left), input(right)),
+        Expr::FuncCall { func_name, args } => {
+            format!(
+                "{func_name}({})",
+                args.iter().map(input).collect::<Vec<_>>().join(", ")
+            )
+        }
+        _ => expr.to_sql(),
+    }
+}
 
+fn render_window_sql(w: &WindowExpr, resolve: impl Fn(&Expr) -> String + Copy) -> String {
     let args_sql = if w.args.is_empty() {
         String::new()
     } else {
-        w.args
-            .iter()
-            .map(|a| resolve(&a.strip_qualifier().to_sql(), agg_map))
-            .collect::<Vec<_>>()
-            .join(", ")
+        w.args.iter().map(resolve).collect::<Vec<_>>().join(", ")
     };
 
     let mut over_parts = Vec::new();
@@ -212,7 +187,7 @@ fn render_window_sql(
         let pb = w
             .partition_by
             .iter()
-            .map(|e| resolve(&e.strip_qualifier().to_sql(), agg_map))
+            .map(resolve)
             .collect::<Vec<_>>()
             .join(", ");
         over_parts.push(format!("PARTITION BY {pb}"));
@@ -222,7 +197,7 @@ fn render_window_sql(
             .order_by
             .iter()
             .map(|s| {
-                let resolved = resolve(&s.expr.strip_qualifier().to_sql(), agg_map);
+                let resolved = resolve(&s.expr);
                 let dir = if s.ascending { "ASC" } else { "DESC" };
                 let nulls = if s.ascending {
                     if s.nulls_first { " NULLS FIRST" } else { "" }
@@ -259,8 +234,64 @@ pub fn diff_window(ctx: &mut DiffContext, op: &OpTree) -> Result<DiffResult, PgT
         ));
     };
 
-    // ── Differentiate child to get the delta ───────────────────────────
-    let child_result = ctx.diff_node(child)?;
+    // Even when names overlap, a renamed key can refer to a different stored
+    // group. Compute that aggregate independently before applying SELECT aliases.
+    let aggregate = match child.as_ref() {
+        OpTree::Filter { child, .. } | OpTree::Subquery { child, .. } => child.as_ref(),
+        node => node,
+    };
+    let mut group_aliases = std::collections::HashMap::new();
+    let aggregates = if let OpTree::Aggregate { aggregates, .. } = aggregate {
+        for (expr, alias) in pass_through {
+            // Bind sum(a.v) and sum(b.v) independently. Keep unqualified
+            // spelling as a fallback for queries that mix the two forms.
+            group_aliases.insert(expr.clone(), alias.as_str());
+            group_aliases
+                .entry(expr.strip_qualifier())
+                .or_insert(alias.as_str());
+        }
+        aggregates.as_slice()
+    } else {
+        &[]
+    };
+    let aggregated = |alias: &str| aggregates.iter().any(|agg| agg.alias == alias);
+    let project_groups = matches!(child.as_ref(), OpTree::Aggregate { .. })
+        && pass_through
+            .iter()
+            .any(|(expr, alias)| !aggregated(alias) && expr.output_name() != *alias);
+    let mut child_result = if project_groups {
+        ctx.diff_node_in_intermediate(child)?
+    } else {
+        ctx.diff_node(child)?
+    };
+    if project_groups {
+        // Walk the SELECT list, since one key can have several output names.
+        let projected = pass_through
+            .iter()
+            .map(|(expr, alias)| {
+                let output = quote_ident(alias);
+                let name = expr.output_name();
+                if aggregated(alias) {
+                    output
+                } else if child_result.columns.contains(&name) {
+                    format!("{} AS {output}", quote_ident(&name))
+                } else {
+                    let input = window_input_sql(expr, &Default::default(), None);
+                    format!("{input} AS {output}")
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(", ");
+        let cte = ctx.next_cte_name("win_project");
+        ctx.add_cte(
+            cte.clone(),
+            format!(
+                "SELECT __pgt_row_id, __pgt_action, {projected} FROM {}",
+                child_result.cte_name
+            ),
+        );
+        child_result.cte_name = cte;
+    }
 
     let st_table = ctx
         .st_qualified_name
@@ -302,13 +333,14 @@ pub fn diff_window(ctx: &mut DiffContext, op: &OpTree) -> Result<DiffResult, PgT
     // for those columns when reading old ST rows.
     let st_stored_cols: Option<Vec<String>> = ctx.st_user_columns.clone();
 
-    // Use output_name() (bare column name, no table qualifier) so that
-    // col_list() / quote_ident() don't wrap an already-qualified expression
-    // like `"p"."category"` in another layer of quotes.  Within all the
-    // generated CTEs the column is referenced by its unqualified output
-    // name (i.e. the pass-through alias), never by the original table-qualified
-    // form from the source query.
-    let partition_cols: Vec<String> = partition_by.iter().map(|e| e.output_name()).collect();
+    let resolve = |expr: &Expr, rel: Option<&str>| window_input_sql(expr, &group_aliases, rel);
+    let computed_partition = partition_by
+        .iter()
+        .any(|e| !matches!(e, Expr::ColumnRef { .. }));
+    let partition_cols: Vec<String> = partition_by
+        .iter()
+        .map(|e| group_alias(&group_aliases, e).map_or_else(|| e.output_name(), str::to_owned))
+        .collect();
 
     // ── CTE 1: Find changed partition keys ─────────────────────────────
     let changed_parts_cte = ctx.next_cte_name("win_parts");
@@ -321,7 +353,16 @@ pub fn diff_window(ctx: &mut DiffContext, op: &OpTree) -> Result<DiffResult, PgT
         );
         ctx.add_cte(changed_parts_cte.clone(), parts_sql);
     } else {
-        let distinct_cols = col_list(&partition_cols);
+        let distinct_cols = if computed_partition {
+            partition_by
+                .iter()
+                .enumerate()
+                .map(|(index, expr)| format!("{} AS __pgt_part_{index}", resolve(expr, None)))
+                .collect::<Vec<_>>()
+                .join(", ")
+        } else {
+            col_list(&partition_cols)
+        };
         let parts_sql = format!(
             "SELECT DISTINCT {distinct_cols}\nFROM {child}",
             child = child_result.cte_name,
@@ -330,12 +371,29 @@ pub fn diff_window(ctx: &mut DiffContext, op: &OpTree) -> Result<DiffResult, PgT
     }
 
     // ── join condition: st partition cols = cp partition cols ───────────
-    let partition_hash_safe = hash_safe_columns(&child_result.schema, child, &partition_cols);
-    let partition_join_st_cp = if partition_cols.is_empty() {
-        "TRUE".to_string()
-    } else {
-        key_match_condition("st", "cp", &partition_cols, partition_hash_safe)
+    // The child's type information is keyed by the original names.
+    let hash_safe =
+        |cols: &[String]| !project_groups && hash_safe_columns(&child_result.schema, child, cols);
+    let partition_match = |rel: &str| {
+        if partition_cols.is_empty() {
+            return "TRUE".to_string();
+        }
+        if computed_partition {
+            return partition_by
+                .iter()
+                .enumerate()
+                .map(|(index, expr)| {
+                    format!(
+                        "{} IS NOT DISTINCT FROM cp.__pgt_part_{index}",
+                        resolve(expr, Some(rel))
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join(" AND ");
+        }
+        key_match_condition(rel, "cp", &partition_cols, hash_safe(&partition_cols))
     };
+    let partition_join_st_cp = partition_match("st");
 
     // ── CTE 2: Old ST rows for changed partitions (DELETE actions) ─────
     let old_rows_cte = ctx.next_cte_name("win_old");
@@ -398,11 +456,7 @@ pub fn diff_window(ctx: &mut DiffContext, op: &OpTree) -> Result<DiffResult, PgT
     let pt_cols_delta = prefixed_col_list("d", &pt_aliases);
 
     // For the surviving rows, we need partition cols from the old rows too
-    let partition_join_delta_cp = if partition_cols.is_empty() {
-        "TRUE".to_string()
-    } else {
-        key_match_condition("d", "cp", &partition_cols, partition_hash_safe)
-    };
+    let partition_join_delta_cp = partition_match("d");
 
     let current_input_sql = {
         // Build aux column selections for surviving old rows and delta inserts
@@ -434,14 +488,9 @@ pub fn diff_window(ctx: &mut DiffContext, op: &OpTree) -> Result<DiffResult, PgT
         let child_key_cols = stable_identity
             .clone()
             .filter(|keys| !keys.is_empty() && keys.iter().all(|key| pt_aliases.contains(key)));
-        let pass_through_hash_safe = hash_safe_columns(&child_result.schema, child, &pt_aliases);
+        let pass_through_hash_safe = hash_safe(&pt_aliases);
         let key_match_cond = child_key_cols.as_ref().map(|keys| {
-            key_match_condition(
-                "d2",
-                "o",
-                keys,
-                pass_through_hash_safe || hash_safe_columns(&child_result.schema, child, keys),
-            )
+            key_match_condition("d2", "o", keys, pass_through_hash_safe || hash_safe(keys))
         });
 
         // Fallback: match surviving old rows against explicit child DELETEs
@@ -549,17 +598,12 @@ pub fn diff_window(ctx: &mut DiffContext, op: &OpTree) -> Result<DiffResult, PgT
     // ── CTE 4: Recompute window functions on current input ─────────────
     let recomputed_cte = ctx.next_cte_name("win_recomp");
 
-    // Build aggregate alias map for Window-over-Aggregate queries.
-    // When the child is an Aggregate, ORDER BY expressions like SUM(val)
-    // must be rewritten to their output aliases (e.g., "dept_total").
-    let agg_map = build_agg_alias_map(child);
-
     let window_func_selects: Vec<String> = window_exprs
         .iter()
         .map(|w| {
             format!(
                 "{} AS {}",
-                render_window_sql(w, &agg_map),
+                render_window_sql(w, |expr| resolve(expr, None)),
                 quote_ident(&w.alias)
             )
         })
@@ -674,6 +718,43 @@ pub fn diff_window(ctx: &mut DiffContext, op: &OpTree) -> Result<DiffResult, PgT
 mod tests {
     use super::*;
     use crate::dvm::operators::test_helpers::*;
+
+    #[test]
+    fn test_diff_window_orders_by_the_requested_join_aggregate() {
+        let sum = |source| Expr::FuncCall {
+            func_name: "sum".into(),
+            args: vec![qcolref(source, "v")],
+        };
+        let mut x = sum_col("v", "x");
+        x.argument = Some(qcolref("a", "v"));
+        let mut y = sum_col("v", "y");
+        y.argument = Some(qcolref("b", "v"));
+        let joined = inner_join(
+            eq_cond("a", "id", "b", "id"),
+            scan(1, "facts", "public", "a", &["id", "v"]),
+            scan(2, "amounts", "public", "b", &["id", "v"]),
+        );
+        let tree = window(
+            vec![window_expr(
+                "rank",
+                vec![],
+                vec![],
+                vec![sort_asc(sum("a")), sort_asc(sum("b"))],
+                "r",
+            )],
+            vec![],
+            vec![
+                (qcolref("a", "id"), "id".into()),
+                (sum("a"), "x".into()),
+                (sum("b"), "y".into()),
+            ],
+            aggregate(vec![qcolref("a", "id")], vec![x, y], joined),
+        );
+        let mut ctx = test_ctx_with_st("public", "ranked");
+        let result = diff_window(&mut ctx, &tree).unwrap();
+        let sql = ctx.build_with_query(&result.cte_name);
+        assert_sql_contains(&sql, r#"ORDER BY "x" ASC, "y" ASC"#);
+    }
 
     #[test]
     fn test_diff_window_basic() {
