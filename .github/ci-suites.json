@@ -27804,6 +27804,18 @@
       "observed_light_s": null,
       "observed_full_s": null
     },
+    "e2e_timescaledb_sql_tests::test_timescaledb_b13_retention_composition": {
+      "allocation": "asan_only",
+      "features": "pg18,e2e-unsafe-test-hooks",
+      "harness": "PG 18.7 with pinned TimescaleDB and test hooks",
+      "risk_surface": "Stage B1.3 retention-specific lifecycle and SQL composition",
+      "assertion": "Verify L01-L20 lifecycle dispositions, Oracle A/B separation, divergent consumers, downstream propagation, savepoint rollback, autonomous policy transient recovery, and SQL admission vs rejection boundaries",
+      "isolation": "per_test_db",
+      "dual_reason": null,
+      "cfg_note": "#[cfg(feature = \"e2e-unsafe-test-hooks\")] #[ignore]",
+      "observed_light_s": null,
+      "observed_full_s": null
+    },
     "e2e_timescaledb_sql_tests::test_timescaledb_protected_trim_reconciliation": {
       "allocation": "asan_only",
       "features": "pg18,e2e-unsafe-test-hooks",

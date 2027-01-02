@@ -1129,6 +1129,11 @@ Stage B1.0a semantic equivalence, typed boundary (`DATE`, `TIMESTAMP`,
 identity witnesses are recorded in
 `tests/release/evidence/v0.112.0-b1.0a/RESULTS.md` (6/6 configurations, 48/48
 logical witness groups passed; public hypertable retention remains disabled).
+Stage B1.3 retention-specific lifecycle and SQL composition development
+qualification is recorded in `tests/release/evidence/v0.112.0-b1.3/RESULTS.md`
+(6/6 configurations, 14/14 witness groups = 84/84 outcomes passed on `58e9365a`
+hook images, zero failures/retries/skips; marked **Partial** pending merged
+PR #2071 reconciliation and final integrated Stage B1 requalification).
 PR #1885's bounded performance investigation remains the baseline; this Stage
 B1 candidate did not measure typed-range acquisition, comparison, lock
 wait/hold, consumer coordination, or recovery costs, and no Stage B1 cost

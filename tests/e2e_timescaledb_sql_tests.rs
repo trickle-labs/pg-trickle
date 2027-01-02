@@ -5150,3 +5150,546 @@ async fn test_timescaledb_b10a_semantic_equivalence() {
         witnesses.len()
     );
 }
+
+#[cfg(feature = "e2e-unsafe-test-hooks")]
+#[ignore = "requires a separate TimescaleDB test-hook build"]
+#[tokio::test]
+async fn test_timescaledb_b13_retention_composition() {
+    let db = E2eDb::new().await.with_extension().await;
+    e2e::disable_scheduler(&db).await;
+    ts::setup(&db).await;
+    let ts_version: String = db
+        .query_scalar("SELECT extversion FROM pg_catalog.pg_extension WHERE extname='timescaledb'")
+        .await;
+
+    let mut witnesses: Vec<Value> = Vec::new();
+    async fn json_rows(db: &E2eDb, sql: &str) -> Value {
+        sqlx::query_scalar::<_, Value>(sqlx::AssertSqlSafe(sql.to_string()))
+            .fetch_one(&db.pool)
+            .await
+            .unwrap()
+    }
+    async fn st_id(db: &E2eDb, name: &str) -> i64 {
+        db.query_scalar(&format!(
+            "SELECT pgt_id FROM pgtrickle.pgt_stream_tables WHERE pgt_name='{name}'"
+        ))
+        .await
+    }
+    async fn baseline_of(db: &E2eDb, pgt_id: i64) -> Value {
+        db.query_scalar(&format!(
+            "SELECT column_snapshot->'hypertable_trim_baseline' \
+             FROM pgtrickle.pgt_dependencies WHERE pgt_id={pgt_id}"
+        ))
+        .await
+    }
+    async fn set_baseline(db: &E2eDb, pgt_id: i64, cutoff: Bound) -> String {
+        sqlx::query_scalar("SELECT pgtrickle.hypertable_trim_baseline_test($1,$2)")
+            .bind(pgt_id)
+            .bind(json!(cutoff))
+            .fetch_one(&db.pool)
+            .await
+            .unwrap()
+    }
+    async fn reconcile_hook(db: &E2eDb, pgt_id: i64) -> Value {
+        sqlx::query_scalar("SELECT pgtrickle.hypertable_trim_reconcile_test($1)")
+            .bind(pgt_id)
+            .fetch_one(&db.pool)
+            .await
+            .unwrap()
+    }
+    async fn candidate_hook(db: &E2eDb, pgt_id: i64, cutoff: Bound) -> String {
+        sqlx::query_scalar("SELECT pgtrickle.hypertable_retention_candidate_test($1,$2)")
+            .bind(pgt_id)
+            .bind(json!(cutoff))
+            .fetch_one(&db.pool)
+            .await
+            .unwrap()
+    }
+    async fn st_rows_by_bucket(db: &E2eDb, st_name: &str) -> Value {
+        json_rows(
+            db,
+            &format!(
+                "SELECT coalesce(jsonb_agg(to_jsonb(r) ORDER BY r.bucket),'[]'::jsonb) FROM (\
+                 SELECT bucket, cnt, cnt_v, sum_v, avg_v, min_v, max_v FROM public.{st_name}) r"
+            ),
+        )
+        .await
+    }
+
+    // ── M01/L01: Ordinary rollover stays differential without false certification ──
+    ts::create_hypertable(
+        &db,
+        "CREATE TABLE public.b13_events(id int, ts timestamptz NOT NULL, v numeric(12,2))",
+        "public.b13_events",
+        "ts",
+        "1 day",
+    )
+    .await;
+    db.execute(
+        "INSERT INTO public.b13_events VALUES \
+         (1,'2024-03-01 01:10:00+00',10.00),\
+         (2,'2024-03-01 01:50:00+00',NULL),\
+         (3,'2024-03-02 02:10:00+00',20.50),\
+         (4,'2024-03-03 03:10:00+00',30.25),\
+         (5,'2024-03-04 04:10:00+00',40.00)",
+    )
+    .await;
+    let agg_q = "SELECT public.time_bucket(interval '1 day', ts) AS bucket, \
+                        count(*) AS cnt, count(v) AS cnt_v, \
+                        sum(v) AS sum_v, avg(v) AS avg_v, \
+                        min(v) AS min_v, max(v) AS max_v \
+                 FROM public.b13_events GROUP BY 1";
+    create(&db, "b13_agg_a", agg_q, "DIFFERENTIAL").await;
+    create(&db, "b13_agg_b", agg_q, "DIFFERENTIAL").await;
+    let agg_a_id = st_id(&db, "b13_agg_a").await;
+    let agg_b_id = st_id(&db, "b13_agg_b").await;
+    // Ordinary rollover into a new day chunk.
+    db.execute("INSERT INTO public.b13_events VALUES (6,'2024-03-05 05:10:00+00',50.75)")
+        .await;
+    let m01_res = reconcile_hook(&db, agg_a_id).await;
+    assert_eq!(m01_res["action"], "DIFFERENTIAL", "M01 rollover: {m01_res}");
+    assert!(
+        m01_res["trim_reconciliation"].is_null(),
+        "M01 rollover must not emit retention certification: {m01_res}"
+    );
+    ts::assert_matches_query(&db, "b13_agg_a", agg_q).await;
+    witnesses.push(json!({"id":"M01-L01-rollover","status":"passed","action":"DIFFERENTIAL"}));
+    println!("B1.3-CASE id=M01-L01-rollover status=passed action=DIFFERENTIAL");
+
+    // ── M03/L05/L08 + M14/L17/L18: Multiple aligned chunks, divergent consumers, downstream ──
+    let downstream_q = "SELECT bucket, cnt, sum_v FROM public.b13_agg_a";
+    db.create_st("b13_downstream", downstream_q, "1h", "DIFFERENTIAL")
+        .await;
+    let cut_mar03 = Bound::Timestamptz(8828 * DAY_US); // 2024-03-03 00:00:00+00
+    let cut_mar04 = Bound::Timestamptz(8829 * DAY_US); // 2024-03-04 00:00:00+00
+    let base_a = set_baseline(&db, agg_a_id, cut_mar03).await;
+    assert!(base_a.ends_with("members=5"), "base_a={base_a}");
+    // Sync peer B and install a stricter cutoff baseline (2024-03-04) so 2024-03-03 remains expired for B.
+    db.refresh_st("b13_agg_b").await;
+    let base_b = set_baseline(&db, agg_b_id, cut_mar04).await;
+    assert!(base_b.ends_with("members=5"), "base_b={base_b}");
+    let base_b_before = baseline_of(&db, agg_b_id).await;
+    let peer_b_frontier_before: Value = db
+        .query_scalar(&format!(
+            "SELECT frontier FROM pgtrickle.pgt_stream_tables WHERE pgt_id={agg_b_id}"
+        ))
+        .await;
+    let oracle_b_mar03 = json_rows(
+        &db,
+        "SELECT coalesce(jsonb_agg(to_jsonb(r) ORDER BY r.bucket),'[]'::jsonb) FROM (\
+         SELECT public.time_bucket(interval '1 day', ts) AS bucket, \
+                count(*) AS cnt, count(v) AS cnt_v, sum(v) AS sum_v, avg(v) AS avg_v, \
+                min(v) AS min_v, max(v) AS max_v \
+         FROM public.b13_events WHERE ts >= TIMESTAMPTZ '2024-03-03 00:00:00+00' GROUP BY 1) r",
+    )
+    .await;
+    let oracle_b_mar04 = json_rows(
+        &db,
+        "SELECT coalesce(jsonb_agg(to_jsonb(r) ORDER BY r.bucket),'[]'::jsonb) FROM (\
+         SELECT public.time_bucket(interval '1 day', ts) AS bucket, \
+                count(*) AS cnt, count(v) AS cnt_v, sum(v) AS sum_v, avg(v) AS avg_v, \
+                min(v) AS min_v, max(v) AS max_v \
+         FROM public.b13_events WHERE ts >= TIMESTAMPTZ '2024-03-04 00:00:00+00' GROUP BY 1) r",
+    )
+    .await;
+    // Drop two complete expired chunks (2024-03-01 and 2024-03-02).
+    db.execute(
+        "SELECT drop_chunks('public.b13_events', older_than => TIMESTAMPTZ '2024-03-03 00:00:00+00')",
+    )
+    .await;
+    let oracle_a = json_rows(
+        &db,
+        &format!(
+            "SELECT coalesce(jsonb_agg(to_jsonb(r) ORDER BY r.bucket),'[]'::jsonb) FROM ({agg_q}) r"
+        ),
+    )
+    .await;
+    // L19: Savepoint rollback must not promote baseline A.
+    let base_a_before = baseline_of(&db, agg_a_id).await;
+    let mut sp_tx = db.pool.begin().await.unwrap();
+    sqlx::query("SAVEPOINT b13_sp")
+        .execute(&mut *sp_tx)
+        .await
+        .unwrap();
+    let sp_res: Value = sqlx::query_scalar("SELECT pgtrickle.hypertable_trim_reconcile_test($1)")
+        .bind(agg_a_id)
+        .fetch_one(&mut *sp_tx)
+        .await
+        .unwrap();
+    assert_eq!(
+        sp_res["trim_reconciliation"]["group_proof"]["status"], "qualified",
+        "savepoint trial proof should qualify: {sp_res}"
+    );
+    sqlx::query("ROLLBACK TO SAVEPOINT b13_sp")
+        .execute(&mut *sp_tx)
+        .await
+        .unwrap();
+    sp_tx.commit().await.unwrap();
+    assert_eq!(
+        baseline_of(&db, agg_a_id).await,
+        base_a_before,
+        "L19 savepoint rollback must not durably promote baseline A"
+    );
+    witnesses.push(json!({"id":"L19-savepoint-rollback","status":"passed"}));
+    println!("B1.3-CASE id=L19-savepoint-rollback status=passed");
+
+    // Committed recovery for consumer A qualifies and promotes A's baseline only.
+    let m03_a = reconcile_hook(&db, agg_a_id).await;
+    assert_eq!(
+        m03_a["trim_reconciliation"]["group_proof"]["status"], "qualified",
+        "M03 consumer A: {m03_a}"
+    );
+    assert_eq!(
+        m03_a["trim_reconciliation"]["group_proof"]["removed_members"],
+        json!(2),
+        "M03 removed 2 chunks: {m03_a}"
+    );
+    let actual_a = st_rows_by_bucket(&db, "b13_agg_a").await;
+    assert_eq!(actual_a, oracle_a, "M03 A matches Oracle A");
+    assert_eq!(actual_a, oracle_b_mar03, "M03 A matches Oracle B");
+    assert_ne!(
+        baseline_of(&db, agg_a_id).await,
+        base_a_before,
+        "qualified consumer A must promote its baseline"
+    );
+    // Peer B must remain untouched while A recovered.
+    assert_eq!(
+        baseline_of(&db, agg_b_id).await,
+        base_b_before,
+        "L17 peer B baseline must not advance when A promotes"
+    );
+    let peer_b_frontier_mid: Value = db
+        .query_scalar(&format!(
+            "SELECT frontier FROM pgtrickle.pgt_stream_tables WHERE pgt_id={agg_b_id}"
+        ))
+        .await;
+    assert_eq!(
+        peer_b_frontier_mid, peer_b_frontier_before,
+        "L17 peer B frontier must remain independent when A recovers"
+    );
+    // Recover peer B (cutoff 2024-03-04): 2024-03-03 survives -> ExpiredRangeRemains.
+    let m05_b = reconcile_hook(&db, agg_b_id).await;
+    assert_eq!(
+        m05_b["trim_reconciliation"]["group_proof"]["status"], "incomplete",
+        "M05 peer B must reject certification: {m05_b}"
+    );
+    assert_eq!(
+        m05_b["trim_reconciliation"]["group_proof"]["reason"], "ExpiredRangeRemains",
+        "M05 peer B reason: {m05_b}"
+    );
+    let actual_b = st_rows_by_bucket(&db, "b13_agg_b").await;
+    assert_eq!(actual_b, oracle_a, "M05 B matches live-source Oracle A");
+    assert_ne!(
+        actual_b, oracle_b_mar04,
+        "M05 B differs from cutoff Oracle B (2024-03-03 survives)"
+    );
+    assert_eq!(
+        baseline_of(&db, agg_b_id).await,
+        base_b_before,
+        "M05 unqualified peer B must not promote its baseline"
+    );
+    // Downstream propagates committed parent A reconstruction exactly.
+    db.refresh_st("b13_downstream").await;
+    ts::assert_matches_query(&db, "b13_downstream", downstream_q).await;
+    witnesses.push(json!({"id":"M03-L05-L08-aligned-union","status":"passed","proof":"qualified"}));
+    witnesses.push(
+        json!({"id":"M05-L07-L17-L18-multi-downstream","status":"passed","peer_b":"ExpiredRangeRemains"}),
+    );
+    println!("B1.3-CASE id=M03-L05-L08-aligned-union status=passed proof=qualified");
+    println!(
+        "B1.3-CASE id=M05-L07-L17-L18-multi-downstream status=passed peer_b=ExpiredRangeRemains"
+    );
+
+    // ── M02/L02/L03: Late historical data & late historical chunk creation ──
+    db.execute("INSERT INTO public.b13_events VALUES (7,'2024-02-28 12:00:00+00',NULL)")
+        .await;
+    let m02_res = reconcile_hook(&db, agg_a_id).await;
+    ts::assert_matches_query(&db, "b13_agg_a", agg_q).await;
+    assert_ne!(
+        m02_res["trim_reconciliation"]["group_proof"]["status"],
+        json!("qualified"),
+        "M02 late historical chunk before cutoff must not certify: {m02_res}"
+    );
+    witnesses.push(json!({"id":"M02-L02-L03-late-chunk","status":"passed"}));
+    println!("B1.3-CASE id=M02-L02-L03-late-chunk status=passed");
+
+    // ── M04/L06: Non-aligned cutoff rejects certification ──
+    let non_aligned_res = candidate_hook(
+        &db,
+        agg_a_id,
+        Bound::Timestamptz(8828 * DAY_US + 3_600_000_000), // 2024-03-03 01:00:00+00 on 1-day bucket
+    )
+    .await;
+    assert!(
+        non_aligned_res.starts_with("rejected:"),
+        "M04 non-aligned cutoff must reject: {non_aligned_res}"
+    );
+    witnesses.push(json!({"id":"M04-L06-non-aligned","status":"passed","disposition":"rejected"}));
+    println!("B1.3-CASE id=M04-L06-non-aligned status=passed disposition=rejected");
+
+    // Clean up late historical chunk so subsequent lifecycle tests start cleanly.
+    db.execute(
+        "SELECT drop_chunks('public.b13_events', older_than => TIMESTAMPTZ '2024-03-03 00:00:00+00')",
+    )
+    .await;
+    db.refresh_st("b13_agg_a").await;
+    db.refresh_st("b13_agg_b").await;
+    ts::assert_matches_query(&db, "b13_agg_a", agg_q).await;
+
+    // ── M06/L09/L10: Detach & reattach chunk (identity revalidation) ──
+    let chunk_mar03: String = db
+        .query_scalar(
+            "SELECT format('%I.%I', chunk_schema, chunk_name) \
+             FROM timescaledb_information.chunks \
+             WHERE hypertable_name = 'b13_events' \
+               AND range_start <= TIMESTAMPTZ '2024-03-03 00:00:00+00' \
+               AND range_end > TIMESTAMPTZ '2024-03-03 00:00:00+00'",
+        )
+        .await;
+    db.execute(&format!("CALL detach_chunk('{chunk_mar03}')"))
+        .await;
+    let detach_res = reconcile_hook(&db, agg_a_id).await;
+    assert_eq!(
+        detach_res["history_action"], "Reinitialize",
+        "M06 detach: {detach_res}"
+    );
+    assert_eq!(
+        detach_res["action"], "FULL",
+        "M06 detach action: {detach_res}"
+    );
+    ts::assert_matches_query(&db, "b13_agg_a", agg_q).await;
+    db.execute(&format!(
+        "CALL attach_chunk('public.b13_events'::regclass, '{chunk_mar03}'::regclass, \
+         jsonb_build_object('ts', jsonb_build_array('2024-03-03 00:00:00+00'::timestamptz, \
+                                                    '2024-03-04 00:00:00+00'::timestamptz)))"
+    ))
+    .await;
+    let attach_res = reconcile_hook(&db, agg_a_id).await;
+    assert_eq!(
+        attach_res["history_action"], "Reinitialize",
+        "M06 reattach must trigger protected recovery: {attach_res}"
+    );
+    assert_ne!(
+        attach_res["trim_reconciliation"]["group_proof"]["status"],
+        json!("qualified"),
+        "M06 reattach must not infer historical continuity: {attach_res}"
+    );
+    ts::assert_matches_query(&db, "b13_agg_a", agg_q).await;
+    witnesses.push(json!({"id":"M06-L09-L10-attach-reattach","status":"passed"}));
+    println!("B1.3-CASE id=M06-L09-L10-attach-reattach status=passed");
+
+    // ── M07/L11: Supported chunk split ──
+    let chunk_mar04: String = db
+        .query_scalar(
+            "SELECT format('%I.%I', chunk_schema, chunk_name) \
+             FROM timescaledb_information.chunks \
+             WHERE hypertable_name = 'b13_events' \
+               AND range_start <= TIMESTAMPTZ '2024-03-04 00:00:00+00' \
+               AND range_end > TIMESTAMPTZ '2024-03-04 00:00:00+00'",
+        )
+        .await;
+    db.execute(&format!(
+        "CALL split_chunk('{chunk_mar04}'::regclass, '2024-03-04 12:00:00+00'::timestamptz)"
+    ))
+    .await;
+    let split_res = reconcile_hook(&db, agg_a_id).await;
+    assert_eq!(
+        split_res["history_action"], "Reinitialize",
+        "M07 split: {split_res}"
+    );
+    ts::assert_matches_query(&db, "b13_agg_a", agg_q).await;
+    witnesses.push(json!({"id":"M07-L11-split","status":"passed","action":"REINITIALIZE"}));
+    println!("B1.3-CASE id=M07-L11-split status=passed action=REINITIALIZE");
+
+    // ── M08/L12/L13: Compression / decompression conservative recovery ──
+    db.execute("ALTER TABLE public.b13_events SET (timescaledb.compress)")
+        .await;
+    let chunk_mar05: String = db
+        .query_scalar(
+            "SELECT format('%I.%I', chunk_schema, chunk_name) \
+             FROM timescaledb_information.chunks \
+             WHERE hypertable_name = 'b13_events' \
+               AND range_start <= TIMESTAMPTZ '2024-03-05 00:00:00+00' \
+               AND range_end > TIMESTAMPTZ '2024-03-05 00:00:00+00'",
+        )
+        .await;
+    db.execute(&format!("SELECT compress_chunk('{chunk_mar05}')"))
+        .await;
+    let comp_res = reconcile_hook(&db, agg_a_id).await;
+    assert_eq!(
+        comp_res["history_action"], "Reinitialize",
+        "M08 compress conservative recovery: {comp_res}"
+    );
+    ts::assert_matches_query(&db, "b13_agg_a", agg_q).await;
+    db.execute(&format!("SELECT decompress_chunk('{chunk_mar05}')"))
+        .await;
+    let decomp_res = reconcile_hook(&db, agg_a_id).await;
+    assert!(
+        matches!(
+            decomp_res["history_action"].as_str(),
+            Some("Reinitialize" | "NoData")
+        ),
+        "M08 decompress must recover conservatively or remain NoData: {decomp_res}"
+    );
+    ts::assert_matches_query(&db, "b13_agg_a", agg_q).await;
+    // L20: Subsequent healthy write resumes DIFFERENTIAL maintenance.
+    db.execute("INSERT INTO public.b13_events VALUES (8,'2024-03-06 06:00:00+00',60.00)")
+        .await;
+    let diff_res = reconcile_hook(&db, agg_a_id).await;
+    assert_eq!(
+        diff_res["action"], "DIFFERENTIAL",
+        "L20 post-recovery differential: {diff_res}"
+    );
+    ts::assert_matches_query(&db, "b13_agg_a", agg_q).await;
+    witnesses.push(json!({"id":"M08-L12-L13-compression","status":"passed"}));
+    println!("B1.3-CASE id=M08-L12-L13-compression status=passed");
+
+    // ── M09/L14 + M10/L04: Transient historical chunk dropped by autonomous policy ──
+    db.refresh_st("b13_agg_b").await;
+    let policy_job: i32 = db
+        .query_scalar(
+            "SELECT add_retention_policy('public.b13_events', drop_after => interval '365 days', \
+                                         schedule_interval => interval '1 second')",
+        )
+        .await;
+    db.execute("INSERT INTO public.b13_events VALUES (99,'2020-01-01 00:00:00+00',999.00)")
+        .await;
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    let mut dropped = false;
+    while std::time::Instant::now() < deadline {
+        let count: i64 = db
+            .query_scalar(
+                "SELECT count(*) FROM timescaledb_information.chunks \
+                 WHERE hypertable_name='b13_events' AND range_start < TIMESTAMPTZ '2021-01-01 00:00:00+00'",
+            )
+            .await;
+        if count == 0 {
+            dropped = true;
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    }
+    assert!(
+        dropped,
+        "M09 autonomous retention policy job {policy_job} did not drop transient chunk in time"
+    );
+    db.execute("SELECT remove_retention_policy('public.b13_events')")
+        .await;
+    let ghost_a = reconcile_hook(&db, agg_a_id).await;
+    assert_eq!(
+        ghost_a["history_action"], "Reinitialize",
+        "M09/M10 consumer A must recover from transient chunk: {ghost_a}"
+    );
+    ts::assert_matches_query(&db, "b13_agg_a", agg_q).await;
+    let ghost_b = reconcile_hook(&db, agg_b_id).await;
+    assert_eq!(
+        ghost_b["history_action"], "Reinitialize",
+        "M09/M10 consumer B must recover independently: {ghost_b}"
+    );
+    ts::assert_matches_query(&db, "b13_agg_b", agg_q).await;
+    witnesses.push(json!({"id":"M09-M10-L04-L14-autonomous-transient","status":"passed"}));
+    println!("B1.3-CASE id=M09-M10-L04-L14-autonomous-transient status=passed");
+
+    // ── SQL composition: admission vs general SQL compatibility ──
+    // M11: MIN/MAX with HAVING (ordinary PR 3C supported, retention proof rejects HAVING)
+    let having_q = "SELECT public.time_bucket(interval '1 day', ts) AS bucket, \
+                           min(v) AS min_v, max(v) AS max_v \
+                    FROM public.b13_events GROUP BY 1 HAVING count(v) >= 1";
+    create(&db, "b13_having", having_q, "DIFFERENTIAL").await;
+    let having_id = st_id(&db, "b13_having").await;
+    let having_cand = candidate_hook(&db, having_id, cut_mar04).await;
+    assert!(
+        having_cand.starts_with("rejected:"),
+        "M11 HAVING must be rejected by retention proof: {having_cand}"
+    );
+    ts::assert_matches_query(&db, "b13_having", having_q).await;
+    witnesses.push(json!({"id":"M11-SQL-having-rejected","status":"passed"}));
+    println!("B1.3-CASE id=M11-SQL-having-rejected status=passed");
+
+    // M12: Bookends first()/last() and filtered histogram() (non-builtin -> retention proof rejects)
+    let bookend_q = "SELECT public.time_bucket(interval '1 day', ts) AS bucket, \
+                            public.first(v, id) AS first_v, \
+                            public.last(v, id) AS last_v, \
+                            public.histogram(v, 0, 100, 4) FILTER (WHERE v IS NOT NULL) AS hist_v \
+                     FROM public.b13_events GROUP BY 1";
+    create(&db, "b13_bookend", bookend_q, "FULL").await;
+    let bookend_id = st_id(&db, "b13_bookend").await;
+    let bookend_cand = candidate_hook(&db, bookend_id, cut_mar04).await;
+    assert!(
+        bookend_cand.starts_with("rejected:")
+            && (bookend_cand.contains("built-in aggregate identities")
+                || bookend_cand.contains("DIFFERENTIAL stream")),
+        "M12 bookends/histogram must be rejected by retention proof: {bookend_cand}"
+    );
+    ts::assert_matches_query(&db, "b13_bookend", bookend_q).await;
+    witnesses.push(json!({"id":"M12-SQL-bookends-histogram-rejected","status":"passed"}));
+    println!("B1.3-CASE id=M12-SQL-bookends-histogram-rejected status=passed");
+
+    // M13: Mixed join with native dimension table (ordinary supported, retention proof rejects)
+    db.execute_seq(&[
+        "CREATE TABLE public.b13_dim(id int PRIMARY KEY, label text)",
+        "INSERT INTO public.b13_dim VALUES (3,'a'),(4,'b'),(5,'c'),(6,'d'),(8,'e')",
+    ])
+    .await;
+    let join_q = "SELECT public.time_bucket(interval '1 day', e.ts) AS bucket, d.label, count(*) AS n \
+                  FROM public.b13_events e JOIN public.b13_dim d ON d.id = e.id \
+                  GROUP BY 1, 2";
+    create(&db, "b13_join", join_q, "DIFFERENTIAL").await;
+    let join_id = st_id(&db, "b13_join").await;
+    let join_cand = candidate_hook(&db, join_id, cut_mar04).await;
+    assert!(
+        join_cand.starts_with("rejected:"),
+        "M13 mixed join must be rejected by retention proof: {join_cand}"
+    );
+    db.execute("UPDATE public.b13_dim SET label='a_updated' WHERE id=3")
+        .await;
+    db.refresh_st("b13_join").await;
+    ts::assert_matches_query(&db, "b13_join", join_q).await;
+    witnesses.push(json!({"id":"M13-SQL-join-rejected","status":"passed"}));
+    println!("B1.3-CASE id=M13-SQL-join-rejected status=passed");
+
+    // M15: time_bucket_gapfill() is FULL-only and rejected by retention proof
+    let gapfill_q = "SELECT public.time_bucket_gapfill(interval '1 day', ts, \
+                            TIMESTAMPTZ '2024-03-03 00:00:00+00', \
+                            TIMESTAMPTZ '2024-03-07 00:00:00+00') AS bucket, \
+                            count(*) AS n \
+                     FROM public.b13_events GROUP BY 1";
+    create(&db, "b13_gapfill", gapfill_q, "FULL").await;
+    let gapfill_id = st_id(&db, "b13_gapfill").await;
+    let gapfill_cand = candidate_hook(&db, gapfill_id, cut_mar04).await;
+    assert!(
+        gapfill_cand.starts_with("rejected:"),
+        "M15 gapfill must be rejected by retention proof: {gapfill_cand}"
+    );
+    ts::assert_matches_query(&db, "b13_gapfill", gapfill_q).await;
+    witnesses.push(json!({"id":"M15-SQL-gapfill-rejected","status":"passed"}));
+    println!("B1.3-CASE id=M15-SQL-gapfill-rejected status=passed");
+
+    // Public hypertable retention must remain disabled.
+    db.create_st(
+        "b13_raw_guard",
+        "SELECT ts, count(*) AS n FROM public.b13_events GROUP BY ts",
+        "1h",
+        "DIFFERENTIAL",
+    )
+    .await;
+    let disabled_err = db
+        .try_execute("SELECT pgtrickle.set_stream_table_partition_retention('b13_raw_guard','TRIM','ts','2024-03-03')")
+        .await
+        .unwrap_err();
+    assert!(
+        disabled_err
+            .to_string()
+            .contains("hypertable retention is disabled"),
+        "{disabled_err}"
+    );
+
+    record(
+        "b13-retention-composition.json",
+        &json!({"timescaledb": ts_version, "witnesses": witnesses}),
+    );
+    println!(
+        "B1.3-TOTAL status=passed count={} timescaledb={ts_version}",
+        witnesses.len()
+    );
+}
