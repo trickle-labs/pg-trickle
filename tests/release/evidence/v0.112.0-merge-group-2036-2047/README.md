@@ -177,3 +177,8 @@ The 300-admission measurement was `43.32284549821265` cases/min. It passed the t
 At this snapshot, #2019's current-head PR correctness, pgvector compatibility verdict, TimescaleDB AMD64/ARM64 matrix, Fuzz smoke, and S1 runs had passed. #2047's current-head PR correctness and pgvector verdict had passed. #2069's current-head PR correctness and pgvector verdict had passed. On #2036, both Sensitive E2E gate shards were running, S1 was running, and the pgvector verdict job was queued (`53285185056`, `53285184995`, and `53285185004`, respectively). No current correction candidate had entered the mandatory merge queue, and no integrated correction candidate had yet been created. The queue search returned no entries.
 
 The earlier same-head #2019 pgvector and TimescaleDB attempts (`53283652699` and `53283652735`) were cancelled before their workload steps; their replacement runs above passed. GitHub's PR check summary still displays those cancelled child jobs as failed rows, so they remain retained as cancelled attempts rather than being described as successful evidence or semantic regressions.
+
+
+## Final integrated qualification update (2027-01-02)
+
+The current main, actual #2036/#2047/#2019 merge-group candidates, causal dispositions F1–F4, integrated CI and pgvector outcomes, installed-package provenance, post-merge residuals, and final queue state are recorded in [final-integrated/README.md](final-integrated/README.md). That addendum supersedes the earlier queue and delivery snapshots above. The original failed reports and raw artifacts remain preserved under `original-runs/`; passing reports were added separately under `final-integrated/`.

@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuites name="nextest-run" tests="5" skipped="0" failures="0" errors="0" uuid="535a37ed-e492-4e7a-8f9b-9b84731d182f" timestamp="2027-01-02T13:17:05.300+00:00" time="27.299">
+    <testsuite name="pg_trickle::e2e_mixed_mode_dag_tests" tests="5" skipped="0" errors="0" failures="0">
+        <testcase name="test_calculated_diff_leaf_auto_cascades_from_full_upstream" classname="pg_trickle::e2e_mixed_mode_dag_tests" timestamp="2027-01-02T13:17:05.301+00:00" time="7.755"/>
+        <testcase name="test_diamond_convergence_cascades_while_other_branch_is_not_due" classname="pg_trickle::e2e_mixed_mode_dag_tests" timestamp="2027-01-02T13:17:13.056+00:00" time="5.579"/>
+        <testcase name="test_diamond_convergence_cascades_with_one_active_branch" classname="pg_trickle::e2e_mixed_mode_dag_tests" timestamp="2027-01-02T13:17:18.636+00:00" time="7.729"/>
+        <testcase name="test_mixed_immediate_leaf" classname="pg_trickle::e2e_mixed_mode_dag_tests" timestamp="2027-01-02T13:17:26.364+00:00" time="3.085"/>
+        <testcase name="test_mixed_mode_alter_mid_pipeline" classname="pg_trickle::e2e_mixed_mode_dag_tests" timestamp="2027-01-02T13:17:29.449+00:00" time="3.150"/>
+    </testsuite>
+</testsuites>

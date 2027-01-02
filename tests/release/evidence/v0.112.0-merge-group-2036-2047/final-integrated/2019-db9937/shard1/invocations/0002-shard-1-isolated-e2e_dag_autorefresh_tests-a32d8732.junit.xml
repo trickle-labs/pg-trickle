@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuites name="nextest-run" tests="9" skipped="0" failures="0" errors="0" uuid="6981abb2-bd01-4eef-8865-b1392e5e62fd" timestamp="2027-01-02T14:03:40.219+00:00" time="107.591">
+    <testsuite name="pg_trickle::e2e_dag_autorefresh_tests" tests="9" skipped="0" errors="0" failures="0">
+        <testcase name="test_autorefresh_3_layer_cascade" classname="pg_trickle::e2e_dag_autorefresh_tests" timestamp="2027-01-02T14:03:40.220+00:00" time="8.863"/>
+        <testcase name="test_autorefresh_calculated_schedule" classname="pg_trickle::e2e_dag_autorefresh_tests" timestamp="2027-01-02T14:03:49.083+00:00" time="6.133"/>
+        <testcase name="test_autorefresh_create_commit_after_catalog_rebuild_converges" classname="pg_trickle::e2e_dag_autorefresh_tests" timestamp="2027-01-02T14:03:55.216+00:00" time="18.400"/>
+        <testcase name="test_autorefresh_diamond_cascade" classname="pg_trickle::e2e_dag_autorefresh_tests" timestamp="2027-01-02T14:04:13.616+00:00" time="19.850"/>
+        <testcase name="test_autorefresh_diamond_with_view_branch" classname="pg_trickle::e2e_dag_autorefresh_tests" timestamp="2027-01-02T14:04:33.467+00:00" time="8.837"/>
+        <testcase name="test_autorefresh_no_spurious_3_layer" classname="pg_trickle::e2e_dag_autorefresh_tests" timestamp="2027-01-02T14:04:42.304+00:00" time="7.214"/>
+        <testcase name="test_autorefresh_staggered_schedules" classname="pg_trickle::e2e_dag_autorefresh_tests" timestamp="2027-01-02T14:04:49.518+00:00" time="8.675"/>
+        <testcase name="test_autorefresh_view_upstream_chain" classname="pg_trickle::e2e_dag_autorefresh_tests" timestamp="2027-01-02T14:04:58.193+00:00" time="6.043"/>
+        <testcase name="test_prop_autorefresh_no_spurious_changes" classname="pg_trickle::e2e_dag_autorefresh_tests" timestamp="2027-01-02T14:05:04.236+00:00" time="23.575"/>
+    </testsuite>
+</testsuites>

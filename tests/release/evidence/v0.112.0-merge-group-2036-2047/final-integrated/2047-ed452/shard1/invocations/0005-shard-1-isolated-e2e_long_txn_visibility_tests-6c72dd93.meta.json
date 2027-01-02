@@ -1,0 +1,198 @@
+{
+  "schema": "pg-trickle-test-invocation-v1",
+  "invocation_id": "0005-shard-1-isolated-e2e_long_txn_visibility_tests-6c72dd93",
+  "seq": 5,
+  "label": "shard-1-isolated-e2e_long_txn_visibility_tests",
+  "runner": "nextest",
+  "run_id": "53296555139",
+  "run_attempt": "1",
+  "commit_sha": "ed45249af8a41e6d2642ac360d453bd66964468e",
+  "job_name": "e2e-sensitive-gate",
+  "command": [
+    "cargo",
+    "nextest",
+    "run",
+    "--profile",
+    "ci",
+    "--test",
+    "e2e_long_txn_visibility_tests",
+    "--test-threads",
+    "1",
+    "--retries",
+    "0",
+    "-E",
+    "not test(/^e2e::oracle::/) & not test(/^dvm_fuzz::/)"
+  ],
+  "exit_code": 0,
+  "status": "ok",
+  "error": null,
+  "expected_targets": [],
+  "expected_cases": [],
+  "missing_expected_cases": [],
+  "allow_zero_tests": false,
+  "attempt": 1,
+  "junit_file": "0005-shard-1-isolated-e2e_long_txn_visibility_tests-6c72dd93.junit.xml",
+  "junit_sha256": "81f7e02004f06dde1e98933cb8de94e80a1bbd746afee71e8c8465ba7b2d6970",
+  "counts": {
+    "tests": 15,
+    "passed": 15,
+    "failed": 0,
+    "errors": 0,
+    "skipped": 0,
+    "flaky_reruns": 0
+  },
+  "observed_cases": [
+    {
+      "id": "e2e_long_txn_visibility_tests::test_holdback_concurrent_writers_make_progress",
+      "classname": "pg_trickle::e2e_long_txn_visibility_tests",
+      "name": "test_holdback_concurrent_writers_make_progress",
+      "status": "passed",
+      "time": 9.198,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_long_txn_visibility_tests::test_holdback_concurrent_writers_without_activity_timestamps_make_progress",
+      "classname": "pg_trickle::e2e_long_txn_visibility_tests",
+      "name": "test_holdback_concurrent_writers_without_activity_timestamps_make_progress",
+      "status": "passed",
+      "time": 8.728,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_long_txn_visibility_tests::test_holdback_gucs_registered",
+      "classname": "pg_trickle::e2e_long_txn_visibility_tests",
+      "name": "test_holdback_gucs_registered",
+      "status": "passed",
+      "time": 3.405,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_long_txn_visibility_tests::test_holdback_none_mode_regression_guard",
+      "classname": "pg_trickle::e2e_long_txn_visibility_tests",
+      "name": "test_holdback_none_mode_regression_guard",
+      "status": "passed",
+      "time": 7.271,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_long_txn_visibility_tests::test_holdback_partitioned_continuous_batch_writes_default_scheduler",
+      "classname": "pg_trickle::e2e_long_txn_visibility_tests",
+      "name": "test_holdback_partitioned_continuous_batch_writes_default_scheduler",
+      "status": "passed",
+      "time": 21.389,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_long_txn_visibility_tests::test_holdback_prepared_transaction",
+      "classname": "pg_trickle::e2e_long_txn_visibility_tests",
+      "name": "test_holdback_prepared_transaction",
+      "status": "passed",
+      "time": 6.203,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_long_txn_visibility_tests::test_holdback_read_committed_long_txn",
+      "classname": "pg_trickle::e2e_long_txn_visibility_tests",
+      "name": "test_holdback_read_committed_long_txn",
+      "status": "passed",
+      "time": 7.685,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_long_txn_visibility_tests::test_holdback_read_only_snapshot_does_not_block_progress",
+      "classname": "pg_trickle::e2e_long_txn_visibility_tests",
+      "name": "test_holdback_read_only_snapshot_does_not_block_progress",
+      "status": "passed",
+      "time": 13.205,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_long_txn_visibility_tests::test_holdback_reader_that_becomes_writer_preserves_late_commit",
+      "classname": "pg_trickle::e2e_long_txn_visibility_tests",
+      "name": "test_holdback_reader_that_becomes_writer_preserves_late_commit",
+      "status": "passed",
+      "time": 9.911,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_long_txn_visibility_tests::test_holdback_repeatable_read_long_txn",
+      "classname": "pg_trickle::e2e_long_txn_visibility_tests",
+      "name": "test_holdback_repeatable_read_long_txn",
+      "status": "passed",
+      "time": 6.365,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_long_txn_visibility_tests::test_holdback_sustained_load_pressure_parallel_makes_progress",
+      "classname": "pg_trickle::e2e_long_txn_visibility_tests",
+      "name": "test_holdback_sustained_load_pressure_parallel_makes_progress",
+      "status": "passed",
+      "time": 11.788,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_long_txn_visibility_tests::test_holdback_sustained_load_pressure_sequential_makes_progress",
+      "classname": "pg_trickle::e2e_long_txn_visibility_tests",
+      "name": "test_holdback_sustained_load_pressure_sequential_makes_progress",
+      "status": "passed",
+      "time": 11.038,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_long_txn_visibility_tests::test_holdback_unknown_age_writer_preserves_late_commit",
+      "classname": "pg_trickle::e2e_long_txn_visibility_tests",
+      "name": "test_holdback_unknown_age_writer_preserves_late_commit",
+      "status": "passed",
+      "time": 7.836,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_long_txn_visibility_tests::test_source_frontier_parallel_reader_becomes_writer",
+      "classname": "pg_trickle::e2e_long_txn_visibility_tests",
+      "name": "test_source_frontier_parallel_reader_becomes_writer",
+      "status": "passed",
+      "time": 8.183,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_long_txn_visibility_tests::test_source_frontier_sequential_reader_becomes_writer",
+      "classname": "pg_trickle::e2e_long_txn_visibility_tests",
+      "name": "test_source_frontier_sequential_reader_becomes_writer",
+      "status": "passed",
+      "time": 8.399,
+      "attempts": [
+        "passed"
+      ]
+    }
+  ],
+  "started_at": "2027-01-02T13:18:32.860474+00:00",
+  "completed_at": "2027-01-02T13:20:57.170012+00:00"
+}

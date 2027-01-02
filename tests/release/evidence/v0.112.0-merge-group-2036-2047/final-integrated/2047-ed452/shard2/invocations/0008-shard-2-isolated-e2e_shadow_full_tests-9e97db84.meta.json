@@ -1,0 +1,78 @@
+{
+  "schema": "pg-trickle-test-invocation-v1",
+  "invocation_id": "0008-shard-2-isolated-e2e_shadow_full_tests-9e97db84",
+  "seq": 8,
+  "label": "shard-2-isolated-e2e_shadow_full_tests",
+  "runner": "nextest",
+  "run_id": "53296555139",
+  "run_attempt": "1",
+  "commit_sha": "ed45249af8a41e6d2642ac360d453bd66964468e",
+  "job_name": "e2e-sensitive-gate",
+  "command": [
+    "cargo",
+    "nextest",
+    "run",
+    "--profile",
+    "ci",
+    "--test",
+    "e2e_shadow_full_tests",
+    "--test-threads",
+    "1",
+    "--retries",
+    "0",
+    "-E",
+    "not test(/^e2e::oracle::/) & not test(/^dvm_fuzz::/)"
+  ],
+  "exit_code": 0,
+  "status": "ok",
+  "error": null,
+  "expected_targets": [],
+  "expected_cases": [],
+  "missing_expected_cases": [],
+  "allow_zero_tests": false,
+  "attempt": 1,
+  "junit_file": "0008-shard-2-isolated-e2e_shadow_full_tests-9e97db84.junit.xml",
+  "junit_sha256": "3d67003e661842ba3bb8fe105560d368444d7372b5cf5706bc10c0bb25a3655f",
+  "counts": {
+    "tests": 3,
+    "passed": 3,
+    "failed": 0,
+    "errors": 0,
+    "skipped": 0,
+    "flaky_reruns": 0
+  },
+  "observed_cases": [
+    {
+      "id": "e2e_shadow_full_tests::test_shadow_full_v109_containment_blocks_execution_across_interfaces",
+      "classname": "pg_trickle::e2e_shadow_full_tests",
+      "name": "test_shadow_full_v109_containment_blocks_execution_across_interfaces",
+      "status": "passed",
+      "time": 8.357,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_shadow_full_tests::test_shadow_full_v109_persisted_state_recovery_and_reaper_isolation",
+      "classname": "pg_trickle::e2e_shadow_full_tests",
+      "name": "test_shadow_full_v109_persisted_state_recovery_and_reaper_isolation",
+      "status": "passed",
+      "time": 7.954,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_shadow_full_tests::test_shared_downstream_publication_rejects_rewrite_rules_on_full_and_differential",
+      "classname": "pg_trickle::e2e_shadow_full_tests",
+      "name": "test_shared_downstream_publication_rejects_rewrite_rules_on_full_and_differential",
+      "status": "passed",
+      "time": 3.41,
+      "attempts": [
+        "passed"
+      ]
+    }
+  ],
+  "started_at": "2027-01-02T13:22:12.120997+00:00",
+  "completed_at": "2027-01-02T13:22:36.418832+00:00"
+}

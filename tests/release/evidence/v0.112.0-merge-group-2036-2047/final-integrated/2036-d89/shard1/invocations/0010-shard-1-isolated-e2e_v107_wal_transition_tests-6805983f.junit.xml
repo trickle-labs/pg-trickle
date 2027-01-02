@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuites name="nextest-run" tests="2" skipped="0" failures="0" errors="0" uuid="26fae0f2-3962-4466-a98d-cef508ba49a3" timestamp="2027-01-02T12:52:26.865+00:00" time="45.169">
+    <testsuite name="pg_trickle::e2e_v107_wal_transition_tests" tests="2" skipped="0" errors="0" failures="0">
+        <testcase name="test_reinitialize_expands_old_wal_buffer" classname="pg_trickle::e2e_v107_wal_transition_tests" timestamp="2027-01-02T12:52:26.865+00:00" time="8.119"/>
+        <testcase name="test_v107_auto_wal_transition_captures_changes" classname="pg_trickle::e2e_v107_wal_transition_tests" timestamp="2027-01-02T12:52:34.984+00:00" time="37.049"/>
+    </testsuite>
+</testsuites>
