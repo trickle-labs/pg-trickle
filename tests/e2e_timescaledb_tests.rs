@@ -4823,3 +4823,167 @@ async fn test_timescaledb_chunk_rollover_ingest_refresh_smoke() {
             .expect("finish TimescaleDB performance smoke report");
     }
 }
+
+/// Regression test for legacy change buffers lacking `capture_relid` (e.g.
+/// upgraded from published v0.110.0 without running `rebuild_cdc_triggers()`).
+///
+/// Verifies:
+/// 1. First post-upgrade refresh recovers without `column "capture_relid" does not exist`.
+/// 2. Historical legacy rows retain NULL `capture_relid` (no fabricated provenance).
+/// 3. A lagging sibling consumer keeps its independent frontier and recovers separately.
+/// 4. Subsequent ordinary DML resumes DIFFERENTIAL for both consumers.
+/// 5. A contradictory `capture_relid` column type fails closed.
+#[ignore = "requires pg_trickle_e2e_timescaledb image with timescaledb installed"]
+#[tokio::test]
+async fn test_timescaledb_legacy_buffer_without_capture_relid_recovers_on_refresh() {
+    let db = E2eDb::new().await.with_extension().await;
+    setup_timescaledb(&db).await;
+    db.execute_seq(&[
+        "CREATE SCHEMA lcr",
+        "CREATE TABLE lcr.events (
+             id integer NOT NULL,
+             ts timestamptz NOT NULL,
+             val integer NOT NULL
+         )",
+        "SELECT create_hypertable('lcr.events', by_range('ts', INTERVAL '1 day'))",
+        "INSERT INTO lcr.events VALUES
+             (1, '2026-03-01 10:00:00+00', 10),
+             (2, '2026-03-02 10:00:00+00', 20)",
+    ])
+    .await;
+
+    let q = "SELECT public.time_bucket(interval '1 day', ts) AS bucket, \
+             count(*) AS cnt, sum(val) AS total FROM lcr.events GROUP BY 1";
+    db.create_st("lcr.cons_a", q, "1m", "DIFFERENTIAL").await;
+    db.create_st("lcr.cons_b", q, "1m", "DIFFERENTIAL").await;
+
+    // Advance cons_a slightly so consumers start at distinct frontiers, then
+    // leave pending CDC for both.
+    db.execute("INSERT INTO lcr.events VALUES (3, '2026-03-02 12:00:00+00', 30)")
+        .await;
+    db.refresh_st("lcr.cons_a").await;
+    db.execute("INSERT INTO lcr.events VALUES (4, '2026-03-03 10:00:00+00', 40)")
+        .await;
+
+    let h_oid = db.table_oid("lcr.events").await as i64;
+    let buffer_tbl = db.change_buffer_table(h_oid).await;
+    let cons_b_frontier_before: Option<String> = db
+        .query_scalar(
+            "SELECT frontier::text FROM pgtrickle.pgt_stream_tables \
+             WHERE pgt_schema = 'lcr' AND pgt_name = 'cons_b'",
+        )
+        .await;
+
+    // Simulate legacy v0.110.0 state: no capture_relid column and no
+    // hypertable_capture_version in column_snapshot. Do NOT call
+    // rebuild_cdc_triggers() before refreshing.
+    db.execute_seq(&[
+        &format!(
+            "UPDATE pgtrickle.pgt_dependencies
+             SET column_snapshot = column_snapshot - 'is_hypertable' - 'source_kind' \
+                 - 'hypertable_capture_version' - 'partition_descendant_oids' \
+                 - 'partition_descendants'
+             WHERE source_relid = {h_oid}::oid"
+        ),
+        &format!("ALTER TABLE {buffer_tbl} DROP COLUMN capture_relid"),
+    ])
+    .await;
+
+    // Consumer A must recover automatically on refresh without undefined-column failure.
+    db.refresh_st("lcr.cons_a").await;
+    let (action_a, status_a, _) = latest_refresh_action_and_status(&db, "lcr.cons_a").await;
+    assert_eq!(
+        (action_a.as_str(), status_a.as_str()),
+        ("REINITIALIZE", "COMPLETED"),
+        "legacy buffer without capture_relid must trigger protected recovery on refresh"
+    );
+    db.assert_st_matches_query("lcr.cons_a", q).await;
+
+    // Buffer now has capture_relid OID, and historical legacy rows keep NULL provenance.
+    let col_type: String = db
+        .query_scalar(&format!(
+            "SELECT pg_catalog.format_type(a.atttypid, a.atttypmod) \
+             FROM pg_catalog.pg_attribute a \
+             WHERE a.attrelid = '{buffer_tbl}'::pg_catalog.regclass \
+               AND a.attname = 'capture_relid' AND a.attnum > 0 AND NOT a.attisdropped"
+        ))
+        .await;
+    assert_eq!(col_type, "oid", "rebuilt capture_relid must have type oid");
+
+    let null_legacy_rows: i64 = db
+        .query_scalar(&format!(
+            "SELECT count(*) FROM {buffer_tbl} \
+             WHERE action IN ('I', 'D') AND capture_relid IS NULL"
+        ))
+        .await;
+    assert!(
+        null_legacy_rows >= 1,
+        "historical legacy CDC rows must keep NULL capture_relid (no fabricated provenance)"
+    );
+
+    let marker_rows: i64 = db
+        .query_scalar(&format!(
+            "SELECT count(*) FROM {buffer_tbl} \
+             WHERE action = 'T' AND capture_relid = {h_oid}::oid"
+        ))
+        .await;
+    assert!(
+        marker_rows >= 1,
+        "legacy buffer rebuild must record a discontinuity marker for sibling consumers"
+    );
+
+    // Consumer B's frontier must not have been advanced by Consumer A's recovery.
+    let cons_b_frontier_after_a: Option<String> = db
+        .query_scalar(
+            "SELECT frontier::text FROM pgtrickle.pgt_stream_tables \
+             WHERE pgt_schema = 'lcr' AND pgt_name = 'cons_b'",
+        )
+        .await;
+    assert_eq!(
+        cons_b_frontier_after_a, cons_b_frontier_before,
+        "recovering cons_a must not advance sibling cons_b's frontier"
+    );
+
+    // Consumer B recovers independently with exact results.
+    db.refresh_st("lcr.cons_b").await;
+    let (action_b, status_b, _) = latest_refresh_action_and_status(&db, "lcr.cons_b").await;
+    assert_eq!(
+        (action_b.as_str(), status_b.as_str()),
+        ("REINITIALIZE", "COMPLETED"),
+        "lagging sibling consumer must also recover conservatively"
+    );
+    db.assert_st_matches_query("lcr.cons_b", q).await;
+
+    // Subsequent healthy DML resumes DIFFERENTIAL for both consumers.
+    db.execute("INSERT INTO lcr.events VALUES (5, '2026-03-04 10:00:00+00', 50)")
+        .await;
+    db.refresh_st("lcr.cons_a").await;
+    db.refresh_st("lcr.cons_b").await;
+    assert_eq!(
+        latest_refresh_action_and_status(&db, "lcr.cons_a").await.0,
+        "DIFFERENTIAL"
+    );
+    assert_eq!(
+        latest_refresh_action_and_status(&db, "lcr.cons_b").await.0,
+        "DIFFERENTIAL"
+    );
+    db.assert_st_matches_query("lcr.cons_a", q).await;
+    db.assert_st_matches_query("lcr.cons_b", q).await;
+
+    // Contradictory capture_relid type must fail closed instead of proceeding.
+    db.execute(&format!(
+        "ALTER TABLE {buffer_tbl} ALTER COLUMN capture_relid TYPE text USING capture_relid::text"
+    ))
+    .await;
+    let bad_type_err = db
+        .try_execute("SELECT pgtrickle.refresh_stream_table('lcr.cons_a')")
+        .await
+        .expect_err("wrong capture_relid column type must fail closed");
+    assert!(
+        bad_type_err
+            .to_string()
+            .contains("incomplete after rebuild")
+            || bad_type_err.to_string().contains("capture_relid"),
+        "unexpected error for wrong capture_relid type: {bad_type_err}"
+    );
+}

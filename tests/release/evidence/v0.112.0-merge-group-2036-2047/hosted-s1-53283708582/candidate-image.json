@@ -1,0 +1,100 @@
+[
+    {
+        "Id": "sha256:9eb5a44e15668edcf3643c191f85c6fec8ddb37e00c0cc4be73acd084c29b53e",
+        "RepoTags": [
+            "s1-candidate:qualification"
+        ],
+        "RepoDigests": [],
+        "Parent": "",
+        "Comment": "buildkit.dockerfile.v0",
+        "Created": "2027-01-02T10:32:11.862827691Z",
+        "DockerVersion": "",
+        "Author": "",
+        "Config": {
+            "Hostname": "",
+            "Domainname": "",
+            "User": "postgres",
+            "AttachStdin": false,
+            "AttachStdout": false,
+            "AttachStderr": false,
+            "ExposedPorts": {
+                "5432/tcp": {}
+            },
+            "Tty": false,
+            "OpenStdin": false,
+            "StdinOnce": false,
+            "Env": [
+                "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/usr/lib/postgresql/18/bin",
+                "GOSU_VERSION=1.19",
+                "LANG=en_US.utf8",
+                "PG_MAJOR=18",
+                "PG_VERSION=18.4-1.pgdg12+1",
+                "PGDATA=/var/lib/postgresql/18/docker",
+                "PG_REACT_INIT_VERSION=0.46.1"
+            ],
+            "Cmd": [
+                "postgres"
+            ],
+            "ArgsEscaped": true,
+            "Image": "",
+            "Volumes": {
+                "/var/lib/postgresql": {}
+            },
+            "WorkingDir": "",
+            "Entrypoint": [
+                "/usr/local/bin/s1-entrypoint.sh"
+            ],
+            "OnBuild": null,
+            "Labels": {
+                "pg_mdm.source_revision": "eef7937180d504e62ce1076074bbeed8cef5d5a7",
+                "qualification.mdm_grant_patch": "sha256:a3dd34646b51a89cb52b3e424dfe17c48dab0f632ef585cb06cfbfa4934de388",
+                "qualification.react_pg_trickle_pin": "0.111.0"
+            },
+            "StopSignal": "SIGINT"
+        },
+        "Architecture": "arm64",
+        "Os": "linux",
+        "Size": 562737954,
+        "GraphDriver": {
+            "Data": {
+                "LowerDir": "/var/lib/docker/overlay2/n3udd3ltfl08ygne6xbum8g6o/diff:/var/lib/docker/overlay2/5zwrjdozke21ws57yceops6e6/diff:/var/lib/docker/overlay2/rliufrgskxmwfh58jim0eapj9/diff:/var/lib/docker/overlay2/sxaeooy5vmg4keqq9vdncgp28/diff:/var/lib/docker/overlay2/shjowno5uj3adcxmaoto654ve/diff:/var/lib/docker/overlay2/omkalwjyho8yz2scz997u2sfj/diff:/var/lib/docker/overlay2/fy0kiwd1m5idibkd393vlkca9/diff:/var/lib/docker/overlay2/8u38mo7kakj7buv9oj4zybd1b/diff:/var/lib/docker/overlay2/0vth48cnox1s7ax79lmt8hzsb/diff:/var/lib/docker/overlay2/skltxg7rky0tcejaw0n4vh58h/diff:/var/lib/docker/overlay2/c026e7f5cf50788e0d35b3966c6f19a4c799ed9766afa5fa0a5c5f3daaed7677/diff:/var/lib/docker/overlay2/3aa82ac8fa9eeb5eb82b021fd6e1d312c6c0cb2cbff5068748b27620ed7c7631/diff:/var/lib/docker/overlay2/87401b277e53d98774338f3149d2536d3038f32181990ef252710fb5df4b5750/diff:/var/lib/docker/overlay2/8eb6b5d5336386960af8305c931eb7b45b0ec7ce9193951c91fcb9599012c052/diff:/var/lib/docker/overlay2/56cc1138e561d9ad0813e53b9865c696a68f7ef022746f4ec066b2d5f3038cd5/diff:/var/lib/docker/overlay2/0657a4230a76c5dbec3cc322318932bda748d1da97d28f2e07c96bc0f3bb6025/diff:/var/lib/docker/overlay2/a4a949a5f23e9a626ceec28cab604eb7ed32a2fde063e4406bf24c54136359fc/diff:/var/lib/docker/overlay2/e98469b0d3d2e79b2dff12341394ab2d235034a872a252bd6cb7cf88dd140f15/diff:/var/lib/docker/overlay2/3677a98e666d8d9b91a955a10855951e255f5801649b188d3908d36c0e7da0c9/diff:/var/lib/docker/overlay2/4f3aecf0d4b6f3d082750df982100ecf62ee2cf895cda62d7243c7a5c2a04e95/diff:/var/lib/docker/overlay2/40ed1e174ca2945e465950fe40b707ee883a0c7ffd8a2b052807d8b4d384cbf6/diff:/var/lib/docker/overlay2/c0ae90520d96d587e4d4126c1749a2b60f20a7d67d76f472ce84b8467d434623/diff:/var/lib/docker/overlay2/73d4100871ae883bd6cf1e78cb50b473de064d6bf724c6af83ab89c305c09f8b/diff",
+                "MergedDir": "/var/lib/docker/overlay2/ba1d2v6w46lewur0nd7koiwb5/merged",
+                "UpperDir": "/var/lib/docker/overlay2/ba1d2v6w46lewur0nd7koiwb5/diff",
+                "WorkDir": "/var/lib/docker/overlay2/ba1d2v6w46lewur0nd7koiwb5/work"
+            },
+            "Name": "overlay2"
+        },
+        "RootFS": {
+            "Type": "layers",
+            "Layers": [
+                "sha256:5e34d05421f9491747bc11c68b1a7f5029b0aefb18eb9166935ac52be45fb299",
+                "sha256:c916902ed5f41ad035538987e949fedcc57796b9318469b4169820f31807059a",
+                "sha256:5c50eca83966c60a24063e326308435a0ad79743f452456470a66d7db33b56f5",
+                "sha256:efc233be53f0ef9c5d27272ba5062770481fd04a89b061f4bf3e94a4785c6cf2",
+                "sha256:5135d7b695ce0698611149051a28f6c96b47f71321ebcf0ab2cf4c6774e37d9f",
+                "sha256:72998b082f3a6fb47ada8e9020c5aa256675692f33986f1e29317a9a9a90dd9e",
+                "sha256:952868bcdccfe0ee48abe21a1223d4f0ac2d902682603c7afcfc80daa8d21169",
+                "sha256:bdc654e5bb776a6a6dded5b6c09a35cf6c6ea3e2fb8a89e1514276e86bb35df0",
+                "sha256:6e89d4b0160f2b7c10a282513059888b84796ff5a8233529b6d3ab7156891ec8",
+                "sha256:839308df920536d4fb3c4f00b4e07df94c8d05f7ef4a043edfe73f250f3b0c45",
+                "sha256:6800bbd49370360d031a3b699a4fcf29683f0e043bda6b2bdcaf6d8784770504",
+                "sha256:5d73c1a1b10e1c1b8a652dc79d08a2e5150a36c32f0a80be3e3f69326bb11505",
+                "sha256:298884d1c15592bf5a69d6e3a583d20355fdec29710bcf701b83048e5bddda8b",
+                "sha256:d3f05eefc068e94c9c1aa78147595156639730a3d29f0597162fe2bf26f9f05e",
+                "sha256:e55d1c537b1af5ae81e7988070a1c268d5c67ee3d88b5efe2dcc8d21711e5a38",
+                "sha256:074b9205a5c021c147c36fa0420c8c2e46143c03255e02d8aa489440d84c133c",
+                "sha256:73caab5ff0dd160290903117777b8ec783c924fc3f0d809d1faeb7e244e95608",
+                "sha256:f3befb423c1828b003a08c4f1d04eee9aa1566f24bda75da56c0e1cf1ff7d076",
+                "sha256:6f4d2076bbd410920c1fb58a37ecd449431245759727cf1eb662eecb1cf11a29",
+                "sha256:d54b9232d9dddd3cfe4c4876949c678207021d36ddaa5bdbff1e315977072bf9",
+                "sha256:feb432b4800cb1ad6b63bf83a81a0fdf5cf845cebd27efc168e62b22d6d6197e",
+                "sha256:f0fd068f1f8ee85b7491b3b1f4dcec0aa3b40e03b94cb868ed566be57303b544",
+                "sha256:e5b73f65c98c2655b5f9f539f439ebbeeeed14c7db08c269dcbe99e9950d29a5",
+                "sha256:341c31ce7f122ef52dc6929b6c806dae696c26dd4cbb227fd465e3c6dbb53335"
+            ]
+        },
+        "Metadata": {
+            "LastTagTime": "2027-01-02T10:32:12.63793698Z"
+        }
+    }
+]

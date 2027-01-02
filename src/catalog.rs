@@ -828,6 +828,29 @@ impl StreamTableMeta {
         })
     }
 
+    /// Load one graph traversal frontier without filtering by status or mode.
+    pub(crate) fn get_by_relids(
+        relids: &[u32],
+    ) -> Result<std::collections::BTreeMap<u32, Self>, PgTrickleError> {
+        let ids = relids.iter().copied().map(i64::from).collect::<Vec<_>>();
+        Spi::connect(|client| {
+            // nosemgrep: rust.spi.connect_mut.dynamic-format — fixed projection and bound array.
+            let table = client
+                .select(
+                    &format!("{STREAM_TABLE_SELECT} WHERE pgt_relid = ANY($1::oid[])"),
+                    None,
+                    &[ids.into()],
+                )
+                .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
+            let mut members = std::collections::BTreeMap::new();
+            for row in table {
+                let meta = Self::from_spi_heap_tuple(&row)?;
+                members.insert(meta.pgt_relid.to_u32(), meta);
+            }
+            Ok(members)
+        })
+    }
+
     /// Look up a stream table by its catalog `pgt_id`.
     ///
     /// Returns `Ok(Some(meta))` if found, `Ok(None)` if the row doesn't exist.
@@ -904,6 +927,64 @@ impl StreamTableMeta {
             &[relid.into()],
         )
         .unwrap_or(None)
+    }
+
+    /// Classify a complete set of storage OIDs in one snapshot. An absent row
+    /// can mean a base relation, but a failed lookup must never mean that.
+    pub(crate) fn pgt_ids_for_relids(
+        relids: &[u32],
+    ) -> Result<std::collections::HashMap<u32, i64>, PgTrickleError> {
+        let mut result = std::collections::HashMap::new();
+        if relids.is_empty() {
+            return Ok(result);
+        }
+        let ids = relids.iter().copied().map(i64::from).collect::<Vec<_>>();
+        Spi::connect(|client| {
+            let table = client
+                .select(
+                    "SELECT pgt_relid, pgt_id FROM pgtrickle.pgt_stream_tables \
+                     WHERE pgt_relid = ANY($1::oid[])",
+                    None,
+                    &[ids.into()],
+                )
+                .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
+            for row in table {
+                let map_spi = |e: pgrx::spi::SpiError| PgTrickleError::SpiError(e.to_string());
+                let oid = row.get::<pg_sys::Oid>(1).map_err(map_spi)?;
+                let id = row.get::<i64>(2).map_err(map_spi)?;
+                let (Some(oid), Some(id)) = (oid, id) else {
+                    return Err(PgTrickleError::InternalError(
+                        "NULL stream identity in pgt_stream_tables".into(),
+                    ));
+                };
+                result.insert(oid.to_u32(), id);
+            }
+            Ok(result)
+        })
+    }
+
+    /// A registered stream edge must resolve even on a no-change refresh.
+    pub(crate) fn upstream_ids(
+        &self,
+        dependencies: &[StDependency],
+    ) -> Result<std::collections::HashMap<u32, i64>, PgTrickleError> {
+        let oids = dependencies
+            .iter()
+            .filter(|dep| dep.source_type == "STREAM_TABLE")
+            .map(|dep| dep.source_relid.to_u32())
+            .collect::<Vec<_>>();
+        let ids = Self::pgt_ids_for_relids(&oids)?;
+        for oid in oids {
+            if !ids.contains_key(&oid) {
+                return Err(PgTrickleError::CdcStateInvalid {
+                    pgt_id: self.pgt_id,
+                    source_name: format!("OID {oid}"),
+                    buffer: "stream-table dependency".to_string(),
+                    reason: "upstream stream table metadata is missing".to_string(),
+                });
+            }
+        }
+        Ok(ids)
     }
 
     /// Find pgt_ids of stream tables whose `functions_used` array contains
@@ -1248,20 +1329,23 @@ impl StreamTableMeta {
         error_message: &str,
         recovery_generation: i64,
     ) -> Result<bool, PgTrickleError> {
-        Spi::get_one_with_args::<i64>(
-            "UPDATE pgtrickle.pgt_stream_tables \
-             SET status = 'ERROR', last_error_message = $1, last_error_at = now(), \
-                 updated_at = now() \
-             WHERE pgt_id = $2 AND recovery_generation = $3 \
-               AND status IN ('ACTIVE', 'INITIALIZING') \
-             RETURNING pgt_id",
+        Spi::get_one_with_args::<bool>(
+            r#"WITH updated AS (
+                 UPDATE pgtrickle.pgt_stream_tables
+                 SET status = 'ERROR', last_error_message = $1, last_error_at = now(),
+                     updated_at = now()
+                 WHERE pgt_id = $2 AND recovery_generation = $3
+                   AND status IN ('ACTIVE', 'INITIALIZING')
+                 RETURNING pgt_id
+             )
+             SELECT EXISTS (SELECT 1 FROM updated)"#,
             &[
                 error_message.into(),
                 pgt_id.into(),
                 recovery_generation.into(),
             ],
         )
-        .map(|updated| updated.is_some())
+        .map(|updated| updated.unwrap_or(false))
         .map_err(|e: pgrx::spi::SpiError| PgTrickleError::SpiError(e.to_string()))
     }
 
@@ -1271,13 +1355,16 @@ impl StreamTableMeta {
         pgt_id: i64,
         recovery_generation: i64,
     ) -> Result<bool, PgTrickleError> {
-        Spi::get_one_with_args::<i64>(
-            "SELECT pgt_id FROM pgtrickle.pgt_stream_tables \
-             WHERE pgt_id = $1 AND recovery_generation = $2 \
-               AND status IN ('ACTIVE', 'INITIALIZING') FOR UPDATE",
+        Spi::get_one_with_args::<bool>(
+            r#"SELECT EXISTS (
+                 SELECT 1 FROM pgtrickle.pgt_stream_tables
+                 WHERE pgt_id = $1 AND recovery_generation = $2
+                   AND status IN ('ACTIVE', 'INITIALIZING')
+                 FOR UPDATE
+             )"#,
             &[pgt_id.into(), recovery_generation.into()],
         )
-        .map(|row| row.is_some())
+        .map(|locked| locked.unwrap_or(false))
         .map_err(|e: pgrx::spi::SpiError| PgTrickleError::SpiError(e.to_string()))
     }
 
@@ -3463,7 +3550,11 @@ pub(crate) fn reconcile_source_descendants(
             let triggers_healthy =
                 crate::cdc::hypertable_capture_triggers_healthy(dep.source_relid)?;
             rebuild_capture = !triggers_healthy;
-            let pending_marker = has_pending_hypertable_discontinuity(dep.source_relid, &base_lsn)?;
+            // Only probe `capture_relid` once buffer schema & capture triggers
+            // are verified healthy; legacy buffers (e.g. v0.110.0) lack that
+            // column until `rebuild_cdc_trigger()` runs below.
+            let pending_marker = triggers_healthy
+                && has_pending_hypertable_discontinuity(dep.source_relid, &base_lsn)?;
             continuity_proven = capture_version_ready
                 && triggers_healthy
                 && !pending_marker
@@ -5637,6 +5728,70 @@ fn matching_job_generation(member_ids: &[i64], generations: &[i64], id: i64) -> 
         .filter(|generation| *generation >= 0)
 }
 
+/// Coordinator-only projection. Active jobs and already handled failures
+/// do not carry member arrays or outcome text across the SPI boundary.
+pub(crate) struct PolledJob {
+    pub status: JobStatus,
+    pub failure: Option<Box<PendingMemberFailure>>,
+}
+
+pub(crate) struct PendingMemberFailure {
+    pub outcome_detail: Option<String>,
+    member_pgt_ids: Vec<i64>,
+    member_recovery_generations: Vec<i64>,
+}
+
+impl PendingMemberFailure {
+    pub fn generation_for_member(&self, pgt_id: i64) -> Option<i64> {
+        matching_job_generation(
+            &self.member_pgt_ids,
+            &self.member_recovery_generations,
+            pgt_id,
+        )
+    }
+}
+
+impl PolledJob {
+    fn decode(row: &SpiHeapTupleData<'_>) -> Result<(i64, Self), PgTrickleError> {
+        let map_spi = |e: pgrx::spi::SpiError| PgTrickleError::SpiError(e.to_string());
+        let missing = |field| PgTrickleError::InternalError(format!("NULL job poll {field}"));
+        let id = row
+            .get::<i64>(1)
+            .map_err(map_spi)?
+            .ok_or_else(|| missing("id"))?;
+        let raw = row
+            .get::<String>(2)
+            .map_err(map_spi)?
+            .ok_or_else(|| missing("status"))?;
+        let status = JobStatus::from_str(&raw);
+        if status.as_str() != raw {
+            return Err(PgTrickleError::InternalError(format!(
+                "unknown status {raw} for job {id}"
+            )));
+        }
+        let needs_fence = row
+            .get::<bool>(3)
+            .map_err(map_spi)?
+            .ok_or_else(|| missing("failure flag"))?;
+        let failure = if needs_fence {
+            Some(Box::new(PendingMemberFailure {
+                outcome_detail: row.get::<String>(4).map_err(map_spi)?,
+                member_pgt_ids: row
+                    .get::<Vec<i64>>(5)
+                    .map_err(map_spi)?
+                    .ok_or_else(|| missing("members"))?,
+                member_recovery_generations: row
+                    .get::<Vec<i64>>(6)
+                    .map_err(map_spi)?
+                    .ok_or_else(|| missing("generations"))?,
+            }))
+        } else {
+            None
+        };
+        Ok((id, Self { status, failure }))
+    }
+}
+
 impl SchedulerJob {
     pub fn generation_for_member(&self, pgt_id: i64) -> Option<i64> {
         matching_job_generation(
@@ -5644,6 +5799,27 @@ impl SchedulerJob {
             &self.member_recovery_generations,
             pgt_id,
         )
+    }
+
+    /// Read a whole dispatch tick before exposing any outcomes. Missing IDs
+    /// are absent only on a successful read. A decode error drops the batch.
+    pub(crate) fn poll_by_ids(
+        ids: Vec<i64>,
+    ) -> Result<std::collections::HashMap<i64, PolledJob>, PgTrickleError> {
+        let mut jobs = std::collections::HashMap::with_capacity(ids.len());
+        if ids.is_empty() {
+            return Ok(jobs);
+        }
+        Spi::connect(|client| {
+            let rows = client
+                .select(include_str!("scheduler/poll_jobs.sql"), None, &[ids.into()])
+                .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
+            for row in rows {
+                let (id, job) = PolledJob::decode(&row)?;
+                jobs.insert(id, job);
+            }
+            Ok(jobs)
+        })
     }
 
     /// Enqueue a new job in QUEUED status. Returns the assigned `job_id`.
@@ -6107,7 +6283,7 @@ pub fn find_group_containing_member(
 }
 
 #[cfg(test)]
-mod tests {
+mod unit_tests {
     use super::*;
 
     // ── CdcMode tests ──────────────────────────────────────────────────
@@ -6333,7 +6509,7 @@ mod recovery_generation_unit_tests {
 
 #[cfg(feature = "pg_test")]
 #[pgrx::pg_schema]
-mod pg_tests {
+mod tests {
     use super::*;
 
     #[pg_test]
@@ -6410,6 +6586,26 @@ mod pg_tests {
         assert_eq!(
             job.generation_for_member(pgt_id),
             Some(resumed_generation + 1)
+        );
+        let queued = SchedulerJob::poll_by_ids(vec![job_id, -1]).expect("poll queued job");
+        assert_eq!(queued.len(), 1);
+        assert_eq!(queued[&job_id].status, JobStatus::Queued);
+        assert!(queued[&job_id].failure.is_none());
+        SchedulerJob::complete_typed(
+            job_id,
+            JobStatus::PermanentFailed,
+            Some("failed"),
+            Some(false),
+            None,
+            None,
+        )
+        .expect("fail job");
+        let failed = SchedulerJob::poll_by_ids(vec![job_id]).expect("poll failed job");
+        let failure = failed[&job_id].failure.as_ref().expect("recovery fence");
+        assert_eq!(failure.outcome_detail.as_deref(), Some("failed"));
+        assert_eq!(
+            failure.generation_for_member(pgt_id),
+            job.generation_for_member(pgt_id)
         );
         assert!(
             !StreamTableMeta::set_error_state_if_generation(pgt_id, "stale", resumed_generation)
