@@ -17,7 +17,6 @@ use pgrx::prelude::*;
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::collections::HashSet;
-use std::num::NonZeroUsize;
 use std::sync::Arc;
 
 // ── MERGE SQL template cache ────────────────────────────────────────
@@ -81,30 +80,19 @@ pub(crate) struct CachedMergeTemplate {
     pub(crate) is_deduplicated: bool,
 }
 
-/// P-8: Default capacity for the MERGE template `LruCache`.
-///
-/// When `pg_trickle.template_cache_max_entries == 0` (the default, meaning
-/// "unbounded"), the LruCache is initialised with this large capacity so that
-/// no entry is ever evicted in practice. When the GUC is set to a positive
-/// value, `lru_cache_resize_if_needed()` adjusts the capacity before the next
-/// insertion, enabling O(1) eviction via the `lru` crate's built-in LRU logic.
-// 65536 is a positive non-zero compile-time constant. This `expect()` evaluates
-// at compile time and can never be reached from a SQL-callable function at runtime.
-const LRU_DEFAULT_UNBOUNDED_CAP: NonZeroUsize =
-    NonZeroUsize::new(65536).expect("LRU_DEFAULT_UNBOUNDED_CAP must be non-zero"); // nosemgrep: semgrep.rust.panic-in-sql-path
+/// Keep the per-backend estimate with its entries. The shared gauge is
+/// diagnostic only and may have been published by a different backend.
+pub(super) struct MergeTemplateCache {
+    entries: LruCache<i64, CachedMergeTemplate>,
+    bytes: usize,
+}
 
 thread_local! {
-    /// Per-session cache of MERGE SQL templates, keyed by `pgt_id`.
-    ///
-    /// Cross-session invalidation (G8.1): flushed when the shared
-    /// `CACHE_GENERATION` counter advances.
-    ///
-    /// P-8 / CACHE-2: Replaced `HashMap` + O(N) manual LRU scan with
-    /// `lru::LruCache` which provides O(1) put/get/eviction.
-    /// `LruCache::put()` automatically evicts the least-recently-used entry
-    /// when the cache is at capacity.
-    pub(crate) static MERGE_TEMPLATE_CACHE: RefCell<LruCache<i64, CachedMergeTemplate>> =
-        RefCell::new(LruCache::new(LRU_DEFAULT_UNBOUNDED_CAP));
+    pub(super) static MERGE_TEMPLATE_CACHE: RefCell<MergeTemplateCache> =
+        RefCell::new(MergeTemplateCache {
+            entries: LruCache::unbounded(),
+            bytes: 0,
+        });
 
     /// Local snapshot of the shared `CACHE_GENERATION` counter.
     pub(crate) static LOCAL_MERGE_CACHE_GEN: Cell<u64> = const { Cell::new(0) };
@@ -1109,15 +1097,12 @@ pub(crate) fn capture_diff_to_table(
         .collect::<Vec<_>>()
         .join(", ");
 
-    let pre_col_refs: String = user_cols
+    let image_cols = user_cols
         .iter()
-        .map(|c| format!("pre.\"{}\"", c.replace('"', "\"\"")))
-        .collect::<Vec<_>>()
-        .join(", ");
-
-    let post_col_refs: String = user_cols
-        .iter()
-        .map(|c| format!("post.\"{}\"", c.replace('"', "\"\"")))
+        .map(|c| {
+            let qc = format!("\"{}\"", c.replace('"', "\"\""));
+            format!("CASE WHEN phase.is_new THEN post.{qc} ELSE pre.{qc} END")
+        })
         .collect::<Vec<_>>()
         .join(", ");
 
@@ -1252,46 +1237,29 @@ pub(crate) fn capture_diff_to_table(
         });
     }
 
-    let mut total: i64 = 0;
-
-    // Pair duplicate identities by occurrence so count changes produce one
-    // buffer event per added or removed row instead of disappearing in an
-    // existence check on __pgt_row_id.
-    let del_sql = format!(
+    // Pair physical occurrences once. A changed pair produces both phases,
+    // an unmatched occurrence only its own. Order explicitly so change_id
+    // allocation sees every delete before any insert, even for replacements.
+    let sql = format!(
         "INSERT INTO {target_table} (lsn, action, __pgt_row_id, source_xid, source_commit_at, {flat_col_list}) \
-         SELECT {lsn_expr}, 'D', pre.__pgt_row_id, NULL::xid, {source_commit_at}, {pre_col_refs} \
+         SELECT {lsn_expr}, CASE WHEN phase.is_new THEN 'I' ELSE 'D' END, \
+                CASE WHEN phase.is_new THEN post.__pgt_row_id ELSE pre.__pgt_row_id END, \
+                NULL::xid, {source_commit_at}, {image_cols} \
          FROM (SELECT pre.*, row_number() OVER (PARTITION BY pre.__pgt_row_id ORDER BY pre.tableoid, pre.ctid) AS __pgt_occurrence \
                FROM __pgt_pre_{pgt_id} pre {pre_delta_filter}) pre \
-         LEFT JOIN {post_numbered} ON {pre_post_match} \
-         WHERE post.__pgt_occurrence IS NULL OR ({is_distinct_pairs})"
+         FULL JOIN {post_numbered} ON {pre_post_match} \
+         CROSS JOIN (VALUES (false), (true)) AS phase(is_new) \
+         WHERE (pre.__pgt_occurrence IS NULL OR post.__pgt_occurrence IS NULL OR ({is_distinct_pairs})) \
+           AND CASE WHEN phase.is_new THEN post.__pgt_occurrence ELSE pre.__pgt_occurrence END IS NOT NULL \
+         ORDER BY phase.is_new"
     );
-    total += Spi::connect_mut(|c| {
+    Spi::connect_mut(|c| {
         Ok::<i64, PgTrickleError>(
-            c.update(&del_sql, None, &[])
+            c.update(&sql, None, &[])
                 .map_err(|e| PgTrickleError::SpiError(e.to_string()))?
                 .len() as i64,
         )
-    })?;
-
-    // Also preserve value changes as D+I pairs while emitting one event for
-    // every unmatched duplicate occurrence.
-    let ins_sql = format!(
-        "INSERT INTO {target_table} (lsn, action, __pgt_row_id, source_xid, source_commit_at, {flat_col_list}) \
-         SELECT {lsn_expr}, 'I', post.__pgt_row_id, NULL::xid, {source_commit_at}, {post_col_refs} \
-         FROM {post_numbered} \
-         LEFT JOIN (SELECT pre.*, row_number() OVER (PARTITION BY pre.__pgt_row_id ORDER BY pre.tableoid, pre.ctid) AS __pgt_occurrence \
-                    FROM __pgt_pre_{pgt_id} pre {pre_delta_filter}) pre ON {pre_post_match} \
-         WHERE pre.__pgt_occurrence IS NULL OR ({is_distinct_pairs})"
-    );
-    total += Spi::connect_mut(|c| {
-        Ok::<i64, PgTrickleError>(
-            c.update(&ins_sql, None, &[])
-                .map_err(|e| PgTrickleError::SpiError(e.to_string()))?
-                .len() as i64,
-        )
-    })?;
-
-    Ok(total)
+    })
 }
 
 /// Capture the effective delta from a DIFFERENTIAL refresh into the ST's
@@ -1593,34 +1561,7 @@ pub(crate) fn clear_prepared_merge_statements() {
     PREPARED_MERGE_STMTS.with(|stmts| stmts.borrow_mut().clear());
 }
 
-/// P-8: Resize the `MERGE_TEMPLATE_CACHE` LruCache to match the current
-/// `pg_trickle.template_cache_max_entries` GUC value.
-///
-/// Called before inserting a new cache entry.  When the GUC is 0 (default,
-/// meaning "unbounded"), the cache capacity is set to
-/// `LRU_DEFAULT_UNBOUNDED_CAP`.  The `lru::LruCache` handles eviction
-/// automatically on `put()` — no manual O(N) scan required.
-pub(crate) fn maybe_evict_lru_cache_entry() {
-    let max_entries = crate::config::pg_trickle_template_cache_max_entries();
-    let desired_cap = if max_entries <= 0 {
-        LRU_DEFAULT_UNBOUNDED_CAP
-    } else {
-        // max_entries is > 0 by the branch condition; fall back to the default if
-        // the conversion somehow produces zero (should never happen).
-        NonZeroUsize::new(max_entries as usize).unwrap_or(LRU_DEFAULT_UNBOUNDED_CAP)
-    };
-    MERGE_TEMPLATE_CACHE.with(|cache| {
-        let mut c = cache.borrow_mut();
-        if c.cap() != desired_cap {
-            c.resize(desired_cap);
-            crate::shmem::set_template_cache_bytes(current_merge_cache_bytes(&c) as u64);
-        }
-        // LruCache::put() will automatically evict the LRU entry when at
-        // capacity — no additional action needed here.
-    });
-}
-
-fn estimate_cached_merge_template_bytes(entry: &CachedMergeTemplate) -> usize {
+pub(super) fn estimate_cached_merge_template_bytes(entry: &CachedMergeTemplate) -> usize {
     entry.merge_sql_template.len()
         + entry.parameterized_merge_sql.len()
         + entry.cleanup_sql_template.len()
@@ -1636,41 +1577,115 @@ fn estimate_cached_merge_template_bytes(entry: &CachedMergeTemplate) -> usize {
             .saturating_mul(std::mem::size_of::<u32>())
 }
 
-fn current_merge_cache_bytes(cache: &LruCache<i64, CachedMergeTemplate>) -> usize {
-    cache
-        .iter()
-        .map(|(_, entry)| estimate_cached_merge_template_bytes(entry))
-        .sum()
+impl MergeTemplateCache {
+    pub(super) fn peek(&self, id: &i64) -> Option<&CachedMergeTemplate> {
+        self.entries.peek(id)
+    }
+
+    fn remove(&mut self, id: i64) {
+        if let Some(old) = self.entries.pop(&id) {
+            self.bytes -= estimate_cached_merge_template_bytes(&old);
+        }
+    }
+
+    pub(super) fn insert(
+        &mut self,
+        id: i64,
+        entry: CachedMergeTemplate,
+        max_entries: usize,
+        max_bytes: usize,
+    ) -> bool {
+        // Retire a stale version even if its replacement cannot be admitted.
+        self.remove(id);
+        let incoming = estimate_cached_merge_template_bytes(&entry);
+        let admit = max_bytes == 0 || incoming <= max_bytes;
+        // A rejected entry reserves no space. Only a reduction of the limits
+        // themselves can then evict an unrelated template.
+        let reserved = if admit { incoming } else { 0 };
+        // Preserve the legacy ceiling when no explicit entry limit is set.
+        let capacity = if max_entries == 0 { 65536 } else { max_entries };
+        while self.entries.len() + usize::from(admit) > capacity
+            || (max_bytes > 0 && self.bytes > max_bytes - reserved)
+        {
+            let Some((_, old)) = self.entries.pop_lru() else {
+                break;
+            };
+            self.bytes -= estimate_cached_merge_template_bytes(&old);
+            crate::shmem::increment_template_cache_evictions();
+        }
+        if admit {
+            self.entries.put(id, entry);
+            self.bytes += incoming;
+        }
+        crate::shmem::set_template_cache_bytes(self.bytes as u64);
+        admit
+    }
+
+    #[cfg(test)]
+    pub(super) fn assert_bytes(&self) {
+        let sum: usize = self
+            .entries
+            .iter()
+            .map(|(_, entry)| estimate_cached_merge_template_bytes(entry))
+            .sum();
+        assert_eq!(self.bytes, sum);
+    }
 }
 
-fn enforce_template_cache_byte_cap(
-    cache: &mut LruCache<i64, CachedMergeTemplate>,
-    incoming_bytes: usize,
-) {
-    let max_bytes = crate::config::pg_trickle_template_cache_max_bytes();
-    if max_bytes == 0 {
-        return;
-    }
+pub(super) fn cache_merge_template(id: i64, entry: CachedMergeTemplate) -> bool {
+    MERGE_TEMPLATE_CACHE.with(|cache| {
+        cache.borrow_mut().insert(
+            id,
+            entry,
+            crate::config::pg_trickle_template_cache_max_entries() as usize,
+            crate::config::pg_trickle_template_cache_max_bytes(),
+        )
+    })
+}
 
-    loop {
-        let current = current_merge_cache_bytes(cache);
-        if current.saturating_add(incoming_bytes) <= max_bytes {
-            break;
+pub(super) fn lookup_merge_template(
+    id: i64,
+    query_hash: u64,
+    epoch: impl FnOnce(&[u32]) -> String,
+) -> Option<CachedMergeTemplate> {
+    // Statistics validation can invoke SPI. Never hold a RefCell borrow
+    // across it or promote an entry replaced during validation.
+    MERGE_TEMPLATE_CACHE.with(|cache| {
+        let entry = cache
+            .borrow()
+            .peek(&id)
+            .filter(|entry| {
+                entry.defining_query_hash == query_hash
+                    && entry.planning_version == crate::dvm::planner::TEMPLATE_FORMAT_VERSION
+            })?
+            .clone();
+        if entry.statistics_epoch != epoch(&entry.source_oids) {
+            return None;
         }
+        let mut cache = cache.borrow_mut();
+        let current = cache.peek(&id)?;
+        if !Arc::ptr_eq(&current.merge_sql_template, &entry.merge_sql_template) {
+            return None;
+        }
+        cache.entries.promote(&id);
+        Some(entry)
+    })
+}
 
-        if cache.pop_lru().is_some() {
-            crate::shmem::increment_template_cache_evictions();
-        } else {
-            break;
-        }
-    }
+pub(super) fn clear_merge_templates() {
+    MERGE_TEMPLATE_CACHE.with(|cache| {
+        let mut cache = cache.borrow_mut();
+        cache.entries.clear();
+        cache.bytes = 0;
+        crate::shmem::set_template_cache_bytes(0);
+    });
 }
 
 pub fn invalidate_merge_cache(pgt_id: i64) {
     MERGE_TEMPLATE_CACHE.with(|cache| {
-        let mut c = cache.borrow_mut();
-        c.pop(&pgt_id);
-        crate::shmem::set_template_cache_bytes(current_merge_cache_bytes(&c) as u64);
+        let mut cache = cache.borrow_mut();
+        cache.remove(pgt_id);
+        crate::shmem::set_template_cache_bytes(cache.bytes as u64);
     });
     // D-2: Also deallocate any prepared statement for this ST.
     if PREPARED_MERGE_STMTS.with(|s| s.borrow_mut().remove(&pgt_id)) {
@@ -1690,11 +1705,7 @@ pub fn invalidate_merge_cache(pgt_id: i64) {
 /// The caller is responsible for advancing `CACHE_GENERATION` so other
 /// backends also invalidate their L1 caches on the next refresh.
 pub fn flush_local_template_cache() {
-    // Flush L1: MERGE template cache.
-    MERGE_TEMPLATE_CACHE.with(|cache| {
-        cache.borrow_mut().clear();
-        crate::shmem::set_template_cache_bytes(0);
-    });
+    clear_merge_templates();
     // Flush all prepared statements.
     PREPARED_MERGE_STMTS.with(|s| {
         for pgt_id in s.borrow().iter().copied() {
@@ -2593,8 +2604,6 @@ pub fn prewarm_merge_cache(st: &StreamTableMeta) {
     // Cache the MERGE template with LSN placeholder tokens.
     // Each refresh resolves the tokens to concrete LSN values
     // via string substitution, then executes the resolved SQL.
-    // P-8: Resize LRU cache if needed, then put() (automatically evicts LRU at capacity).
-    maybe_evict_lru_cache_entry();
     let new_entry = CachedMergeTemplate {
         defining_query_hash: query_hash,
         statistics_epoch: crate::dvm::planner::statistics_epoch_for_sources(source_oids),
@@ -2613,20 +2622,13 @@ pub fn prewarm_merge_cache(st: &StreamTableMeta) {
         is_all_algebraic: delta_result.is_all_algebraic,
         is_deduplicated: delta_result.is_deduplicated,
     };
-    let incoming_bytes = estimate_cached_merge_template_bytes(&new_entry);
-
-    MERGE_TEMPLATE_CACHE.with(|cache| {
-        let mut c = cache.borrow_mut();
-        enforce_template_cache_byte_cap(&mut c, incoming_bytes);
-        c.put(st.pgt_id, new_entry);
-        crate::shmem::set_template_cache_bytes(current_merge_cache_bytes(&c) as u64);
-    });
-
-    pgrx::log!(
-        "pg_trickle: pre-warmed delta+MERGE cache for {}.{}",
-        schema,
-        name
-    );
+    if cache_merge_template(st.pgt_id, new_entry) {
+        pgrx::log!(
+            "pg_trickle: pre-warmed delta+MERGE cache for {}.{}",
+            schema,
+            name
+        );
+    }
 }
 
 // CODE-002: Unit tests for pure SQL-generation helpers.

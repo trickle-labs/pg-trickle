@@ -58,6 +58,35 @@ async fn pending_consumer(
 }
 
 #[tokio::test]
+async fn test_v108_cancelled_input_still_publishes_an_empty_exact_batch() {
+    let (db, consumer, digest) = active_consumer("cancelled").await;
+    let root = "public.cancelled_stream";
+    // Two committed changes produce a nonempty input window but no final row.
+    db.execute("INSERT INTO cancelled_source VALUES (2, 'temporary')")
+        .await;
+    db.execute("DELETE FROM cancelled_source WHERE id = 2")
+        .await;
+    let empty: bool = sqlx::query_scalar(
+        "SELECT value->>'result_class' = 'NO_DATA' AND value->>'action' = 'DIFFERENTIAL' \
+         FROM pgtrickle.refresh_graph_strict(ARRAY[$1::regclass], $2::bytea, 'ERROR') r \
+         CROSS JOIN LATERAL jsonb_each(r.node_results)",
+    )
+    .bind(root)
+    .bind(&digest)
+    .fetch_one(&db.pool)
+    .await
+    .unwrap();
+    assert!(empty);
+    let batch = reference_clients::pending_batch(&db.pool, &consumer.consumer_id).await;
+    assert_eq!(batch.mode, "EXACT");
+    assert_eq!(batch.row_count, 0);
+    assert_eq!(
+        reference_clients::ack(&db.pool, &consumer.consumer_id, batch.batch_token).await,
+        "APPLIED"
+    );
+}
+
+#[tokio::test]
 async fn test_v108_output_delta_owner_can_read_payload_without_change_buffer_access() {
     let db = E2eDb::new().await.with_extension().await;
     let role = "v108_delta_payload_owner";

@@ -1,0 +1,888 @@
+{
+  "schema": "pg-trickle-test-invocation-v1",
+  "invocation_id": "0001-shard-2-parallel-4dfe727d",
+  "seq": 1,
+  "label": "shard-2-parallel",
+  "runner": "nextest",
+  "run_id": "53264658505",
+  "run_attempt": "1",
+  "commit_sha": "f88b6f50f63f3ac2053573822992d9ff2d1ce132",
+  "job_name": "e2e-sensitive-gate",
+  "command": [
+    "cargo",
+    "nextest",
+    "run",
+    "--profile",
+    "ci",
+    "--retries",
+    "0",
+    "--test",
+    "e2e_cascade_regression_tests",
+    "--test",
+    "e2e_circular_tests",
+    "--test",
+    "e2e_cleanup_chaos_tests",
+    "--test",
+    "e2e_columnar_tracking_tests",
+    "--test",
+    "e2e_concurrent_tests",
+    "--test",
+    "e2e_dag_operations_tests",
+    "--test",
+    "e2e_dag_topology_tests",
+    "--test",
+    "e2e_dvm_semantic_mutant_tests",
+    "--test",
+    "e2e_ec01_property_tests",
+    "--test",
+    "e2e_error_state_tests",
+    "--test",
+    "e2e_full_join_aggregate_tests",
+    "--test",
+    "e2e_graph_keyless_snapshot_tests",
+    "--test",
+    "e2e_ivm_tests",
+    "--test",
+    "e2e_keyless_duplicate_tests",
+    "--test",
+    "e2e_keyless_tests",
+    "--test",
+    "e2e_multi_cycle_tests",
+    "--test",
+    "e2e_outbox_tests",
+    "--test",
+    "e2e_output_delta_qualification_disabled_tests",
+    "--test",
+    "e2e_pg_mdm_compiler_v9_tests",
+    "--test",
+    "e2e_pgbouncer_tests",
+    "--test",
+    "e2e_pgvector_tests",
+    "--test",
+    "e2e_preflight_tests",
+    "--test",
+    "e2e_property_zset_tests",
+    "--test",
+    "e2e_repair_tests",
+    "--test",
+    "e2e_safety_tests",
+    "--test",
+    "e2e_snapshot_consistency_tests",
+    "--test",
+    "e2e_unsafe_boundary_tests",
+    "--test",
+    "e2e_upgrade_tests",
+    "--test",
+    "e2e_v043_tests",
+    "--test",
+    "e2e_v077_tests",
+    "--test",
+    "e2e_v08712_publication_security_tests",
+    "--test",
+    "e2e_v098_stability_tests",
+    "--test",
+    "e2e_v100_graph_tests",
+    "--test",
+    "e2e_v104_conformance_tests",
+    "--test",
+    "e2e_v107_operator_route_tests",
+    "--test",
+    "e2e_wal_cdc_tests",
+    "--test",
+    "e2e_window_state_recovery_tests",
+    "-E",
+    "not (binary(=e2e_dvm_metamorphic_tests) & test(=test_v08714_live_metamorphic_families)) & not (binary(=e2e_dvm_strategy_tests) & test(=test_v0876_strategy_variants_converge_for_corpus_cases)) & not (binary(=e2e_upgrade_tests) & test(=test_upgrade_v0111_stale_grouped_window_requires_reinitialize)) & not (binary(=e2e_rls_wal_tests) & test(=test_rls_bypassrls_owner_differential_wal_matches_query)) & not (binary(=e2e_wal_receipt_recovery_tests) & test(=test_wal_recovery_before_receipt_commit_preserves_committed_changes)) & not (binary(=e2e_wal_receipt_recovery_tests) & test(=test_wal_recovery_after_receipt_commit_before_ack_converges_once)) & not (binary(=e2e_wal_receipt_recovery_tests) & test(=test_wal_recovery_after_apply_before_ack_does_not_reapply)) & not (binary(=e2e_wal_receipt_recovery_tests) & test(=test_wal_recovery_after_slot_advance_finishes_acknowledgement)) & not (binary(=e2e_wal_receipt_recovery_tests) & test(=test_wal_receipt_commit_order_preserves_late_old_lsn_transaction)) & not (binary(=e2e_wal_receipt_recovery_tests) & test(=test_wal_trigger_fallback_received_receipt_requires_rebaseline)) & not (binary(=e2e_wal_receipt_recovery_tests) & test(=test_wal_trigger_fallback_undecoded_commit_requires_rebaseline)) & not (binary(=e2e_wal_receipt_recovery_tests) & test(=test_wal_recovery_semantic_controls_are_detected)) & not (binary(=e2e_v043_tests) & test(=test_t_a44_10_insert_correctness)) & not (binary(=e2e_v107_wal_transition_tests) & test(=test_v107_auto_wal_transition_captures_changes)) & not (binary(=e2e_v078_tests) & test(=test_dvm1_case_in_list_append_only_differential)) & not (binary(=e2e_lsn_contract_tests) & test(=test_lsn_manual_refresh_own_writes_visible_in_caller_transaction)) & not (binary(=e2e_lsn_contract_tests) & test(=test_lsn_manual_refresh_fixed_snapshots_preserve_frontier)) & not (binary(=e2e_lsn_contract_tests) & test(=test_lsn_scheduler_cdc_holdback_recovers_after_long_writer)) & not (binary(=e2e_property_circular_tests) & test(=test_prop_monotone_cycle_small_graph_converges)) & not (binary(=e2e_dag_autorefresh_tests) & test(=test_autorefresh_no_spurious_3_layer)) & not (binary(=e2e_v0878_security_tests) & test(=test_v0878_revoked_source_preserves_state_and_stages)) & (not binary(=e2e_ivm_tests) | test(=test_full_snapshot_orders_duplicate_changes_for_deferred_chain) | test(=test_ivm_alter_differential_to_immediate) | test(=test_ivm_alter_full_to_immediate) | test(=test_ivm_alter_immediate_to_differential) | test(=test_ivm_alter_immediate_to_full) | test(=test_ivm_alter_stream_table_source_to_immediate) | test(=test_ivm_cascading_immediate_sts) | test(=test_ivm_concurrent_inserts_immediate) | test(=test_ivm_issue_1762_custom_equality_operator_and_search_path) | test(=test_ivm_issue_1762_union_all_nested_uuid_join_computed_projection) | test(=test_ivm_replacement_failure_rolls_back_and_recovers) | test(=test_ivm_scheduled_full_refresh_preserves_immediate_descendants)) & (not binary(=e2e_multi_cycle_tests) | test(=test_cache_invalidation_refreshes_without_prepared_statements) | test(=test_merge_cache_byte_budget_on_prewarm_and_miss)) & not test(/^e2e::oracle::/) & not test(/^dvm_fuzz::/)"
+  ],
+  "exit_code": 100,
+  "status": "ok",
+  "error": null,
+  "expected_targets": [],
+  "expected_cases": [],
+  "missing_expected_cases": [],
+  "allow_zero_tests": false,
+  "attempt": 1,
+  "junit_file": "0001-shard-2-parallel-4dfe727d.junit.xml",
+  "junit_sha256": "b40bb4aa5846447fc1a41d5080b5b9022ada9b82c2bcd087857165ccda0f1666",
+  "counts": {
+    "tests": 77,
+    "passed": 76,
+    "failed": 1,
+    "errors": 0,
+    "skipped": 0,
+    "flaky_reruns": 0
+  },
+  "observed_cases": [
+    {
+      "id": "e2e_cascade_regression_tests::test_cdc_triggers_not_counted_as_user_triggers",
+      "classname": "pg_trickle::e2e_cascade_regression_tests",
+      "name": "test_cdc_triggers_not_counted_as_user_triggers",
+      "status": "passed",
+      "time": 0.926,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_cascade_regression_tests::test_drop_intermediate_st_in_cascade",
+      "classname": "pg_trickle::e2e_cascade_regression_tests",
+      "name": "test_drop_intermediate_st_in_cascade",
+      "status": "passed",
+      "time": 1.175,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_cascade_regression_tests::test_cascade_concurrent_dml_at_multiple_levels",
+      "classname": "pg_trickle::e2e_cascade_regression_tests",
+      "name": "test_cascade_concurrent_dml_at_multiple_levels",
+      "status": "passed",
+      "time": 1.604,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_cascade_regression_tests::test_four_layer_cascade_delete_propagates",
+      "classname": "pg_trickle::e2e_cascade_regression_tests",
+      "name": "test_four_layer_cascade_delete_propagates",
+      "status": "passed",
+      "time": 6.814,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_cascade_regression_tests::test_four_layer_cascade_insert_propagates",
+      "classname": "pg_trickle::e2e_cascade_regression_tests",
+      "name": "test_four_layer_cascade_insert_propagates",
+      "status": "passed",
+      "time": 5.958,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_cascade_regression_tests::test_four_layer_cascade_update_propagates",
+      "classname": "pg_trickle::e2e_cascade_regression_tests",
+      "name": "test_four_layer_cascade_update_propagates",
+      "status": "passed",
+      "time": 5.989,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_cascade_regression_tests::test_mixed_refresh_modes_in_cascade",
+      "classname": "pg_trickle::e2e_cascade_regression_tests",
+      "name": "test_mixed_refresh_modes_in_cascade",
+      "status": "passed",
+      "time": 9.889,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_cascade_regression_tests::test_st_on_st_cascade_propagates_delete",
+      "classname": "pg_trickle::e2e_cascade_regression_tests",
+      "name": "test_st_on_st_cascade_propagates_delete",
+      "status": "passed",
+      "time": 4.767,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_cascade_regression_tests::test_no_spurious_cascade_after_noop_upstream_refresh",
+      "classname": "pg_trickle::e2e_cascade_regression_tests",
+      "name": "test_no_spurious_cascade_after_noop_upstream_refresh",
+      "status": "passed",
+      "time": 7.389,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_cascade_regression_tests::test_st_on_st_uses_differential_not_full",
+      "classname": "pg_trickle::e2e_cascade_regression_tests",
+      "name": "test_st_on_st_uses_differential_not_full",
+      "status": "passed",
+      "time": 2.743,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_cascade_regression_tests::test_st_on_st_dependency_is_stream_table_type",
+      "classname": "pg_trickle::e2e_cascade_regression_tests",
+      "name": "test_st_on_st_dependency_is_stream_table_type",
+      "status": "passed",
+      "time": 5.056,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_cascade_regression_tests::test_st_on_st_cascade_propagates_insert",
+      "classname": "pg_trickle::e2e_cascade_regression_tests",
+      "name": "test_st_on_st_cascade_propagates_insert",
+      "status": "passed",
+      "time": 9.419,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_cascade_regression_tests::test_three_layer_cascade_delete_propagates",
+      "classname": "pg_trickle::e2e_cascade_regression_tests",
+      "name": "test_three_layer_cascade_delete_propagates",
+      "status": "passed",
+      "time": 2.881,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_cascade_regression_tests::test_three_layer_cascade_insert_propagates",
+      "classname": "pg_trickle::e2e_cascade_regression_tests",
+      "name": "test_three_layer_cascade_insert_propagates",
+      "status": "passed",
+      "time": 7.824,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_cascade_regression_tests::test_three_layer_cascade_update_propagates",
+      "classname": "pg_trickle::e2e_cascade_regression_tests",
+      "name": "test_three_layer_cascade_update_propagates",
+      "status": "passed",
+      "time": 5.716,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_cascade_regression_tests::test_zero_row_differential_preserves_data_timestamp",
+      "classname": "pg_trickle::e2e_cascade_regression_tests",
+      "name": "test_zero_row_differential_preserves_data_timestamp",
+      "status": "passed",
+      "time": 6.553,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_circular_tests::test_circular_convergence_records_iterations",
+      "classname": "pg_trickle::e2e_circular_tests",
+      "name": "test_circular_convergence_records_iterations",
+      "status": "passed",
+      "time": 3.911,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_circular_tests::test_circular_default_rejects_cycles",
+      "classname": "pg_trickle::e2e_circular_tests",
+      "name": "test_circular_default_rejects_cycles",
+      "status": "passed",
+      "time": 3.632,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_circular_tests::test_circular_drop_member_clears_scc_id",
+      "classname": "pg_trickle::e2e_circular_tests",
+      "name": "test_circular_drop_member_clears_scc_id",
+      "status": "passed",
+      "time": 3.972,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_circular_tests::test_circular_monotone_cycle_converges",
+      "classname": "pg_trickle::e2e_circular_tests",
+      "name": "test_circular_monotone_cycle_converges",
+      "status": "passed",
+      "time": 5.357,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_circular_tests::test_circular_nonmonotone_cycle_rejected",
+      "classname": "pg_trickle::e2e_circular_tests",
+      "name": "test_circular_nonmonotone_cycle_rejected",
+      "status": "passed",
+      "time": 3.543,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_circular_tests::test_circular_nonconvergence_error_status",
+      "classname": "pg_trickle::e2e_circular_tests",
+      "name": "test_circular_nonconvergence_error_status",
+      "status": "passed",
+      "time": 5.696,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_columnar_tracking_tests::test_a2_mixed_referenced_unreferenced_updates",
+      "classname": "pg_trickle::e2e_columnar_tracking_tests",
+      "name": "test_a2_mixed_referenced_unreferenced_updates",
+      "status": "passed",
+      "time": 6.067,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_columnar_tracking_tests::test_a2_wide_table_key_column_update_moves_group",
+      "classname": "pg_trickle::e2e_columnar_tracking_tests",
+      "name": "test_a2_wide_table_key_column_update_moves_group",
+      "status": "passed",
+      "time": 5.567,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_columnar_tracking_tests::test_a2_wide_table_referenced_value_update_applied",
+      "classname": "pg_trickle::e2e_columnar_tracking_tests",
+      "name": "test_a2_wide_table_referenced_value_update_applied",
+      "status": "passed",
+      "time": 5.086,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_columnar_tracking_tests::test_a2_wide_table_unreferenced_update_skipped",
+      "classname": "pg_trickle::e2e_columnar_tracking_tests",
+      "name": "test_a2_wide_table_unreferenced_update_skipped",
+      "status": "passed",
+      "time": 5.726,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_cleanup_chaos_tests::test_cleanup_consecutive_delete_failures_alerts_and_suspends",
+      "classname": "pg_trickle::e2e_cleanup_chaos_tests",
+      "name": "test_cleanup_consecutive_delete_failures_alerts_and_suspends",
+      "status": "passed",
+      "time": 10.422,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_concurrent_tests::test_cleanup_concurrent_writer_preserves_pending_change",
+      "classname": "pg_trickle::e2e_concurrent_tests",
+      "name": "test_cleanup_concurrent_writer_preserves_pending_change",
+      "status": "passed",
+      "time": 5.956,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_concurrent_tests::test_conc1_alter_while_refresh_no_deadlock",
+      "classname": "pg_trickle::e2e_concurrent_tests",
+      "name": "test_conc1_alter_while_refresh_no_deadlock",
+      "status": "passed",
+      "time": 10.808,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_concurrent_tests::test_conc3_parallel_workers_no_duplicate_pick",
+      "classname": "pg_trickle::e2e_concurrent_tests",
+      "name": "test_conc3_parallel_workers_no_duplicate_pick",
+      "status": "passed",
+      "time": 10.633,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_concurrent_tests::test_conc4_canary_promotion_consistent_metadata",
+      "classname": "pg_trickle::e2e_concurrent_tests",
+      "name": "test_conc4_canary_promotion_consistent_metadata",
+      "status": "passed",
+      "time": 10.597,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_concurrent_tests::test_concurrent_inserts_during_refresh",
+      "classname": "pg_trickle::e2e_concurrent_tests",
+      "name": "test_concurrent_inserts_during_refresh",
+      "status": "passed",
+      "time": 5.6,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_concurrent_tests::test_conc2_drop_while_refresh_no_orphans",
+      "classname": "pg_trickle::e2e_concurrent_tests",
+      "name": "test_conc2_drop_while_refresh_no_orphans",
+      "status": "passed",
+      "time": 18.047,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_concurrent_tests::test_concurrent_refresh_multiple_sts_same_source",
+      "classname": "pg_trickle::e2e_concurrent_tests",
+      "name": "test_concurrent_refresh_multiple_sts_same_source",
+      "status": "passed",
+      "time": 5.925,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_concurrent_tests::test_create_two_sts_simultaneously",
+      "classname": "pg_trickle::e2e_concurrent_tests",
+      "name": "test_create_two_sts_simultaneously",
+      "status": "passed",
+      "time": 5.772,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_concurrent_tests::test_concurrent_refresh_same_st_no_corruption",
+      "classname": "pg_trickle::e2e_concurrent_tests",
+      "name": "test_concurrent_refresh_same_st_no_corruption",
+      "status": "passed",
+      "time": 5.849,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_concurrent_tests::test_full_refresh_racing_with_dml",
+      "classname": "pg_trickle::e2e_concurrent_tests",
+      "name": "test_full_refresh_racing_with_dml",
+      "status": "passed",
+      "time": 5.222,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_concurrent_tests::test_ddl_during_concurrent_refresh",
+      "classname": "pg_trickle::e2e_concurrent_tests",
+      "name": "test_ddl_during_concurrent_refresh",
+      "status": "passed",
+      "time": 6.561,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_concurrent_tests::test_immediate_aggregate_advisory_lock_timeout_rolls_back_source_write",
+      "classname": "pg_trickle::e2e_concurrent_tests",
+      "name": "test_immediate_aggregate_advisory_lock_timeout_rolls_back_source_write",
+      "status": "passed",
+      "time": 5.29,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_concurrent_tests::test_immediate_simple_scan_try_lock_keeps_source_write_nonblocking",
+      "classname": "pg_trickle::e2e_concurrent_tests",
+      "name": "test_immediate_simple_scan_try_lock_keeps_source_write_nonblocking",
+      "status": "passed",
+      "time": 10.324,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_concurrent_tests::test_pb1_concurrent_refresh_skip_locked_no_corruption",
+      "classname": "pg_trickle::e2e_concurrent_tests",
+      "name": "test_pb1_concurrent_refresh_skip_locked_no_corruption",
+      "status": "passed",
+      "time": 5.499,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_concurrent_tests::test_refresh_and_drop_race",
+      "classname": "pg_trickle::e2e_concurrent_tests",
+      "name": "test_refresh_and_drop_race",
+      "status": "passed",
+      "time": 10.476,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_concurrent_tests::test_write_and_refresh_rejects_lock_skip_and_rolls_back_write",
+      "classname": "pg_trickle::e2e_concurrent_tests",
+      "name": "test_write_and_refresh_rejects_lock_skip_and_rolls_back_write",
+      "status": "passed",
+      "time": 10.352,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_dag_operations_tests::test_alter_mode_mid_pipeline_diff_to_full",
+      "classname": "pg_trickle::e2e_dag_operations_tests",
+      "name": "test_alter_mode_mid_pipeline_diff_to_full",
+      "status": "passed",
+      "time": 5.795,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_dag_operations_tests::test_alter_query_mid_pipeline",
+      "classname": "pg_trickle::e2e_dag_operations_tests",
+      "name": "test_alter_query_mid_pipeline",
+      "status": "passed",
+      "time": 10.53,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_dag_operations_tests::test_alter_schedule_mid_pipeline",
+      "classname": "pg_trickle::e2e_dag_operations_tests",
+      "name": "test_alter_schedule_mid_pipeline",
+      "status": "passed",
+      "time": 5.935,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_dag_operations_tests::test_drop_leaf_keeps_pipeline_intact",
+      "classname": "pg_trickle::e2e_dag_operations_tests",
+      "name": "test_drop_leaf_keeps_pipeline_intact",
+      "status": "passed",
+      "time": 10.716,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_dag_operations_tests::test_drop_middle_layer_cascades",
+      "classname": "pg_trickle::e2e_dag_operations_tests",
+      "name": "test_drop_middle_layer_cascades",
+      "status": "passed",
+      "time": 10.219,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_dag_operations_tests::test_suspend_middle_layer_blocks_downstream",
+      "classname": "pg_trickle::e2e_dag_operations_tests",
+      "name": "test_suspend_middle_layer_blocks_downstream",
+      "status": "passed",
+      "time": 5.425,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_dag_operations_tests::test_suspend_resume_cycle_data_consistency",
+      "classname": "pg_trickle::e2e_dag_operations_tests",
+      "name": "test_suspend_resume_cycle_data_consistency",
+      "status": "passed",
+      "time": 9.783,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_dag_operations_tests::test_suspended_consumers_stop_upstream_buffer_capture_and_reinitialize",
+      "classname": "pg_trickle::e2e_dag_operations_tests",
+      "name": "test_suspended_consumers_stop_upstream_buffer_capture_and_reinitialize",
+      "status": "passed",
+      "time": 5.202,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_dag_topology_tests::test_deep_linear_5_layers",
+      "classname": "pg_trickle::e2e_dag_topology_tests",
+      "name": "test_deep_linear_5_layers",
+      "status": "passed",
+      "time": 10.633,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_dag_topology_tests::test_fanout_4_leaves",
+      "classname": "pg_trickle::e2e_dag_topology_tests",
+      "name": "test_fanout_4_leaves",
+      "status": "passed",
+      "time": 10.624,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_dag_topology_tests::test_fanout_then_converge",
+      "classname": "pg_trickle::e2e_dag_topology_tests",
+      "name": "test_fanout_then_converge",
+      "status": "passed",
+      "time": 6.15,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_dag_topology_tests::test_mixed_stream_union_retains_changes_for_lagging_sibling",
+      "classname": "pg_trickle::e2e_dag_topology_tests",
+      "name": "test_mixed_stream_union_retains_changes_for_lagging_sibling",
+      "status": "passed",
+      "time": 10.573,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_dag_topology_tests::test_multi_source_diamond",
+      "classname": "pg_trickle::e2e_dag_topology_tests",
+      "name": "test_multi_source_diamond",
+      "status": "passed",
+      "time": 5.158,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_dag_topology_tests::test_wide_fanout_deletion_isolation",
+      "classname": "pg_trickle::e2e_dag_topology_tests",
+      "name": "test_wide_fanout_deletion_isolation",
+      "status": "passed",
+      "time": 5.355,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_dag_topology_tests::test_prop_deep_chain_small_trace",
+      "classname": "pg_trickle::e2e_dag_topology_tests",
+      "name": "test_prop_deep_chain_small_trace",
+      "status": "passed",
+      "time": 21.784,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_dag_topology_tests::test_prop_fanout_leaf_independence",
+      "classname": "pg_trickle::e2e_dag_topology_tests",
+      "name": "test_prop_fanout_leaf_independence",
+      "status": "passed",
+      "time": 29.135,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_dvm_semantic_mutant_tests::test_semantic_mutants_are_killed_by_exact_bag_oracle",
+      "classname": "pg_trickle::e2e_dvm_semantic_mutant_tests",
+      "name": "test_semantic_mutants_are_killed_by_exact_bag_oracle",
+      "status": "passed",
+      "time": 9.864,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_error_state_tests::test_error_columns_visible_in_info_view",
+      "classname": "pg_trickle::e2e_error_state_tests",
+      "name": "test_error_columns_visible_in_info_view",
+      "status": "passed",
+      "time": 3.216,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_error_state_tests::test_parallel_worker_permanent_42p01_records_error_and_history_without_retry_loop",
+      "classname": "pg_trickle::e2e_error_state_tests",
+      "name": "test_parallel_worker_permanent_42p01_records_error_and_history_without_retry_loop",
+      "status": "passed",
+      "time": 8.028,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_error_state_tests::test_permanent_error_sets_error_status_and_alter_clears",
+      "classname": "pg_trickle::e2e_error_state_tests",
+      "name": "test_permanent_error_sets_error_status_and_alter_clears",
+      "status": "passed",
+      "time": 5.326,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_error_state_tests::test_refresh_rejects_error_status",
+      "classname": "pg_trickle::e2e_error_state_tests",
+      "name": "test_refresh_rejects_error_status",
+      "status": "passed",
+      "time": 3.39,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_error_state_tests::test_parallel_worker_retryable_error_suspends_and_updates_error_message_and_history",
+      "classname": "pg_trickle::e2e_error_state_tests",
+      "name": "test_parallel_worker_retryable_error_suspends_and_updates_error_message_and_history",
+      "status": "passed",
+      "time": 15.092,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_error_state_tests::test_resume_after_permanent_parallel_failure_survives_dispatcher_reap",
+      "classname": "pg_trickle::e2e_error_state_tests",
+      "name": "test_resume_after_permanent_parallel_failure_survives_dispatcher_reap",
+      "status": "passed",
+      "time": 20.708,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_ec01_property_tests::test_ec01_join_diff_vs_full_converges_under_random_co_deletes",
+      "classname": "pg_trickle::e2e_ec01_property_tests",
+      "name": "test_ec01_join_diff_vs_full_converges_under_random_co_deletes",
+      "status": "passed",
+      "time": 24.092,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_full_join_aggregate_tests::test_aggregate_legacy_count_identity_rebuilds_before_replay",
+      "classname": "pg_trickle::e2e_full_join_aggregate_tests",
+      "name": "test_aggregate_legacy_count_identity_rebuilds_before_replay",
+      "status": "passed",
+      "time": 6.241,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_full_join_aggregate_tests::test_full_join_aggregate_sum_both_sides_same_cycle",
+      "classname": "pg_trickle::e2e_full_join_aggregate_tests",
+      "name": "test_full_join_aggregate_sum_both_sides_same_cycle",
+      "status": "passed",
+      "time": 2.429,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_full_join_aggregate_tests::test_full_join_aggregate_count_multi_cycle",
+      "classname": "pg_trickle::e2e_full_join_aggregate_tests",
+      "name": "test_full_join_aggregate_count_multi_cycle",
+      "status": "passed",
+      "time": 4.95,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_full_join_aggregate_tests::test_full_join_nested_aggregate_multi_cycle",
+      "classname": "pg_trickle::e2e_full_join_aggregate_tests",
+      "name": "test_full_join_nested_aggregate_multi_cycle",
+      "status": "passed",
+      "time": 6.267,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_full_join_aggregate_tests::test_full_join_diff_vs_full_property_10_cycles",
+      "classname": "pg_trickle::e2e_full_join_aggregate_tests",
+      "name": "test_full_join_diff_vs_full_property_10_cycles",
+      "status": "passed",
+      "time": 6.641,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_full_join_aggregate_tests::test_full_join_same_key_siblings_gain_and_lose_matches",
+      "classname": "pg_trickle::e2e_full_join_aggregate_tests",
+      "name": "test_full_join_same_key_siblings_gain_and_lose_matches",
+      "status": "passed",
+      "time": 12.31,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_graph_keyless_snapshot_tests::test_graph_join_keeps_row_security_admission_barrier_after_reconciled_baseline",
+      "classname": "pg_trickle::e2e_graph_keyless_snapshot_tests",
+      "name": "test_graph_join_keeps_row_security_admission_barrier_after_reconciled_baseline",
+      "status": "passed",
+      "time": 4.706,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_graph_keyless_snapshot_tests::test_graph_exact_join_serializes_overlapping_refreshes",
+      "classname": "pg_trickle::e2e_graph_keyless_snapshot_tests",
+      "name": "test_graph_exact_join_serializes_overlapping_refreshes",
+      "status": "failed",
+      "time": 6.201,
+      "attempts": [
+        "failed"
+      ]
+    },
+    {
+      "id": "e2e_graph_keyless_snapshot_tests::test_graph_keyless_snapshot_preserves_duplicate_multiplicity",
+      "classname": "pg_trickle::e2e_graph_keyless_snapshot_tests",
+      "name": "test_graph_keyless_snapshot_preserves_duplicate_multiplicity",
+      "status": "passed",
+      "time": 6.112,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_graph_keyless_snapshot_tests::test_graph_keyless_snapshots_preserve_exact_connect_split_and_delete",
+      "classname": "pg_trickle::e2e_graph_keyless_snapshot_tests",
+      "name": "test_graph_keyless_snapshots_preserve_exact_connect_split_and_delete",
+      "status": "passed",
+      "time": 5.641,
+      "attempts": [
+        "passed"
+      ]
+    }
+  ],
+  "started_at": "2027-01-02T07:21:15.354421+00:00",
+  "completed_at": "2027-01-02T07:27:34.384409+00:00"
+}
