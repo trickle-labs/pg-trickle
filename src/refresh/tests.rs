@@ -811,7 +811,10 @@ fn test_merge_template_cache_validated_hits_promote_only_current_entries() {
     put(2);
     let hit = lookup_merge_template(1, 12345, |_| "test".into()).expect("valid cache hit");
     assert_eq!(hit.source_oids, vec![100, 200]);
-    assert!(hit.prepared_sql(&test_st(RefreshMode::Differential, false)).is_none());
+    assert!(
+        hit.prepared_sql(&test_st(RefreshMode::Differential, false))
+            .is_none()
+    );
     assert!(lookup_merge_template(2, 0, |_| unreachable!()).is_none());
     assert!(lookup_merge_template(2, 12345, |_| "stale".into()).is_none());
     MERGE_TEMPLATE_CACHE.with(|cache| assert!(cache.borrow().peek(&2).is_some()));
