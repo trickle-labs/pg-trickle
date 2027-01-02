@@ -1264,6 +1264,9 @@ async fn test_graph_exact_join_waiter_rollback_cancel_and_independence() {
     .expect("read uncommitted refresh history");
     let (waiter_pid, waiter_xid, waiter) = spawn_refresh(&db, root.into(), digest.clone()).await;
     let lock_rows = wait_for_blocker(&db, first_pid, waiter_pid, &first_xid, &waiter_xid).await;
+    eprintln!(
+        "[F1 rollback blocked] owner={first_pid}/{first_xid} waiter={waiter_pid}/{waiter_xid} locks={lock_rows}"
+    );
     first
         .rollback()
         .await
@@ -1287,6 +1290,18 @@ async fn test_graph_exact_join_waiter_rollback_cancel_and_independence() {
     for table in ["serialized_join", "serialized_child"] {
         db.assert_st_matches_query(table, expected).await;
     }
+    let rollback_rows: String = sqlx::query_scalar(
+        "SELECT jsonb_build_object(
+             'join', (SELECT COALESCE(jsonb_agg(to_jsonb(j) ORDER BY j.id, j.value, j.label), '[]'::jsonb) FROM public.serialized_join j),
+             'child', (SELECT COALESCE(jsonb_agg(to_jsonb(c) ORDER BY c.id, c.value, c.label), '[]'::jsonb) FROM public.serialized_child c)
+         )::text",
+    )
+    .fetch_one(&db.pool)
+    .await
+    .expect("record exact rollback recovery rows");
+    eprintln!(
+        "[F1 rollback recovered] first_history={first_history_id} first_history_durable={rolled_back_history} owner={first_pid}/{first_xid} waiter={waiter_pid}/{waiter_xid} rows={rollback_rows}"
+    );
 
     // Cancel a waiter only after PostgreSQL proves it is blocked by the first
     // transaction; the committed refresh and a later call must remain sound.
@@ -1311,6 +1326,9 @@ async fn test_graph_exact_join_waiter_rollback_cancel_and_independence() {
     reference_clients::refresh_graph_without_full(&mut *first, root, &digest).await;
     let (waiter_pid, waiter_xid, waiter) = spawn_refresh(&db, root.into(), digest.clone()).await;
     let lock_rows = wait_for_blocker(&db, first_pid, waiter_pid, &first_xid, &waiter_xid).await;
+    eprintln!(
+        "[F1 cancel blocked] owner={first_pid}/{first_xid} waiter={waiter_pid}/{waiter_xid} locks={lock_rows}"
+    );
     let cancelled: bool = sqlx::query_scalar("SELECT pg_cancel_backend($1)")
         .bind(waiter_pid)
         .fetch_one(&db.pool)
@@ -1355,6 +1373,18 @@ async fn test_graph_exact_join_waiter_rollback_cancel_and_independence() {
     for table in ["serialized_join", "serialized_child"] {
         db.assert_st_matches_query(table, expected).await;
     }
+    let cancelled_rows: String = sqlx::query_scalar(
+        "SELECT jsonb_build_object(
+             'join', (SELECT COALESCE(jsonb_agg(to_jsonb(j) ORDER BY j.id, j.value, j.label), '[]'::jsonb) FROM public.serialized_join j),
+             'child', (SELECT COALESCE(jsonb_agg(to_jsonb(c) ORDER BY c.id, c.value, c.label), '[]'::jsonb) FROM public.serialized_child c)
+         )::text",
+    )
+    .fetch_one(&db.pool)
+    .await
+    .expect("record exact cancellation recovery rows");
+    eprintln!(
+        "[F1 cancel recovered] completed_history={completed_after_cancel:?} owner={first_pid}/{first_xid} waiter={waiter_pid}/{waiter_xid} rows={cancelled_rows}"
+    );
     reference_clients::refresh_graph_without_full(&db.pool, root, &digest).await;
 
     // A different graph must complete while the first graph still owns its
@@ -1384,7 +1414,7 @@ async fn test_graph_exact_join_waiter_rollback_cancel_and_independence() {
         .await
         .expect("identify held graph backend");
     reference_clients::refresh_graph_without_full(&mut *held, root, &digest).await;
-    let (independent_pid, _independent_xid, independent) =
+    let (independent_pid, independent_xid, independent) =
         spawn_refresh(&db, independent_root.into(), independent_digest).await;
     let (result, _connection) = tokio::time::timeout(Duration::from_secs(30), independent)
         .await
@@ -1401,6 +1431,15 @@ async fn test_graph_exact_join_waiter_rollback_cancel_and_independence() {
     assert!(
         held_state.starts_with("idle in transaction"),
         "independent refresh must finish before first transaction commits: {held_state}"
+    );
+    let independent_rows: String = sqlx::query_scalar(
+        "SELECT COALESCE(jsonb_agg(to_jsonb(t) ORDER BY t.id), '[]'::jsonb)::text FROM public.independent_st t",
+    )
+    .fetch_one(&db.pool)
+    .await
+    .expect("record independent graph rows");
+    eprintln!(
+        "[F1 independent completed] held_owner={held_pid} independent={independent_pid}/{independent_xid} held_state={held_state} rows={independent_rows}"
     );
     db.assert_st_matches_query("independent_st", independent_query)
         .await;
