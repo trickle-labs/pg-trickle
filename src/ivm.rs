@@ -19,7 +19,7 @@
 //!    (`__pgt_newtable_<oid>` / `__pgt_oldtable_<oid>`), then call
 //!    `pgt_ivm_apply_delta`. The direct ENR path remains disabled because
 //!    PostgreSQL does not expose transition ENRs across the PL/pgSQL-to-Rust
-//!    SPI boundary.
+//!    SPI boundary. TopK reads the ranked query directly and skips transition tables.
 //!
 //! 3. **Delta computation** reuses the existing DVM engine with
 //!    `DeltaSource::TransitionTable` — the `Scan` operator reads
@@ -309,8 +309,8 @@ pub fn is_ivm_trigger_source(source_type: &str) -> bool {
 /// Install IVM triggers on a source table for an IMMEDIATE-mode stream table.
 ///
 /// Creates statement-level BEFORE and AFTER triggers for INSERT, UPDATE,
-/// DELETE, and TRUNCATE operations. The AFTER triggers use `REFERENCING`
-/// clauses to capture transition tables.
+/// DELETE, and TRUNCATE operations. Ordinary DML AFTER triggers use `REFERENCING`
+/// clauses to capture transition tables. TopK and TRUNCATE need none.
 ///
 /// # Arguments
 ///
@@ -415,121 +415,73 @@ pub fn setup_ivm_triggers(
         ))
     })?;
 
-    // ── AFTER triggers (statement-level, with transition tables) ─────
+    // TopK recomputes the ranked query from the source. Requesting transition
+    // relations would make PostgreSQL spool every affected row for no reader.
+    // Read the current catalog definition here so CREATE, ALTER and repair
+    // all install the same trigger shape, including for retained sources.
+    let topk = crate::catalog::StreamTableMeta::get_by_id(pgt_id)?
+        .ok_or_else(|| PgTrickleError::NotFound(format!("Stream table {pgt_id} not found")))?
+        .topk_limit
+        .is_some();
+    for (event, trigger, function) in [
+        ("INSERT", &names.after_ins, &names.after_ins_fn),
+        ("UPDATE", &names.after_upd, &names.after_upd_fn),
+        ("DELETE", &names.after_del, &names.after_del_fn),
+    ] {
+        // false/false identifies a TopK-only trigger at execution time.
+        let has_new = !topk && event != "DELETE";
+        let has_old = !topk && event != "INSERT";
+        let mut referencing = String::new();
+        let mut copies = String::new();
+        let mut drops = String::new();
+        if has_new || has_old {
+            referencing.push_str("REFERENCING");
+        }
+        for (enabled, kind, alias) in [
+            (has_new, "NEW", "__pgt_newtable"),
+            (has_old, "OLD", "__pgt_oldtable"),
+        ] {
+            if enabled {
+                use std::fmt::Write;
+                let _ = write!(referencing, " {kind} TABLE AS {alias}");
+                let _ = write!(
+                    copies,
+                    "CREATE TEMP TABLE {alias}_{oid_u32} ON COMMIT DROP AS SELECT * FROM {alias}; "
+                );
+                let _ = write!(drops, "DROP TABLE IF EXISTS {alias}_{oid_u32}; ");
+            }
+        }
 
-    // AFTER INSERT: only NEW table
-    let create_after_ins_fn = format!(
-        "CREATE OR REPLACE FUNCTION {fn}()
-         RETURNS trigger LANGUAGE plpgsql
-         SECURITY DEFINER -- nosemgrep: sql.security-definer.present
-         SET search_path = pgtrickle_changes, pgtrickle, public, pg_catalog, pg_temp -- nosemgrep: security-definer-after-trigger-includes-public-for-user-delta-sql
-         AS $$
-         BEGIN
-             CREATE TEMP TABLE __pgt_newtable_{oid_u32} ON COMMIT DROP AS
-                 SELECT * FROM __pgt_newtable;
-             PERFORM pgtrickle.pgt_ivm_apply_delta({pgt_id}, {oid_u32}, true, false);
-             DROP TABLE IF EXISTS __pgt_newtable_{oid_u32};
-             RETURN NULL;
-         END;
-         $$",
-        fn = names.after_ins_fn,
-    );
-    Spi::run(&create_after_ins_fn).map_err(|e| {
-        PgTrickleError::SpiError(format!("Failed to create IVM AFTER INSERT function: {}", e))
-    })?;
-
-    let create_after_ins_trigger = format!(
-        "CREATE TRIGGER {trig}
-         AFTER INSERT ON {source_table}
-         REFERENCING NEW TABLE AS __pgt_newtable
-         FOR EACH STATEMENT
-         EXECUTE FUNCTION {fn}()",
-        trig = names.after_ins,
-        fn = names.after_ins_fn,
-    );
-    Spi::run(&create_after_ins_trigger).map_err(|e| {
-        PgTrickleError::SpiError(format!(
-            "Failed to create IVM AFTER INSERT trigger on {}: {}",
-            source_table, e
-        ))
-    })?;
-
-    // AFTER UPDATE: both OLD and NEW tables
-    let create_after_upd_fn = format!(
-        "CREATE OR REPLACE FUNCTION {fn}()
-         RETURNS trigger LANGUAGE plpgsql
-         SECURITY DEFINER -- nosemgrep: sql.security-definer.present
-         SET search_path = pgtrickle_changes, pgtrickle, public, pg_catalog, pg_temp -- nosemgrep: security-definer-after-trigger-includes-public-for-user-delta-sql
-         AS $$
-         BEGIN
-             CREATE TEMP TABLE __pgt_newtable_{oid_u32} ON COMMIT DROP AS
-                 SELECT * FROM __pgt_newtable;
-             CREATE TEMP TABLE __pgt_oldtable_{oid_u32} ON COMMIT DROP AS
-                 SELECT * FROM __pgt_oldtable;
-             PERFORM pgtrickle.pgt_ivm_apply_delta({pgt_id}, {oid_u32}, true, true);
-             DROP TABLE IF EXISTS __pgt_newtable_{oid_u32};
-             DROP TABLE IF EXISTS __pgt_oldtable_{oid_u32};
-             RETURN NULL;
-         END;
-         $$",
-        fn = names.after_upd_fn,
-    );
-    Spi::run(&create_after_upd_fn).map_err(|e| {
-        PgTrickleError::SpiError(format!("Failed to create IVM AFTER UPDATE function: {}", e))
-    })?;
-
-    let create_after_upd_trigger = format!(
-        "CREATE TRIGGER {trig}
-         AFTER UPDATE ON {source_table}
-         REFERENCING OLD TABLE AS __pgt_oldtable NEW TABLE AS __pgt_newtable
-         FOR EACH STATEMENT
-         EXECUTE FUNCTION {fn}()",
-        trig = names.after_upd,
-        fn = names.after_upd_fn,
-    );
-    Spi::run(&create_after_upd_trigger).map_err(|e| {
-        PgTrickleError::SpiError(format!(
-            "Failed to create IVM AFTER UPDATE trigger on {}: {}",
-            source_table, e
-        ))
-    })?;
-
-    // AFTER DELETE: only OLD table
-    let create_after_del_fn = format!(
-        "CREATE OR REPLACE FUNCTION {fn}()
-         RETURNS trigger LANGUAGE plpgsql
-         SECURITY DEFINER -- nosemgrep: sql.security-definer.present
-         SET search_path = pgtrickle_changes, pgtrickle, public, pg_catalog, pg_temp -- nosemgrep: security-definer-after-trigger-includes-public-for-user-delta-sql
-         AS $$
-         BEGIN
-             CREATE TEMP TABLE __pgt_oldtable_{oid_u32} ON COMMIT DROP AS
-                 SELECT * FROM __pgt_oldtable;
-             PERFORM pgtrickle.pgt_ivm_apply_delta({pgt_id}, {oid_u32}, false, true);
-             DROP TABLE IF EXISTS __pgt_oldtable_{oid_u32};
-             RETURN NULL;
-         END;
-         $$",
-        fn = names.after_del_fn,
-    );
-    Spi::run(&create_after_del_fn).map_err(|e| {
-        PgTrickleError::SpiError(format!("Failed to create IVM AFTER DELETE function: {}", e))
-    })?;
-
-    let create_after_del_trigger = format!(
-        "CREATE TRIGGER {trig}
-         AFTER DELETE ON {source_table}
-         REFERENCING OLD TABLE AS __pgt_oldtable
-         FOR EACH STATEMENT
-         EXECUTE FUNCTION {fn}()",
-        trig = names.after_del,
-        fn = names.after_del_fn,
-    );
-    Spi::run(&create_after_del_trigger).map_err(|e| {
-        PgTrickleError::SpiError(format!(
-            "Failed to create IVM AFTER DELETE trigger on {}: {}",
-            source_table, e
-        ))
-    })?;
+        let create_function = format!(
+            "CREATE OR REPLACE FUNCTION {function}()
+             RETURNS trigger LANGUAGE plpgsql
+             SECURITY DEFINER -- nosemgrep: sql.security-definer.present
+             SET search_path = pgtrickle_changes, pgtrickle, public, pg_catalog, pg_temp -- nosemgrep: security-definer-after-trigger-includes-public-for-user-delta-sql
+             AS $$
+             BEGIN
+                 {copies}
+                 PERFORM pgtrickle.pgt_ivm_apply_delta({pgt_id}, {oid_u32}, {has_new}, {has_old});
+                 {drops}
+                 RETURN NULL;
+             END;
+             $$"
+        );
+        Spi::run(&create_function).map_err(|e| {
+            PgTrickleError::SpiError(format!("Failed to create IVM AFTER {event} function: {e}"))
+        })?;
+        let create_trigger = format!(
+            "CREATE TRIGGER {trigger}
+             AFTER {event} ON {source_table}
+             {referencing}
+             FOR EACH STATEMENT
+             EXECUTE FUNCTION {function}()"
+        );
+        Spi::run(&create_trigger).map_err(|e| {
+            PgTrickleError::SpiError(format!(
+                "Failed to create IVM AFTER {event} trigger on {source_table}: {e}"
+            ))
+        })?;
+    }
 
     // AFTER TRUNCATE: no transition tables, full refresh
     let create_after_trunc_fn = format!(
@@ -788,28 +740,31 @@ fn apply_ivm_owner_delta(
     result
 }
 
-/// Resolve the table and key together on the common path. Recheck the live
-/// catalog on each statement so DDL cannot leave an obsolete key in the cache.
-fn ivm_visibility_predicate(source_oid: pg_sys::Oid) -> Result<(String, String), PgTrickleError> {
-    let (table, key) = Spi::get_two_with_args::<String, String>(
-        "SELECT candidate.table_name, candidate.key_name FROM (SELECT 1) seed \
-         LEFT JOIN LATERAL (SELECT pg_catalog.format('%I.%I', ns.nspname, r.relname) AS table_name, \
-                                   a.attname::text AS key_name \
-         FROM pg_catalog.pg_constraint c \
-         JOIN pg_catalog.pg_class r ON r.oid = c.conrelid \
-         JOIN pg_catalog.pg_namespace ns ON ns.oid = r.relnamespace \
-         JOIN pg_catalog.pg_attribute a ON a.attrelid = r.oid AND a.attnum = c.conkey[1] \
-         JOIN pg_catalog.pg_index i ON i.indexrelid = c.conindid \
-         WHERE c.conrelid = $1 AND c.contype = 'p' AND c.convalidated AND NOT c.condeferrable \
-           AND pg_catalog.cardinality(c.conkey) = 1 AND r.relkind = 'r' AND NOT r.relispartition \
-           AND a.atttypid = 'pg_catalog.int4'::regtype AND NOT a.attisdropped \
-           AND i.indisprimary AND i.indisvalid AND i.indimmediate \
-           AND NOT EXISTS (SELECT 1 FROM pgtrickle.pgt_stream_tables WHERE pgt_relid = $1)) candidate ON true",
+/// Resolve the table and key together for ordinary int4 primary keys. The
+/// triggering DML holds the source relation lock. Recheck the live catalogs
+/// each time, independently of the cached delta SQL.
+fn ivm_visibility_probe(source_oid: pg_sys::Oid) -> Result<(String, String), PgTrickleError> {
+    let indexed = Spi::get_one_with_args::<Vec<String>>(
+        "SELECT (SELECT ARRAY[pg_catalog.format('%I.%I', n.nspname, c.relname), a.attname::text] \
+         FROM pg_catalog.pg_class c \
+         JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
+         JOIN pg_catalog.pg_index i ON i.indrelid = c.oid \
+         JOIN pg_catalog.pg_attribute a ON a.attrelid = c.oid AND a.attnum = i.indkey[0] \
+         WHERE c.oid = $1 AND c.relkind = 'r' AND NOT c.relispartition \
+           AND NOT c.relhassubclass AND NOT c.relrowsecurity \
+           AND i.indisprimary AND i.indisvalid AND i.indisready AND i.indimmediate \
+           AND i.indnkeyatts = 1 AND a.atttypid = 'pg_catalog.int4'::regtype \
+           AND a.attnotnull AND NOT a.attisdropped \
+           AND NOT EXISTS (SELECT 1 FROM pgtrickle.pgt_stream_tables WHERE pgt_relid = $1))",
         &[source_oid.into()],
     )
-    .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
-    if let (Some(table), Some(key)) = (table, key) {
-        return Ok((table, build_ivm_visibility_predicate(&[key], true)));
+    .map_err(|e| PgTrickleError::SpiError(format!("Checking IVM visibility key: {e}")))?;
+
+    if let Some([table, key]) = indexed.as_deref() {
+        return Ok((
+            table.clone(),
+            build_ivm_visibility_predicate(std::slice::from_ref(key), true),
+        ));
     }
 
     let (table, columns) = crate::refresh::source_visibility_key(source_oid)?;
@@ -850,7 +805,7 @@ fn prepare_ivm_owner_transition_tables(
     }
 
     if has_new {
-        let (source_table, predicate) = ivm_visibility_predicate(pg_sys::Oid::from(source_oid))?;
+        let (source_table, predicate) = ivm_visibility_probe(pg_sys::Oid::from(source_oid))?;
         let new_table = format!(
             "pg_temp.{}",
             quote_identifier(&format!("__pgt_newtable_{source_oid}"))
@@ -880,7 +835,7 @@ fn drop_ivm_transition_copies(source_oid: u32, has_new: bool, has_old: bool) {
 
 /// SQL-callable function: apply IVM delta for a stream table.
 ///
-/// Called from the PL/pgSQL AFTER trigger body after the transition tables
+/// TopK triggers pass two false flags. Other DML triggers call after transition tables
 /// have been copied to temp tables (`__pgt_newtable_<oid>` /
 /// `__pgt_oldtable_<oid>`).
 ///
@@ -942,6 +897,12 @@ fn pgt_ivm_apply_delta(
     // ── Task 5.2: TopK micro-refresh in IMMEDIATE mode ──────────────
     // Instead of delta computation, recompute the top-K rows and diff
     // against the current stream table contents.
+    if !has_new && !has_old && (!st.refresh_mode.is_immediate() || st.topk_limit.is_none()) {
+        return Err(PgTrickleError::InvalidArgument(format!(
+            "Stale TopK trigger for {}.{} requires rebuilding IMMEDIATE triggers",
+            st.pgt_schema, st.pgt_name
+        )));
+    }
     if st.topk_limit.is_some() {
         return apply_topk_micro_refresh(&st);
     }
@@ -1137,6 +1098,18 @@ fn apply_topk_micro_refresh(st: &crate::catalog::StreamTableMeta) -> Result<(), 
                 PgTrickleError::SpiError(format!("TopK micro-refresh materialize failed: {e}"))
             })?;
 
+        if st.has_keyless_source {
+            let merge = crate::refresh::merge::insert::topk_merge_sql(
+                &st_qualified,
+                &format!("SELECT * FROM {new_topk}"),
+                &columns,
+                true,
+            );
+            return Spi::run(&merge).map_err(|e| {
+                PgTrickleError::SpiError(format!("TopK micro-refresh MERGE failed: {e}"))
+            });
+        }
+
         // DELETE rows that left the top-K.
         let delete_sql = format!(
             "DELETE FROM {st_qualified} AS t \
@@ -1162,65 +1135,23 @@ fn apply_topk_micro_refresh(st: &crate::catalog::StreamTableMeta) -> Result<(), 
             .collect::<Vec<_>>()
             .join(", ");
         // INSERT new rows that entered the top-K (or update changed rows).
-        if st.has_keyless_source {
-            let update_set = columns
-                .iter()
-                .map(|c| {
-                    let q = format!("\"{}\"", c.replace('"', "\"\""));
-                    format!("{q} = n.{q}")
-                })
-                .collect::<Vec<_>>()
-                .join(", ");
-            let distinct = columns
-                .iter()
-                .map(|c| {
-                    let q = format!("\"{}\"", c.replace('"', "\"\""));
-                    format!("t.{q} IS DISTINCT FROM n.{q}")
-                })
-                .collect::<Vec<_>>()
-                .join(" OR ");
-            let row_id_match =
-                crate::refresh::codegen::build_row_id_match("t.__pgt_row_id", "n.__pgt_row_id");
-            let update_sql = format!(
-                "UPDATE {st_qualified} AS t SET {update_set} \
-                 FROM {new_topk} AS n \
-                 WHERE {row_id_match} AND ({distinct})"
-            );
-            Spi::run(&update_sql).map_err(|e| {
-                PgTrickleError::SpiError(format!("TopK micro-refresh UPDATE failed: {e}"))
-            })?;
-
-            let insert_sql = format!(
-                "INSERT INTO {st_qualified} (__pgt_row_id, {col_list}) \
-                 SELECT n.__pgt_row_id, {n_col_list} \
-                 FROM {new_topk} AS n \
-                 WHERE NOT EXISTS (\
-                     SELECT 1 FROM {st_qualified} AS t \
-                     WHERE {row_id_match} \
-                 )"
-            );
-            Spi::run(&insert_sql).map_err(|e| {
-                PgTrickleError::SpiError(format!("TopK micro-refresh INSERT failed: {e}"))
-            })?;
-        } else {
-            let update_set = columns
-                .iter()
-                .map(|c| {
-                    let q = format!("\"{}\"", c.replace('"', "\"\""));
-                    format!("{q} = EXCLUDED.{q}")
-                })
-                .collect::<Vec<_>>()
-                .join(", ");
-            let insert_sql = format!(
-                "INSERT INTO {st_qualified} (__pgt_row_id, {col_list}) \
-                 SELECT n.__pgt_row_id, {n_col_list} \
-                 FROM {new_topk} n \
-                 ON CONFLICT (__pgt_row_id) DO UPDATE SET {update_set}"
-            );
-            Spi::run(&insert_sql).map_err(|e| {
-                PgTrickleError::SpiError(format!("TopK micro-refresh INSERT failed: {e}"))
-            })?;
-        }
+        let update_set = columns
+            .iter()
+            .map(|c| {
+                let q = format!("\"{}\"", c.replace('"', "\"\""));
+                format!("{q} = EXCLUDED.{q}")
+            })
+            .collect::<Vec<_>>()
+            .join(", ");
+        let insert_sql = format!(
+            "INSERT INTO {st_qualified} (__pgt_row_id, {col_list}) \
+             SELECT n.__pgt_row_id, {n_col_list} \
+             FROM {new_topk} n \
+             ON CONFLICT (__pgt_row_id) DO UPDATE SET {update_set}"
+        );
+        Spi::run(&insert_sql).map_err(|e| {
+            PgTrickleError::SpiError(format!("TopK micro-refresh INSERT failed: {e}"))
+        })?;
 
         Ok(())
     });

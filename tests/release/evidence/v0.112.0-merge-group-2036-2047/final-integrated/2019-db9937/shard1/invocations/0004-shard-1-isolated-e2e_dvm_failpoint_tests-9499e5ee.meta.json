@@ -1,0 +1,58 @@
+{
+  "schema": "pg-trickle-test-invocation-v1",
+  "invocation_id": "0004-shard-1-isolated-e2e_dvm_failpoint_tests-9499e5ee",
+  "seq": 4,
+  "label": "shard-1-isolated-e2e_dvm_failpoint_tests",
+  "runner": "nextest",
+  "run_id": "53301460350",
+  "run_attempt": "1",
+  "commit_sha": "db9937b91bccc10d61cece42dd98b3fe477b61ea",
+  "job_name": "e2e-sensitive-gate",
+  "command": [
+    "cargo",
+    "nextest",
+    "run",
+    "--profile",
+    "ci",
+    "--test",
+    "e2e_dvm_failpoint_tests",
+    "--test-threads",
+    "1",
+    "--retries",
+    "0",
+    "-E",
+    "not test(/^e2e::oracle::/) & not test(/^dvm_fuzz::/)"
+  ],
+  "exit_code": 0,
+  "status": "ok",
+  "error": null,
+  "expected_targets": [],
+  "expected_cases": [],
+  "missing_expected_cases": [],
+  "allow_zero_tests": false,
+  "attempt": 1,
+  "junit_file": "0004-shard-1-isolated-e2e_dvm_failpoint_tests-9499e5ee.junit.xml",
+  "junit_sha256": "4dba2cc4ea8de78ee131a00d94ab5dba139c8a30f7f01577ba470a1550242d08",
+  "counts": {
+    "tests": 1,
+    "passed": 1,
+    "failed": 0,
+    "errors": 0,
+    "skipped": 0,
+    "flaky_reruns": 0
+  },
+  "observed_cases": [
+    {
+      "id": "e2e_dvm_failpoint_tests::test_dvm_failpoint_preserves_last_committed_result_and_recovers",
+      "classname": "pg_trickle::e2e_dvm_failpoint_tests",
+      "name": "test_dvm_failpoint_preserves_last_committed_result_and_recovers",
+      "status": "passed",
+      "time": 10.392,
+      "attempts": [
+        "passed"
+      ]
+    }
+  ],
+  "started_at": "2027-01-02T14:05:57.744321+00:00",
+  "completed_at": "2027-01-02T14:06:13.459787+00:00"
+}

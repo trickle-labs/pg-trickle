@@ -1,0 +1,611 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuites name="ci-aggregated" tests="516" failures="0" errors="0" skipped="0" time="0.000">
+    <testsuite name="[0001:shard-2-parallel] pg_trickle::e2e_cascade_regression_tests" tests="16" skipped="0" errors="0" failures="0">
+        <testcase name="test_cdc_triggers_not_counted_as_user_triggers" classname="pg_trickle::e2e_cascade_regression_tests" timestamp="2027-01-02T13:33:10.828+00:00" time="0.738" />
+        <testcase name="test_four_layer_cascade_delete_propagates" classname="pg_trickle::e2e_cascade_regression_tests" timestamp="2027-01-02T13:33:10.828+00:00" time="1.042" />
+        <testcase name="test_drop_intermediate_st_in_cascade" classname="pg_trickle::e2e_cascade_regression_tests" timestamp="2027-01-02T13:33:10.828+00:00" time="9.599" />
+        <testcase name="test_cascade_concurrent_dml_at_multiple_levels" classname="pg_trickle::e2e_cascade_regression_tests" timestamp="2027-01-02T13:33:10.828+00:00" time="9.666" />
+        <testcase name="test_four_layer_cascade_insert_propagates" classname="pg_trickle::e2e_cascade_regression_tests" timestamp="2027-01-02T13:33:11.567+00:00" time="12.349" />
+        <testcase name="test_four_layer_cascade_update_propagates" classname="pg_trickle::e2e_cascade_regression_tests" timestamp="2027-01-02T13:33:11.870+00:00" time="12.419" />
+        <testcase name="test_no_spurious_cascade_after_noop_upstream_refresh" classname="pg_trickle::e2e_cascade_regression_tests" timestamp="2027-01-02T13:33:20.494+00:00" time="8.274" />
+        <testcase name="test_st_on_st_cascade_propagates_delete" classname="pg_trickle::e2e_cascade_regression_tests" timestamp="2027-01-02T13:33:23.916+00:00" time="5.296" />
+        <testcase name="test_mixed_refresh_modes_in_cascade" classname="pg_trickle::e2e_cascade_regression_tests" timestamp="2027-01-02T13:33:20.427+00:00" time="8.827" />
+        <testcase name="test_st_on_st_cascade_propagates_insert" classname="pg_trickle::e2e_cascade_regression_tests" timestamp="2027-01-02T13:33:24.289+00:00" time="5.063" />
+        <testcase name="test_st_on_st_uses_differential_not_full" classname="pg_trickle::e2e_cascade_regression_tests" timestamp="2027-01-02T13:33:29.212+00:00" time="2.860" />
+        <testcase name="test_st_on_st_dependency_is_stream_table_type" classname="pg_trickle::e2e_cascade_regression_tests" timestamp="2027-01-02T13:33:28.769+00:00" time="5.552" />
+        <testcase name="test_three_layer_cascade_delete_propagates" classname="pg_trickle::e2e_cascade_regression_tests" timestamp="2027-01-02T13:33:29.254+00:00" time="5.415" />
+        <testcase name="test_three_layer_cascade_insert_propagates" classname="pg_trickle::e2e_cascade_regression_tests" timestamp="2027-01-02T13:33:29.352+00:00" time="10.661" />
+        <testcase name="test_three_layer_cascade_update_propagates" classname="pg_trickle::e2e_cascade_regression_tests" timestamp="2027-01-02T13:33:32.072+00:00" time="8.045" />
+        <testcase name="test_zero_row_differential_preserves_data_timestamp" classname="pg_trickle::e2e_cascade_regression_tests" timestamp="2027-01-02T13:33:34.322+00:00" time="6.770" />
+    </testsuite>
+    <testsuite name="[0001:shard-2-parallel] pg_trickle::e2e_circular_tests" tests="6" skipped="0" errors="0" failures="0">
+        <testcase name="test_circular_convergence_records_iterations" classname="pg_trickle::e2e_circular_tests" timestamp="2027-01-02T13:33:34.669+00:00" time="4.166" />
+        <testcase name="test_circular_default_rejects_cycles" classname="pg_trickle::e2e_circular_tests" timestamp="2027-01-02T13:33:38.835+00:00" time="3.990" />
+        <testcase name="test_circular_drop_member_clears_scc_id" classname="pg_trickle::e2e_circular_tests" timestamp="2027-01-02T13:33:40.014+00:00" time="3.833" />
+        <testcase name="test_circular_monotone_cycle_converges" classname="pg_trickle::e2e_circular_tests" timestamp="2027-01-02T13:33:40.117+00:00" time="5.656" />
+        <testcase name="test_circular_nonmonotone_cycle_rejected" classname="pg_trickle::e2e_circular_tests" timestamp="2027-01-02T13:33:42.826+00:00" time="3.626" />
+        <testcase name="test_circular_nonconvergence_error_status" classname="pg_trickle::e2e_circular_tests" timestamp="2027-01-02T13:33:41.091+00:00" time="5.598" />
+    </testsuite>
+    <testsuite name="[0001:shard-2-parallel] pg_trickle::e2e_columnar_tracking_tests" tests="4" skipped="0" errors="0" failures="0">
+        <testcase name="test_a2_mixed_referenced_unreferenced_updates" classname="pg_trickle::e2e_columnar_tracking_tests" timestamp="2027-01-02T13:33:45.773+00:00" time="5.697" />
+        <testcase name="test_a2_wide_table_key_column_update_moves_group" classname="pg_trickle::e2e_columnar_tracking_tests" timestamp="2027-01-02T13:33:46.452+00:00" time="5.160" />
+        <testcase name="test_a2_wide_table_referenced_value_update_applied" classname="pg_trickle::e2e_columnar_tracking_tests" timestamp="2027-01-02T13:33:46.689+00:00" time="9.942" />
+        <testcase name="test_a2_wide_table_unreferenced_update_skipped" classname="pg_trickle::e2e_columnar_tracking_tests" timestamp="2027-01-02T13:33:51.470+00:00" time="5.305" />
+    </testsuite>
+    <testsuite name="[0001:shard-2-parallel] pg_trickle::e2e_cleanup_chaos_tests" tests="1" skipped="0" errors="0" failures="0">
+        <testcase name="test_cleanup_consecutive_delete_failures_alerts_and_suspends" classname="pg_trickle::e2e_cleanup_chaos_tests" timestamp="2027-01-02T13:33:43.847+00:00" time="10.259" />
+    </testsuite>
+    <testsuite name="[0001:shard-2-parallel] pg_trickle::e2e_concurrent_tests" tests="16" skipped="0" errors="0" failures="0">
+        <testcase name="test_conc1_alter_while_refresh_no_deadlock" classname="pg_trickle::e2e_concurrent_tests" timestamp="2027-01-02T13:33:54.106+00:00" time="8.074" />
+        <testcase name="test_cleanup_concurrent_writer_preserves_pending_change" classname="pg_trickle::e2e_concurrent_tests" timestamp="2027-01-02T13:33:51.612+00:00" time="10.595" />
+        <testcase name="test_conc2_drop_while_refresh_no_orphans" classname="pg_trickle::e2e_concurrent_tests" timestamp="2027-01-02T13:33:56.631+00:00" time="5.604" />
+        <testcase name="test_conc3_parallel_workers_no_duplicate_pick" classname="pg_trickle::e2e_concurrent_tests" timestamp="2027-01-02T13:33:56.775+00:00" time="10.150" />
+        <testcase name="test_conc4_canary_promotion_consistent_metadata" classname="pg_trickle::e2e_concurrent_tests" timestamp="2027-01-02T13:34:02.180+00:00" time="4.902" />
+        <testcase name="test_concurrent_inserts_during_refresh" classname="pg_trickle::e2e_concurrent_tests" timestamp="2027-01-02T13:34:02.207+00:00" time="10.068" />
+        <testcase name="test_concurrent_refresh_multiple_sts_same_source" classname="pg_trickle::e2e_concurrent_tests" timestamp="2027-01-02T13:34:02.235+00:00" time="10.073" />
+        <testcase name="test_concurrent_refresh_same_st_no_corruption" classname="pg_trickle::e2e_concurrent_tests" timestamp="2027-01-02T13:34:06.925+00:00" time="5.527" />
+        <testcase name="test_create_two_sts_simultaneously" classname="pg_trickle::e2e_concurrent_tests" timestamp="2027-01-02T13:34:07.082+00:00" time="10.288" />
+        <testcase name="test_full_refresh_racing_with_dml" classname="pg_trickle::e2e_concurrent_tests" timestamp="2027-01-02T13:34:12.308+00:00" time="10.557" />
+        <testcase name="test_immediate_aggregate_advisory_lock_timeout_rolls_back_source_write" classname="pg_trickle::e2e_concurrent_tests" timestamp="2027-01-02T13:34:12.452+00:00" time="10.449" />
+        <testcase name="test_ddl_during_concurrent_refresh" classname="pg_trickle::e2e_concurrent_tests" timestamp="2027-01-02T13:34:12.277+00:00" time="10.669" />
+        <testcase name="test_immediate_simple_scan_try_lock_keeps_source_write_nonblocking" classname="pg_trickle::e2e_concurrent_tests" timestamp="2027-01-02T13:34:17.370+00:00" time="5.652" />
+        <testcase name="test_pb1_concurrent_refresh_skip_locked_no_corruption" classname="pg_trickle::e2e_concurrent_tests" timestamp="2027-01-02T13:34:22.866+00:00" time="5.777" />
+        <testcase name="test_refresh_and_drop_race" classname="pg_trickle::e2e_concurrent_tests" timestamp="2027-01-02T13:34:22.901+00:00" time="5.769" />
+        <testcase name="test_write_and_refresh_rejects_lock_skip_and_rolls_back_write" classname="pg_trickle::e2e_concurrent_tests" timestamp="2027-01-02T13:34:22.946+00:00" time="10.831" />
+    </testsuite>
+    <testsuite name="[0001:shard-2-parallel] pg_trickle::e2e_dag_operations_tests" tests="8" skipped="0" errors="0" failures="0">
+        <testcase name="test_alter_mode_mid_pipeline_diff_to_full" classname="pg_trickle::e2e_dag_operations_tests" timestamp="2027-01-02T13:34:23.022+00:00" time="11.393" />
+        <testcase name="test_alter_query_mid_pipeline" classname="pg_trickle::e2e_dag_operations_tests" timestamp="2027-01-02T13:34:28.643+00:00" time="10.731" />
+        <testcase name="test_alter_schedule_mid_pipeline" classname="pg_trickle::e2e_dag_operations_tests" timestamp="2027-01-02T13:34:28.670+00:00" time="11.052" />
+        <testcase name="test_drop_leaf_keeps_pipeline_intact" classname="pg_trickle::e2e_dag_operations_tests" timestamp="2027-01-02T13:34:33.778+00:00" time="10.735" />
+        <testcase name="test_drop_middle_layer_cascades" classname="pg_trickle::e2e_dag_operations_tests" timestamp="2027-01-02T13:34:34.415+00:00" time="10.183" />
+        <testcase name="test_suspend_middle_layer_blocks_downstream" classname="pg_trickle::e2e_dag_operations_tests" timestamp="2027-01-02T13:34:39.375+00:00" time="10.405" />
+        <testcase name="test_suspend_resume_cycle_data_consistency" classname="pg_trickle::e2e_dag_operations_tests" timestamp="2027-01-02T13:34:39.722+00:00" time="10.128" />
+        <testcase name="test_suspended_consumers_stop_upstream_buffer_capture_and_reinitialize" classname="pg_trickle::e2e_dag_operations_tests" timestamp="2027-01-02T13:34:44.514+00:00" time="10.489" />
+    </testsuite>
+    <testsuite name="[0001:shard-2-parallel] pg_trickle::e2e_dag_topology_tests" tests="8" skipped="0" errors="0" failures="0">
+        <testcase name="test_deep_linear_5_layers" classname="pg_trickle::e2e_dag_topology_tests" timestamp="2027-01-02T13:34:44.598+00:00" time="10.714" />
+        <testcase name="test_fanout_4_leaves" classname="pg_trickle::e2e_dag_topology_tests" timestamp="2027-01-02T13:34:49.779+00:00" time="10.610" />
+        <testcase name="test_fanout_then_converge" classname="pg_trickle::e2e_dag_topology_tests" timestamp="2027-01-02T13:34:49.850+00:00" time="10.906" />
+        <testcase name="test_multi_source_diamond" classname="pg_trickle::e2e_dag_topology_tests" timestamp="2027-01-02T13:34:55.312+00:00" time="10.597" />
+        <testcase name="test_mixed_stream_union_retains_changes_for_lagging_sibling" classname="pg_trickle::e2e_dag_topology_tests" timestamp="2027-01-02T13:34:55.003+00:00" time="11.000" />
+        <testcase name="test_wide_fanout_deletion_isolation" classname="pg_trickle::e2e_dag_topology_tests" timestamp="2027-01-02T13:35:05.909+00:00" time="4.994" />
+        <testcase name="test_prop_deep_chain_small_trace" classname="pg_trickle::e2e_dag_topology_tests" timestamp="2027-01-02T13:35:00.390+00:00" time="27.393" />
+        <testcase name="test_prop_fanout_leaf_independence" classname="pg_trickle::e2e_dag_topology_tests" timestamp="2027-01-02T13:35:00.756+00:00" time="27.559" />
+    </testsuite>
+    <testsuite name="[0001:shard-2-parallel] pg_trickle::e2e_dvm_semantic_mutant_tests" tests="1" skipped="0" errors="0" failures="0">
+        <testcase name="test_semantic_mutants_are_killed_by_exact_bag_oracle" classname="pg_trickle::e2e_dvm_semantic_mutant_tests" timestamp="2027-01-02T13:35:06.003+00:00" time="9.586" />
+    </testsuite>
+    <testsuite name="[0001:shard-2-parallel] pg_trickle::e2e_error_state_tests" tests="6" skipped="0" errors="0" failures="0">
+        <testcase name="test_error_columns_visible_in_info_view" classname="pg_trickle::e2e_error_state_tests" timestamp="2027-01-02T13:35:15.590+00:00" time="2.984" />
+        <testcase name="test_parallel_worker_permanent_42p01_records_error_and_history_without_retry_loop" classname="pg_trickle::e2e_error_state_tests" timestamp="2027-01-02T13:35:18.574+00:00" time="7.678" />
+        <testcase name="test_refresh_rejects_error_status" classname="pg_trickle::e2e_error_state_tests" timestamp="2027-01-02T13:35:28.316+00:00" time="3.363" />
+        <testcase name="test_permanent_error_sets_error_status_and_alter_clears" classname="pg_trickle::e2e_error_state_tests" timestamp="2027-01-02T13:35:27.784+00:00" time="5.705" />
+        <testcase name="test_parallel_worker_retryable_error_suspends_and_updates_error_message_and_history" classname="pg_trickle::e2e_error_state_tests" timestamp="2027-01-02T13:35:26.252+00:00" time="15.528" />
+        <testcase name="test_resume_after_permanent_parallel_failure_survives_dispatcher_reap" classname="pg_trickle::e2e_error_state_tests" timestamp="2027-01-02T13:35:31.679+00:00" time="20.450" />
+    </testsuite>
+    <testsuite name="[0001:shard-2-parallel] pg_trickle::e2e_ec01_property_tests" tests="1" skipped="0" errors="0" failures="0">
+        <testcase name="test_ec01_join_diff_vs_full_converges_under_random_co_deletes" classname="pg_trickle::e2e_ec01_property_tests" timestamp="2027-01-02T13:35:10.903+00:00" time="26.639" />
+    </testsuite>
+    <testsuite name="[0001:shard-2-parallel] pg_trickle::e2e_full_join_aggregate_tests" tests="6" skipped="0" errors="0" failures="0">
+        <testcase name="test_aggregate_legacy_count_identity_rebuilds_before_replay" classname="pg_trickle::e2e_full_join_aggregate_tests" timestamp="2027-01-02T13:35:33.489+00:00" time="5.831" />
+        <testcase name="test_full_join_aggregate_count_multi_cycle" classname="pg_trickle::e2e_full_join_aggregate_tests" timestamp="2027-01-02T13:35:37.542+00:00" time="1.929" />
+        <testcase name="test_full_join_aggregate_sum_both_sides_same_cycle" classname="pg_trickle::e2e_full_join_aggregate_tests" timestamp="2027-01-02T13:35:39.320+00:00" time="5.917" />
+        <testcase name="test_full_join_diff_vs_full_property_10_cycles" classname="pg_trickle::e2e_full_join_aggregate_tests" timestamp="2027-01-02T13:35:39.471+00:00" time="6.360" />
+        <testcase name="test_full_join_nested_aggregate_multi_cycle" classname="pg_trickle::e2e_full_join_aggregate_tests" timestamp="2027-01-02T13:35:41.779+00:00" time="8.911" />
+        <testcase name="test_full_join_same_key_siblings_gain_and_lose_matches" classname="pg_trickle::e2e_full_join_aggregate_tests" timestamp="2027-01-02T13:35:45.237+00:00" time="6.156" />
+    </testsuite>
+    <testsuite name="[0001:shard-2-parallel] pg_trickle::e2e_graph_keyless_snapshot_tests" tests="12" skipped="0" errors="0" failures="0">
+        <testcase name="test_graph_exact_join_waiter_rollback_cancel_and_independence" classname="pg_trickle::e2e_graph_keyless_snapshot_tests" timestamp="2027-01-02T13:35:50.691+00:00" time="7.202" />
+        <testcase name="test_graph_exact_join_serializes_overlapping_refreshes" classname="pg_trickle::e2e_graph_keyless_snapshot_tests" timestamp="2027-01-02T13:35:45.831+00:00" time="12.206" />
+        <testcase name="test_graph_join_keeps_row_security_admission_barrier_after_reconciled_baseline" classname="pg_trickle::e2e_graph_keyless_snapshot_tests" timestamp="2027-01-02T13:35:51.394+00:00" time="9.270" />
+        <testcase name="test_graph_keyless_snapshot_preserves_duplicate_multiplicity" classname="pg_trickle::e2e_graph_keyless_snapshot_tests" timestamp="2027-01-02T13:35:52.128+00:00" time="8.900" />
+        <testcase name="test_graph_keyless_snapshots_preserve_exact_connect_split_and_delete" classname="pg_trickle::e2e_graph_keyless_snapshot_tests" timestamp="2027-01-02T13:35:57.893+00:00" time="3.775" />
+        <testcase name="test_graph_no_data_join_uses_defining_owner_search_path" classname="pg_trickle::e2e_graph_keyless_snapshot_tests" timestamp="2027-01-02T13:36:00.664+00:00" time="6.458" />
+        <testcase name="test_graph_rowwise_join_failed_refresh_rolls_back_and_recovers" classname="pg_trickle::e2e_graph_keyless_snapshot_tests" timestamp="2027-01-02T13:36:01.668+00:00" time="10.152" />
+        <testcase name="test_graph_large_join_delta_preserves_null_duplicates_rollback_and_delivery" classname="pg_trickle::e2e_graph_keyless_snapshot_tests" timestamp="2027-01-02T13:35:58.037+00:00" time="16.933" />
+        <testcase name="test_graph_small_projection_delta_preserves_temporal_null_duplicates" classname="pg_trickle::e2e_graph_keyless_snapshot_tests" timestamp="2027-01-02T13:36:14.970+00:00" time="7.789" />
+        <testcase name="test_graph_rowwise_join_reconciles_stale_contract_baseline" classname="pg_trickle::e2e_graph_keyless_snapshot_tests" timestamp="2027-01-02T13:36:11.820+00:00" time="11.372" />
+        <testcase name="test_graph_rowwise_join_query_alter_replaces_storage_and_refreshes" classname="pg_trickle::e2e_graph_keyless_snapshot_tests" timestamp="2027-01-02T13:36:07.122+00:00" time="16.147" />
+        <testcase name="test_graph_rowwise_join_delivers_bulk_duplicates_across_mutation_cycles" classname="pg_trickle::e2e_graph_keyless_snapshot_tests" timestamp="2027-01-02T13:36:01.029+00:00" time="65.573" />
+    </testsuite>
+    <testsuite name="[0001:shard-2-parallel] pg_trickle::e2e_ivm_tests" tests="12" skipped="0" errors="0" failures="0">
+        <testcase name="test_ivm_alter_differential_to_immediate" classname="pg_trickle::e2e_ivm_tests" timestamp="2027-01-02T13:36:23.193+00:00" time="5.421" />
+        <testcase name="test_full_snapshot_orders_duplicate_changes_for_deferred_chain" classname="pg_trickle::e2e_ivm_tests" timestamp="2027-01-02T13:36:22.759+00:00" time="6.076" />
+        <testcase name="test_ivm_alter_full_to_immediate" classname="pg_trickle::e2e_ivm_tests" timestamp="2027-01-02T13:36:23.269+00:00" time="10.181" />
+        <testcase name="test_ivm_alter_immediate_to_differential" classname="pg_trickle::e2e_ivm_tests" timestamp="2027-01-02T13:36:28.614+00:00" time="9.979" />
+        <testcase name="test_ivm_alter_immediate_to_full" classname="pg_trickle::e2e_ivm_tests" timestamp="2027-01-02T13:36:28.835+00:00" time="9.818" />
+        <testcase name="test_ivm_alter_stream_table_source_to_immediate" classname="pg_trickle::e2e_ivm_tests" timestamp="2027-01-02T13:36:33.450+00:00" time="10.729" />
+        <testcase name="test_ivm_cascading_immediate_sts" classname="pg_trickle::e2e_ivm_tests" timestamp="2027-01-02T13:36:38.593+00:00" time="6.107" />
+        <testcase name="test_ivm_concurrent_inserts_immediate" classname="pg_trickle::e2e_ivm_tests" timestamp="2027-01-02T13:36:38.653+00:00" time="10.687" />
+        <testcase name="test_ivm_issue_1762_custom_equality_operator_and_search_path" classname="pg_trickle::e2e_ivm_tests" timestamp="2027-01-02T13:36:44.180+00:00" time="5.315" />
+        <testcase name="test_ivm_scheduled_full_refresh_preserves_immediate_descendants" classname="pg_trickle::e2e_ivm_tests" timestamp="2027-01-02T13:36:49.495+00:00" time="4.270" />
+        <testcase name="test_ivm_replacement_failure_rolls_back_and_recovers" classname="pg_trickle::e2e_ivm_tests" timestamp="2027-01-02T13:36:49.340+00:00" time="6.307" />
+        <testcase name="test_ivm_issue_1762_union_all_nested_uuid_join_computed_projection" classname="pg_trickle::e2e_ivm_tests" timestamp="2027-01-02T13:36:44.701+00:00" time="11.912" />
+    </testsuite>
+    <testsuite name="[0001:shard-2-parallel] pg_trickle::e2e_keyless_duplicate_tests" tests="7" skipped="0" errors="0" failures="0">
+        <testcase name="test_keyless_aggregate_with_duplicates" classname="pg_trickle::e2e_keyless_duplicate_tests" timestamp="2027-01-02T13:36:53.765+00:00" time="5.507" />
+        <testcase name="test_keyless_delete_all_then_reinsert" classname="pg_trickle::e2e_keyless_duplicate_tests" timestamp="2027-01-02T13:36:55.648+00:00" time="3.739" />
+        <testcase name="test_keyless_delete_one_duplicate" classname="pg_trickle::e2e_keyless_duplicate_tests" timestamp="2027-01-02T13:36:56.614+00:00" time="7.995" />
+        <testcase name="test_keyless_duplicate_rows_basic" classname="pg_trickle::e2e_keyless_duplicate_tests" timestamp="2027-01-02T13:36:59.272+00:00" time="10.321" />
+        <testcase name="test_keyless_mixed_dml_stress" classname="pg_trickle::e2e_keyless_duplicate_tests" timestamp="2027-01-02T13:36:59.387+00:00" time="10.414" />
+        <testcase name="test_keyless_update_one_duplicate" classname="pg_trickle::e2e_keyless_duplicate_tests" timestamp="2027-01-02T13:37:06.602+00:00" time="8.202" />
+        <testcase name="test_keyless_unique_content" classname="pg_trickle::e2e_keyless_duplicate_tests" timestamp="2027-01-02T13:37:04.609+00:00" time="10.214" />
+    </testsuite>
+    <testsuite name="[0001:shard-2-parallel] pg_trickle::e2e_keyless_tests" tests="5" skipped="0" errors="0" failures="0">
+        <testcase name="test_keyless_aggregate_full_refresh" classname="pg_trickle::e2e_keyless_tests" timestamp="2027-01-02T13:37:09.593+00:00" time="10.263" />
+        <testcase name="test_keyless_multiset_basic_invariant" classname="pg_trickle::e2e_keyless_tests" timestamp="2027-01-02T13:37:09.801+00:00" time="10.328" />
+        <testcase name="test_keyless_multiset_duplicate_rows" classname="pg_trickle::e2e_keyless_tests" timestamp="2027-01-02T13:37:14.804+00:00" time="10.482" />
+        <testcase name="test_keyless_multiset_same_window_insert_delete_preserves_multiplicity" classname="pg_trickle::e2e_keyless_tests" timestamp="2027-01-02T13:37:19.856+00:00" time="5.683" />
+        <testcase name="test_keyless_multiset_property_10_cycles" classname="pg_trickle::e2e_keyless_tests" timestamp="2027-01-02T13:37:14.824+00:00" time="10.865" />
+    </testsuite>
+    <testsuite name="[0001:shard-2-parallel] pg_trickle::e2e_multi_cycle_tests" tests="2" skipped="0" errors="0" failures="0">
+        <testcase name="test_merge_cache_byte_budget_on_prewarm_and_miss" classname="pg_trickle::e2e_multi_cycle_tests" timestamp="2027-01-02T13:37:25.286+00:00" time="2.477" />
+        <testcase name="test_cache_invalidation_refreshes_without_prepared_statements" classname="pg_trickle::e2e_multi_cycle_tests" timestamp="2027-01-02T13:37:20.128+00:00" time="10.074" />
+    </testsuite>
+    <testsuite name="[0001:shard-2-parallel] pg_trickle::e2e_outbox_tests" tests="22" skipped="0" errors="0" failures="0">
+        <testcase name="test_attach_outbox_calls_pg_tide_as_original_caller" classname="pg_trickle::e2e_outbox_tests" timestamp="2027-01-02T13:37:25.540+00:00" time="4.598" />
+        <testcase name="test_attach_outbox_creates_catalog_entry" classname="pg_trickle::e2e_outbox_tests" timestamp="2027-01-02T13:37:25.689+00:00" time="9.622" />
+        <testcase name="test_attach_outbox_fails_on_duplicate" classname="pg_trickle::e2e_outbox_tests" timestamp="2027-01-02T13:37:27.763+00:00" time="7.622" />
+        <testcase name="test_attach_outbox_fails_without_pg_tide" classname="pg_trickle::e2e_outbox_tests" timestamp="2027-01-02T13:37:30.138+00:00" time="10.570" />
+        <testcase name="test_attach_outbox_publish_called_on_refresh" classname="pg_trickle::e2e_outbox_tests" timestamp="2027-01-02T13:37:30.203+00:00" time="10.670" />
+        <testcase name="test_attach_outbox_rejects_incomplete_pg_tide_upgrade" classname="pg_trickle::e2e_outbox_tests" timestamp="2027-01-02T13:37:35.312+00:00" time="5.627" />
+        <testcase name="test_attach_outbox_rejects_unsupported_newer_pg_tide" classname="pg_trickle::e2e_outbox_tests" timestamp="2027-01-02T13:37:35.385+00:00" time="10.515" />
+        <testcase name="test_attach_outbox_rejects_unsupported_older_pg_tide" classname="pg_trickle::e2e_outbox_tests" timestamp="2027-01-02T13:37:40.709+00:00" time="5.314" />
+        <testcase name="test_attach_outbox_stores_pg_tide_provenance" classname="pg_trickle::e2e_outbox_tests" timestamp="2027-01-02T13:37:40.873+00:00" time="5.232" />
+        <testcase name="test_attach_outbox_stores_tide_outbox_name" classname="pg_trickle::e2e_outbox_tests" timestamp="2027-01-02T13:37:40.938+00:00" time="10.035" />
+        <testcase name="test_attach_outbox_surfaces_pg_tide_denial" classname="pg_trickle::e2e_outbox_tests" timestamp="2027-01-02T13:37:45.901+00:00" time="5.227" />
+        <testcase name="test_attach_outbox_with_custom_params" classname="pg_trickle::e2e_outbox_tests" timestamp="2027-01-02T13:37:46.023+00:00" time="10.716" />
+        <testcase name="test_detach_outbox_fails_when_not_attached" classname="pg_trickle::e2e_outbox_tests" timestamp="2027-01-02T13:37:46.106+00:00" time="10.686" />
+        <testcase name="test_detach_outbox_if_exists_silently_succeeds" classname="pg_trickle::e2e_outbox_tests" timestamp="2027-01-02T13:37:50.974+00:00" time="5.931" />
+        <testcase name="test_detach_outbox_removes_catalog_entry" classname="pg_trickle::e2e_outbox_tests" timestamp="2027-01-02T13:37:51.127+00:00" time="10.580" />
+        <testcase name="test_embedding_publication_uses_current_binding_once" classname="pg_trickle::e2e_outbox_tests" timestamp="2027-01-02T13:37:56.739+00:00" time="5.155" />
+        <testcase name="test_outbox_balanced_refresh_advances_only_the_frontier" classname="pg_trickle::e2e_outbox_tests" timestamp="2027-01-02T13:37:56.792+00:00" time="10.314" />
+        <testcase name="test_outbox_detach_if_exists_removes_stale_tide_binding" classname="pg_trickle::e2e_outbox_tests" timestamp="2027-01-02T13:37:56.904+00:00" time="10.224" />
+        <testcase name="test_outbox_refresh_rejects_recreated_tide_outbox" classname="pg_trickle::e2e_outbox_tests" timestamp="2027-01-02T13:38:01.708+00:00" time="10.681" />
+        <testcase name="test_outbox_stream_table_oid_equals_pgt_relid" classname="pg_trickle::e2e_outbox_tests" timestamp="2027-01-02T13:38:01.894+00:00" time="10.565" />
+        <testcase name="test_outbox_stream_table_oid_exists_in_pg_class" classname="pg_trickle::e2e_outbox_tests" timestamp="2027-01-02T13:38:07.106+00:00" time="5.503" />
+        <testcase name="test_publication_pins_binding_until_rollback" classname="pg_trickle::e2e_outbox_tests" timestamp="2027-01-02T13:38:07.129+00:00" time="11.066" />
+    </testsuite>
+    <testsuite name="[0001:shard-2-parallel] pg_trickle::e2e_output_delta_qualification_disabled_tests" tests="1" skipped="0" errors="0" failures="0">
+        <testcase name="test_output_delta_qualification_is_disabled_for_on_demand_load" classname="pg_trickle::e2e_output_delta_qualification_disabled_tests" timestamp="2027-01-02T13:38:12.389+00:00" time="2.016" />
+    </testsuite>
+    <testsuite name="[0001:shard-2-parallel] pg_trickle::e2e_pgbouncer_tests" tests="7" skipped="0" errors="0" failures="0">
+        <testcase name="test_pgbouncer_alter_st_enable_pooler_mode" classname="pg_trickle::e2e_pgbouncer_tests" timestamp="2027-01-02T13:38:14.406+00:00" time="3.685" />
+        <testcase name="test_pgbouncer_basic_connectivity" classname="pg_trickle::e2e_pgbouncer_tests" timestamp="2027-01-02T13:38:18.091+00:00" time="2.957" />
+        <testcase name="test_pgbouncer_create_st_with_pooler_mode" classname="pg_trickle::e2e_pgbouncer_tests" timestamp="2027-01-02T13:38:18.195+00:00" time="3.106" />
+        <testcase name="test_pgbouncer_drop_st_through_bouncer" classname="pg_trickle::e2e_pgbouncer_tests" timestamp="2027-01-02T13:38:21.048+00:00" time="3.064" />
+        <testcase name="test_pgbouncer_manual_refresh_full" classname="pg_trickle::e2e_pgbouncer_tests" timestamp="2027-01-02T13:38:21.301+00:00" time="2.870" />
+        <testcase name="test_pgbouncer_refresh_reflects_source_changes" classname="pg_trickle::e2e_pgbouncer_tests" timestamp="2027-01-02T13:38:24.173+00:00" time="3.349" />
+        <testcase name="test_pgbouncer_notify_suppressed_in_pooler_mode" classname="pg_trickle::e2e_pgbouncer_tests" timestamp="2027-01-02T13:38:24.112+00:00" time="3.868" />
+    </testsuite>
+    <testsuite name="[0001:shard-2-parallel] pg_trickle::e2e_pgvector_tests" tests="151" skipped="0" errors="0" failures="0">
+        <testcase name="test_ann_churn_reports_unknown_for_partitioned_refresh" classname="pg_trickle::e2e_pgvector_tests" timestamp="2027-01-02T13:38:27.980+00:00" time="3.589" />
+        <testcase name="test_ann_churn_preserves_concurrent_work_and_unknown_rewrites" classname="pg_trickle::e2e_pgvector_tests" timestamp="2027-01-02T13:38:27.523+00:00" time="4.263" />
+        <testcase name="test_ann_churn_reports_unknown_with_user_triggers" classname="pg_trickle::e2e_pgvector_tests" timestamp="2027-01-02T13:38:31.569+00:00" time="6.006" />
+        <testcase name="test_ann_churn_tracks_immediate_changes_and_preserves_unknown_triggers" classname="pg_trickle::e2e_pgvector_tests" timestamp="2027-01-02T13:38:31.647+00:00" time="6.115" />
+        <testcase name="test_ann_maintenance_cancel_is_transactional_and_reopens_only_on_request" classname="pg_trickle::e2e_pgvector_tests" timestamp="2027-01-02T13:38:37.763+00:00" time="5.420" />
+        <testcase name="test_ann_interrupted_claims_back_off_and_success_resets" classname="pg_trickle::e2e_pgvector_tests" timestamp="2027-01-02T13:38:37.575+00:00" time="5.686" />
+        <testcase name="test_ann_claim_interval_starts_after_guard_lock_wait" classname="pg_trickle::e2e_pgvector_tests" timestamp="2027-01-02T13:38:31.786+00:00" time="14.086" />
+        <testcase name="test_ann_maintenance_cancellation_preserves_later_request" classname="pg_trickle::e2e_pgvector_tests" timestamp="2027-01-02T13:38:43.183+00:00" time="6.115" />
+        <testcase name="test_ann_maintenance_claim_is_session_bound_and_retryable" classname="pg_trickle::e2e_pgvector_tests" timestamp="2027-01-02T13:38:43.261+00:00" time="6.217" />
+        <testcase name="test_ann_maintenance_claim_serializes_concurrent_reindex_replacement" classname="pg_trickle::e2e_pgvector_tests" timestamp="2027-01-02T13:38:45.873+00:00" time="3.678" />
+        <testcase name="test_ann_maintenance_coverage_preserves_refreshes_after_claim" classname="pg_trickle::e2e_pgvector_tests" timestamp="2027-01-02T13:38:49.479+00:00" time="2.864" />
+        <testcase name="test_ann_maintenance_coverage_rolls_back_and_keeps_unknown_unknown" classname="pg_trickle::e2e_pgvector_tests" timestamp="2027-01-02T13:38:49.551+00:00" time="5.418" />
+        <testcase name="test_ann_maintenance_cooldown_survives_reindex_and_failure_backoff" classname="pg_trickle::e2e_pgvector_tests" timestamp="2027-01-02T13:38:49.298+00:00" time="5.729" />
+        <testcase name="test_ann_maintenance_intent_survives_restart" classname="pg_trickle::e2e_pgvector_tests" timestamp="2027-01-02T13:38:55.028+00:00" time="2.706" />
+        <testcase name="test_ann_maintenance_intent_delayed_request_cannot_regress_epoch" classname="pg_trickle::e2e_pgvector_tests" timestamp="2027-01-02T13:38:50.089+00:00" time="10.147" />
+        <testcase name="test_ann_maintenance_intent_requires_execute_select_and_maintain" classname="pg_trickle::e2e_pgvector_tests" timestamp="2027-01-02T13:38:54.969+00:00" time="5.373" />
+        <testcase name="test_ann_maintenance_intent_is_transactional_deduplicated_and_identity_bound" classname="pg_trickle::e2e_pgvector_tests" timestamp="2027-01-02T13:38:52.342+00:00" time="8.062" />
+        <testcase name="test_ann_refresh_epoch_survives_database_restart" classname="pg_trickle::e2e_pgvector_tests" timestamp="2027-01-02T13:39:00.405+00:00" time="2.785" />
+        <testcase name="test_ann_refresh_epoch_covers_immediate_and_full_rebuilds" classname="pg_trickle::e2e_pgvector_tests" timestamp="2027-01-02T13:38:57.734+00:00" time="7.527" />
+        <testcase name="test_ann_refresh_epoch_is_transactional_and_independent_of_legacy_counter" classname="pg_trickle::e2e_pgvector_tests" timestamp="2027-01-02T13:39:00.236+00:00" time="5.160" />
+        <testcase name="test_ann_refresh_epoch_overflow_becomes_unknown_without_losing_refresh" classname="pg_trickle::e2e_pgvector_tests" timestamp="2027-01-02T13:39:00.343+00:00" time="5.056" />
+        <testcase name="test_ann_refresh_epoch_tracks_immediate_phantom_cleanup_without_delta" classname="pg_trickle::e2e_pgvector_tests" timestamp="2027-01-02T13:39:03.190+00:00" time="6.832" />
+        <testcase name="test_ann_refresh_epoch_tracks_immediate_topk_changes" classname="pg_trickle::e2e_pgvector_tests" timestamp="2027-01-02T13:39:05.262+00:00" time="4.827" />
+        <testcase name="test_ann_refresh_epoch_tracks_immediate_truncate_transactionally" classname="pg_trickle::e2e_pgvector_tests" timestamp="2027-01-02T13:39:05.397+00:00" time="10.206" />
+        <testcase name="test_ann_request_listing_filters_privileges_and_pages" classname="pg_trickle::e2e_pgvector_tests" timestamp="2027-01-02T13:39:10.022+00:00" time="5.675" />
+        <testcase name="test_ann_refresh_epoch_tracks_snapshot_restore_transactionally" classname="pg_trickle::e2e_pgvector_tests" timestamp="2027-01-02T13:39:05.399+00:00" time="10.377" />
+        <testcase name="test_ann_supervisor_allows_restricted_reads_and_writes_during_reindex" classname="pg_trickle::e2e_pgvector_tests" timestamp="2027-01-02T13:39:10.089+00:00" time="7.374" />
+        <testcase name="test_ann_threshold_request_script_records_only_eligible_work" classname="pg_trickle::e2e_pgvector_tests" timestamp="2027-01-02T13:39:17.463+00:00" time="3.827" />
+        <testcase name="test_ann_threshold_requests_deduplicate_and_reject_stale_estimates" classname="pg_trickle::e2e_pgvector_tests" timestamp="2027-01-02T13:39:21.291+00:00" time="2.938" />
+        <testcase name="test_ann_supervisor_reconnects_after_database_restart" classname="pg_trickle::e2e_pgvector_tests" timestamp="2027-01-02T13:39:15.776+00:00" time="9.660" />
+        <testcase name="test_ann_supervisor_bounds_repeated_failures" classname="pg_trickle::e2e_pgvector_tests" timestamp="2027-01-02T13:39:15.603+00:00" time="11.691" />
+        <testcase name="test_ann_worker_limits_concurrent_requests_per_database" classname="pg_trickle::e2e_pgvector_tests" timestamp="2027-01-02T13:39:25.436+00:00" time="3.578" />
+        <testcase name="test_ann_worker_allows_reads_and_refresh_during_concurrent_reindex" classname="pg_trickle::e2e_pgvector_tests" timestamp="2027-01-02T13:39:24.229+00:00" time="6.200" />
+        <testcase name="test_ann_worker_rebuilds_only_the_requested_index" classname="pg_trickle::e2e_pgvector_tests" timestamp="2027-01-02T13:39:27.294+00:00" time="3.605" />
+        <testcase name="test_ann_worker_rebuilds_only_the_requested_partition_leaf" classname="pg_trickle::e2e_pgvector_tests" timestamp="2027-01-02T13:39:29.014+00:00" time="3.373" />
+        <testcase name="test_ann_worker_records_backend_cancellation" classname="pg_trickle::e2e_pgvector_tests" timestamp="2027-01-02T13:39:30.429+00:00" time="3.699" />
+        <testcase name="test_ann_worker_records_lock_timeout_and_can_retry" classname="pg_trickle::e2e_pgvector_tests" timestamp="2027-01-02T13:39:30.899+00:00" time="3.686" />
+        <testcase name="test_ann_worker_rejects_a_replaced_index" classname="pg_trickle::e2e_pgvector_tests" timestamp="2027-01-02T13:39:32.388+00:00" time="3.543" />
+        <testcase name="test_ann_worker_revalidates_index_after_claim" classname="pg_trickle::e2e_pgvector_tests" timestamp="2027-01-02T13:39:34.585+00:00" time="2.743" />
+        <testcase name="test_ann_worker_retries_after_restart_during_concurrent_reindex" classname="pg_trickle::e2e_pgvector_tests" timestamp="2027-01-02T13:39:34.128+00:00" time="4.461" />
+        <testcase name="test_centroid_auto_samples_cold_rescan_history" classname="pg_trickle::e2e_pgvector_tests" timestamp="2027-01-02T13:39:37.328+00:00" time="2.978" />
+        <testcase name="test_attach_embedding_outbox_catalog_entry" classname="pg_trickle::e2e_pgvector_tests" timestamp="2027-01-02T13:39:35.930+00:00" time="5.747" />
+        <testcase name="test_centroid_change_limit_probe_handles_key_shapes" classname="pg_trickle::e2e_pgvector_tests" timestamp="2027-01-02T13:39:38.590+00:00" time="3.526" />
+        <testcase name="test_centroid_change_limit_probe_rejects_only_certain_windows" classname="pg_trickle::e2e_pgvector_tests" timestamp="2027-01-02T13:39:40.307+00:00" time="4.396" />
+        <testcase name="test_centroid_consecutive_skewed_large_rewrites_suppress_and_preserve_correctness" classname="pg_trickle::e2e_pgvector_tests" timestamp="2027-01-02T13:39:42.116+00:00" time="3.922" />
+        <testcase name="test_centroid_change_limit_rebase_rejects_untouched_visible_mismatch" classname="pg_trickle::e2e_pgvector_tests" timestamp="2027-01-02T13:39:41.677+00:00" time="6.064" />
+        <testcase name="test_centroid_cost_based_full_fallback_rebinds_state" classname="pg_trickle::e2e_pgvector_tests" timestamp="2027-01-02T13:39:44.703+00:00" time="3.049" />
+        <testcase name="test_centroid_cost_model_accepts_real_refresh_history" classname="pg_trickle::e2e_pgvector_tests" timestamp="2027-01-02T13:39:46.037+00:00" time="3.298" />
+        <testcase name="test_centroid_crash_recovers_committed_source_and_rolls_back_refresh" classname="pg_trickle::e2e_pgvector_tests" timestamp="2027-01-02T13:39:47.752+00:00" time="3.745" />
+        <testcase name="test_centroid_cost_model_rescans_and_rebinds_safely" classname="pg_trickle::e2e_pgvector_tests" timestamp="2027-01-02T13:39:47.741+00:00" time="4.228" />
+        <testcase name="test_centroid_delta_accumulator_memory_safety_and_recovery" classname="pg_trickle::e2e_pgvector_tests" timestamp="2027-01-02T13:39:49.336+00:00" time="5.827" />
+        <testcase name="test_centroid_full_refresh_does_not_bind_ahead_buffer" classname="pg_trickle::e2e_pgvector_tests" timestamp="2027-01-02T13:39:51.497+00:00" time="3.918" />
+        <testcase name="test_centroid_full_refresh_uses_prepared_snapshot_and_rolls_back" classname="pg_trickle::e2e_pgvector_tests" timestamp="2027-01-02T13:39:51.969+00:00" time="3.811" />
+        <testcase name="test_centroid_initialization_query_preserves_nulls_and_join_multiplicity" classname="pg_trickle::e2e_pgvector_tests" timestamp="2027-01-02T13:39:55.163+00:00" time="3.201" />
+        <testcase name="test_ann_supervisor_processes_authorized_request" classname="pg_trickle::e2e_pgvector_tests" timestamp="2027-01-02T13:39:15.698+00:00" time="42.713" />
+        <testcase name="test_centroid_numerical_guard_multidimensional_churn" classname="pg_trickle::e2e_pgvector_tests" timestamp="2027-01-02T13:39:55.780+00:00" time="5.457" />
+        <testcase name="test_centroid_missing_state_rebuilds_or_stays_unbound" classname="pg_trickle::e2e_pgvector_tests" timestamp="2027-01-02T13:39:55.416+00:00" time="5.940" />
+        <testcase name="test_centroid_numerical_guard_reports_rebase_reasons" classname="pg_trickle::e2e_pgvector_tests" timestamp="2027-01-02T13:39:58.364+00:00" time="7.686" />
+        <testcase name="test_centroid_opt_in_applies_and_falls_back_after_corruption" classname="pg_trickle::e2e_pgvector_tests" timestamp="2027-01-02T13:39:58.411+00:00" time="8.658" />
+        <testcase name="test_centroid_refresh_preserves_placeholder_like_identifiers" classname="pg_trickle::e2e_pgvector_tests" timestamp="2027-01-02T13:40:06.050+00:00" time="2.438" />
+        <testcase name="test_centroid_rebase_rejects_mismatched_visible_groups" classname="pg_trickle::e2e_pgvector_tests" timestamp="2027-01-02T13:40:01.357+00:00" time="10.200" />
+        <testcase name="test_centroid_repeated_large_rewrites_do_not_rebase_every_refresh" classname="pg_trickle::e2e_pgvector_tests" timestamp="2027-01-02T13:40:08.488+00:00" time="3.633" />
+        <testcase name="test_centroid_refresh_serializes_concurrent_source_writer" classname="pg_trickle::e2e_pgvector_tests" timestamp="2027-01-02T13:40:07.069+00:00" time="9.687" />
+        <testcase name="test_centroid_randomized_refresh_churn_matches_native_avg" classname="pg_trickle::e2e_pgvector_tests" timestamp="2027-01-02T13:40:01.237+00:00" time="16.870" />
+        <testcase name="test_centroid_scalar_candidate_retains_null_row_after_last_delete" classname="pg_trickle::e2e_pgvector_tests" timestamp="2027-01-02T13:40:11.556+00:00" time="10.138" />
+        <testcase name="test_centroid_signed_join_delta_preserves_moves_and_multiplicity" classname="pg_trickle::e2e_pgvector_tests" timestamp="2027-01-02T13:40:12.120+00:00" time="9.908" />
+        <testcase name="test_centroid_source_ahead_fallback_is_reported" classname="pg_trickle::e2e_pgvector_tests" timestamp="2027-01-02T13:40:16.756+00:00" time="10.395" />
+        <testcase name="test_centroid_tutorial_sql_runs_on_installed_extension" classname="pg_trickle::e2e_pgvector_tests" timestamp="2027-01-02T13:40:18.107+00:00" time="9.085" />
+        <testcase name="test_centroid_unsafe_rebase_remains_unbound_without_retry_storm" classname="pg_trickle::e2e_pgvector_tests" timestamp="2027-01-02T13:40:21.695+00:00" time="5.614" />
+        <testcase name="test_distance_subscription_alter_query_notifies_parent_and_downstream" classname="pg_trickle::e2e_pgvector_tests" timestamp="2027-01-02T13:40:22.029+00:00" time="10.306" />
+        <testcase name="test_distance_subscription_alter_query_reports_committed_crossings" classname="pg_trickle::e2e_pgvector_tests" timestamp="2027-01-02T13:40:27.152+00:00" time="6.316" />
+        <testcase name="test_distance_subscription_catalog_insert" classname="pg_trickle::e2e_pgvector_tests" timestamp="2027-01-02T13:40:27.192+00:00" time="10.182" />
+        <testcase name="test_distance_subscription_concurrent_commit_and_rollback" classname="pg_trickle::e2e_pgvector_tests" timestamp="2027-01-02T13:40:27.309+00:00" time="11.711" />
+        <testcase name="test_distance_subscription_failed_alter_retry_restores_snapshot_context" classname="pg_trickle::e2e_pgvector_tests" timestamp="2027-01-02T13:40:33.468+00:00" time="9.482" />
+        <testcase name="test_distance_subscription_duplicate_predicates_with_user_trigger" classname="pg_trickle::e2e_pgvector_tests" timestamp="2027-01-02T13:40:32.335+00:00" time="10.838" />
+        <testcase name="test_distance_subscription_fused_chain_scheduler_emits_crossing" classname="pg_trickle::e2e_pgvector_tests" timestamp="2027-01-02T13:40:39.020+00:00" time="4.590" />
+        <testcase name="test_distance_subscription_full_refresh_and_edit_baseline" classname="pg_trickle::e2e_pgvector_tests" timestamp="2027-01-02T13:40:37.374+00:00" time="6.269" />
+        <testcase name="test_distance_subscription_invalid_stored_value_does_not_abort_refresh" classname="pg_trickle::e2e_pgvector_tests" timestamp="2027-01-02T13:40:42.950+00:00" time="5.715" />
+        <testcase name="test_distance_subscription_key_delete_and_null_transitions" classname="pg_trickle::e2e_pgvector_tests" timestamp="2027-01-02T13:40:43.173+00:00" time="6.370" />
+        <testcase name="test_distance_subscription_list" classname="pg_trickle::e2e_pgvector_tests" timestamp="2027-01-02T13:40:43.611+00:00" time="10.120" />
+        <testcase name="test_distance_subscription_mode_change_reports_crossings" classname="pg_trickle::e2e_pgvector_tests" timestamp="2027-01-02T13:40:43.643+00:00" time="10.851" />
+        <testcase name="test_distance_subscription_partition_rebuild_reports_crossings" classname="pg_trickle::e2e_pgvector_tests" timestamp="2027-01-02T13:40:49.543+00:00" time="10.014" />
+        <testcase name="test_distance_subscription_notifies_only_membership_crossings" classname="pg_trickle::e2e_pgvector_tests" timestamp="2027-01-02T13:40:48.665+00:00" time="11.887" />
+        <testcase name="test_distance_subscription_small_delta_snapshots_only_affected_rows" classname="pg_trickle::e2e_pgvector_tests" timestamp="2027-01-02T13:40:59.557+00:00" time="4.752" />
+        <testcase name="test_distance_subscription_quoted_names_and_extension_schema" classname="pg_trickle::e2e_pgvector_tests" timestamp="2027-01-02T13:40:53.731+00:00" time="10.610" />
+        <testcase name="test_distance_subscription_rejects_unsupported_notification_modes" classname="pg_trickle::e2e_pgvector_tests" timestamp="2027-01-02T13:40:54.494+00:00" time="9.940" />
+        <testcase name="test_distance_subscription_unsubscribe" classname="pg_trickle::e2e_pgvector_tests" timestamp="2027-01-02T13:41:04.341+00:00" time="5.087" />
+        <testcase name="test_distance_subscription_typed_predicates_and_authorization" classname="pg_trickle::e2e_pgvector_tests" timestamp="2027-01-02T13:41:04.309+00:00" time="5.438" />
+        <testcase name="test_distance_subscription_trigger_concurrent_commit_and_rollback" classname="pg_trickle::e2e_pgvector_tests" timestamp="2027-01-02T13:41:00.552+00:00" time="10.204" />
+        <testcase name="test_distance_subscription_waits_for_refresh_catalog_lock" classname="pg_trickle::e2e_pgvector_tests" timestamp="2027-01-02T13:41:04.434+00:00" time="9.985" />
+        <testcase name="test_distance_subscriptions_batched_shared_pivots_and_fault_isolation" classname="pg_trickle::e2e_pgvector_tests" timestamp="2027-01-02T13:41:09.429+00:00" time="5.640" />
+        <testcase name="test_embedding_stream_table_creates_st" classname="pg_trickle::e2e_pgvector_tests" timestamp="2027-01-02T13:41:10.757+00:00" time="8.847" />
+        <testcase name="test_embedding_stream_table_creates_real_st" classname="pg_trickle::e2e_pgvector_tests" timestamp="2027-01-02T13:41:09.746+00:00" time="9.965" />
+        <testcase name="test_embedding_stream_table_dry_run_rejects_invalid_source_types" classname="pg_trickle::e2e_pgvector_tests" timestamp="2027-01-02T13:41:14.419+00:00" time="5.358" />
+        <testcase name="test_embedding_stream_table_halfvec_and_sparsevec_indexes" classname="pg_trickle::e2e_pgvector_tests" timestamp="2027-01-02T13:41:15.069+00:00" time="9.479" />
+        <testcase name="test_embedding_stream_table_index_conflict_rolls_back_creation" classname="pg_trickle::e2e_pgvector_tests" timestamp="2027-01-02T13:41:19.603+00:00" time="4.962" />
+        <testcase name="test_embedding_stream_table_legacy_l2_is_atomic_and_has_no_reindex_policy" classname="pg_trickle::e2e_pgvector_tests" timestamp="2027-01-02T13:41:19.712+00:00" time="10.024" />
+        <testcase name="test_embedding_stream_table_long_names_have_distinct_valid_indexes" classname="pg_trickle::e2e_pgvector_tests" timestamp="2027-01-02T13:41:19.777+00:00" time="10.122" />
+        <testcase name="test_join_endpoint_preserves_distinct_stored_images" classname="pg_trickle::e2e_pgvector_tests" timestamp="2027-01-02T13:41:29.900+00:00" time="2.410" />
+        <testcase name="test_embedding_stream_table_quoted_names_and_vector_schema" classname="pg_trickle::e2e_pgvector_tests" timestamp="2027-01-02T13:41:24.548+00:00" time="10.488" />
+        <testcase name="test_embedding_stream_table_starter_fixture_executes" classname="pg_trickle::e2e_pgvector_tests" timestamp="2027-01-02T13:41:24.565+00:00" time="10.534" />
+        <testcase name="test_embedding_stream_table_v2_metrics_and_options" classname="pg_trickle::e2e_pgvector_tests" timestamp="2027-01-02T13:41:29.736+00:00" time="5.537" />
+        <testcase name="test_manual_ann_candidates_select_only_authorized_leaf_indexes" classname="pg_trickle::e2e_pgvector_tests" timestamp="2027-01-02T13:41:32.310+00:00" time="7.807" />
+        <testcase name="test_manual_concurrent_ann_rebuild_allows_reads_and_refresh_writes" classname="pg_trickle::e2e_pgvector_tests" timestamp="2027-01-02T13:41:35.036+00:00" time="5.264" />
+        <testcase name="test_pgvector_avg_centroid_delete" classname="pg_trickle::e2e_pgvector_tests" timestamp="2027-01-02T13:41:35.100+00:00" time="5.317" />
+        <testcase name="test_pgvector_avg_centroid_insert" classname="pg_trickle::e2e_pgvector_tests" timestamp="2027-01-02T13:41:35.274+00:00" time="9.850" />
+        <testcase name="test_pgvector_avg_centroid_update" classname="pg_trickle::e2e_pgvector_tests" timestamp="2027-01-02T13:41:40.117+00:00" time="5.087" />
+        <testcase name="test_pgvector_compat_installed_version" classname="pg_trickle::e2e_pgvector_tests" timestamp="2027-01-02T13:41:40.301+00:00" time="9.838" />
+        <testcase name="test_pgvector_distance_non_public_extension_schema" classname="pg_trickle::e2e_pgvector_tests" timestamp="2027-01-02T13:41:45.124+00:00" time="8.014" />
+        <testcase name="test_pgvector_distance_changing_pivot_differential" classname="pg_trickle::e2e_pgvector_tests" timestamp="2027-01-02T13:41:40.417+00:00" time="13.004" />
+        <testcase name="test_pgvector_distance_topk_explicit_full" classname="pg_trickle::e2e_pgvector_tests" timestamp="2027-01-02T13:41:45.204+00:00" time="10.336" />
+        <testcase name="test_pgvector_distance_topk_recomputes" classname="pg_trickle::e2e_pgvector_tests" timestamp="2027-01-02T13:41:50.139+00:00" time="5.465" />
+        <testcase name="test_pgvector_distance_types_and_functions_differential" classname="pg_trickle::e2e_pgvector_tests" timestamp="2027-01-02T13:41:53.139+00:00" time="2.965" />
+        <testcase name="test_pgvector_halfvec_avg_output_type" classname="pg_trickle::e2e_pgvector_tests" timestamp="2027-01-02T13:41:53.421+00:00" time="6.880" />
+        <testcase name="test_pgvector_halfvec_avg_values_correct" classname="pg_trickle::e2e_pgvector_tests" timestamp="2027-01-02T13:41:55.540+00:00" time="4.945" />
+        <testcase name="test_pgvector_helper_dry_run_rejects_invalid_legacy_columns" classname="pg_trickle::e2e_pgvector_tests" timestamp="2027-01-02T13:41:55.604+00:00" time="9.881" />
+        <testcase name="test_pgvector_helper_invalid_column_is_actionable_and_atomic" classname="pg_trickle::e2e_pgvector_tests" timestamp="2027-01-02T13:41:56.104+00:00" time="9.507" />
+        <testcase name="test_pgvector_helper_missing_extension_is_actionable_and_atomic" classname="pg_trickle::e2e_pgvector_tests" timestamp="2027-01-02T13:42:00.301+00:00" time="10.396" />
+        <testcase name="test_pgvector_hnsw_index_on_stream_table" classname="pg_trickle::e2e_pgvector_tests" timestamp="2027-01-02T13:42:00.486+00:00" time="10.468" />
+        <testcase name="test_pgvector_row_local_distance_refresh_avoids_source_scan" classname="pg_trickle::e2e_pgvector_tests" timestamp="2027-01-02T13:42:05.611+00:00" time="10.640" />
+        <testcase name="test_pgvector_row_local_distance_differential" classname="pg_trickle::e2e_pgvector_tests" timestamp="2027-01-02T13:42:05.485+00:00" time="11.048" />
+        <testcase name="test_pgvector_sparsevec_vector_dims_and_hnsw_differential" classname="pg_trickle::e2e_pgvector_tests" timestamp="2027-01-02T13:42:10.697+00:00" time="10.540" />
+        <testcase name="test_pgvector_sum_differential" classname="pg_trickle::e2e_pgvector_tests" timestamp="2027-01-02T13:42:10.954+00:00" time="10.465" />
+        <testcase name="test_post_refresh_reindex_failure_does_not_rollback_refresh" classname="pg_trickle::e2e_pgvector_tests" timestamp="2027-01-02T13:42:16.252+00:00" time="10.151" />
+        <testcase name="test_post_refresh_reindex_success_and_transaction_rollback" classname="pg_trickle::e2e_pgvector_tests" timestamp="2027-01-02T13:42:16.533+00:00" time="9.947" />
+        <testcase name="test_vector_aggregate_alter_query_keeps_expression_index_usable" classname="pg_trickle::e2e_pgvector_tests" timestamp="2027-01-02T13:42:21.238+00:00" time="10.383" />
+        <testcase name="test_vector_aggregate_cast_uses_cast_type" classname="pg_trickle::e2e_pgvector_tests" timestamp="2027-01-02T13:42:21.419+00:00" time="10.377" />
+        <testcase name="test_vector_aggregate_disabled_reports_actionable_error" classname="pg_trickle::e2e_pgvector_tests" timestamp="2027-01-02T13:42:26.480+00:00" time="10.377" />
+        <testcase name="test_vector_aggregate_immediate_uses_analyzed_type" classname="pg_trickle::e2e_pgvector_tests" timestamp="2027-01-02T13:42:31.621+00:00" time="5.360" />
+        <testcase name="test_vector_aggregate_cte_alias_and_group_key_changes" classname="pg_trickle::e2e_pgvector_tests" timestamp="2027-01-02T13:42:26.404+00:00" time="10.691" />
+        <testcase name="test_vector_aggregate_mode_change_uses_saved_path_and_admission_setting" classname="pg_trickle::e2e_pgvector_tests" timestamp="2027-01-02T13:42:36.857+00:00" time="5.201" />
+        <testcase name="test_vector_aggregate_join_uses_each_bound_dimension" classname="pg_trickle::e2e_pgvector_tests" timestamp="2027-01-02T13:42:31.796+00:00" time="10.484" />
+        <testcase name="test_vector_aggregate_nonpublic_extension_schema" classname="pg_trickle::e2e_pgvector_tests" timestamp="2027-01-02T13:42:36.981+00:00" time="10.438" />
+        <testcase name="test_vector_aggregate_normalized_expression_keeps_unknown_dimension" classname="pg_trickle::e2e_pgvector_tests" timestamp="2027-01-02T13:42:37.095+00:00" time="10.458" />
+        <testcase name="test_vector_avg_shard_additive_correctness" classname="pg_trickle::e2e_pgvector_tests" timestamp="2027-01-02T13:42:47.419+00:00" time="5.318" />
+        <testcase name="test_vector_aggregate_unknown_dimensions_rejects_mixed_input_without_data_loss" classname="pg_trickle::e2e_pgvector_tests" timestamp="2027-01-02T13:42:42.280+00:00" time="10.475" />
+        <testcase name="test_vector_aggregate_qualified_join_uses_argument_type" classname="pg_trickle::e2e_pgvector_tests" timestamp="2027-01-02T13:42:42.058+00:00" time="10.949" />
+        <testcase name="test_vector_diagnostics_catalog_visibility_and_index_metadata" classname="pg_trickle::e2e_pgvector_tests" timestamp="2027-01-02T13:42:52.755+00:00" time="5.212" />
+        <testcase name="test_vector_centroid_rescan_preserves_join_multiplicity_and_rollback" classname="pg_trickle::e2e_pgvector_tests" timestamp="2027-01-02T13:42:52.736+00:00" time="5.543" />
+        <testcase name="test_vector_centroid_rescan_matches_native_avg_under_sustained_churn" classname="pg_trickle::e2e_pgvector_tests" timestamp="2027-01-02T13:42:47.554+00:00" time="11.795" />
+        <testcase name="test_vector_diagnostics_idle_is_catalog_only_and_hides_query_vector" classname="pg_trickle::e2e_pgvector_tests" timestamp="2027-01-02T13:42:53.007+00:00" time="9.776" />
+        <testcase name="test_vector_diagnostics_reports_partition_leaf_indexes" classname="pg_trickle::e2e_pgvector_tests" timestamp="2027-01-02T13:42:57.968+00:00" time="5.000" />
+        <testcase name="test_vector_downstream_preserves_half_and_sparse_values" classname="pg_trickle::e2e_pgvector_tests" timestamp="2027-01-02T13:42:58.279+00:00" time="9.778" />
+        <testcase name="test_vector_downstream_preserves_signed_zero_changes" classname="pg_trickle::e2e_pgvector_tests" timestamp="2027-01-02T13:42:59.349+00:00" time="8.749" />
+        <testcase name="test_vector_downstream_uses_relocated_extension_schema" classname="pg_trickle::e2e_pgvector_tests" timestamp="2027-01-02T13:43:02.783+00:00" time="10.497" />
+        <testcase name="test_vector_index_expectation_reports_configuration_and_visibility" classname="pg_trickle::e2e_pgvector_tests" timestamp="2027-01-02T13:43:02.969+00:00" time="10.433" />
+        <testcase name="test_vector_post_refresh_action_reindex_if_drift" classname="pg_trickle::e2e_pgvector_tests" timestamp="2027-01-02T13:43:08.057+00:00" time="5.474" />
+        <testcase name="test_vector_projection_retains_typmod_for_direct_ann_index" classname="pg_trickle::e2e_pgvector_tests" timestamp="2027-01-02T13:43:08.098+00:00" time="10.175" />
+        <testcase name="test_vector_status_view_accuracy_and_reset" classname="pg_trickle::e2e_pgvector_tests" timestamp="2027-01-02T13:43:13.280+00:00" time="5.141" />
+        <testcase name="test_wide_vectors_refresh_without_oversized_covering_index" classname="pg_trickle::e2e_pgvector_tests" timestamp="2027-01-02T13:43:13.531+00:00" time="10.230" />
+        <testcase name="test_wide_join_exact_signed_multiset_fast_path_and_fail_closed_repair" classname="pg_trickle::e2e_pgvector_tests" timestamp="2027-01-02T13:43:13.402+00:00" time="10.424" />
+    </testsuite>
+    <testsuite name="[0001:shard-2-parallel] pg_trickle::e2e_pg_mdm_compiler_v9_tests" tests="2" skipped="0" errors="0" failures="0">
+        <testcase name="test_graph_using_composite_keys_preserve_differential_rows" classname="pg_trickle::e2e_pg_mdm_compiler_v9_tests" timestamp="2027-01-02T13:38:12.459+00:00" time="19.188" />
+        <testcase name="test_pg_mdm_compiler_v9_bootstrap_and_mutations_match_full_without_fallback" classname="pg_trickle::e2e_pg_mdm_compiler_v9_tests" timestamp="2027-01-02T13:38:12.609+00:00" time="37.480" />
+    </testsuite>
+    <testsuite name="[0001:shard-2-parallel] pg_trickle::e2e_preflight_tests" tests="9" skipped="0" errors="0" failures="0">
+        <testcase name="test_preflight_check_entries_have_ok_and_detail" classname="pg_trickle::e2e_preflight_tests" timestamp="2027-01-02T13:43:18.274+00:00" time="10.370" />
+        <testcase name="test_preflight_has_all_check_keys" classname="pg_trickle::e2e_preflight_tests" timestamp="2027-01-02T13:43:18.421+00:00" time="10.344" />
+        <testcase name="test_preflight_replication_slots_check_present" classname="pg_trickle::e2e_preflight_tests" timestamp="2027-01-02T13:43:23.761+00:00" time="5.065" />
+        <testcase name="test_preflight_returns_non_null_json" classname="pg_trickle::e2e_preflight_tests" timestamp="2027-01-02T13:43:23.826+00:00" time="10.012" />
+        <testcase name="test_preflight_ring_overflow_count_is_non_negative" classname="pg_trickle::e2e_preflight_tests" timestamp="2027-01-02T13:43:28.645+00:00" time="5.308" />
+        <testcase name="test_preflight_wal_level_check_present" classname="pg_trickle::e2e_preflight_tests" timestamp="2027-01-02T13:43:28.765+00:00" time="10.435" />
+        <testcase name="test_worker_pool_status_has_citus_failure_total" classname="pg_trickle::e2e_preflight_tests" timestamp="2027-01-02T13:43:28.827+00:00" time="10.475" />
+        <testcase name="test_worker_pool_status_has_idle_workers" classname="pg_trickle::e2e_preflight_tests" timestamp="2027-01-02T13:43:33.839+00:00" time="5.521" />
+        <testcase name="test_worker_pool_status_has_ring_overflow_count" classname="pg_trickle::e2e_preflight_tests" timestamp="2027-01-02T13:43:33.953+00:00" time="10.407" />
+    </testsuite>
+    <testsuite name="[0001:shard-2-parallel] pg_trickle::e2e_property_zset_tests" tests="4" skipped="0" errors="0" failures="0">
+        <testcase name="test_prop_zset_id_cancellation" classname="pg_trickle::e2e_property_zset_tests" timestamp="2027-01-02T13:43:39.302+00:00" time="21.391" />
+        <testcase name="test_prop_zset_multi_update_coalesce" classname="pg_trickle::e2e_property_zset_tests" timestamp="2027-01-02T13:43:39.360+00:00" time="26.191" />
+        <testcase name="test_prop_zset_fanin_three_source_join" classname="pg_trickle::e2e_property_zset_tests" timestamp="2027-01-02T13:43:39.201+00:00" time="27.076" />
+        <testcase name="test_prop_zset_weight_storm" classname="pg_trickle::e2e_property_zset_tests" timestamp="2027-01-02T13:43:44.361+00:00" time="26.567" />
+    </testsuite>
+    <testsuite name="[0001:shard-2-parallel] pg_trickle::e2e_repair_tests" tests="12" skipped="0" errors="0" failures="0">
+        <testcase name="test_immediate_repair_and_reinitialize_restore_ivm_without_cdc" classname="pg_trickle::e2e_repair_tests" timestamp="2027-01-02T13:44:00.693+00:00" time="10.023" />
+        <testcase name="test_immediate_repair_preserves_shared_deferred_cdc" classname="pg_trickle::e2e_repair_tests" timestamp="2027-01-02T13:44:05.551+00:00" time="5.256" />
+        <testcase name="test_immediate_resume_rebuilds_without_cdc_buffer" classname="pg_trickle::e2e_repair_tests" timestamp="2027-01-02T13:44:06.276+00:00" time="9.073" />
+        <testcase name="test_ivm_documented_cascade_recovery_restores_results" classname="pg_trickle::e2e_repair_tests" timestamp="2027-01-02T13:44:10.717+00:00" time="5.062" />
+        <testcase name="test_repair_disabled_combined_row_trigger_restores_capture" classname="pg_trickle::e2e_repair_tests" timestamp="2027-01-02T13:44:10.807+00:00" time="9.976" />
+        <testcase name="test_repair_missing_statement_update_trigger_restores_capture" classname="pg_trickle::e2e_repair_tests" timestamp="2027-01-02T13:44:10.928+00:00" time="10.000" />
+        <testcase name="test_repair_preserves_shared_consumer_pending_changes" classname="pg_trickle::e2e_repair_tests" timestamp="2027-01-02T13:44:15.350+00:00" time="5.746" />
+        <testcase name="test_repair_stream_table_nonexistent_raises_error" classname="pg_trickle::e2e_repair_tests" timestamp="2027-01-02T13:44:20.783+00:00" time="4.953" />
+        <testcase name="test_repair_stream_table_data_correct_after_refresh" classname="pg_trickle::e2e_repair_tests" timestamp="2027-01-02T13:44:15.779+00:00" time="10.035" />
+        <testcase name="test_repair_stream_table_qualified_name" classname="pg_trickle::e2e_repair_tests" timestamp="2027-01-02T13:44:20.928+00:00" time="10.171" />
+        <testcase name="test_repair_stream_table_resets_error_state" classname="pg_trickle::e2e_repair_tests" timestamp="2027-01-02T13:44:21.096+00:00" time="10.056" />
+        <testcase name="test_repair_stream_table_resets_frontier" classname="pg_trickle::e2e_repair_tests" timestamp="2027-01-02T13:44:25.736+00:00" time="10.426" />
+    </testsuite>
+    <testsuite name="[0001:shard-2-parallel] pg_trickle::e2e_safety_tests" tests="3" skipped="0" errors="0" failures="0">
+        <testcase name="test_scheduler_continues_after_permission_error" classname="pg_trickle::e2e_safety_tests" timestamp="2027-01-02T13:44:25.814+00:00" time="3.999" />
+        <testcase name="test_scheduler_isolates_failing_st_from_healthy_st" classname="pg_trickle::e2e_safety_tests" timestamp="2027-01-02T13:44:29.814+00:00" time="3.949" />
+        <testcase name="test_shared_database_isolation_guards_and_failure_cleanup" classname="pg_trickle::e2e_safety_tests" timestamp="2027-01-02T13:44:31.099+00:00" time="15.762" />
+    </testsuite>
+    <testsuite name="[0001:shard-2-parallel] pg_trickle::e2e_snapshot_consistency_tests" tests="9" skipped="0" errors="0" failures="0">
+        <testcase name="test_cross_source_atomic_diamond_snapshot" classname="pg_trickle::e2e_snapshot_consistency_tests" timestamp="2027-01-02T13:44:31.152+00:00" time="10.396" />
+        <testcase name="test_cross_source_diamond_convergence" classname="pg_trickle::e2e_snapshot_consistency_tests" timestamp="2027-01-02T13:44:33.763+00:00" time="7.924" />
+        <testcase name="test_cross_source_interleaved_mutations_converge" classname="pg_trickle::e2e_snapshot_consistency_tests" timestamp="2027-01-02T13:44:36.162+00:00" time="11.849" />
+        <testcase name="test_snapshot_restore_after_cdc_cleanup_reinitializes_from_sources" classname="pg_trickle::e2e_snapshot_consistency_tests" timestamp="2027-01-02T13:44:46.861+00:00" time="5.240" />
+        <testcase name="test_cross_source_two_st_overlapping_sources" classname="pg_trickle::e2e_snapshot_consistency_tests" timestamp="2027-01-02T13:44:41.687+00:00" time="10.487" />
+        <testcase name="test_cross_source_multi_round_no_drift" classname="pg_trickle::e2e_snapshot_consistency_tests" timestamp="2027-01-02T13:44:41.548+00:00" time="11.090" />
+        <testcase name="test_snapshot_restore_immediate_rejects_rewind_without_mutating_state" classname="pg_trickle::e2e_snapshot_consistency_tests" timestamp="2027-01-02T13:44:52.102+00:00" time="4.885" />
+        <testcase name="test_snapshot_restore_behind_frontier_with_retained_cdc_reinitializes" classname="pg_trickle::e2e_snapshot_consistency_tests" timestamp="2027-01-02T13:44:48.011+00:00" time="10.000" />
+        <testcase name="test_snapshot_restore_same_frontier_preserves_join_baseline_and_downstream" classname="pg_trickle::e2e_snapshot_consistency_tests" timestamp="2027-01-02T13:44:52.174+00:00" time="15.102" />
+    </testsuite>
+    <testsuite name="[0001:shard-2-parallel] pg_trickle::e2e_upgrade_tests" tests="16" skipped="0" errors="0" failures="0">
+        <testcase name="test_upgrade_catalog_indexes_present" classname="pg_trickle::e2e_upgrade_tests" timestamp="2027-01-02T13:44:52.638+00:00" time="9.621" />
+        <testcase name="test_upgrade_catalog_schema_stability" classname="pg_trickle::e2e_upgrade_tests" timestamp="2027-01-02T13:44:56.987+00:00" time="5.816" />
+        <testcase name="test_upgrade_drop_recreate_roundtrip" classname="pg_trickle::e2e_upgrade_tests" timestamp="2027-01-02T13:45:02.260+00:00" time="3.039" />
+        <testcase name="test_upgrade_event_triggers_installed" classname="pg_trickle::e2e_upgrade_tests" timestamp="2027-01-02T13:45:02.803+00:00" time="4.532" />
+        <testcase name="test_upgrade_dependencies_schema_stability" classname="pg_trickle::e2e_upgrade_tests" timestamp="2027-01-02T13:44:58.012+00:00" time="9.337" />
+        <testcase name="test_upgrade_extension_version_consistency" classname="pg_trickle::e2e_upgrade_tests" timestamp="2027-01-02T13:45:05.299+00:00" time="7.032" />
+        <testcase name="test_upgrade_migration_era_catalog_tables_and_config_dump_policy_present" classname="pg_trickle::e2e_upgrade_tests" timestamp="2027-01-02T13:45:07.277+00:00" time="5.129" />
+        <testcase name="test_upgrade_monitoring_views_present" classname="pg_trickle::e2e_upgrade_tests" timestamp="2027-01-02T13:45:07.336+00:00" time="10.207" />
+        <testcase name="test_upgrade_rebuild_row_id_indexes_migration_and_safety" classname="pg_trickle::e2e_upgrade_tests" timestamp="2027-01-02T13:45:07.348+00:00" time="11.446" />
+        <testcase name="test_upgrade_refresh_history_fk_cascade" classname="pg_trickle::e2e_upgrade_tests" timestamp="2027-01-02T13:45:12.332+00:00" time="10.587" />
+        <testcase name="test_upgrade_schema_version_table_present" classname="pg_trickle::e2e_upgrade_tests" timestamp="2027-01-02T13:45:12.405+00:00" time="10.536" />
+        <testcase name="test_upgrade_v019_catalog_indexes_present" classname="pg_trickle::e2e_upgrade_tests" timestamp="2027-01-02T13:45:17.542+00:00" time="5.469" />
+        <testcase name="test_upgrade_v078_catalog_additions" classname="pg_trickle::e2e_upgrade_tests" timestamp="2027-01-02T13:45:18.795+00:00" time="9.162" />
+        <testcase name="test_upgrade_v079_new_functions" classname="pg_trickle::e2e_upgrade_tests" timestamp="2027-01-02T13:45:22.919+00:00" time="5.097" />
+        <testcase name="test_upgrade_v080_metrics_summary_columns" classname="pg_trickle::e2e_upgrade_tests" timestamp="2027-01-02T13:45:22.942+00:00" time="10.180" />
+        <testcase name="test_upgrade_v090_catalog_additions" classname="pg_trickle::e2e_upgrade_tests" timestamp="2027-01-02T13:45:23.012+00:00" time="10.265" />
+    </testsuite>
+    <testsuite name="[0001:shard-2-parallel] pg_trickle::e2e_v043_tests" tests="15" skipped="0" errors="0" failures="0">
+        <testcase name="test_explain_stream_table_without_history_privilege" classname="pg_trickle::e2e_v043_tests" timestamp="2027-01-02T13:45:27.957+00:00" time="10.423" />
+        <testcase name="test_t_a44_10_aggregate_correctness_with_update" classname="pg_trickle::e2e_v043_tests" timestamp="2027-01-02T13:45:28.016+00:00" time="10.575" />
+        <testcase name="test_t_a44_10_changed_cols_bitmask_correctness" classname="pg_trickle::e2e_v043_tests" timestamp="2027-01-02T13:45:33.123+00:00" time="10.560" />
+        <testcase name="test_t_a44_10_delete_correctness" classname="pg_trickle::e2e_v043_tests" timestamp="2027-01-02T13:45:33.277+00:00" time="10.482" />
+        <testcase name="test_t_a44_10_insert_update_delete_net_zero" classname="pg_trickle::e2e_v043_tests" timestamp="2027-01-02T13:45:38.381+00:00" time="10.529" />
+        <testcase name="test_t_a44_10_net_effect_idempotency" classname="pg_trickle::e2e_v043_tests" timestamp="2027-01-02T13:45:38.591+00:00" time="10.444" />
+        <testcase name="test_t_a44_1_deep_join_l0_scan_threshold_guc_settable" classname="pg_trickle::e2e_v043_tests" timestamp="2027-01-02T13:45:43.759+00:00" time="10.506" />
+        <testcase name="test_t_a44_1_part3_max_scan_count_guc_settable" classname="pg_trickle::e2e_v043_tests" timestamp="2027-01-02T13:45:48.910+00:00" time="5.418" />
+        <testcase name="test_t_a44_10_update_correctness" classname="pg_trickle::e2e_v043_tests" timestamp="2027-01-02T13:45:43.682+00:00" time="10.709" />
+        <testcase name="test_t_a44_1_wal_max_changes_per_poll_guc_settable" classname="pg_trickle::e2e_v043_tests" timestamp="2027-01-02T13:45:49.035+00:00" time="10.235" />
+        <testcase name="test_t_a44_2_sum_case_incremental_correctness" classname="pg_trickle::e2e_v043_tests" timestamp="2027-01-02T13:45:54.265+00:00" time="5.255" />
+        <testcase name="test_t_a44_3_explain_stream_table_includes_plan_info" classname="pg_trickle::e2e_v043_tests" timestamp="2027-01-02T13:45:54.328+00:00" time="10.146" />
+        <testcase name="test_t_a44_3_explain_stream_table_returns_result" classname="pg_trickle::e2e_v043_tests" timestamp="2027-01-02T13:45:54.392+00:00" time="10.128" />
+        <testcase name="test_t_a44_4_wal_source_status_schema" classname="pg_trickle::e2e_v043_tests" timestamp="2027-01-02T13:45:59.520+00:00" time="10.086" />
+        <testcase name="test_t_a44_4_wal_source_status_returns_rows" classname="pg_trickle::e2e_v043_tests" timestamp="2027-01-02T13:45:59.270+00:00" time="10.349" />
+    </testsuite>
+    <testsuite name="[0001:shard-2-parallel] pg_trickle::e2e_v077_tests" tests="5" skipped="0" errors="0" failures="0">
+        <testcase name="test_d2_nested_savepoints_full_rollback_no_ghost_rows" classname="pg_trickle::e2e_v077_tests" timestamp="2027-01-02T13:46:09.607+00:00" time="5.625" />
+        <testcase name="test_d1_shared_source_two_consumers_no_row_loss" classname="pg_trickle::e2e_v077_tests" timestamp="2027-01-02T13:46:04.520+00:00" time="10.842" />
+        <testcase name="test_d1_multi_cycle_cleanup_preserves_slow_consumer_rows" classname="pg_trickle::e2e_v077_tests" timestamp="2027-01-02T13:46:04.474+00:00" time="10.960" />
+        <testcase name="test_d2_partial_savepoint_rollback_committed_rows_visible" classname="pg_trickle::e2e_v077_tests" timestamp="2027-01-02T13:46:09.619+00:00" time="10.544" />
+        <testcase name="test_d2_savepoint_rollback_no_ghost_rows" classname="pg_trickle::e2e_v077_tests" timestamp="2027-01-02T13:46:15.232+00:00" time="5.005" />
+    </testsuite>
+    <testsuite name="[0001:shard-2-parallel] pg_trickle::e2e_v08712_publication_security_tests" tests="8" skipped="0" errors="0" failures="0">
+        <testcase name="test_v08712_bulk_drop_prevalidates_all_bindings_before_mutation" classname="pg_trickle::e2e_v08712_publication_security_tests" timestamp="2027-01-02T13:46:15.362+00:00" time="5.074" />
+        <testcase name="test_v08712_publication_binding_catalog_shape_is_compatible" classname="pg_trickle::e2e_v08712_publication_security_tests" timestamp="2027-01-02T13:46:15.434+00:00" time="9.747" />
+        <testcase name="test_v08712_publication_functions_pin_definer_boundary" classname="pg_trickle::e2e_v08712_publication_security_tests" timestamp="2027-01-02T13:46:20.162+00:00" time="5.082" />
+        <testcase name="test_v08712_publication_requires_database_create_and_leaves_no_partial_state" classname="pg_trickle::e2e_v08712_publication_security_tests" timestamp="2027-01-02T13:46:20.237+00:00" time="5.142" />
+        <testcase name="test_v08712_publication_uses_caller_privileges_and_owner" classname="pg_trickle::e2e_v08712_publication_security_tests" timestamp="2027-01-02T13:46:20.436+00:00" time="9.894" />
+        <testcase name="test_v08712_renamed_publication_is_not_dropped_by_name" classname="pg_trickle::e2e_v08712_publication_security_tests" timestamp="2027-01-02T13:46:25.181+00:00" time="5.221" />
+        <testcase name="test_v08712_same_name_recreation_is_not_dropped" classname="pg_trickle::e2e_v08712_publication_security_tests" timestamp="2027-01-02T13:46:25.245+00:00" time="10.427" />
+        <testcase name="test_v08712_stream_drop_and_repair_reject_stale_binding" classname="pg_trickle::e2e_v08712_publication_security_tests" timestamp="2027-01-02T13:46:25.379+00:00" time="10.362" />
+    </testsuite>
+    <testsuite name="[0001:shard-2-parallel] pg_trickle::e2e_v098_stability_tests" tests="2" skipped="0" errors="0" failures="0">
+        <testcase name="test_v103_wal_admission_is_receipt_backed" classname="pg_trickle::e2e_v098_stability_tests" timestamp="2027-01-02T13:46:30.332+00:00" time="5.471" />
+        <testcase name="test_v104_integration_capabilities_are_stable" classname="pg_trickle::e2e_v098_stability_tests" timestamp="2027-01-02T13:46:30.402+00:00" time="10.188" />
+    </testsuite>
+    <testsuite name="[0001:shard-2-parallel] pg_trickle::e2e_v100_graph_tests" tests="1" skipped="0" errors="0" failures="0">
+        <testcase name="test_v104_graph_v1_is_stable_by_default" classname="pg_trickle::e2e_v100_graph_tests" timestamp="2027-01-02T13:46:35.672+00:00" time="5.036" />
+    </testsuite>
+    <testsuite name="[0001:shard-2-parallel] pg_trickle::e2e_v104_conformance_tests" tests="15" skipped="0" errors="0" failures="0">
+        <testcase name="test_graph_endpoint_locks_registered_buffers_partitions_and_upstream_storage" classname="pg_trickle::e2e_v104_conformance_tests" timestamp="2027-01-02T13:46:35.803+00:00" time="10.295" />
+        <testcase name="test_graph_buffer_schema_checks_reject_wrong_type_and_nullable_identity" classname="pg_trickle::e2e_v104_conformance_tests" timestamp="2027-01-02T13:46:35.741+00:00" time="10.378" />
+        <testcase name="test_graph_no_data_reconciliation_repairs_stale_missing_and_surplus_rows" classname="pg_trickle::e2e_v104_conformance_tests" timestamp="2027-01-02T13:46:40.590+00:00" time="10.658" />
+        <testcase name="test_graph_reconciliation_preserves_duplicate_null_rows" classname="pg_trickle::e2e_v104_conformance_tests" timestamp="2027-01-02T13:46:40.708+00:00" time="10.620" />
+        <testcase name="test_graph_refresh_rechecks_volatility_without_output_schema_ddl" classname="pg_trickle::e2e_v104_conformance_tests" timestamp="2027-01-02T13:46:46.119+00:00" time="10.329" />
+        <testcase name="test_graph_refresh_propagates_same_pass_through_distinct_self_join" classname="pg_trickle::e2e_v104_conformance_tests" timestamp="2027-01-02T13:46:46.099+00:00" time="10.478" />
+        <testcase name="test_graph_small_delta_jit_scope_preserves_caller_setting_and_hint_opt_out" classname="pg_trickle::e2e_v104_conformance_tests" timestamp="2027-01-02T13:46:51.328+00:00" time="10.517" />
+        <testcase name="test_manual_refresh_nested_key_filter_prunes_unused_identity" classname="pg_trickle::e2e_v104_conformance_tests" timestamp="2027-01-02T13:46:56.448+00:00" time="5.421" />
+        <testcase name="test_graph_refresh_scopes_nested_join_snapshots_and_empty_stages" classname="pg_trickle::e2e_v104_conformance_tests" timestamp="2027-01-02T13:46:51.248+00:00" time="10.678" />
+        <testcase name="test_v104_capabilities_are_stable_by_default" classname="pg_trickle::e2e_v104_conformance_tests" timestamp="2027-01-02T13:47:01.845+00:00" time="4.881" />
+        <testcase name="test_v104_graph_reference_coordinator_commits_publication" classname="pg_trickle::e2e_v104_conformance_tests" timestamp="2027-01-02T13:47:01.926+00:00" time="10.514" />
+        <testcase name="test_v104_delta_reference_consumer_reads_and_acknowledges" classname="pg_trickle::e2e_v104_conformance_tests" timestamp="2027-01-02T13:47:01.869+00:00" time="10.671" />
+        <testcase name="test_v104_graph_source_owner_can_delegate_coordinator" classname="pg_trickle::e2e_v104_conformance_tests" timestamp="2027-01-02T13:47:06.727+00:00" time="5.988" />
+        <testcase name="test_refresh_source_commit_timestamp_tracks_base_and_stream_dependencies" classname="pg_trickle::e2e_v104_conformance_tests" timestamp="2027-01-02T13:46:56.577+00:00" time="17.991" />
+        <testcase name="test_v106_graph_refresh_propagates_same_pass_with_active_consumer" classname="pg_trickle::e2e_v104_conformance_tests" timestamp="2027-01-02T13:47:12.440+00:00" time="5.786" />
+    </testsuite>
+    <testsuite name="[0001:shard-2-parallel] pg_trickle::e2e_window_state_recovery_tests" tests="1" skipped="0" errors="0" failures="0">
+        <testcase name="test_window_state_and_frontier_survive_restart_then_differential_converges" classname="pg_trickle::e2e_window_state_recovery_tests" timestamp="2027-01-02T13:47:12.715+00:00" time="3.154" />
+    </testsuite>
+    <testsuite name="[0001:shard-2-parallel] pg_trickle::e2e_v107_operator_route_tests" tests="1" skipped="0" errors="0" failures="0">
+        <testcase name="test_v107_operator_route_preserves_captured_changes" classname="pg_trickle::e2e_v107_operator_route_tests" timestamp="2027-01-02T13:47:12.542+00:00" time="5.847" />
+    </testsuite>
+    <testsuite name="[0002:shard-2-isolated-e2e_bgworker_tests] pg_trickle::e2e_bgworker_tests" tests="19" skipped="0" errors="0" failures="0">
+        <testcase name="test_auto_refresh_differential_mode" classname="pg_trickle::e2e_bgworker_tests" timestamp="2027-01-02T13:47:24.911+00:00" time="5.694" />
+        <testcase name="test_auto_refresh_differential_with_cdc" classname="pg_trickle::e2e_bgworker_tests" timestamp="2027-01-02T13:47:30.605+00:00" time="4.910" />
+        <testcase name="test_auto_refresh_updates_catalog_metadata" classname="pg_trickle::e2e_bgworker_tests" timestamp="2027-01-02T13:47:35.516+00:00" time="5.502" />
+        <testcase name="test_auto_refresh_within_schedule" classname="pg_trickle::e2e_bgworker_tests" timestamp="2027-01-02T13:47:41.017+00:00" time="4.821" />
+        <testcase name="test_backpressure_alert_preserves_consecutive_cycle_contract" classname="pg_trickle::e2e_bgworker_tests" timestamp="2027-01-02T13:47:45.839+00:00" time="7.796" />
+        <testcase name="test_extension_loads_with_shared_preload" classname="pg_trickle::e2e_bgworker_tests" timestamp="2027-01-02T13:47:53.634+00:00" time="3.017" />
+        <testcase name="test_gucs_can_be_altered" classname="pg_trickle::e2e_bgworker_tests" timestamp="2027-01-02T13:47:56.651+00:00" time="4.213" />
+        <testcase name="test_gucs_registered" classname="pg_trickle::e2e_bgworker_tests" timestamp="2027-01-02T13:48:00.864+00:00" time="3.072" />
+        <testcase name="test_pool_worker_does_not_run_while_disabled" classname="pg_trickle::e2e_bgworker_tests" timestamp="2027-01-02T13:48:03.937+00:00" time="7.192" />
+        <testcase name="test_refresh_worker_sigterm_interrupts_spi_and_recovers" classname="pg_trickle::e2e_bgworker_tests" timestamp="2027-01-02T13:48:11.129+00:00" time="5.698" />
+        <testcase name="test_scheduler_backfills_cost_model_and_scans_buffer_guard_while_locked_full_active" classname="pg_trickle::e2e_bgworker_tests" timestamp="2027-01-02T13:48:16.828+00:00" time="9.169" />
+        <testcase name="test_scheduler_defers_pending_slot_retirement_and_progresses_while_locked_full_active" classname="pg_trickle::e2e_bgworker_tests" timestamp="2027-01-02T13:48:25.997+00:00" time="6.834" />
+        <testcase name="test_scheduler_eligibility_state_change_and_groups" classname="pg_trickle::e2e_bgworker_tests" timestamp="2027-01-02T13:48:32.831+00:00" time="8.119" />
+        <testcase name="test_scheduler_grouped_join_window_refreshes_differential" classname="pg_trickle::e2e_bgworker_tests" timestamp="2027-01-02T13:48:40.949+00:00" time="5.848" />
+        <testcase name="test_scheduler_idle_catalog_scaling_and_fresh_state" classname="pg_trickle::e2e_bgworker_tests" timestamp="2027-01-02T13:48:46.797+00:00" time="11.397" />
+        <testcase name="test_scheduler_progresses_and_settles_visibility_while_locked_full_active" classname="pg_trickle::e2e_bgworker_tests" timestamp="2027-01-02T13:48:58.194+00:00" time="4.705" />
+        <testcase name="test_scheduler_refreshes_multiple_healthy_sts" classname="pg_trickle::e2e_bgworker_tests" timestamp="2027-01-02T13:49:02.899+00:00" time="4.702" />
+        <testcase name="test_scheduler_sla_counts_each_settlement_once" classname="pg_trickle::e2e_bgworker_tests" timestamp="2027-01-02T13:49:07.602+00:00" time="6.299" />
+        <testcase name="test_scheduler_writes_refresh_history" classname="pg_trickle::e2e_bgworker_tests" timestamp="2027-01-02T13:49:13.900+00:00" time="4.784" />
+    </testsuite>
+    <testsuite name="[0003:shard-2-isolated-e2e_bootstrap_gating_tests] pg_trickle::e2e_bootstrap_gating_tests" tests="18" skipped="0" errors="0" failures="0">
+        <testcase name="test_bootstrap_gate_status_affected_stream_tables" classname="pg_trickle::e2e_bootstrap_gating_tests" timestamp="2027-01-02T13:49:22.620+00:00" time="3.609" />
+        <testcase name="test_bootstrap_gate_status_empty_by_default" classname="pg_trickle::e2e_bootstrap_gating_tests" timestamp="2027-01-02T13:49:26.229+00:00" time="2.781" />
+        <testcase name="test_bootstrap_gate_status_returns_expected_columns" classname="pg_trickle::e2e_bootstrap_gating_tests" timestamp="2027-01-02T13:49:29.010+00:00" time="2.760" />
+        <testcase name="test_bootstrap_gate_status_ungated_duration" classname="pg_trickle::e2e_bootstrap_gating_tests" timestamp="2027-01-02T13:49:31.770+00:00" time="2.828" />
+        <testcase name="test_gate_source_inserts_gate_record" classname="pg_trickle::e2e_bootstrap_gating_tests" timestamp="2027-01-02T13:49:34.598+00:00" time="2.748" />
+        <testcase name="test_gate_source_is_idempotent" classname="pg_trickle::e2e_bootstrap_gating_tests" timestamp="2027-01-02T13:49:37.346+00:00" time="2.755" />
+        <testcase name="test_gate_source_nonexistent_table_errors" classname="pg_trickle::e2e_bootstrap_gating_tests" timestamp="2027-01-02T13:49:40.101+00:00" time="2.744" />
+        <testcase name="test_idempotent_gate_preserves_state" classname="pg_trickle::e2e_bootstrap_gating_tests" timestamp="2027-01-02T13:49:42.844+00:00" time="2.767" />
+        <testcase name="test_idempotent_gate_refreshes_timestamp" classname="pg_trickle::e2e_bootstrap_gating_tests" timestamp="2027-01-02T13:49:45.611+00:00" time="2.800" />
+        <testcase name="test_manual_refresh_not_blocked_by_gate" classname="pg_trickle::e2e_bootstrap_gating_tests" timestamp="2027-01-02T13:49:48.412+00:00" time="2.935" />
+        <testcase name="test_manual_refresh_works_through_full_lifecycle" classname="pg_trickle::e2e_bootstrap_gating_tests" timestamp="2027-01-02T13:49:51.347+00:00" time="2.908" />
+        <testcase name="test_multiple_sources_gated" classname="pg_trickle::e2e_bootstrap_gating_tests" timestamp="2027-01-02T13:49:54.256+00:00" time="2.758" />
+        <testcase name="test_regate_after_ungate" classname="pg_trickle::e2e_bootstrap_gating_tests" timestamp="2027-01-02T13:49:57.014+00:00" time="2.784" />
+        <testcase name="test_regate_lifecycle_clears_ungated_at" classname="pg_trickle::e2e_bootstrap_gating_tests" timestamp="2027-01-02T13:49:59.798+00:00" time="2.769" />
+        <testcase name="test_scheduler_logs_skip_when_source_gated" classname="pg_trickle::e2e_bootstrap_gating_tests" timestamp="2027-01-02T13:50:02.567+00:00" time="6.291" />
+        <testcase name="test_source_gates_empty_by_default" classname="pg_trickle::e2e_bootstrap_gating_tests" timestamp="2027-01-02T13:50:08.858+00:00" time="2.775" />
+        <testcase name="test_source_gates_returns_gated_source" classname="pg_trickle::e2e_bootstrap_gating_tests" timestamp="2027-01-02T13:50:11.634+00:00" time="2.774" />
+        <testcase name="test_ungate_source_clears_gate" classname="pg_trickle::e2e_bootstrap_gating_tests" timestamp="2027-01-02T13:50:14.408+00:00" time="2.784" />
+    </testsuite>
+    <testsuite name="[0004:shard-2-isolated-e2e_dvm_strategy_tests] pg_trickle::e2e_dvm_strategy_tests" tests="7" skipped="0" errors="0" failures="0">
+        <testcase name="strategy::tests::all_variants_has_supported_combinations" classname="pg_trickle::e2e_dvm_strategy_tests" timestamp="2027-01-02T13:50:22.320+00:00" time="0.005" />
+        <testcase name="strategy::tests::cdc_mode_string_mappings_are_consistent" classname="pg_trickle::e2e_dvm_strategy_tests" timestamp="2027-01-02T13:50:22.325+00:00" time="0.005" />
+        <testcase name="strategy::tests::refresh_mode_string_mappings_are_consistent" classname="pg_trickle::e2e_dvm_strategy_tests" timestamp="2027-01-02T13:50:22.330+00:00" time="0.004" />
+        <testcase name="test_strategy_changed_data_trigger_wal_full_differential_witnessed" classname="pg_trickle::e2e_dvm_strategy_tests" timestamp="2027-01-02T13:50:22.334+00:00" time="13.342" />
+        <testcase name="test_strategy_route_witness_rejects_silent_fallback_and_empty_work" classname="pg_trickle::e2e_dvm_strategy_tests" timestamp="2027-01-02T13:50:35.677+00:00" time="0.005" />
+        <testcase name="test_v0876_strategy_variants_converge_for_corpus_cases" classname="pg_trickle::e2e_dvm_strategy_tests" timestamp="2027-01-02T13:50:35.682+00:00" time="3.890" />
+        <testcase name="test_v0876_transaction_barrier_and_statement_timeout_resource_boundary" classname="pg_trickle::e2e_dvm_strategy_tests" timestamp="2027-01-02T13:50:39.572+00:00" time="2.607" />
+    </testsuite>
+    <testsuite name="[0005:shard-2-isolated-e2e_mixed_mode_dag_tests] pg_trickle::e2e_mixed_mode_dag_tests" tests="5" skipped="0" errors="0" failures="0">
+        <testcase name="test_calculated_diff_leaf_auto_cascades_from_full_upstream" classname="pg_trickle::e2e_mixed_mode_dag_tests" timestamp="2027-01-02T13:50:46.143+00:00" time="6.434" />
+        <testcase name="test_diamond_convergence_cascades_while_other_branch_is_not_due" classname="pg_trickle::e2e_mixed_mode_dag_tests" timestamp="2027-01-02T13:50:52.577+00:00" time="5.476" />
+        <testcase name="test_diamond_convergence_cascades_with_one_active_branch" classname="pg_trickle::e2e_mixed_mode_dag_tests" timestamp="2027-01-02T13:50:58.054+00:00" time="6.079" />
+        <testcase name="test_mixed_immediate_leaf" classname="pg_trickle::e2e_mixed_mode_dag_tests" timestamp="2027-01-02T13:51:04.133+00:00" time="2.961" />
+        <testcase name="test_mixed_mode_alter_mid_pipeline" classname="pg_trickle::e2e_mixed_mode_dag_tests" timestamp="2027-01-02T13:51:07.094+00:00" time="3.015" />
+    </testsuite>
+    <testsuite name="[0006:shard-2-isolated-e2e_polling_baseline_tests] pg_trickle::e2e_polling_baseline_tests" tests="1" skipped="0" errors="0" failures="0">
+        <testcase name="test_polling_full_baseline_does_not_replay_materialized_changes" classname="pg_trickle::e2e_polling_baseline_tests" timestamp="2027-01-02T13:51:13.900+00:00" time="5.490" />
+    </testsuite>
+    <testsuite name="[0007:shard-2-isolated-e2e_scheduler_tests] pg_trickle::e2e_scheduler_tests" tests="38" skipped="0" errors="0" failures="0">
+        <testcase name="test_adaptive_workers_scales_up_when_long_refresh_blocks_unrelated_unit" classname="pg_trickle::e2e_scheduler_tests" timestamp="2027-01-02T13:51:24.123+00:00" time="20.405" />
+        <testcase name="test_cdc_hold_pause_preserves_dml_until_resume" classname="pg_trickle::e2e_scheduler_tests" timestamp="2027-01-02T13:51:44.528+00:00" time="5.523" />
+        <testcase name="test_manual_full_fallback_after_new_commit_does_not_replay" classname="pg_trickle::e2e_scheduler_tests" timestamp="2027-01-02T13:51:50.050+00:00" time="4.817" />
+        <testcase name="test_parallel_long_refresh_does_not_stall_unrelated_stream_table" classname="pg_trickle::e2e_scheduler_tests" timestamp="2027-01-02T13:51:54.867+00:00" time="18.300" />
+        <testcase name="test_pause_resume_scheduler_basic" classname="pg_trickle::e2e_scheduler_tests" timestamp="2027-01-02T13:52:13.168+00:00" time="4.667" />
+        <testcase name="test_pause_scheduler_drain_timeout" classname="pg_trickle::e2e_scheduler_tests" timestamp="2027-01-02T13:52:17.835+00:00" time="7.063" />
+        <testcase name="test_scheduled_reinitialize_arms_automatic_partition_retention" classname="pg_trickle::e2e_scheduler_tests" timestamp="2027-01-02T13:52:24.897+00:00" time="3.654" />
+        <testcase name="test_scheduler_balanced_refresh_does_not_dispatch_calculated_child" classname="pg_trickle::e2e_scheduler_tests" timestamp="2027-01-02T13:52:28.551+00:00" time="6.394" />
+        <testcase name="test_scheduler_clock_auto_cron_expires_without_writes" classname="pg_trickle::e2e_scheduler_tests" timestamp="2027-01-02T13:52:34.945+00:00" time="8.861" />
+        <testcase name="test_scheduler_clock_auto_duration_expires_without_writes" classname="pg_trickle::e2e_scheduler_tests" timestamp="2027-01-02T13:52:43.806+00:00" time="8.875" />
+        <testcase name="test_scheduler_clock_auto_interval_expires_without_writes" classname="pg_trickle::e2e_scheduler_tests" timestamp="2027-01-02T13:52:52.681+00:00" time="9.038" />
+        <testcase name="test_scheduler_clock_full_duration_expires_without_writes" classname="pg_trickle::e2e_scheduler_tests" timestamp="2027-01-02T13:53:01.719+00:00" time="8.890" />
+        <testcase name="test_scheduler_fallback_baseline_does_not_replay_upstream_changes" classname="pg_trickle::e2e_scheduler_tests" timestamp="2027-01-02T13:53:10.609+00:00" time="5.256" />
+        <testcase name="test_scheduler_fanout_deduplicates_buffer_scan" classname="pg_trickle::e2e_scheduler_tests" timestamp="2027-01-02T13:53:15.864+00:00" time="4.738" />
+        <testcase name="test_scheduler_fanout_shared_matview_changes_refresh_both_consumers" classname="pg_trickle::e2e_scheduler_tests" timestamp="2027-01-02T13:53:20.603+00:00" time="6.445" />
+        <testcase name="test_scheduler_full_baseline_does_not_replay_upstream_changes" classname="pg_trickle::e2e_scheduler_tests" timestamp="2027-01-02T13:53:27.047+00:00" time="5.053" />
+        <testcase name="test_scheduler_full_fallback_after_blocked_writer_does_not_replay" classname="pg_trickle::e2e_scheduler_tests" timestamp="2027-01-02T13:53:32.101+00:00" time="4.240" />
+        <testcase name="test_scheduler_fused_chain_equal_and_longer_consumer_schedules" classname="pg_trickle::e2e_scheduler_tests" timestamp="2027-01-02T13:53:36.341+00:00" time="6.435" />
+        <testcase name="test_scheduler_fused_chain_preserves_backlog_and_frontier" classname="pg_trickle::e2e_scheduler_tests" timestamp="2027-01-02T13:53:42.776+00:00" time="8.037" />
+        <testcase name="test_scheduler_fused_chain_rescans_use_complete_bounded_history" classname="pg_trickle::e2e_scheduler_tests" timestamp="2027-01-02T13:53:50.813+00:00" time="8.104" />
+        <testcase name="test_scheduler_fused_chain_same_job_propagation_calculated_consumer" classname="pg_trickle::e2e_scheduler_tests" timestamp="2027-01-02T13:53:58.917+00:00" time="6.712" />
+        <testcase name="test_scheduler_fused_chain_shorter_consumer_preserves_producer_schedule" classname="pg_trickle::e2e_scheduler_tests" timestamp="2027-01-02T13:54:05.630+00:00" time="8.697" />
+        <testcase name="test_scheduler_idle_polling_clients_do_not_trigger_load_shedding" classname="pg_trickle::e2e_scheduler_tests" timestamp="2027-01-02T13:54:14.326+00:00" time="9.951" />
+        <testcase name="test_scheduler_inline_full_refresh_insert_error_rolls_back_partial_refresh" classname="pg_trickle::e2e_scheduler_tests" timestamp="2027-01-02T13:54:24.278+00:00" time="5.080" />
+        <testcase name="test_scheduler_inline_full_refresh_lock_timeout_does_not_crash_server" classname="pg_trickle::e2e_scheduler_tests" timestamp="2027-01-02T13:54:29.358+00:00" time="5.928" />
+        <testcase name="test_scheduler_legacy_cte_fusion_setting_preserves_cdc" classname="pg_trickle::e2e_scheduler_tests" timestamp="2027-01-02T13:54:35.287+00:00" time="7.969" />
+        <testcase name="test_scheduler_missing_frontier_baseline_does_not_replay_upstream_changes" classname="pg_trickle::e2e_scheduler_tests" timestamp="2027-01-02T13:54:43.255+00:00" time="4.884" />
+        <testcase name="test_scheduler_nonfanout_snapshot_poll_failure_isolated" classname="pg_trickle::e2e_scheduler_tests" timestamp="2027-01-02T13:54:48.139+00:00" time="6.464" />
+        <testcase name="test_scheduler_paused_atomic_member_stays_stale_until_resume" classname="pg_trickle::e2e_scheduler_tests" timestamp="2027-01-02T13:54:54.603+00:00" time="10.753" />
+        <testcase name="test_scheduler_prunes_expired_jobs_during_runtime" classname="pg_trickle::e2e_scheduler_tests" timestamp="2027-01-02T13:55:05.356+00:00" time="3.495" />
+        <testcase name="test_scheduler_records_and_cleans_up_effective_full_fallback" classname="pg_trickle::e2e_scheduler_tests" timestamp="2027-01-02T13:55:08.852+00:00" time="5.761" />
+        <testcase name="test_scheduler_reinitialize_after_blocked_writer_does_not_replay" classname="pg_trickle::e2e_scheduler_tests" timestamp="2027-01-02T13:55:14.613+00:00" time="4.118" />
+        <testcase name="test_scheduler_reinitialize_baseline_does_not_replay_upstream_changes" classname="pg_trickle::e2e_scheduler_tests" timestamp="2027-01-02T13:55:18.731+00:00" time="4.833" />
+        <testcase name="test_scheduler_reinitialize_partitioned_multistatement_writer_exact" classname="pg_trickle::e2e_scheduler_tests" timestamp="2027-01-02T13:55:23.564+00:00" time="4.084" />
+        <testcase name="test_scheduler_reinitializes_non_superuser_view_without_crash_loop" classname="pg_trickle::e2e_scheduler_tests" timestamp="2027-01-02T13:55:27.648+00:00" time="3.943" />
+        <testcase name="test_scheduler_reinitializes_on_inner_nested_view_replace" classname="pg_trickle::e2e_scheduler_tests" timestamp="2027-01-02T13:55:31.591+00:00" time="9.998" />
+        <testcase name="test_scheduler_retries_full_when_upstream_is_locked" classname="pg_trickle::e2e_scheduler_tests" timestamp="2027-01-02T13:55:41.589+00:00" time="5.023" />
+        <testcase name="test_scheduler_unchanged_upstream_baseline_preserves_counts" classname="pg_trickle::e2e_scheduler_tests" timestamp="2027-01-02T13:55:46.612+00:00" time="4.718" />
+    </testsuite>
+    <testsuite name="[0008:shard-2-isolated-e2e_shadow_full_tests] pg_trickle::e2e_shadow_full_tests" tests="3" skipped="0" errors="0" failures="0">
+        <testcase name="test_shadow_full_v109_containment_blocks_execution_across_interfaces" classname="pg_trickle::e2e_shadow_full_tests" timestamp="2027-01-02T13:55:55.870+00:00" time="9.143" />
+        <testcase name="test_shadow_full_v109_persisted_state_recovery_and_reaper_isolation" classname="pg_trickle::e2e_shadow_full_tests" timestamp="2027-01-02T13:56:05.014+00:00" time="7.948" />
+        <testcase name="test_shared_downstream_publication_rejects_rewrite_rules_on_full_and_differential" classname="pg_trickle::e2e_shadow_full_tests" timestamp="2027-01-02T13:56:12.962+00:00" time="3.243" />
+    </testsuite>
+    <testsuite name="[0009:shard-2-isolated-e2e_shadow_lifecycle_tests] pg_trickle::e2e_shadow_lifecycle_tests" tests="7" skipped="0" errors="0" failures="0">
+        <testcase name="test_shadow_lifecycle_cancel_shadow_refresh_api_and_authorization" classname="pg_trickle::e2e_shadow_lifecycle_tests" timestamp="2027-01-02T13:56:20.720+00:00" time="4.711" />
+        <testcase name="test_shadow_lifecycle_drop_st_survives_and_reaper_cleans_abandoned_and_respects_lock" classname="pg_trickle::e2e_shadow_lifecycle_tests" timestamp="2027-01-02T13:56:25.431+00:00" time="33.813" />
+        <testcase name="test_shadow_lifecycle_pin_blocks_partitioned_buffer_gc" classname="pg_trickle::e2e_shadow_lifecycle_tests" timestamp="2027-01-02T13:56:59.244+00:00" time="2.971" />
+        <testcase name="test_shadow_lifecycle_pin_blocks_sibling_gc_and_compaction" classname="pg_trickle::e2e_shadow_lifecycle_tests" timestamp="2027-01-02T13:57:02.216+00:00" time="3.179" />
+        <testcase name="test_shadow_lifecycle_pin_blocks_skip_changes_and_upstream_st_buffer" classname="pg_trickle::e2e_shadow_lifecycle_tests" timestamp="2027-01-02T13:57:05.395+00:00" time="4.034" />
+        <testcase name="test_shadow_lifecycle_retention_lock_serialization_blocks_concurrent_gc" classname="pg_trickle::e2e_shadow_lifecycle_tests" timestamp="2027-01-02T13:57:09.428+00:00" time="3.036" />
+        <testcase name="test_shadow_lifecycle_schema_privileges_and_gucs" classname="pg_trickle::e2e_shadow_lifecycle_tests" timestamp="2027-01-02T13:57:12.464+00:00" time="2.739" />
+    </testsuite>
+    <testsuite name="[0010:shard-2-isolated-e2e_shadow_primitives_tests] pg_trickle::e2e_shadow_primitives_tests" tests="15" skipped="0" errors="0" failures="0">
+        <testcase name="test_po1_imported_builder_aborts_when_helper_dies_before_pin_commit" classname="pg_trickle::e2e_shadow_primitives_tests" timestamp="2027-01-02T13:57:20.203+00:00" time="3.688" />
+        <testcase name="test_po1_late_inheritance_attach_changes_plain_source_and_requires_ddl_guard" classname="pg_trickle::e2e_shadow_primitives_tests" timestamp="2027-01-02T13:57:23.891+00:00" time="2.873" />
+        <testcase name="test_po1_partition_attach_after_export_is_visible_and_requires_ineligibility" classname="pg_trickle::e2e_shadow_primitives_tests" timestamp="2027-01-02T13:57:26.764+00:00" time="2.855" />
+        <testcase name="test_po1_prepared_transaction_blocks_snapshot_fence_until_resolution" classname="pg_trickle::e2e_shadow_primitives_tests" timestamp="2027-01-02T13:57:29.619+00:00" time="2.799" />
+        <testcase name="test_po1_queued_ddl_forces_builder_nowait_abort" classname="pg_trickle::e2e_shadow_primitives_tests" timestamp="2027-01-02T13:57:32.418+00:00" time="2.818" />
+        <testcase name="test_po1_repeatable_read_discovery_negative_control_misses_pre_fence_writer" classname="pg_trickle::e2e_shadow_primitives_tests" timestamp="2027-01-02T13:57:35.236+00:00" time="2.756" />
+        <testcase name="test_po1_snapshot_export_handoff_blocks_ddl_and_preserves_frontier" classname="pg_trickle::e2e_shadow_primitives_tests" timestamp="2027-01-02T13:57:37.992+00:00" time="2.962" />
+        <testcase name="test_po2_wal_pin_advances_boundary_and_unlogged_capture_is_not_durable" classname="pg_trickle::e2e_shadow_primitives_tests" timestamp="2027-01-02T13:57:40.954+00:00" time="2.785" />
+        <testcase name="test_po3_advisory_lock_does_not_refresh_an_old_snapshot" classname="pg_trickle::e2e_shadow_primitives_tests" timestamp="2027-01-02T13:57:43.740+00:00" time="2.770" />
+        <testcase name="test_po3_pin_registration_serializes_after_gc_lock_owner" classname="pg_trickle::e2e_shadow_primitives_tests" timestamp="2027-01-02T13:57:46.510+00:00" time="2.768" />
+        <testcase name="test_po3_retention_operations_serialize_before_observing_frontier" classname="pg_trickle::e2e_shadow_primitives_tests" timestamp="2027-01-02T13:57:49.279+00:00" time="3.099" />
+        <testcase name="test_po4_cutover_reader_old_snapshot_join_and_open_cursor_semantics" classname="pg_trickle::e2e_shadow_primitives_tests" timestamp="2027-01-02T13:57:52.378+00:00" time="2.864" />
+        <testcase name="test_po4_long_read_committed_statement_resolves_target_with_old_snapshot" classname="pg_trickle::e2e_shadow_primitives_tests" timestamp="2027-01-02T13:57:55.242+00:00" time="2.831" />
+        <testcase name="test_po4_prepared_and_plpgsql_plans_replan_after_retirement" classname="pg_trickle::e2e_shadow_primitives_tests" timestamp="2027-01-02T13:57:58.073+00:00" time="2.887" />
+        <testcase name="test_po4_retirement_and_cached_plan_resolution_are_serialized_by_relation_locks" classname="pg_trickle::e2e_shadow_primitives_tests" timestamp="2027-01-02T13:58:00.960+00:00" time="2.855" />
+    </testsuite>
+    <testsuite name="[0011:shard-2-isolated-e2e_watermark_gating_tests] pg_trickle::e2e_watermark_gating_tests" tests="7" skipped="0" errors="0" failures="0">
+        <testcase name="test_advance_watermark_idempotent" classname="pg_trickle::e2e_watermark_gating_tests" timestamp="2027-01-02T13:58:07.832+00:00" time="3.591" />
+        <testcase name="test_advance_watermark_stores_wal_lsn" classname="pg_trickle::e2e_watermark_gating_tests" timestamp="2027-01-02T13:58:11.423+00:00" time="2.734" />
+        <testcase name="test_scheduler_respects_tolerance" classname="pg_trickle::e2e_watermark_gating_tests" timestamp="2027-01-02T13:58:14.158+00:00" time="4.811" />
+        <testcase name="test_scheduler_resumes_after_watermark_alignment" classname="pg_trickle::e2e_watermark_gating_tests" timestamp="2027-01-02T13:58:18.969+00:00" time="5.844" />
+        <testcase name="test_scheduler_resumes_after_watermark_unstuck" classname="pg_trickle::e2e_watermark_gating_tests" timestamp="2027-01-02T13:58:24.813+00:00" time="6.880" />
+        <testcase name="test_scheduler_skips_misaligned_watermark" classname="pg_trickle::e2e_watermark_gating_tests" timestamp="2027-01-02T13:58:31.693+00:00" time="5.760" />
+        <testcase name="test_scheduler_skips_stuck_watermark" classname="pg_trickle::e2e_watermark_gating_tests" timestamp="2027-01-02T13:58:37.454+00:00" time="6.840" />
+    </testsuite>
+    <testsuite name="[0012:shard-2-serial] pg_trickle::e2e_v043_tests" tests="1" skipped="0" errors="0" failures="0">
+        <testcase name="test_t_a44_10_insert_correctness" classname="pg_trickle::e2e_v043_tests" timestamp="2027-01-02T13:58:44.838+00:00" time="2.854" />
+    </testsuite>
+</testsuites>

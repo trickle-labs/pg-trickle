@@ -1,0 +1,68 @@
+{
+  "schema": "pg-trickle-test-invocation-v1",
+  "invocation_id": "0007-shard-1-isolated-e2e_ownership_tests-67239356",
+  "seq": 7,
+  "label": "shard-1-isolated-e2e_ownership_tests",
+  "runner": "nextest",
+  "run_id": "53301460350",
+  "run_attempt": "1",
+  "commit_sha": "db9937b91bccc10d61cece42dd98b3fe477b61ea",
+  "job_name": "e2e-sensitive-gate",
+  "command": [
+    "cargo",
+    "nextest",
+    "run",
+    "--profile",
+    "ci",
+    "--test",
+    "e2e_ownership_tests",
+    "--test-threads",
+    "1",
+    "--retries",
+    "0",
+    "-E",
+    "(test(=test_scheduled_full_refresh_non_superuser_owner_with_downstream) | test(=test_scheduled_union_refresh_without_private_catalog_grants)) & not test(/^e2e::oracle::/) & not test(/^dvm_fuzz::/)"
+  ],
+  "exit_code": 0,
+  "status": "ok",
+  "error": null,
+  "expected_targets": [],
+  "expected_cases": [],
+  "missing_expected_cases": [],
+  "allow_zero_tests": false,
+  "attempt": 1,
+  "junit_file": "0007-shard-1-isolated-e2e_ownership_tests-67239356.junit.xml",
+  "junit_sha256": "a6f751c51b6bd529004cad9faae4dcf3c784efb03e9c2dbc6b02c005e7d8872c",
+  "counts": {
+    "tests": 2,
+    "passed": 2,
+    "failed": 0,
+    "errors": 0,
+    "skipped": 0,
+    "flaky_reruns": 0
+  },
+  "observed_cases": [
+    {
+      "id": "e2e_ownership_tests::test_scheduled_full_refresh_non_superuser_owner_with_downstream",
+      "classname": "pg_trickle::e2e_ownership_tests",
+      "name": "test_scheduled_full_refresh_non_superuser_owner_with_downstream",
+      "status": "passed",
+      "time": 6.409,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_ownership_tests::test_scheduled_union_refresh_without_private_catalog_grants",
+      "classname": "pg_trickle::e2e_ownership_tests",
+      "name": "test_scheduled_union_refresh_without_private_catalog_grants",
+      "status": "passed",
+      "time": 6.729,
+      "attempts": [
+        "passed"
+      ]
+    }
+  ],
+  "started_at": "2027-01-02T14:11:26.332372+00:00",
+  "completed_at": "2027-01-02T14:11:44.223942+00:00"
+}

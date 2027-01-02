@@ -106,10 +106,13 @@ start_shared_full_e2e_container() {
     local cid
     cid="$(docker "${docker_args[@]}")"
     docker start "$cid" >/dev/null
+    local port
+    port="$(docker inspect --format='{{(index (index .NetworkSettings.Ports "5432/tcp") 0).HostPort}}' "$cid")"
 
     local i=0
     until docker logs "$cid" 2>&1 | grep -F 'PostgreSQL init process complete; ready for start up.' >/dev/null \
-        && docker exec "$cid" psql -U postgres -d postgres -Atqc 'SELECT 1' >/dev/null 2>&1; do
+        && docker exec "$cid" psql -U postgres -d postgres -Atqc 'SELECT 1' >/dev/null 2>&1 \
+        && pg_isready -q -h 127.0.0.1 -p "$port" -U postgres -d postgres; do
         i=$((i + 1))
         if [[ $i -gt 120 ]]; then
             echo "ERROR: shared full-E2E container failed to become ready" >&2
@@ -143,8 +146,6 @@ start_shared_full_e2e_container() {
             --output "${PGT_RELEASE_ATTESTATION_PATH}"
     fi
 
-    local port
-    port="$(docker inspect --format='{{(index (index .NetworkSettings.Ports "5432/tcp") 0).HostPort}}' "$cid")"
     export PGT_FULL_E2E_PORT="$port"
     export PGT_FULL_E2E_CONTAINER_ID="$cid"
     export PGT_FULL_E2E_TEMPLATE_DB="$template_db"
