@@ -1329,20 +1329,23 @@ impl StreamTableMeta {
         error_message: &str,
         recovery_generation: i64,
     ) -> Result<bool, PgTrickleError> {
-        Spi::get_one_with_args::<i64>(
-            "UPDATE pgtrickle.pgt_stream_tables \
-             SET status = 'ERROR', last_error_message = $1, last_error_at = now(), \
-                 updated_at = now() \
-             WHERE pgt_id = $2 AND recovery_generation = $3 \
-               AND status IN ('ACTIVE', 'INITIALIZING') \
-             RETURNING pgt_id",
+        Spi::get_one_with_args::<bool>(
+            r#"WITH updated AS (
+                 UPDATE pgtrickle.pgt_stream_tables
+                 SET status = 'ERROR', last_error_message = $1, last_error_at = now(),
+                     updated_at = now()
+                 WHERE pgt_id = $2 AND recovery_generation = $3
+                   AND status IN ('ACTIVE', 'INITIALIZING')
+                 RETURNING pgt_id
+             )
+             SELECT EXISTS (SELECT 1 FROM updated)"#,
             &[
                 error_message.into(),
                 pgt_id.into(),
                 recovery_generation.into(),
             ],
         )
-        .map(|updated| updated.is_some())
+        .map(|updated| updated.unwrap_or(false))
         .map_err(|e: pgrx::spi::SpiError| PgTrickleError::SpiError(e.to_string()))
     }
 
@@ -1352,13 +1355,16 @@ impl StreamTableMeta {
         pgt_id: i64,
         recovery_generation: i64,
     ) -> Result<bool, PgTrickleError> {
-        Spi::get_one_with_args::<i64>(
-            "SELECT pgt_id FROM pgtrickle.pgt_stream_tables \
-             WHERE pgt_id = $1 AND recovery_generation = $2 \
-               AND status IN ('ACTIVE', 'INITIALIZING') FOR UPDATE",
+        Spi::get_one_with_args::<bool>(
+            r#"SELECT EXISTS (
+                 SELECT 1 FROM pgtrickle.pgt_stream_tables
+                 WHERE pgt_id = $1 AND recovery_generation = $2
+                   AND status IN ('ACTIVE', 'INITIALIZING')
+                 FOR UPDATE
+             )"#,
             &[pgt_id.into(), recovery_generation.into()],
         )
-        .map(|row| row.is_some())
+        .map(|locked| locked.unwrap_or(false))
         .map_err(|e: pgrx::spi::SpiError| PgTrickleError::SpiError(e.to_string()))
     }
 
@@ -6256,7 +6262,7 @@ pub fn find_group_containing_member(
 }
 
 #[cfg(test)]
-mod tests {
+mod unit_tests {
     use super::*;
 
     // ── CdcMode tests ──────────────────────────────────────────────────
@@ -6482,7 +6488,7 @@ mod recovery_generation_unit_tests {
 
 #[cfg(feature = "pg_test")]
 #[pgrx::pg_schema]
-mod pg_tests {
+mod tests {
     use super::*;
 
     #[pg_test]
