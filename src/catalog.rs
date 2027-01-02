@@ -3592,12 +3592,14 @@ pub(crate) fn reconcile_source_descendants(
             let triggers_healthy =
                 crate::cdc::hypertable_capture_triggers_healthy(dep.source_relid)?;
             rebuild_capture = !triggers_healthy;
-            let pending_marker = has_pending_hypertable_discontinuity(dep.source_relid, &base_lsn)?;
-            let pending_removed_chunk = has_pending_removed_hypertable_capture(
-                dep.source_relid,
-                &observation.live_oids,
-                &base_lsn,
-            )?;
+            let pending_marker = triggers_healthy
+                && has_pending_hypertable_discontinuity(dep.source_relid, &base_lsn)?;
+            let pending_removed_chunk = triggers_healthy
+                && has_pending_removed_hypertable_capture(
+                    dep.source_relid,
+                    &observation.live_oids,
+                    &base_lsn,
+                )?;
             continuity_proven = capture_version_ready
                 && triggers_healthy
                 && !pending_marker
