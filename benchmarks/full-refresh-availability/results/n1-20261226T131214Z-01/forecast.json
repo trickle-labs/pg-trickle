@@ -1,0 +1,41 @@
+{
+  "snapshot": {
+    "bytes_per_row": 766.5983171010163,
+    "bytes_per_second": 37006838.517851844,
+    "seconds_per_pair": 4.143008956202592e-05
+  },
+  "silver": {
+    "bytes_per_row": 766.93705,
+    "bytes_per_second": 36809510.47644372,
+    "seconds_per_pair": 4.167059219604683e-05
+  },
+  "gold": {
+    "bytes_per_row": 117.95436956521739,
+    "bytes_per_second": 20602949.885232903,
+    "seconds_per_pair": 1.1450240885142452e-05
+  },
+  "20000": {
+    "candidate": 282847,
+    "live": 709490,
+    "after": 354745,
+    "gold": 110400,
+    "setup_s": 22.295006500033196,
+    "construction_s": 5.794988958979957,
+    "verification_s": 57.329785821829965,
+    "total_s": 120.41978128084313,
+    "limit_s": 150,
+    "within_time": true
+  },
+  "200000": {
+    "candidate": 1452847,
+    "live": 2509490,
+    "after": 1254745,
+    "gold": 1104000,
+    "setup_s": 35.752128041989636,
+    "construction_s": 10.491619000036735,
+    "verification_s": 229.69054888220427,
+    "total_s": 310.93429592423064,
+    "limit_s": 300,
+    "within_time": false
+  }
+}

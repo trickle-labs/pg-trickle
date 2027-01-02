@@ -1,0 +1,40 @@
+{"session_positive": 12, "session_negative": 36, "rejected_gap_ms": 186.16}
+sha256:75795e745dd26118f190af57c6b0b9ce23da8b4927c55297572fbc32a7df3473 f28cef3e04b97fc7bebab8a1a7d5404912882887
+a49cd5d12827f287354ce04b2300945b12c34a34a464d387728781949f90797d watch
+48634c9635fe0b9ec83ef4f1827b51af7f3362c180129c58d18de11ad0edd7de verifier
+245af7ef56c03b13b915672d3ab633af4d5eeeec2d84c4f2a6efdfde771f5b6e window.c
+3e220868db53c2101c0cb3b04c4369338ef57d0f6f744f44ccafa4ea6ab2745a watch.c
+stall 1798291109.412406
+6437c0ce8730abe6165c612800549657eb7e9a3189a4ca5134f9b309c804ffbb
+removed 6437c0ce8730abe6165c612800549657eb7e9a3189a4ca5134f9b309c804ffbb 1798291110.856106
+Traceback (most recent call last):
+  File "/private/tmp/phase4.PDcUsI/screen/env/lib/python3.14/site-packages/docker/api/client.py", line 275, in _raise_for_status
+    response.raise_for_status()
+    ~~~~~~~~~~~~~~~~~~~~~~~~~^^
+  File "/private/tmp/phase4.PDcUsI/screen/env/lib/python3.14/site-packages/requests/models.py", line 1167, in raise_for_status
+    raise HTTPError(http_error_msg, response=self)
+requests.exceptions.HTTPError: 500 Server Error: Internal Server Error for url: http+docker://localhost/v1.57/containers/6437c0ce8730abe6165c612800549657eb7e9a3189a4ca5134f9b309c804ffbb/start
+
+The above exception was the direct cause of the following exception:
+
+Traceback (most recent call last):
+  File "/Users/grove/projects/pg-trickle4/benchmarks/full-refresh-availability/n1/preflight.py", line 77, in <module>
+    main(Path(sys.argv[1]).resolve(), float(sys.argv[2]))
+    ~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/Users/grove/projects/pg-trickle4/benchmarks/full-refresh-availability/n1/preflight.py", line 59, in main
+    container.start()
+    ~~~~~~~~~~~~~~~^^
+  File "/private/tmp/phase4.PDcUsI/screen/env/lib/python3.14/site-packages/docker/models/containers.py", line 421, in start
+    return self.client.api.start(self.id, **kwargs)
+           ~~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^
+  File "/private/tmp/phase4.PDcUsI/screen/env/lib/python3.14/site-packages/docker/utils/decorators.py", line 19, in wrapped
+    return f(self, resource_id, *args, **kwargs)
+  File "/private/tmp/phase4.PDcUsI/screen/env/lib/python3.14/site-packages/docker/api/container.py", line 1136, in start
+    self._raise_for_status(res)
+    ~~~~~~~~~~~~~~~~~~~~~~^^^^^
+  File "/private/tmp/phase4.PDcUsI/screen/env/lib/python3.14/site-packages/docker/api/client.py", line 277, in _raise_for_status
+    raise create_api_error_from_http_exception(e) from e
+          ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~^^^
+  File "/private/tmp/phase4.PDcUsI/screen/env/lib/python3.14/site-packages/docker/errors.py", line 39, in create_api_error_from_http_exception
+    raise cls(e, response=response, explanation=explanation) from e
+docker.errors.APIError: 500 Server Error for http+docker://localhost/v1.57/containers/6437c0ce8730abe6165c612800549657eb7e9a3189a4ca5134f9b309c804ffbb/start: Internal Server Error ("error while creating mount source path '/host_mnt/private/tmp/pgt-n1-20261226-131214/volume': mkdir /host_mnt/private/tmp/pgt-n1-20261226-131214/volume: file exists")

@@ -1,0 +1,13 @@
+Sat Dec 26 13:18:57 UTC 2026
+CONTAINER ID   IMAGE     COMMAND   CREATED   STATUS    PORTS     NAMES
+CONTAINER ID   IMAGE     COMMAND   CREATED   STATUS    PORTS     NAMES
+image-path      : /private/tmp/pgt-n1-20261226-131214/n1.sparseimage
+image-alias     : /private/tmp/pgt-n1-20261226-131214/n1.sparseimage
+/dev/disk5s1	41504653-0000-11AA-AA11-00306543ECAC	/private/tmp/pgt-n1-20261226-131214/volume
+total 8
+drwxr-xr-x   3 grove  staff   96 Dec 26 14:18 .
+drwx------@ 13 grove  wheel  416 Dec 26 14:18 ..
+-rw-r--r--@  1 grove  staff   22 Dec 26 14:18 token
+hdiutil: WARNING: 'hdiutil detach ...' is deprecated. Please use 'diskutil eject ...' instead.
+"disk4" ejected.
+Sat Dec 26 13:18:58 UTC 2026
