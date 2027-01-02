@@ -1,0 +1,103 @@
+{
+  "profile_verified": true,
+  "postgres_version": "18.7 (Debian 18.7-1.pgdg12+2)",
+  "default_strategy": "locked",
+  "shadow_strategy": "shadow_required",
+  "qualification_profile": {
+    "default_strategy": "locked",
+    "max_concurrent_builds": 1,
+    "max_catchup_rounds": 20,
+    "max_no_progress_rounds": 3,
+    "cutover_rows_threshold": 10000,
+    "cutover_lock_wait_ms": 25,
+    "cutover_deadline_ms": 10000,
+    "max_build_duration_s": 7200,
+    "max_pin_buffer_bytes": 17179869184,
+    "disk_headroom_factor": 2.5
+  },
+  "pin_buffer_setting_text": "1.71799e+10",
+  "effective_pin_buffer_bytes": 17179869184,
+  "qualification_profile_sources": {
+    "max_catchup_rounds": "command line",
+    "max_build_duration_s": "command line",
+    "max_pin_buffer_bytes": "command line"
+  },
+  "postgres_startup_profile": {
+    "shared_preload_libraries": "pg_trickle,pg_stat_statements,auto_explain",
+    "wal_level": "logical",
+    "max_worker_processes": 64,
+    "max_parallel_workers": 16,
+    "max_parallel_workers_per_gather": 4,
+    "shared_buffers_bytes": 1073741824,
+    "work_mem_bytes": 67108864,
+    "maintenance_work_mem_bytes": 1073741824,
+    "max_wal_size_bytes": 4294967296,
+    "delta_work_mem_mb": 256,
+    "track_io_timing": true,
+    "track_wal_io_timing": true,
+    "pg_stat_statements_track": "all",
+    "pg_stat_statements_max": 100000,
+    "cdc_trigger_mode": "statement",
+    "parallel_refresh_mode": true,
+    "planner_aggressive": false,
+    "scheduler_interval_ms": 100,
+    "min_schedule_seconds": 1,
+    "shadow_snapshot_lock_wait_ms": 250,
+    "shadow_snapshot_deadline_ms": 120000,
+    "auto_explain_log_min_duration_ms": 10,
+    "auto_explain_log_analyze": true,
+    "auto_explain_log_buffers": true,
+    "auto_explain_log_nested_statements": true,
+    "auto_explain_log_format": "json",
+    "timezone": "UTC",
+    "log_lock_waits": true,
+    "deadlock_timeout_ms": 50,
+    "log_line_prefix": "%m [%p] app=%a db=%d user=%u "
+  },
+  "postgres_startup_profile_verified": true,
+  "effective_pin_bytes_after_shadow_strategy": 17179869184,
+  "effective_round_limit_after_shadow_strategy": 20,
+  "frontier_oracle_preflight": {
+    "passed": true,
+    "frontier": "0/10",
+    "cases": [
+      "unchanged",
+      "insert",
+      "update",
+      "delete",
+      "repeated update",
+      "delete then reinsert",
+      "change exactly at frontier"
+    ],
+    "compared_columns": 61,
+    "comparison": "EXCEPT ALL in both directions over all 61 source columns"
+  },
+  "container_resource_limits": {
+    "cpus": 10,
+    "memory_bytes": 8589934592,
+    "shared_memory_bytes": 2147483648
+  },
+  "docker_available_resources": {
+    "cpus": 10,
+    "memory_total_bytes": 8319438848,
+    "memory_available_bytes_at_preflight": 7623340032
+  },
+  "disk_headroom": {
+    "available_bytes": 248148307968,
+    "required_bytes": 31625000000,
+    "sufficient": true
+  },
+  "no_workload_or_dataset_started": true,
+  "blockers": [
+    "Docker total memory 8319438848 bytes does not exceed the 8589934592-byte container cap, leaving no Docker/PostgreSQL overhead",
+    "Docker VM MemAvailable 7623340032 bytes after PostgreSQL startup does not exceed the 8589934592-byte container cap"
+  ],
+  "memory_gate_override_once": {
+    "requested": true,
+    "used": true,
+    "overridden_blockers": [
+      "Docker total memory 8319438848 bytes does not exceed the 8589934592-byte container cap, leaving no Docker/PostgreSQL overhead",
+      "Docker VM MemAvailable 7623340032 bytes after PostgreSQL startup does not exceed the 8589934592-byte container cap"
+    ]
+  }
+}

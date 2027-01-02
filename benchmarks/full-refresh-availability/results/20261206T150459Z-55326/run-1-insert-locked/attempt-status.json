@@ -1,0 +1,26 @@
+{
+  "run_id": 1,
+  "mode": "insert",
+  "strategy": "locked",
+  "rows": 25000000,
+  "outcome": "INCOMPLETE",
+  "measured_refresh": {
+    "state": "COMPLETED",
+    "started_at": "2026-12-06T15:22:48.913793Z",
+    "duration_ms": 2533511.463
+  },
+  "oracle_immediate": "frontier and source-snapshot SQL captured; comparison result not finalized before the harness sequence failed",
+  "differential_cycles": {
+    "passed": false,
+    "completed_cycle_summary": false,
+    "reason": "The mode-change FULL refresh completed, then the same multi-statement psql command deadlocked while updating the schedule. PostgreSQL rolled back the batch, leaving silver in FULL mode; no differential cycles were recorded."
+  },
+  "oracle_after_five_cycles": "not verified; source frontier and SQL were captured, but no comparison result was finalized",
+  "follow_on_work": "A pg_trickle dispatcher refresh worker remained active while cleanup waited on its target transaction. The follow-on worker was stopped with this invalid attempt.",
+  "server_log_evidence": {
+    "mode_change_completed_at": "2026-12-06T16:45:14.122Z",
+    "mode_change_duration_ms": 2147432.730,
+    "deadlock_at": "2026-12-06T16:45:14.201Z",
+    "deadlock": "process 1530 waited for transaction 286979 held by process 3828; process 3828 waited for AccessShareLock on relation 17857 held by process 1530"
+  }
+}

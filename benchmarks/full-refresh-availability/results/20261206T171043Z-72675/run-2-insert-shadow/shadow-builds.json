@@ -1,0 +1,83 @@
+[
+  {
+    "build_id": 1,
+    "pgt_id": 6,
+    "pgt_schema": "silver_2",
+    "pgt_name": "umsatzstatistik",
+    "generation": 1,
+    "state": "FAILED",
+    "trigger_kind": "MANUAL_FULL",
+    "owner_lock_key": 5999357653610921985,
+    "worker_pid": 6383,
+    "helper_pid": 6385,
+    "live_relid": "18521",
+    "shadow_relid": "18737",
+    "shadow_table_name": "__pgt_shadow_6_1",
+    "diff_relid": null,
+    "diff_table_name": null,
+    "retired_relid": null,
+    "retired_table_name": null,
+    "start_contract_gen": 8,
+    "storage_fingerprint": "\\x9ea4313e7f1b97ec4eb0c44a7c0fc32ddc4dcd9d6be4948018a5d3b73bcf2234",
+    "shadow_fingerprint": "\\xe27c23d641d886bbdf84e82e9ff124b8602be56702d540fc23f96539c7c464e8",
+    "frozen_sources": [
+      {
+        "relkind": "r",
+        "buffer_oid": 18533,
+        "source_oid": 18368
+      },
+      {
+        "relkind": "r",
+        "buffer_oid": 18555,
+        "source_oid": 18436
+      }
+    ],
+    "frozen_downstreams": [],
+    "diff_from_frontier": null,
+    "diff_to_frontier": null,
+    "baseline_frontier": {
+      "sources": {
+        "18368": {
+          "lsn": "36/7B041458",
+          "snapshot_ts": "1796587742Z"
+        },
+        "18436": {
+          "lsn": "36/7B041458",
+          "snapshot_ts": "1796587742Z"
+        }
+      },
+      "data_timestamp": "1796587742Z"
+    },
+    "shadow_frontier": {
+      "sources": {
+        "18368": {
+          "lsn": "36/7B041458",
+          "snapshot_ts": "1796587742Z"
+        },
+        "18436": {
+          "lsn": "36/7B041458",
+          "snapshot_ts": "1796587742Z"
+        }
+      },
+      "data_timestamp": "1796587742Z"
+    },
+    "pin_frontier": null,
+    "catchup_rounds": 0,
+    "no_progress_rounds": 0,
+    "last_catchup_rows": 0,
+    "snapshot_queue_ms": 49,
+    "snapshot_hold_ms": 22,
+    "bulk_build_ms": 961534,
+    "index_build_ms": 643562,
+    "catchup_total_ms": null,
+    "diff_stage_ms": null,
+    "cutover_queue_ms": null,
+    "cutover_hold_ms": null,
+    "cutover_commit_ms": null,
+    "error_code": "SHADOW_PIN_BUFFER_EXCEEDED",
+    "error_detail": "pinned change buffers (3254026240 bytes) exceeded limit (2147483648 bytes)",
+    "started_at": "2026-12-06T20:09:02.149817+00:00",
+    "updated_at": "2026-12-06T20:35:47.93245+00:00",
+    "completed_at": "2026-12-06T20:35:47.93245+00:00"
+  }
+]

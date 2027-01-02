@@ -1,0 +1,18 @@
+{
+  "captured_at": "2026-12-07T18:13:59.182320+00:00",
+  "platform": "macOS-27.2.1-arm64-arm-64bit-Mach-O",
+  "machine": "arm64",
+  "processor": "arm",
+  "logical_cpus": 10,
+  "hostname": "Geirs-MacBook-Pro.local",
+  "data_mount_free_bytes_before": 286310400000,
+  "data_mount_total_bytes": 994662584320,
+  "image": "pg_trickle_e2e:latest",
+  "docker_server_version": null,
+  "docker_ncpu": null,
+  "docker_mem_total": null,
+  "physical_cpus": null,
+  "logical_cpus_sysctl": null,
+  "memory_bytes": null,
+  "container_inspect": null
+}

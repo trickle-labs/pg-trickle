@@ -1,0 +1,109 @@
+{
+  "status": "INCOMPLETE",
+  "attempts": [
+    {
+      "number": 1,
+      "label": "insert shadow",
+      "mode": "insert",
+      "strategy": "shadow",
+      "seed": 1561,
+      "state": "FINISHED",
+      "artifact_dir": "benchmarks/full-refresh-availability/results/1612-attempt-1-insert-shadow",
+      "command": [
+        "python3",
+        "/Users/grove/projects/pg-trickle1/benchmarks/full-refresh-availability/run.py",
+        "--rows",
+        "25000000",
+        "--mode",
+        "insert",
+        "--strategy",
+        "shadow",
+        "--seed",
+        "1561",
+        "--batch-min",
+        "1000",
+        "--batch-max",
+        "1000",
+        "--build-timeout-seconds",
+        "7200",
+        "--artifact-dir",
+        "/Users/grove/projects/pg-trickle1/benchmarks/full-refresh-availability/results/1612-attempt-1-insert-shadow",
+        "--qualification-id",
+        "1612-1796803808-18248-attempt-1",
+        "--host-data-dir",
+        "/var/folders/vq/593qxcm57l90w1dlpywl_7nw0000gn/T/pgtrickle-ffavail-data-1612-1796803808-18248-attempt-1"
+      ],
+      "qualification_id": "1612-1796803808-18248-attempt-1",
+      "host_data_dir": "/var/folders/vq/593qxcm57l90w1dlpywl_7nw0000gn/T/pgtrickle-ffavail-data-1612-1796803808-18248-attempt-1",
+      "started_at_epoch": 1796804031.663538,
+      "outcome": "INCOMPLETE",
+      "termination_classification": "startup profile validation failure",
+      "termination_detail": "verify_qualification_profile rejected the rounded GUC text before dataset setup",
+      "refresh_state": null,
+      "exit_code": 3,
+      "passed": false,
+      "cleanup_errors": [],
+      "summary_file": null,
+      "comparison_signature": null,
+      "finished_at_epoch": 1796804037.71248
+    },
+    {
+      "number": 2,
+      "label": "mixed shadow",
+      "mode": "mixed",
+      "strategy": "shadow",
+      "seed": 1662,
+      "state": "DEFERRED",
+      "outcome": "DEFERRED",
+      "reason": "attempt 1 was INCOMPLETE due to startup profile validation failure; no next arm started"
+    },
+    {
+      "number": 3,
+      "label": "mixed locked control",
+      "mode": "mixed",
+      "strategy": "locked",
+      "seed": 1662,
+      "state": "DEFERRED",
+      "outcome": "DEFERRED",
+      "reason": "attempt 1 was INCOMPLETE due to startup profile validation failure; no next arm started"
+    },
+    {
+      "number": 4,
+      "label": "insert locked control",
+      "mode": "insert",
+      "strategy": "locked",
+      "seed": 1561,
+      "state": "DEFERRED",
+      "outcome": "DEFERRED",
+      "reason": "attempt 1 was INCOMPLETE due to startup profile validation failure; no next arm started"
+    }
+  ],
+  "availability": {
+    "locked": {
+      "attempts": 0,
+      "completed": 0,
+      "passed_correctness_and_cycles": 0,
+      "completion_rate_pct": null,
+      "pass_rate_pct": null,
+      "outcomes_in_denominator": []
+    },
+    "shadow": {
+      "attempts": 1,
+      "completed": 0,
+      "passed_correctness_and_cycles": 0,
+      "completion_rate_pct": 0.0,
+      "pass_rate_pct": 0.0,
+      "outcomes_in_denominator": [
+        "INCOMPLETE"
+      ]
+    }
+  },
+  "same_candidate_and_configuration": false,
+  "all_four_arms_passed": false,
+  "aggregate_status": "STOPPED",
+  "stop_reason": "startup profile validation failure; attempt remained INCOMPLETE before dataset setup",
+  "generated_at": "2026-12-09T08:13:57.713375+00:00",
+  "coordinator_sha256": "f702f4528d0d7476d460797a8050712bce420f620eb23df5a53516c2748c4808",
+  "coordinator_script": "benchmarks/full-refresh-availability/results/qualification-coordinator-1612-1796803808-18248.py",
+  "summary_file": "benchmarks/full-refresh-availability/results/qualification-summary-1612-20261209T081357.713317Z.json"
+}

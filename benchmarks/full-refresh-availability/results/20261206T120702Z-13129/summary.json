@@ -1,0 +1,66 @@
+{
+  "run_id": "20261206T120702Z-13129",
+  "started_at": "2026-12-06T12:07:02.640536+00:00",
+  "finished_at": "2026-12-06T12:07:41.224917+00:00",
+  "rows": 100000,
+  "mode": "insert",
+  "seed": 1561,
+  "commit_sha": "3bcd530f4d9dbe1a0fb37cab5a676f5f750098ce",
+  "pg_version": "18.7 (Debian 18.7-1.pgdg12+2)",
+  "default_full_refresh_strategy": "locked",
+  "image": "pg_trickle_e2e:latest",
+  "silver_bytes": 0,
+  "silver_size_matches_11gb_within_15pct": false,
+  "available_disk_bytes_before": 351392591872,
+  "headroom_2_5x_bytes": 0,
+  "qualification_status": "NOT_QUALIFIED",
+  "availability": {
+    "locked": {
+      "attempts": 1,
+      "completed": 0,
+      "passed_correctness_and_cycles": 0,
+      "completion_rate_pct": 0.0,
+      "pass_rate_pct": 0.0,
+      "outcomes_in_denominator": [
+        "ERROR"
+      ]
+    },
+    "shadow": {
+      "attempts": 1,
+      "completed": 0,
+      "passed_correctness_and_cycles": 0,
+      "completion_rate_pct": 0.0,
+      "pass_rate_pct": 0.0,
+      "outcomes_in_denominator": [
+        "ERROR"
+      ]
+    }
+  },
+  "runs": [
+    {
+      "run_id": 1,
+      "mode": "insert",
+      "strategy": "locked",
+      "rows": 100000,
+      "seed": 1561,
+      "started_at": "2026-12-06T12:07:09.599963+00:00",
+      "outcome": "ERROR",
+      "error": "name 'total_rows' is not defined",
+      "finished_at": "2026-12-06T12:07:23.418870+00:00",
+      "artifact_path": "benchmarks/full-refresh-availability/results/20261206T120702Z-13129/run-1-insert-locked"
+    },
+    {
+      "run_id": 2,
+      "mode": "insert",
+      "strategy": "shadow",
+      "rows": 100000,
+      "seed": 1561,
+      "started_at": "2026-12-06T12:07:25.356758+00:00",
+      "outcome": "ERROR",
+      "error": "name 'total_rows' is not defined",
+      "finished_at": "2026-12-06T12:07:39.311939+00:00",
+      "artifact_path": "benchmarks/full-refresh-availability/results/20261206T120702Z-13129/run-2-insert-shadow"
+    }
+  ],
+  "artifact_path": "benchmarks/full-refresh-availability/results/20261206T120702Z-13129"
+}

@@ -1,0 +1,83 @@
+[
+  {
+    "build_id": 2,
+    "pgt_id": 22,
+    "pgt_schema": "silver_4",
+    "pgt_name": "umsatzstatistik",
+    "generation": 1,
+    "state": "ABORTED",
+    "trigger_kind": "MANUAL_FULL",
+    "owner_lock_key": 5999357653610921986,
+    "worker_pid": 14250,
+    "helper_pid": 14251,
+    "live_relid": "20628",
+    "shadow_relid": "20787",
+    "shadow_table_name": "__pgt_shadow_22_1",
+    "diff_relid": null,
+    "diff_table_name": null,
+    "retired_relid": null,
+    "retired_table_name": null,
+    "start_contract_gen": 8,
+    "storage_fingerprint": "\\x6dd4b30083bdf31bccadeed663e9a051c92b748497fbe691bad7c78198b1f7c0",
+    "shadow_fingerprint": "\\x35b41e19510497f6f8b4f68788adec74f74442b08a017618f300f54c04be2109",
+    "frozen_sources": [
+      {
+        "relkind": "r",
+        "buffer_oid": 20640,
+        "source_oid": 20479
+      },
+      {
+        "relkind": "r",
+        "buffer_oid": 20662,
+        "source_oid": 20547
+      }
+    ],
+    "frozen_downstreams": [],
+    "diff_from_frontier": null,
+    "diff_to_frontier": null,
+    "baseline_frontier": {
+      "sources": {
+        "20479": {
+          "lsn": "2/1D26E548",
+          "snapshot_ts": "1796567752Z"
+        },
+        "20547": {
+          "lsn": "2/1D26E548",
+          "snapshot_ts": "1796567752Z"
+        }
+      },
+      "data_timestamp": "1796567752Z"
+    },
+    "shadow_frontier": {
+      "sources": {
+        "20479": {
+          "lsn": "2/1D26E548",
+          "snapshot_ts": "1796567752Z"
+        },
+        "20547": {
+          "lsn": "2/1D26E548",
+          "snapshot_ts": "1796567752Z"
+        }
+      },
+      "data_timestamp": "1796567752Z"
+    },
+    "pin_frontier": null,
+    "catchup_rounds": 0,
+    "no_progress_rounds": 0,
+    "last_catchup_rows": 0,
+    "snapshot_queue_ms": 31,
+    "snapshot_hold_ms": 14,
+    "bulk_build_ms": 4103,
+    "index_build_ms": 3624,
+    "catchup_total_ms": null,
+    "diff_stage_ms": null,
+    "cutover_queue_ms": null,
+    "cutover_hold_ms": null,
+    "cutover_commit_ms": null,
+    "error_code": "SHADOW_CANCELLED",
+    "error_detail": "Cancelled by cancel_shadow_refresh()",
+    "started_at": "2026-12-06T14:35:52.10311+00:00",
+    "updated_at": "2026-12-06T14:45:53.232064+00:00",
+    "completed_at": "2026-12-06T14:45:53.232064+00:00"
+  }
+]

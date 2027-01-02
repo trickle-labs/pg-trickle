@@ -1,0 +1,12 @@
+{
+  "run_id": 1,
+  "mode": "insert",
+  "strategy": "locked",
+  "rows": 100000,
+  "seed": 1561,
+  "started_at": "2026-12-06T12:07:09.599963+00:00",
+  "outcome": "ERROR",
+  "error": "name 'total_rows' is not defined",
+  "finished_at": "2026-12-06T12:07:23.418870+00:00",
+  "artifact_path": "benchmarks/full-refresh-availability/results/20261206T120702Z-13129/run-1-insert-locked"
+}

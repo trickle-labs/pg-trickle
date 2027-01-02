@@ -1,0 +1,109 @@
+[
+  {
+    "build_id": 2,
+    "pgt_id": 22,
+    "pgt_schema": "silver_4",
+    "pgt_name": "umsatzstatistik",
+    "generation": 1,
+    "state": "COMPLETED",
+    "trigger_kind": "MANUAL_FULL",
+    "owner_lock_key": 5999357653610921986,
+    "worker_pid": 977,
+    "helper_pid": 978,
+    "live_relid": "20220",
+    "shadow_relid": "20375",
+    "shadow_table_name": "__pgt_shadow_22_1",
+    "diff_relid": null,
+    "diff_table_name": null,
+    "retired_relid": "20220",
+    "retired_table_name": "__pgt_retired_22_1",
+    "start_contract_gen": 8,
+    "storage_fingerprint": "\\x878d3d622320ae13c23470b5b7faf0a8399a1f3994e6e30a0625de83f363be1e",
+    "shadow_fingerprint": "\\x39b9e5d39845a38ee18faf8c4305de6a28879c6f2ce34658b89c5af0a8163c86",
+    "frozen_sources": [
+      {
+        "relkind": "r",
+        "buffer_oid": 20232,
+        "source_oid": 20073
+      },
+      {
+        "relkind": "r",
+        "buffer_oid": 20254,
+        "source_oid": 20141
+      }
+    ],
+    "frozen_downstreams": [
+      23
+    ],
+    "diff_from_frontier": {
+      "sources": {
+        "20073": {
+          "lsn": "0/827B3300",
+          "snapshot_ts": "1796566374Z"
+        },
+        "20141": {
+          "lsn": "0/827B3300",
+          "snapshot_ts": "1796566374Z"
+        }
+      },
+      "data_timestamp": "1796566374Z"
+    },
+    "diff_to_frontier": {
+      "sources": {
+        "20073": {
+          "lsn": "0/8CAA7B87",
+          "snapshot_ts": "1796566396Z"
+        },
+        "20141": {
+          "lsn": "0/8CAA7B87",
+          "snapshot_ts": "1796566396Z"
+        }
+      },
+      "data_timestamp": "1796566396Z"
+    },
+    "baseline_frontier": {
+      "sources": {
+        "20073": {
+          "lsn": "0/899917B0",
+          "snapshot_ts": "1796566390Z"
+        },
+        "20141": {
+          "lsn": "0/899917B0",
+          "snapshot_ts": "1796566390Z"
+        }
+      },
+      "data_timestamp": "1796566390Z"
+    },
+    "shadow_frontier": {
+      "sources": {
+        "20073": {
+          "lsn": "0/8CAA7B87",
+          "snapshot_ts": "1796566396Z"
+        },
+        "20141": {
+          "lsn": "0/8CAA7B87",
+          "snapshot_ts": "1796566396Z"
+        }
+      },
+      "data_timestamp": "1796566396Z"
+    },
+    "pin_frontier": null,
+    "catchup_rounds": 1,
+    "no_progress_rounds": 0,
+    "last_catchup_rows": 0,
+    "snapshot_queue_ms": 27,
+    "snapshot_hold_ms": 15,
+    "bulk_build_ms": 2528,
+    "index_build_ms": 3084,
+    "catchup_total_ms": 26,
+    "diff_stage_ms": 5215,
+    "cutover_queue_ms": 79,
+    "cutover_hold_ms": 51,
+    "cutover_commit_ms": 87,
+    "error_code": null,
+    "error_detail": null,
+    "started_at": "2026-12-06T14:13:10.316422+00:00",
+    "updated_at": "2026-12-06T14:13:21.776464+00:00",
+    "completed_at": "2026-12-06T14:13:21.776464+00:00"
+  }
+]
