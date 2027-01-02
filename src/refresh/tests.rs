@@ -1217,7 +1217,9 @@ fn test_determine_refresh_action_immediate_falls_back_to_full() {
 
 #[test]
 fn test_build_is_distinct_clause_retains_every_column_at_any_width() {
-    for width in [1_usize, 4, 8, 9, 10, 15, 16, 17, 18, 32, 50, 51, 100, 128, 188] {
+    for width in [
+        1_usize, 4, 8, 9, 10, 15, 16, 17, 18, 32, 50, 51, 100, 128, 188,
+    ] {
         let cols: Vec<String> = (0..width).map(|i| format!("col{i}")).collect();
         let sql = build_is_distinct_clause(&cols);
         let comparisons = if width < 16 {
