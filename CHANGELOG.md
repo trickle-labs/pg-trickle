@@ -175,6 +175,8 @@ follows [Semantic Versioning](https://semver.org/) (see
 
 - **Filter NULLs in TimescaleDB histograms.** A NULL reading can change bins when the scan order changes. Stream definitions now require `histogram(v, 0, 100, 4) FILTER (WHERE v IS NOT NULL)` or the same filter with your column and bounds. Review and rebuild affected definitions before trusting stored counts. See the [time-series SQL checks](docs/integrations/timescaledb-compatibility.md#time-series-sql-qualification-1665).
 
+- **Avoid rewriting unchanged rows in ranked results.** When a source change leaves the same rows at the top of an ordered list, eligible keyed `IMMEDIATE` stream tables now keep those rows in place. Tables with application triggers still fire their updates.
+
 ### Fixed
 
 - **Suspend IMMEDIATE streams after native inheritance changes.** Adding or removing an inherited child now suspends affected IMMEDIATE stream tables and requires `resume_stream_table` to rebuild safely, so a manual refresh cannot certify stale source membership ([#1888](https://github.com/trickle-labs/pg-trickle/issues/1888)).

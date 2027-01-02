@@ -1140,11 +1140,31 @@ fn apply_topk_micro_refresh(st: &crate::catalog::StreamTableMeta) -> Result<(), 
             })
             .collect::<Vec<_>>()
             .join(", ");
+        // Keep the conflict lock, but avoid rewriting unchanged winners.
+        // Preserve UPDATE side effects on partitioned or triggered targets.
+        let guard = if st.st_partition_key.is_none()
+            && matches!(crate::cdc::has_user_triggers(st.pgt_relid), Ok(false))
+        {
+            let changed = columns
+                .iter()
+                .map(|column| {
+                    let q = crate::sql_builder::ident(column);
+                    crate::refresh::codegen::observable_change_sql(
+                        &format!("t.{q}"),
+                        &format!("EXCLUDED.{q}"),
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join(" OR ");
+            format!(" WHERE {changed}")
+        } else {
+            String::new()
+        };
         let insert_sql = format!(
-            "INSERT INTO {st_qualified} (__pgt_row_id, {col_list}) \
+            "INSERT INTO {st_qualified} AS t (__pgt_row_id, {col_list}) \
              SELECT n.__pgt_row_id, {n_col_list} \
              FROM {new_topk} n \
-             ON CONFLICT (__pgt_row_id) DO UPDATE SET {update_set}"
+             ON CONFLICT (__pgt_row_id) DO UPDATE SET {update_set}{guard}"
         );
         Spi::run(&insert_sql).map_err(|e| {
             PgTrickleError::SpiError(format!("TopK micro-refresh INSERT failed: {e}"))

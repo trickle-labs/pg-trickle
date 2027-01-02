@@ -540,6 +540,7 @@ async fn test_ivm_topk_immediate_within_threshold() {
 #[tokio::test]
 async fn test_ivm_topk_captures_changes_for_deferred_child() {
     let db = E2eDb::new().await.with_extension().await;
+    e2e::disable_scheduler(&db).await;
 
     db.execute("CREATE TABLE topk_chain_src (id INT PRIMARY KEY, score INT)")
         .await;
@@ -559,8 +560,35 @@ async fn test_ivm_topk_captures_changes_for_deferred_child() {
     )
     .await;
 
+    // Inspect publication before the child's refresh can consume the events.
+    let upstream: i64 = db
+        .query_scalar(
+            "SELECT pgt_id FROM pgtrickle.pgt_stream_tables \
+             WHERE pgt_name = 'topk_chain_upstream'",
+        )
+        .await;
+    let buffer = format!("pgtrickle_changes.changes_pgt_{upstream}");
+    let cursor: i64 = db
+        .query_scalar(&format!("SELECT coalesce(max(change_id), 0) FROM {buffer}"))
+        .await;
+    let events = format!(
+        "SELECT coalesce(string_agg(action::text || id::text, ',' ORDER BY change_id), '') \
+         FROM {buffer} WHERE change_id > {cursor} AND action IN ('D', 'I')"
+    );
+    db.execute("INSERT INTO topk_chain_src VALUES (5, 5)").await;
+    assert_eq!(db.query_scalar::<String>(&events).await, "");
+
+    let mut tx = db.pool.begin().await.unwrap();
+    sqlx::query("INSERT INTO topk_chain_src VALUES (4, 40)")
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    tx.rollback().await.unwrap();
+    assert_eq!(db.query_scalar::<String>(&events).await, "");
+
     db.execute("INSERT INTO topk_chain_src VALUES (4, 40)")
         .await;
+    assert_eq!(db.query_scalar::<String>(&events).await, "D2,I4");
     db.refresh_st_with_retry("topk_chain_child").await;
     db.assert_st_matches_query(
         "topk_chain_child",
