@@ -987,6 +987,9 @@ async fn test_graph_exact_join_serializes_overlapping_refreshes() {
         first_xid, second_xid,
         "graph refresh backends must have distinct transaction identities"
     );
+    eprintln!(
+        "graph refresh lock witness: blocker_pid={first_pid} blocker_xid={first_xid} waiter_pid={second_pid} waiter_xid={second_xid} granted_and_waiting_locks={lock_rows}"
+    );
     first.commit().await.expect("commit first graph refresh");
     let second_result = match tokio::time::timeout(Duration::from_secs(30), &mut task).await {
         Ok(result) => result,
@@ -1006,6 +1009,10 @@ async fn test_graph_exact_join_serializes_overlapping_refreshes() {
     };
     let (second_result, _second_connection) = second_result.expect("second graph task failed");
     let (second_id, node_results) = second_result.expect("second graph refresh failed");
+    let second_frontier: String = db.query_scalar(frontier_sql).await;
+    eprintln!(
+        "graph refresh frontier witness: before={before} first={first_frontier} second={second_frontier}"
+    );
     assert_ne!(first_id, second_id);
     let nodes: serde_json::Value = serde_json::from_str(&node_results).expect("parse node results");
     let nodes = nodes.as_object().expect("graph node results object");
