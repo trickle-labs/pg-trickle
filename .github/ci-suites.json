@@ -9817,6 +9817,18 @@
       "observed_light_s": null,
       "observed_full_s": null
     },
+    "e2e_differential_bound_tests::test_issue_1928_pipeline_combines_fetches_and_flushes_tail": {
+      "allocation": "full_only",
+      "features": "pg18",
+      "harness": "custom E2E container (shared_preload_libraries + logical WAL + bgworker)",
+      "risk_surface": "Pipelined differential apply / indexed target probes",
+      "assertion": "Three MERGE plans for 600 rows at batch size 257, indexed target probes and defining query equivalence",
+      "isolation": "dedicated_instance",
+      "dual_reason": null,
+      "cfg_note": "#[cfg(not(feature = \"light-e2e\"))]",
+      "observed_light_s": null,
+      "observed_full_s": null
+    },
     "e2e_differential_bound_tests::test_issue_1552_cached_join_template_preserves_bounded_source_staging": {
       "allocation": "full_only",
       "features": "pg18",

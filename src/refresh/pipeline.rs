@@ -9,7 +9,23 @@ use pgrx::prelude::*;
 
 use crate::error::PgTrickleError;
 
-const FETCH_CHUNK: std::os::raw::c_long = 256;
+const FETCH_CHUNK: usize = 256;
+
+/// The row cap is exact. Physical size (including TOAST) is observable only
+/// after staging, so the byte threshold can overshoot by one bounded fetch.
+/// Use the observed average to shrink subsequent fetches near the threshold.
+fn next_fetch(limit: usize, budget: u64, rows: usize, bytes: u64) -> usize {
+    let remaining = limit.max(1).saturating_sub(rows);
+    if rows == 0 {
+        return FETCH_CHUNK.min(remaining);
+    }
+    if bytes >= budget {
+        return 0;
+    }
+    let average = bytes.div_ceil(rows as u64).max(1);
+    let estimate = ((budget - bytes) / average).clamp(1, FETCH_CHUNK as u64);
+    remaining.min(estimate as usize)
+}
 
 /// Stable reason for choosing the direct or portal path.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -331,9 +347,11 @@ pub fn execute_merge_pipeline(
     let mut stats = PipelineStats::default();
     let mut applied = 0usize;
     let result = (|| {
+        let mut rows = 0;
+        let mut staged_bytes = 0;
         loop {
+            let fetch_count = next_fetch(batch_size, byte_limit, rows, staged_bytes);
             let fetched = Spi::connect_mut(|client| {
-                let fetch_count = FETCH_CHUNK.min(batch_size.max(1) as _);
                 // nosemgrep: rust.spi.connect_mut.dynamic-format — fetch_count is numeric and quoted_cursor is backend-generated.
                 let table = client
                     .update(
@@ -347,22 +365,31 @@ pub fn execute_merge_pipeline(
                 }
                 copy_table_rows(table, relation_oid)
             })?;
-            if fetched == 0 {
+            let eof = fetched < fetch_count;
+            rows += fetched;
+            if rows == 0 {
                 break;
             }
-            let staged_bytes = Spi::get_one_with_args::<i64>(
-                "SELECT pg_relation_size($1::oid)",
-                &[relation_oid.into()],
-            )
-            .map_err(|e| PgTrickleError::SpiError(e.to_string()))?
-            .unwrap_or(0)
-            .max(0) as u64;
-            stats.add_batch(fetched, staged_bytes, byte_limit)?;
+            if fetched > 0 {
+                staged_bytes = Spi::get_one_with_args::<i64>(
+                    "SELECT pg_catalog.pg_table_size($1::oid)",
+                    &[relation_oid.into()],
+                )
+                .map_err(|e| PgTrickleError::SpiError(e.to_string()))?
+                .ok_or_else(|| {
+                    PgTrickleError::InternalError("pipeline relation size is NULL".into())
+                })?
+                .max(0) as u64;
+            }
+            if !eof && next_fetch(batch_size, byte_limit, rows, staged_bytes) > 0 {
+                continue;
+            }
+            stats.add_batch(rows, staged_bytes, byte_limit)?;
             // The cursor has already planned delta generation. Each target
             // apply needs statistics and its own planner scope. Restore the
             // generation settings before fetching the next batch.
             let changed = crate::api::security_context::with_refresh_guc_scope(|| {
-                prepare_apply(&quoted_relation, fetched)?;
+                prepare_apply(&quoted_relation, rows)?;
                 Spi::connect_mut(|client| {
                     let result = client.update(&batch_sql, None, &[]).map_err(|e| {
                         PgTrickleError::SpiError(format!("pipeline batch apply: {e}"))
@@ -375,6 +402,11 @@ pub fn execute_merge_pipeline(
             })?;
             Spi::run(&format!("TRUNCATE TABLE {quoted_relation}")) // nosemgrep: rust.spi.run.dynamic-format — quoted_relation is a backend-generated temporary identifier
                 .map_err(|e| PgTrickleError::SpiError(format!("pipeline batch cleanup: {e}")))?;
+            if eof {
+                break;
+            }
+            rows = 0;
+            staged_bytes = 0;
         }
         Ok::<(), PgTrickleError>(())
     })();
@@ -421,6 +453,33 @@ mod tests {
             decide_pipeline(100, 4, true, true).reason,
             PipelineReason::CompatibilityFallback
         );
+    }
+
+    #[test]
+    fn fetches_fill_the_apply_limit_without_crossing_it() {
+        for limit in [128, 256, 257, 4096] {
+            let mut rows = 0;
+            let mut fetches = 0;
+            loop {
+                let count = next_fetch(limit, u64::MAX, rows, rows as u64);
+                if count == 0 {
+                    break;
+                }
+                assert!(count <= 256);
+                rows += count;
+                fetches += 1;
+            }
+            assert_eq!(rows, limit);
+            assert_eq!(fetches, limit.div_ceil(256));
+        }
+    }
+
+    #[test]
+    fn byte_pressure_reduces_fetches_and_flushes_oversized_rows() {
+        assert_eq!(next_fetch(4096, 1024, 8, 819), 1);
+        assert_eq!(next_fetch(4096, 1024, 8, 1024), 0);
+        assert_eq!(next_fetch(4096, 1024, 1, 2048), 0);
+        assert!(next_fetch(4096, 0, 0, 0) > 0);
     }
 
     #[test]
