@@ -4507,7 +4507,8 @@ async fn test_timescaledb_b11a_lock_protocol() {
     .fetch_one(&db.pool)
     .await
     .unwrap();
-    // Simultaneous protected refresh on two consumers + reversed order (slow then fast)
+    // Simultaneous protected refresh on two consumers sharing a source:
+    // either both succeed or one fails closed with "CDC trigger rebuild already in progress".
     let p1 = db.pool.clone();
     let p2 = db.pool.clone();
     let h1 = tokio::spawn(async move {
@@ -4516,7 +4517,6 @@ async fn test_timescaledb_b11a_lock_protocol() {
             .bind(fast_id)
             .fetch_one(&mut *c)
             .await
-            .unwrap()
     });
     let h2 = tokio::spawn(async move {
         let mut c = p2.acquire().await.unwrap();
@@ -4524,14 +4524,32 @@ async fn test_timescaledb_b11a_lock_protocol() {
             .bind(slow_id)
             .fetch_one(&mut *c)
             .await
-            .unwrap()
     });
     let (r1, r2) = tokio::time::timeout(Duration::from_secs(30), async {
         (h1.await.unwrap(), h2.await.unwrap())
     })
     .await
     .expect("simultaneous protected consumers deadlocked or timed out");
-    assert!(r1["action"].is_string() && r2["action"].is_string());
+    assert!(
+        r1.is_ok() || r2.is_ok(),
+        "at least one competing consumer must succeed: r1={r1:?}, r2={r2:?}"
+    );
+    for (id, res) in [(fast_id, r1), (slow_id, r2)] {
+        if let Err(err) = res {
+            let msg = err.to_string();
+            assert!(
+                msg.contains("CDC trigger rebuild already in progress"),
+                "unexpected competing-consumer error for {id}: {msg}"
+            );
+            let retry: Value =
+                sqlx::query_scalar("SELECT pgtrickle.hypertable_trim_reconcile_test($1)")
+                    .bind(id)
+                    .fetch_one(&db.pool)
+                    .await
+                    .unwrap();
+            assert!(retry["action"].is_string(), "{retry}");
+        }
+    }
     // Multi-source protected refresh (checks sorted OID acquisition prevents deadlock)
     let multi_res: Value =
         sqlx::query_scalar("SELECT pgtrickle.hypertable_trim_reconcile_test($1)")
