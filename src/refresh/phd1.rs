@@ -89,7 +89,7 @@ pub(crate) fn has_reconciled_baseline(
         "SELECT COALESCE((SELECT contract_generation = $2 AND \
          plan_identity = (SELECT defining_query_hash FROM pgtrickle.pgt_stream_tables WHERE pgt_id = $1) AND \
          (action = 'REINITIALIZE' OR merge_strategy_used IN \
-         ('explicit_dml_reconciled', 'explicit_dml_exact_join', 'reconciliation_delta')) \
+         ('explicit_dml_reconciled', 'explicit_dml_exact_join', 'reconciliation_delta', 'graph_join_verified')) \
          FROM pgtrickle.pgt_refresh_history \
          WHERE pgt_id = $1 AND status = 'COMPLETED' AND action <> 'NO_DATA' \
          ORDER BY refresh_id DESC LIMIT 1), false)",
@@ -138,6 +138,7 @@ pub(crate) fn has_exact_join_baseline(
                                 "explicit_dml_reconciled"
                                     | "explicit_dml_exact_join"
                                     | "reconciliation_delta"
+                                    | "graph_join_verified"
                             )
                         )))
             }
@@ -555,6 +556,30 @@ pub fn cleanup_cross_cycle_phantoms(
     stream_table_name: &str,
     defining_query: &str,
 ) -> Result<i64, PgTrickleError> {
+    Ok(reconcile_join(st, stream_table_name, defining_query)?.affected_rows())
+}
+
+pub(crate) enum JoinReconciliation {
+    Verified,
+    Repair(i64),
+}
+
+impl JoinReconciliation {
+    pub(crate) fn affected_rows(&self) -> i64 {
+        match self {
+            Self::Verified => 0,
+            Self::Repair(rows) => *rows,
+        }
+    }
+}
+
+/// Only a complete negative drift probe proves agreement. A repair that
+/// happened to affect zero rows does not establish a baseline.
+pub(crate) fn reconcile_join(
+    st: &crate::catalog::StreamTableMeta,
+    stream_table_name: &str,
+    defining_query: &str,
+) -> Result<JoinReconciliation, PgTrickleError> {
     let pgt_id = st.pgt_id;
     let user_cols = crate::dvm::get_defining_query_columns(defining_query)?;
     let (row_id_expr, row_id_is_complete) =
@@ -620,7 +645,7 @@ pub fn cleanup_cross_cycle_phantoms(
         pgrx::debug1!(
             "[pg_trickle] EC01-2 timing pgt_id={pgt_id} drift=false materialize_ms=0 probe_ms={probe_ms:.3} delete_ms=0 insert_ms=0",
         );
-        return Ok(0);
+        return Ok(JoinReconciliation::Verified);
     }
 
     // Materialise drift under the same owner context before the bounded repair.
@@ -753,11 +778,11 @@ pub fn cleanup_cross_cycle_phantoms(
         );
     }
 
-    Ok(total)
+    Ok(JoinReconciliation::Repair(total))
 }
 
 #[cfg(test)]
-mod tests {
+mod unit_tests {
     #[test]
     fn test_reconciliation_query_removes_only_unused_false_join_suffix() {
         use crate::dvm::operators::test_helpers::*;
@@ -1030,7 +1055,7 @@ mod tests {
 
 #[cfg(feature = "pg_test")]
 #[pgrx::pg_schema]
-mod pg_tests {
+mod tests {
     use super::*;
 
     #[pgrx::pg_test]

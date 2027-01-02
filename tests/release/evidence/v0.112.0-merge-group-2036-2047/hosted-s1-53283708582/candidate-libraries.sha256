@@ -1,0 +1,5 @@
+b6cd21c6a06a03309745faf05d94aa1e72562c5a6b8d3af8294483d2c59f3d4d  /usr/lib/postgresql/18/lib/pg_trickle.so
+06948dee24af65d41090fefcc79ab901f8e3d0e5a96be9e3545f9a80ee9961ab  /usr/lib/postgresql/18/lib/pg_mdm.so
+467037637637d88eb90f2e848a98c1ba0b220e99dd246806b254f78cfce4104b  /usr/lib/postgresql/18/lib/pg_react.so
+d80e2ba500a1a1838d412255df17b92f97cc510aecdbc8345df793104b61e763  /usr/share/postgresql/18/extension/pg_react--0.46.0.sql
+b97a04d32533e0df6198242490091dea8ad311822b1915b8c4fb2d16d421cddf  /usr/share/postgresql/18/extension/pg_react--0.46.1.sql

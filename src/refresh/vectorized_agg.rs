@@ -576,15 +576,31 @@ pub struct VectorAggregateStats {
     pub apply_time: Duration,
 }
 
+/// A fresh accumulator can contain repeated keys only across map drains.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AccumulatorLayout {
+    SingleDrain,
+    Consolidate,
+}
+
+impl AccumulatorLayout {
+    fn from_emitted_rows(previous: u64, last: u64) -> Self {
+        if previous == 0 && last > 0 {
+            Self::SingleDrain
+        } else {
+            Self::Consolidate
+        }
+    }
+}
+
 /// Existing relations and SQL shells supplied by the refresh orchestrator.
 /// Every statement runs in the caller's current transaction.
 pub struct VectorAggregateExecution<'a> {
+    /// Private scratch table recreated WITH NO DATA for this execution.
     pub accumulator_relation: &'a str,
     pub delta_relation: &'a str,
     /// Caller proved that a MIN/MAX window has no delete rows.
     pub insert_only_minmax: bool,
-    /// Converts accumulator rows to the type-identical logical delta relation.
-    pub finalize_page_sql: &'a str,
     /// Existing DELETE, UPDATE, INSERT or MERGE apply statements.
     pub apply_page_sql: &'a [&'a str],
     pub page_byte_limit: u64,
@@ -594,6 +610,7 @@ pub struct VectorAggregateExecution<'a> {
 pub fn execute_vectorized_aggregate(
     plan: &VectorAggregatePlan,
     execution: &VectorAggregateExecution<'_>,
+    build_finalize: impl FnOnce(AccumulatorLayout) -> Result<String, PgTrickleError>,
     prepare_apply: impl Fn(&str, usize) -> Result<(), PgTrickleError>,
 ) -> Result<VectorAggregateStats, PgTrickleError> {
     let fetch_rows = page_row_limit(plan, execution.page_byte_limit);
@@ -637,15 +654,17 @@ pub fn execute_vectorized_aggregate(
         stats.pages_completed = checked_stat_add(stats.pages_completed, 1)?;
     }
     if stats.pages_completed > 0 {
-        stats.groups_emitted = checked_stat_add(
-            stats.groups_emitted,
-            flush_groups(plan, execution.accumulator_relation, &mut accumulated)?,
-        )?;
+        // Every capacity drain contributes to groups_emitted before this
+        // last drain. A single page can overflow and many pages can fit.
+        let last = flush_groups(plan, execution.accumulator_relation, &mut accumulated)?;
+        let layout = AccumulatorLayout::from_emitted_rows(stats.groups_emitted, last);
+        stats.groups_emitted = checked_stat_add(stats.groups_emitted, last)?;
         let finalize_started = Instant::now();
+        let finalize_sql = build_finalize(layout)?;
         let repair = needs_minmax_rescan(plan, execution.insert_only_minmax);
         let delta_rows = Spi::connect_mut(|client| {
             let result = client
-                .update(execution.finalize_page_sql, None, &[])
+                .update(finalize_sql.as_str(), None, &[])
                 .map_err(|error| PgTrickleError::SpiError(format!("vector finalize: {error}")))?;
             if !repair {
                 return Ok::<usize, PgTrickleError>(result.len());
@@ -771,6 +790,7 @@ pub fn algebraic_finalize_sql(
     delta_relation: &str,
     insert_only_minmax: bool,
     bounded_rescan_relation: Option<&str>,
+    layout: AccumulatorLayout,
 ) -> Result<String, PgTrickleError> {
     if plan.output_projection.is_some() {
         return Err(PgTrickleError::InvalidArgument(
@@ -780,7 +800,7 @@ pub fn algebraic_finalize_sql(
     let target = quote_qualified(target_relation)?;
     let accumulator = quote_qualified(accumulator_relation)?;
     let delta = quote_qualified(delta_relation)?;
-    let consolidated = accumulator_consolidation_sql(plan, &accumulator);
+    let consolidated = accumulator_input_sql(plan, &accumulator, layout);
     let needs_minmax_rescan = needs_minmax_rescan(plan, insert_only_minmax);
     let (rescan_cte, rescan_join) = if needs_minmax_rescan {
         // The merge may run after commits beyond this refresh's NEW LSN.
@@ -1030,7 +1050,18 @@ fn minmax_rescan_sql(plan: &VectorAggregatePlan, source: &str) -> (String, Strin
     )
 }
 
-fn accumulator_consolidation_sql(plan: &VectorAggregatePlan, accumulator: &str) -> String {
+fn accumulator_input_sql(
+    plan: &VectorAggregatePlan,
+    accumulator: &str,
+    layout: AccumulatorLayout,
+) -> String {
+    let transition = |name: &str, combine: &str| match (layout, combine) {
+        (AccumulatorLayout::Consolidate, _) => format!("{combine}({name}) AS {name}"),
+        // SUM(bigint) returns numeric. Widen before any arithmetic in the
+        // next CTE, including auxiliary counts. MIN/MAX retain input types.
+        (AccumulatorLayout::SingleDrain, "SUM") => format!("{name}::numeric AS {name}"),
+        (AccumulatorLayout::SingleDrain, _) => name.to_string(),
+    };
     let groups = plan
         .group_keys
         .iter()
@@ -1040,7 +1071,7 @@ fn accumulator_consolidation_sql(plan: &VectorAggregatePlan, accumulator: &str) 
     columns.extend(
         ["__ins_count", "__del_count"]
             .into_iter()
-            .map(|name| format!("SUM({name}) AS {name}")),
+            .map(|name| transition(name, "SUM")),
     );
     for aggregate in &plan.aggregates {
         let alias = &aggregate.output_alias;
@@ -1061,10 +1092,12 @@ fn accumulator_consolidation_sql(plan: &VectorAggregatePlan, accumulator: &str) 
         };
         columns.extend(transition_columns.iter().map(|prefix| {
             let name = quote_ident(&format!("{prefix}{alias}"));
-            format!("{combine}({name}) AS {name}")
+            transition(&name, combine)
         }));
     }
-    if groups.is_empty() {
+    if layout == AccumulatorLayout::SingleDrain {
+        format!("SELECT {} FROM {accumulator}", columns.join(", "))
+    } else if groups.is_empty() {
         format!(
             "SELECT {} FROM {accumulator} HAVING COUNT(*) > 0",
             columns.join(", ")
@@ -1094,6 +1127,7 @@ fn vector_type_sql(value_type: VectorType) -> &'static str {
 pub fn execute_vectorized_aggregate(
     _plan: &VectorAggregatePlan,
     _execution: &VectorAggregateExecution<'_>,
+    _build_finalize: impl FnOnce(AccumulatorLayout) -> Result<String, PgTrickleError>,
     _prepare_apply: impl Fn(&str, usize) -> Result<(), PgTrickleError>,
 ) -> Result<VectorAggregateStats, PgTrickleError> {
     Err(PgTrickleError::InternalError(
@@ -1729,9 +1763,91 @@ mod tests {
             "pg_temp.delta",
             false,
             None,
+            AccumulatorLayout::Consolidate,
         )
         .expect("supported finalizer");
         assert!(sql.contains("::numeric / NULLIF"));
+        let direct = accumulator_input_sql(&plan, "acc", AccumulatorLayout::SingleDrain);
+        assert!(direct.contains(r#""__ins_count_mean"::numeric AS "__ins_count_mean""#));
+    }
+
+    #[test]
+    fn single_drain_projects_nullable_groups_and_widens_transitions() {
+        let mut plan = plan();
+        plan.group_keys[0].nullable = true;
+        let page = VectorPage {
+            actions: vec![1, 1],
+            group_columns: vec![OwnedColumn::Int4(vec![0, 0], vec![true, false])],
+            aggregate_columns: vec![None, Some(OwnedColumn::Int4(vec![1, 2], vec![false; 2]))],
+        };
+        let mut groups = HashMap::new();
+        for _ in 0..32 {
+            for group in reduce_page(&plan, &page).expect("valid page") {
+                if let Some(existing) = groups.get_mut(&group.key) {
+                    combine_group(&plan, existing, &group).expect("same group");
+                } else {
+                    groups.insert(group.key.clone(), group);
+                }
+            }
+        }
+        assert_eq!(groups.len(), 2);
+        assert!(groups.values().all(|group| group.inserted_rows == 32));
+        let layout = AccumulatorLayout::from_emitted_rows(0, groups.len() as u64);
+        let sql = algebraic_finalize_sql(
+            &plan,
+            "public.target",
+            "pg_temp.acc",
+            "pg_temp.delta",
+            false,
+            None,
+            layout,
+        )
+        .expect("single drain");
+        assert!(sql.contains(r#"SELECT "account_id", __ins_count::numeric AS __ins_count"#));
+        assert!(sql.contains(r#""__del_total"::numeric AS "__del_total""#));
+        assert!(sql.contains(r#""__ins_nonnull_total"::numeric AS "__ins_nonnull_total""#));
+        assert!(!sql.contains("GROUP BY"));
+        assert!(!sql.contains("SUM("));
+    }
+
+    #[test]
+    fn capacity_drains_require_regrouping_even_with_one_page() {
+        let plan = plan();
+        let page = VectorPage {
+            actions: vec![1, 1],
+            group_columns: vec![OwnedColumn::Int4(vec![1, 2], vec![false; 2])],
+            aggregate_columns: vec![None, Some(OwnedColumn::Int4(vec![3, 4], vec![false; 2]))],
+        };
+        let groups = reduce_page(&plan, &page).expect("valid page");
+        assert_eq!(groups.len(), 2);
+        // Capacity one forces a drain within page one. The second page
+        // revisits the first key after it has already been written.
+        let repeated = reduce_page(&plan, &page).expect("second page");
+        assert_eq!(groups[0].key, repeated[0].key);
+        let mut rows = groups;
+        rows.push(repeated[0].clone());
+        for prefix in [&rows[..2], &rows[..]] {
+            let mut drains = prefix.chunks(1);
+            let last = drains.next_back().expect("nonempty final drain");
+            let previous = drains.map(|chunk| chunk.len() as u64).sum();
+            let layout = AccumulatorLayout::from_emitted_rows(previous, last.len() as u64);
+            let sql = accumulator_input_sql(&plan, "acc", layout);
+            assert!(sql.contains("SUM(__ins_count)"));
+            assert!(sql.contains(r#"GROUP BY "account_id""#));
+        }
+    }
+
+    #[test]
+    fn empty_singleton_does_not_invent_a_group() {
+        let mut singleton = plan();
+        singleton.group_keys.clear();
+        let empty = AccumulatorLayout::from_emitted_rows(0, 0);
+        let sql = accumulator_input_sql(&singleton, "acc", empty);
+        assert!(sql.ends_with("HAVING COUNT(*) > 0"));
+        let one = AccumulatorLayout::from_emitted_rows(0, 1);
+        let sql = accumulator_input_sql(&singleton, "acc", one);
+        assert!(sql.ends_with(" FROM acc"));
+        assert!(!sql.contains("SUM("));
     }
 
     #[test]
@@ -1743,6 +1859,7 @@ mod tests {
             "pg_temp.delta",
             false,
             None,
+            AccumulatorLayout::Consolidate,
         )
         .expect("supported finalizer");
         assert!(sql.contains("WITH d0 AS (SELECT \"account_id\", SUM(__ins_count) AS __ins_count"));
@@ -1760,6 +1877,7 @@ mod tests {
             "pg_temp.delta",
             false,
             None,
+            AccumulatorLayout::Consolidate,
         )
         .expect("supported singleton finalizer");
         assert!(sql.contains("HAVING COUNT(*) > 0), d AS"));
@@ -1786,6 +1904,7 @@ mod tests {
             "pg_temp.delta",
             false,
             None,
+            AccumulatorLayout::Consolidate,
         )
         .expect("supported MIN repair");
         assert!(sql.contains("AS __pgt_group_row_id, MIN(src.\"amount\") AS \"low\""));
@@ -1801,6 +1920,7 @@ mod tests {
             "pg_temp.delta",
             true,
             None,
+            AccumulatorLayout::Consolidate,
         )
         .expect("insert-only MIN");
         assert!(!insert.contains("FROM \"public\".\"source\""));
@@ -1815,8 +1935,10 @@ mod tests {
             "pg_temp.delta",
             false,
             Some("pg_temp.__pgt_bound_99_42"),
+            AccumulatorLayout::SingleDrain,
         )
         .expect("bounded MIN repair");
+        assert!(bounded.contains(r#""__ins_low", "__del_low" FROM"#));
         assert!(
             bounded.contains("FROM \"pg_temp\".\"__pgt_bound_99_42\" src JOIN d ON"),
             "{bounded}"

@@ -357,6 +357,9 @@ pub static PGS_AGG_DIFF_CARDINALITY_THRESHOLD: GucSetting<i32> = GucSetting::<i3
 /// large SQL strings to the server log.
 pub static PGS_LOG_DELTA_SQL: GucSetting<bool> = GucSetting::<bool>::new(false);
 
+/// Emit detailed differential refresh timings at INFO level (off by default).
+pub static PGS_LOG_REFRESH_PROFILE: GucSetting<bool> = GucSetting::<bool>::new(false);
+
 /// COR-23: Emit structured DVM decision traces for correctness runs.
 ///
 /// When enabled, the DVM logs JSON events containing operator paths, output
@@ -912,6 +915,15 @@ pub fn register_dvm_gucs() {
         GucFlags::default(),
     );
 
+    GucRegistry::define_bool_guc(
+        c"pg_trickle.log_refresh_profile",
+        c"Emit detailed differential refresh timings at INFO level.",
+        c"Enable PGS_PROFILE and PGS_VECTOR_AGG messages for diagnostics. Refresh history and completion messages are independent of this setting.",
+        &PGS_LOG_REFRESH_PROFILE,
+        GucContext::Suset,
+        GucFlags::default(),
+    );
+
     // COR-23: Structured DVM decision tracing.
     GucRegistry::define_bool_guc(
         c"pg_trickle.dvm_decision_trace",
@@ -1340,6 +1352,11 @@ pub fn effective_pooler_compat(per_st_flag: bool) -> bool {
 /// P1-2: Returns whether delta SQL logging is enabled.
 pub fn pg_trickle_log_delta_sql() -> bool {
     PGS_LOG_DELTA_SQL.get()
+}
+
+/// Whether to format and emit detailed differential refresh profiles.
+pub fn pg_trickle_log_refresh_profile() -> bool {
+    PGS_LOG_REFRESH_PROFILE.get()
 }
 
 /// COR-23: Returns whether structured DVM decision tracing is enabled.

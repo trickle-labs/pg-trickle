@@ -2610,6 +2610,59 @@ async fn test_ivm_issue_1762_custom_equality_operator_and_search_path() {
 }
 
 #[tokio::test]
+async fn test_full_snapshot_orders_duplicate_changes_for_deferred_chain() {
+    let db = E2eDb::new().await.with_extension().await;
+    db.execute("CREATE TABLE pair_src (v numeric)").await;
+    db.execute("INSERT INTO pair_src VALUES (1.0), (1.0), (1.0), (NULL)")
+        .await;
+    db.create_st("pair_parent", "SELECT v FROM pair_src", "5m", "FULL")
+        .await;
+    db.refresh_st("pair_parent").await;
+    for (child, parent) in [("pair_child", "pair_parent"), ("pair_leaf", "pair_child")] {
+        let query = format!("SELECT v FROM {parent}");
+        db.create_st(child, &query, "5m", "DIFFERENTIAL").await;
+    }
+    let id: i64 = db
+        .query_scalar(
+            "SELECT pgt_id FROM pgtrickle.pgt_stream_tables WHERE pgt_name = 'pair_parent'",
+        )
+        .await;
+    let buffer = format!("pgtrickle_changes.changes_pgt_{id}");
+    for (edit, expected) in [
+        (
+            "DELETE FROM pair_src WHERE ctid = (SELECT ctid FROM pair_src WHERE v = 1 LIMIT 1)",
+            "D",
+        ),
+        ("INSERT INTO pair_src VALUES (1.0), (1.0)", "II"),
+        ("UPDATE pair_src SET v = 1.00 WHERE v = 1", "DDDDIIII"),
+        ("UPDATE pair_src SET v = v", ""),
+    ] {
+        let mark: i64 = db
+            .query_scalar(&format!("SELECT COALESCE(MAX(change_id), 0) FROM {buffer}"))
+            .await;
+        db.execute(edit).await;
+        db.refresh_st("pair_parent").await;
+        let actions: String = db
+            .query_scalar(&format!(
+                "SELECT COALESCE(string_agg(action::text, '' ORDER BY change_id), '') \
+                 FROM {buffer} WHERE change_id > {mark} AND action IN ('D', 'I')"
+            ))
+            .await;
+        assert_eq!(actions, expected, "{edit}");
+        for child in ["pair_child", "pair_leaf"] {
+            db.refresh_st_with_retry(child).await;
+            let matches: bool = db
+                .query_scalar(&format!(
+                    "SELECT ARRAY(SELECT v::text FROM {child} ORDER BY 1) \
+                          = ARRAY(SELECT v::text FROM pair_src ORDER BY 1)"
+                ))
+                .await;
+            assert!(matches, "{child} after {edit}");
+        }
+    }
+}
+
+#[tokio::test]
 async fn test_ivm_visibility_quoted_int_key_and_composite_fallback() {
     let db = E2eDb::new().await.with_extension().await;
     db.execute(r#"CREATE TABLE vis_src ("Key" int PRIMARY KEY, v int)"#)

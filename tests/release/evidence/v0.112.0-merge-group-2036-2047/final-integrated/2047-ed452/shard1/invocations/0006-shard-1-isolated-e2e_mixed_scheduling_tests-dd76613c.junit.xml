@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuites name="nextest-run" tests="31" skipped="0" failures="0" errors="0" uuid="0433705e-6ca2-4213-a221-1e699cdf7a1f" timestamp="2027-01-02T13:21:01.305+00:00" time="154.709">
+    <testsuite name="pg_trickle::e2e_mixed_scheduling_tests" tests="31" skipped="0" errors="0" failures="0">
+        <testcase name="test_mixed_sched_diamond_view_branch_manual" classname="pg_trickle::e2e_mixed_scheduling_tests" timestamp="2027-01-02T13:21:01.306+00:00" time="6.730"/>
+        <testcase name="test_mixed_sched_diamond_view_branch_parallel" classname="pg_trickle::e2e_mixed_scheduling_tests" timestamp="2027-01-02T13:21:08.035+00:00" time="7.744"/>
+        <testcase name="test_mixed_sched_diamond_view_branch_serial" classname="pg_trickle::e2e_mixed_scheduling_tests" timestamp="2027-01-02T13:21:15.780+00:00" time="8.039"/>
+        <testcase name="test_mixed_sched_midstream_view_chain_manual" classname="pg_trickle::e2e_mixed_scheduling_tests" timestamp="2027-01-02T13:21:23.819+00:00" time="3.204"/>
+        <testcase name="test_mixed_sched_midstream_view_chain_parallel" classname="pg_trickle::e2e_mixed_scheduling_tests" timestamp="2027-01-02T13:21:27.023+00:00" time="4.743"/>
+        <testcase name="test_mixed_sched_midstream_view_chain_serial" classname="pg_trickle::e2e_mixed_scheduling_tests" timestamp="2027-01-02T13:21:31.766+00:00" time="5.104"/>
+        <testcase name="test_mixed_sched_multi_schema_manual" classname="pg_trickle::e2e_mixed_scheduling_tests" timestamp="2027-01-02T13:21:36.870+00:00" time="3.450"/>
+        <testcase name="test_mixed_sched_multi_schema_parallel" classname="pg_trickle::e2e_mixed_scheduling_tests" timestamp="2027-01-02T13:21:40.320+00:00" time="4.576"/>
+        <testcase name="test_mixed_sched_multi_schema_serial" classname="pg_trickle::e2e_mixed_scheduling_tests" timestamp="2027-01-02T13:21:44.896+00:00" time="5.304"/>
+        <testcase name="test_mixed_sched_multiple_views_joined_manual" classname="pg_trickle::e2e_mixed_scheduling_tests" timestamp="2027-01-02T13:21:50.201+00:00" time="3.715"/>
+        <testcase name="test_mixed_sched_multiple_views_joined_parallel" classname="pg_trickle::e2e_mixed_scheduling_tests" timestamp="2027-01-02T13:21:53.916+00:00" time="5.869"/>
+        <testcase name="test_mixed_sched_multiple_views_joined_serial" classname="pg_trickle::e2e_mixed_scheduling_tests" timestamp="2027-01-02T13:21:59.785+00:00" time="5.638"/>
+        <testcase name="test_mixed_sched_nested_views_chain_manual" classname="pg_trickle::e2e_mixed_scheduling_tests" timestamp="2027-01-02T13:22:05.424+00:00" time="3.065"/>
+        <testcase name="test_mixed_sched_nested_views_chain_parallel" classname="pg_trickle::e2e_mixed_scheduling_tests" timestamp="2027-01-02T13:22:08.488+00:00" time="4.666"/>
+        <testcase name="test_mixed_sched_nested_views_chain_serial" classname="pg_trickle::e2e_mixed_scheduling_tests" timestamp="2027-01-02T13:22:13.154+00:00" time="4.626"/>
+        <testcase name="test_mixed_sched_parallel_sts_same_view_manual" classname="pg_trickle::e2e_mixed_scheduling_tests" timestamp="2027-01-02T13:22:17.780+00:00" time="3.551"/>
+        <testcase name="test_mixed_sched_parallel_sts_same_view_parallel" classname="pg_trickle::e2e_mixed_scheduling_tests" timestamp="2027-01-02T13:22:21.332+00:00" time="5.278"/>
+        <testcase name="test_mixed_sched_parallel_sts_same_view_serial" classname="pg_trickle::e2e_mixed_scheduling_tests" timestamp="2027-01-02T13:22:26.610+00:00" time="5.299"/>
+        <testcase name="test_mixed_sched_three_layer_chain_manual" classname="pg_trickle::e2e_mixed_scheduling_tests" timestamp="2027-01-02T13:22:31.909+00:00" time="3.194"/>
+        <testcase name="test_mixed_sched_three_layer_chain_parallel" classname="pg_trickle::e2e_mixed_scheduling_tests" timestamp="2027-01-02T13:22:35.103+00:00" time="6.283"/>
+        <testcase name="test_mixed_sched_three_layer_chain_serial" classname="pg_trickle::e2e_mixed_scheduling_tests" timestamp="2027-01-02T13:22:41.386+00:00" time="6.406"/>
+        <testcase name="test_mixed_sched_transaction_atomicity_manual" classname="pg_trickle::e2e_mixed_scheduling_tests" timestamp="2027-01-02T13:22:47.792+00:00" time="3.159"/>
+        <testcase name="test_mixed_sched_transaction_atomicity_parallel" classname="pg_trickle::e2e_mixed_scheduling_tests" timestamp="2027-01-02T13:22:50.952+00:00" time="4.421"/>
+        <testcase name="test_mixed_sched_transaction_atomicity_serial" classname="pg_trickle::e2e_mixed_scheduling_tests" timestamp="2027-01-02T13:22:55.373+00:00" time="4.498"/>
+        <testcase name="test_mixed_sched_truncate_propagation_manual" classname="pg_trickle::e2e_mixed_scheduling_tests" timestamp="2027-01-02T13:22:59.871+00:00" time="3.165"/>
+        <testcase name="test_mixed_sched_truncate_propagation_parallel" classname="pg_trickle::e2e_mixed_scheduling_tests" timestamp="2027-01-02T13:23:03.035+00:00" time="5.792"/>
+        <testcase name="test_mixed_sched_truncate_propagation_serial" classname="pg_trickle::e2e_mixed_scheduling_tests" timestamp="2027-01-02T13:23:08.827+00:00" time="5.718"/>
+        <testcase name="test_mixed_sched_view_upstream_differential_manual" classname="pg_trickle::e2e_mixed_scheduling_tests" timestamp="2027-01-02T13:23:14.545+00:00" time="3.206"/>
+        <testcase name="test_mixed_sched_view_upstream_differential_parallel" classname="pg_trickle::e2e_mixed_scheduling_tests" timestamp="2027-01-02T13:23:17.751+00:00" time="6.824"/>
+        <testcase name="test_mixed_sched_view_upstream_differential_serial" classname="pg_trickle::e2e_mixed_scheduling_tests" timestamp="2027-01-02T13:23:24.576+00:00" time="7.224"/>
+        <testcase name="test_scheduler_wait_observes_results_without_manual_fallback" classname="pg_trickle::e2e_mixed_scheduling_tests" timestamp="2027-01-02T13:23:31.800+00:00" time="4.214"/>
+    </testsuite>
+</testsuites>

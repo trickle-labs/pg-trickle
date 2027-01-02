@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuites name="nextest-run" tests="7" skipped="0" failures="0" errors="0" uuid="52eda210-e515-415f-9184-6a22a6584e16" timestamp="2027-01-02T13:24:28.859+00:00" time="36.499">
+    <testsuite name="pg_trickle::e2e_watermark_gating_tests" tests="7" skipped="0" errors="0" failures="0">
+        <testcase name="test_advance_watermark_idempotent" classname="pg_trickle::e2e_watermark_gating_tests" timestamp="2027-01-02T13:24:28.860+00:00" time="3.000"/>
+        <testcase name="test_advance_watermark_stores_wal_lsn" classname="pg_trickle::e2e_watermark_gating_tests" timestamp="2027-01-02T13:24:31.860+00:00" time="2.893"/>
+        <testcase name="test_scheduler_respects_tolerance" classname="pg_trickle::e2e_watermark_gating_tests" timestamp="2027-01-02T13:24:34.753+00:00" time="4.915"/>
+        <testcase name="test_scheduler_resumes_after_watermark_alignment" classname="pg_trickle::e2e_watermark_gating_tests" timestamp="2027-01-02T13:24:39.668+00:00" time="5.912"/>
+        <testcase name="test_scheduler_resumes_after_watermark_unstuck" classname="pg_trickle::e2e_watermark_gating_tests" timestamp="2027-01-02T13:24:45.581+00:00" time="6.914"/>
+        <testcase name="test_scheduler_skips_misaligned_watermark" classname="pg_trickle::e2e_watermark_gating_tests" timestamp="2027-01-02T13:24:52.495+00:00" time="5.926"/>
+        <testcase name="test_scheduler_skips_stuck_watermark" classname="pg_trickle::e2e_watermark_gating_tests" timestamp="2027-01-02T13:24:58.421+00:00" time="6.937"/>
+    </testsuite>
+</testsuites>

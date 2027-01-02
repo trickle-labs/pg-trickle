@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuites name="nextest-run" tests="1" skipped="0" failures="0" errors="0" uuid="630c016e-57c8-4005-a9a0-8171f128034a" timestamp="2027-01-02T12:46:20.381+00:00" time="10.328">
+    <testsuite name="pg_trickle::e2e_dvm_failpoint_tests" tests="1" skipped="0" errors="0" failures="0">
+        <testcase name="test_dvm_failpoint_preserves_last_committed_result_and_recovers" classname="pg_trickle::e2e_dvm_failpoint_tests" timestamp="2027-01-02T12:46:20.381+00:00" time="10.327"/>
+    </testsuite>
+</testsuites>
