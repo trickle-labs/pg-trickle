@@ -84,8 +84,9 @@ failure are asserted by `test_timescaledb_legacy_buffer_without_capture_relid_re
 WAL-controlled source behavior and IMMEDIATE admission/fallback are asserted by
 `test_timescaledb_hypertable_wal_admission_blocked_and_conversion_recovers`,
 `test_timescaledb_hypertable_immediate_rejected_and_conversion_contained`,
-and the native ordinary-relation controls. All mapped tests passed on each of
-the three ARM64 TimescaleDB versions recorded above.
+and the native ordinary-relation controls. All TimescaleDB-mapped tests passed
+on each of the three ARM64 TimescaleDB versions recorded above; the mapped
+native control passed in the native PostgreSQL 18.7 report.
 
 ## Paired performance
 
