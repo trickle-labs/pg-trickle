@@ -99,14 +99,14 @@ jobs:
   # ── E2E coverage (Docker-based, weekly + manual) ──────────────────────
   # Runs the full E2E test suite against a coverage-instrumented Docker
   # image, extracts profraw files, merges with unit profdata, and uploads
-  # combined coverage. Expensive (~90 min), so scheduled weekly (Monday
-  # 12:00 UTC) and available via workflow_dispatch.
+  # combined coverage. The full 177-target suite can take several hours, so
+  # it is scheduled weekly (Monday 12:00 UTC) and available via workflow_dispatch.
   # CI-003: gate on its weekly schedule or workflow_dispatch (not push/PR).
   e2e-coverage:
     name: E2E coverage
     runs-on: ubuntu-latest
     if: github.event_name == 'workflow_dispatch' || (github.event_name == 'schedule' && github.event.schedule == '0 12 * * 1')
-    timeout-minutes: 90
+    timeout-minutes: 360
     steps:
       - uses: actions/checkout@v7
 
