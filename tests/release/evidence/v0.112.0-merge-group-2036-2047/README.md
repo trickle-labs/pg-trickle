@@ -9,7 +9,7 @@ Evidence captured 2027-01-02. This ledger retains the first failing attempts. La
 | `origin/main` | `42615925dbfda4be900e9555f1f419c8f90af634`, tree `bbbf6e42501f33271190d670ddc065b48adbc12a`, parent `6320486ee89ffcce41d812652fe4c14e083590a0` |
 | #2036 | Open draft, base `main`, head `f5710a216ca69c45ae4b83898503f85a532b19d6`; branch `grove/1957-graph-idle-proof` |
 | #2047 | Open draft, base `main`, head `0aba089b922e6c90ff52d7bcdaae5876d093059c`; branch `test/1931-ordered-receipt-witnesses` |
-| #2019 prerequisite | Open draft, base `main`, published head `4983b7be0961a82df0480dad7c8654ba4e317f85`; F4 source correction commit `6dc7a63ad1df2782573ba56be396483e3fbfd72a`, reconciled with current main by merge commit `56f3147f00121db815c4e0e7457eed6d277862bd`; branch `perf/1875-full-history-lookup` |
+| #2019 prerequisite | Open draft on `main`; F4 source correction commit `6dc7a63ad1df2782573ba56be396483e3fbfd72a`, reconciled with current main by merge commit `56f3147f00121db815c4e0e7457eed6d277862bd`; later commits on `perf/1875-full-history-lookup` contain only this evidence ledger. |
 | #2068 / #2069 F2 correction | #2068 merged at `42615925dbfda4be900e9555f1f419c8f90af634`; rollback witness is in open draft follow-up #2069, head `ffc70f8c60f520e072e81d90f38900c009bae427`, based on current main. |
 | #2033 | Merged at `6320486ee89ffcce41d812652fe4c14e083590a0`; its integrated CI run `53234074651` and pgvector verdict `53234074521` passed |
 
