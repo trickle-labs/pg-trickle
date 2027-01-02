@@ -2997,8 +2997,10 @@ async fn check_sparse_pipeline(batch_size: usize) {
     db.execute("ANALYZE plan1486_st").await;
     if batch_size == 257 {
         // Exactly 600 distinct inserts yield two full batches and an 86-row tail.
-        db.execute("INSERT INTO plan1486_src SELECT g, g, NULL FROM generate_series(100001, 100600) g")
-            .await;
+        db.execute(
+            "INSERT INTO plan1486_src SELECT g, g, NULL FROM generate_series(100001, 100600) g",
+        )
+        .await;
     } else {
         // Cross both the slot group and fetch boundaries with a partial tail.
         // Alternate NULL and wide values so stale slot contents are observable.
