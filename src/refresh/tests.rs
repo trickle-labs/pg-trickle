@@ -1217,10 +1217,12 @@ fn test_determine_refresh_action_immediate_falls_back_to_full() {
 
 #[test]
 fn test_build_is_distinct_clause_retains_every_column_at_any_width() {
-    for width in [1_usize, 4, 8, 9, 10, 32, 50, 51, 100, 128, 188] {
+    for width in [
+        1_usize, 4, 8, 9, 10, 15, 16, 17, 18, 32, 50, 51, 100, 128, 188,
+    ] {
         let cols: Vec<String> = (0..width).map(|i| format!("col{i}")).collect();
         let sql = build_is_distinct_clause(&cols);
-        let comparisons = if width <= 8 {
+        let comparisons = if width < 16 {
             width
         } else {
             1 + (width - 1).div_ceil(8)
@@ -1230,10 +1232,13 @@ fn test_build_is_distinct_clause_retains_every_column_at_any_width() {
             comparisons
         );
         assert_eq!(sql.matches("ELSE TRUE END").count(), comparisons);
-        for c in &cols {
-            let guard =
-                format!(r#"pg_catalog.pg_typeof(st."{c}") = pg_catalog.pg_typeof(d."{c}")"#);
-            assert_eq!(sql.matches(&guard).count(), 1);
+        assert_eq!(sql.matches("pg_catalog.pg_typeof(").count(), 2 * width);
+        for col in &cols {
+            for alias in ["st", "d"] {
+                let field = format!(r#"{alias}."{col}""#);
+                assert_eq!(sql.matches(&field).count(), 2);
+                assert!(sql.contains(&format!("pg_catalog.pg_typeof({field})")));
+            }
         }
         assert!(!sql.contains("pg_trickle_hash"));
         assert!(!sql.contains("COALESCE"));
@@ -1243,12 +1248,12 @@ fn test_build_is_distinct_clause_retains_every_column_at_any_width() {
 
 #[test]
 fn test_wide_guard_pairs_images_in_projection_order() {
-    let mut cols: Vec<_> = (0..10).map(|i| format!("c{i}")).collect();
+    let mut cols: Vec<_> = (0..18).map(|i| format!("c{i}")).collect();
     cols[4] = "x\"y".into();
     let sql = build_is_distinct_clause(&cols);
     assert!(sql.starts_with(&observable_change_sql("st.\"c0\"", "d.\"c0\"")));
     assert!(sql.contains(r#"record_image_ne(ROW(st."c1", st."c2", st."c3", st."x""y", st."c5", st."c6", st."c7", st."c8"), ROW(d."c1", d."c2", d."c3", d."x""y", d."c5", d."c6", d."c7", d."c8"))"#));
-    assert!(sql.ends_with(&observable_change_sql("st.\"c9\"", "d.\"c9\"")));
+    assert!(sql.ends_with(&observable_change_sql("st.\"c17\"", "d.\"c17\"")));
 }
 
 #[test]

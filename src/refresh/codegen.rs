@@ -1731,41 +1731,38 @@ pub(crate) fn observable_change_sql(old: &str, new: &str) -> String {
     )
 }
 
-/// Keep the first comparison cheap, then amortize record construction on wide
-/// projections. Each CASE checks every field type before comparing images, so
-/// a widened delta still forces an update. Never use a lossy hash here.
+/// Keep the scalar path for narrow rows and the first column. On wide
+/// matches, bound eager ROW construction while amortizing record comparisons.
+/// A widened field forces an update before comparing that block's images.
 pub(crate) fn build_is_distinct_clause(user_cols: &[String]) -> String {
     const BLOCK: usize = 8;
-    let prefix = if user_cols.len() <= BLOCK {
-        user_cols.len()
-    } else {
-        1
+    let scalar = |c: &String| {
+        let qc = crate::sql_builder::ident(c);
+        observable_change_sql(&format!("st.{qc}"), &format!("d.{qc}"))
     };
-    let (single, rest) = user_cols.split_at(prefix);
-    let mut clauses = single
-        .iter()
-        .map(|c| {
-            let qc = crate::sql_builder::ident(c);
-            observable_change_sql(&format!("st.{qc}"), &format!("d.{qc}"))
-        })
-        .collect::<Vec<_>>();
-    for group in rest.chunks(BLOCK) {
-        let mut types = Vec::new();
-        let mut old = Vec::new();
-        let mut new = Vec::new();
-        for col in group {
-            let qc = crate::sql_builder::ident(col);
-            types.push(format!(
-                "pg_catalog.pg_typeof(st.{qc}) = pg_catalog.pg_typeof(d.{qc})"
-            ));
-            old.push(format!("st.{qc}"));
-            new.push(format!("d.{qc}"));
-        }
+    if user_cols.len() < 2 * BLOCK {
+        return user_cols
+            .iter()
+            .map(scalar)
+            .collect::<Vec<_>>()
+            .join(" OR ");
+    }
+
+    let mut clauses = vec![scalar(&user_cols[0])];
+    for cols in user_cols[1..].chunks(BLOCK) {
+        let types_match = cols
+            .iter()
+            .map(|c| {
+                let qc = crate::sql_builder::ident(c);
+                format!("pg_catalog.pg_typeof(st.{qc}) = pg_catalog.pg_typeof(d.{qc})")
+            })
+            .collect::<Vec<_>>()
+            .join(" AND ");
+        let old = format_prefixed_col_list("st", cols);
+        let new = format_prefixed_col_list("d", cols);
         clauses.push(format!(
-            "(CASE WHEN {} THEN pg_catalog.record_image_ne(ROW({}), ROW({})) ELSE TRUE END)",
-            types.join(" AND "),
-            old.join(", "),
-            new.join(", "),
+            "(CASE WHEN {types_match} THEN pg_catalog.record_image_ne(ROW({old}), ROW({new})) \
+             ELSE TRUE END)"
         ));
     }
     clauses.join(" OR ")

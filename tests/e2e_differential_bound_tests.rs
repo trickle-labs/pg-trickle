@@ -5210,3 +5210,43 @@ async fn test_bounded_exact_join_late_truncate_discards_applied_delta() {
     assert_eq!(action, "FULL");
     db.assert_st_matches_query("cut_join_st", QUERY).await;
 }
+
+#[tokio::test]
+async fn test_wide_differential_image_guard() {
+    let db = E2eDb::new().await.with_extension().await;
+    db.execute(
+        "CREATE TABLE guard_src (id int PRIMARY KEY, early text COLLATE \"C\", \
+         amount numeric, z float8, payload text)",
+    )
+    .await;
+    db.execute("INSERT INTO guard_src SELECT i, NULL, 1.0, 0, NULL FROM generate_series(1, 100) i")
+        .await;
+    let padding = (1..=27)
+        .map(|i| format!("id + {i} AS pad{i}"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let query = format!("SELECT id, early, {padding}, amount, z, payload FROM guard_src");
+    db.create_st("guard_st", &query, "1h", "DIFFERENTIAL").await;
+
+    // Separate representation-only changes from ordinary unequal values.
+    db.execute_seq(&[
+        "SET pg_trickle.refresh_strategy = 'differential'",
+        "UPDATE guard_src SET early = 'A' WHERE id = 1",
+        "UPDATE guard_src SET amount = 1.00 WHERE id = 2",
+        "UPDATE guard_src SET z = '-0'::float8 WHERE id = 3",
+        "UPDATE guard_src SET payload = (SELECT string_agg(md5(i::text), '' ORDER BY i) \
+         FROM generate_series(1, 500) i) WHERE id = 4",
+        "UPDATE guard_src SET payload = NULL WHERE id = 5",
+        "SELECT pgtrickle.refresh_stream_table('guard_st')",
+    ])
+    .await;
+    db.assert_st_matches_query("guard_st", &query).await;
+    let exact: bool = db
+        .query_scalar(
+            "SELECT bool_and(numeric_send(s.amount) = numeric_send(t.amount) \
+             AND float8send(s.z) = float8send(t.z)) \
+             FROM guard_src s JOIN guard_st t USING (id)",
+        )
+        .await;
+    assert!(exact);
+}
