@@ -5040,7 +5040,7 @@ fn execute_differential_refresh_inner(
         } else if diff_capture_cols.is_empty() {
             capture_delta_to_st_buffer(st, &get_st_user_columns(st))
         } else {
-            capture_incremental_diff_to_st_buffer(st, &diff_capture_cols)
+            capture_incremental_diff_to_st_buffer(st, &diff_capture_cols, false)
         };
         // A successful frontier must never acknowledge storage changes that
         // were not published. Roll back the refresh instead of attempting a

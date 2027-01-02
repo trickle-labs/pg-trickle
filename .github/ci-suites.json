@@ -13559,6 +13559,18 @@
       "observed_light_s": 1.817,
       "observed_full_s": 5.434
     },
+    "e2e_ivm_tests::test_ivm_keyless_delete_preserves_numeric_images": {
+      "allocation": "light_only",
+      "features": "light-e2e",
+      "harness": "stock PG 18.6 with packaged extension",
+      "risk_surface": "IMMEDIATE keyless deletes and downstream change capture",
+      "assertion": "Preserve exact numeric scales and multiplicities across mixed deletes, updates, nested writes and rollback",
+      "isolation": "parallel",
+      "dual_reason": null,
+      "cfg_note": null,
+      "observed_light_s": null,
+      "observed_full_s": null
+    },
     "e2e_ivm_tests::test_ivm_churn_counts_keyless_duplicate_mutations": {
       "allocation": "light_only",
       "features": "light-e2e",
