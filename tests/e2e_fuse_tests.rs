@@ -628,7 +628,7 @@ async fn test_fuse_exact_streak_survives_postgres_restart() {
     db.assert_st_matches_query("fuse_restart_st", query).await;
     db.execute("SELECT pgtrickle.pause_scheduler(ARRAY['public.fuse_restart_st'])")
         .await;
-    db.execute("SELECT pgtrickle.alter_stream_table('fuse_restart_st', schedule => '20s', fuse => 'on', fuse_ceiling => 10, fuse_sensitivity => 3)").await;
+    db.execute("SELECT pgtrickle.alter_stream_table('fuse_restart_st', schedule => '1h', fuse => 'on', fuse_ceiling => 10, fuse_sensitivity => 3)").await;
 
     async fn assert_streak(db: &E2eDb, expected: i32) {
         let observation: (String, i32) = sqlx::query_as(
@@ -651,9 +651,8 @@ async fn test_fuse_exact_streak_survives_postgres_restart() {
     }
 
     // Each batch is queued with the node paused. Backdating last_refresh_at
-    // makes the 20s schedule immediately due on resume; once the scheduler
-    // commits the refresh it resets last_refresh_at to now(), leaving a 20s
-    // guard window to pause before any subsequent empty observation.
+    // makes the hourly schedule due once; the committed refresh starts a new
+    // one-hour interval before the scheduler can record another observation.
     async fn observe_batch(db: &E2eDb, first: i32, last: i32, expected: i32) {
         let prev_refresh_id: i64 = db
             .query_scalar(
@@ -693,6 +692,25 @@ async fn test_fuse_exact_streak_survives_postgres_restart() {
         );
         db.execute("SELECT pgtrickle.pause_scheduler(ARRAY['public.fuse_restart_st'])")
             .await;
+        let completed: Vec<(i64, String)> = sqlx::query_as(
+            "SELECT h.refresh_id, h.action
+             FROM pgtrickle.pgt_refresh_history h
+             JOIN pgtrickle.pgt_stream_tables s ON s.pgt_id = h.pgt_id
+             WHERE s.pgt_name = 'fuse_restart_st'
+               AND h.initiated_by = 'SCHEDULER'
+               AND h.status = 'COMPLETED'
+               AND h.refresh_id > $1
+             ORDER BY h.refresh_id",
+        )
+        .bind(prev_refresh_id)
+        .fetch_all(&db.pool)
+        .await
+        .expect("inspect durable scheduler observations");
+        assert_eq!(
+            completed.len(),
+            1,
+            "one batch must create one scheduler observation: {completed:?}"
+        );
         assert_streak(db, expected).await;
         db.assert_st_matches_query("fuse_restart_st", "SELECT id FROM fuse_restart_src")
             .await;
