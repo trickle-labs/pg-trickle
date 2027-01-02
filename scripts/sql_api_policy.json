@@ -1,6 +1,6 @@
 {
   "policy_version": 2,
-  "generated_from": "sql/archive/pg_trickle--0.109.0.sql",
+  "generated_from": "sql/archive/pg_trickle--0.111.0.sql",
   "functions": {
     "pgtrickle._bounded_stage_scan(bigint, oid, pg_lsn, smallint)": {
       "schema": "pgtrickle",
@@ -901,6 +901,13 @@
     "pgtrickle.rebuild_cdc_triggers()": {
       "schema": "pgtrickle",
       "name": "rebuild_cdc_triggers",
+      "identity_arguments": "",
+      "class": "admin_global",
+      "execution_policy": "capability_specific"
+    },
+    "pgtrickle.rebuild_row_id_indexes()": {
+      "schema": "pgtrickle",
+      "name": "rebuild_row_id_indexes",
       "identity_arguments": "",
       "class": "admin_global",
       "execution_policy": "capability_specific"

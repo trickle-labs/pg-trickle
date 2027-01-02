@@ -21,6 +21,7 @@ RUN --mount=type=cache,id=joint-registry,sharing=locked,target=/usr/local/cargo/
 FROM compiler AS trickle
 WORKDIR /build/trickle
 COPY Cargo.toml Cargo.lock build.rs pg_trickle.control ./
+COPY vendor/pgrx-pg-sys vendor/pgrx-pg-sys
 COPY src/ src/
 COPY verification/ verification/
 COPY benches/ benches/

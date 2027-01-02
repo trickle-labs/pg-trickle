@@ -126,6 +126,48 @@ fn e2e_caught_error_message(cause: &pgrx::pg_sys::panic::CaughtError) -> String 
     }
 }
 
+/// Exercise repeated PostgreSQL errors through the worker recovery boundary.
+#[cfg(feature = "e2e-unsafe-test-hooks")]
+#[pg_extern(schema = "pgtrickle")]
+fn e2e_worker_error_recovery() -> bool {
+    use pgrx::pg_sys::panic::CaughtError;
+
+    for _ in 0..8 {
+        let subtxn = crate::scheduler::SubTransaction::begin();
+        let result = crate::scheduler::catch_worker_error(|| Spi::run("SELECT 1 / 0"));
+        subtxn.rollback();
+        if !matches!(result, Err(ref payload) if matches!(payload.downcast_ref::<CaughtError>(), Some(CaughtError::PostgresError(_))))
+        {
+            return false;
+        }
+        let result = crate::scheduler::catch_worker_error(|| {
+            let _subtxn = crate::scheduler::SubTransaction::begin();
+            let _ = Spi::run("SELECT 1 / 0");
+        });
+        if !matches!(result, Err(ref payload) if matches!(payload.downcast_ref::<CaughtError>(), Some(CaughtError::PostgresError(_))))
+        {
+            return false;
+        }
+    }
+    matches!(Spi::get_one::<i32>("SELECT 1"), Ok(Some(1)))
+}
+
+/// Exercise rethrowing a PostgreSQL error after its handler has returned.
+#[cfg(feature = "e2e-unsafe-test-hooks")]
+#[pg_extern(schema = "pgtrickle")]
+fn e2e_rethrow_handled_error() {
+    let caught = pgrx::PgTryBuilder::new(|| {
+        let _ = Spi::run("INSERT INTO public.issue1761_rethrow VALUES (1)");
+        None
+    })
+    .catch_others(Some)
+    .execute();
+    match caught {
+        Some(error) => error.rethrow(),
+        None => pgrx::error!("expected a PostgreSQL error in the rethrow test"),
+    }
+}
+
 fn execute_caller_sql(sql: &str) -> Result<(), PgTrickleError> {
     Spi::run(sql).map_err(|e| PgTrickleError::SpiError(e.to_string()))
 }
@@ -147,6 +189,9 @@ fn execute_caller_sql(sql: &str) -> Result<(), PgTrickleError> {
 #[pg_extern(schema = "pgtrickle", security_definer)]
 #[search_path(pgtrickle, pg_catalog, pg_temp)]
 fn write_and_refresh(sql: &str, stream_table_name: &str) {
+    if let Err(e) = crate::cdc::window::require_complete() {
+        raise_error_with_context(e);
+    }
     let caller = match security_context::capture_caller_context(
         security_context::EntryContext::SecurityDefiner,
     ) {
@@ -173,6 +218,7 @@ fn refresh_stream_table_impl(
     name: &str,
     entry_context: security_context::EntryContext,
 ) -> Result<(), PgTrickleError> {
+    crate::cdc::window::require_complete()?;
     // F16 (G8.2): Block manual refresh on read replicas — writes are not possible.
     let is_replica = Spi::get_one::<bool>("SELECT pg_is_in_recovery()")
         .map_err(|e| PgTrickleError::SpiError(e.to_string()))?
@@ -331,13 +377,22 @@ pub(crate) fn execute_manual_refresh(
     table_name: &str,
     source_oids: &[pg_sys::Oid],
 ) -> Result<ManualRefreshResult, PgTrickleError> {
+    crate::cdc::window::require_complete()?;
     // Level-triggered recovery closes the gap when DDL notification was
     // missed. A retention catch-up runs inside the prepared detach protocol:
     // the snapshot is intentionally updated only after that cut completes.
     let mut checked = st.clone();
-    if !refresh::is_retention_catchup() && crate::catalog::partition_snapshot_changed(st.pgt_id)? {
-        StreamTableMeta::mark_for_reinitialize(st.pgt_id)?;
-        checked.needs_reinit = true;
+    if !refresh::is_retention_catchup() && refresh::current_graph_refresh_id().is_none() {
+        match crate::catalog::reconcile_source_descendants(st.pgt_id)? {
+            crate::catalog::DescendantReconcileOutcome::NoActionNeeded => {}
+            crate::catalog::DescendantReconcileOutcome::RequiresReinitialize => {
+                StreamTableMeta::mark_for_reinitialize(st.pgt_id)?;
+                checked.needs_reinit = true;
+            }
+            crate::catalog::DescendantReconcileOutcome::Suspended(reason) => {
+                return Err(PgTrickleError::InvalidArgument(reason));
+            }
+        }
     }
     let st = &checked;
     crate::dvm::retention::ensure_retention_capture(st.pgt_id)?;
@@ -441,16 +496,23 @@ pub(crate) fn execute_manual_refresh(
     // TopK tables use the scoped-recomputation refresh path regardless of
     // refresh_mode (they always do ORDER BY … LIMIT N via MERGE).
     let result = if st.topk_limit.is_some() {
-        refresh::execute_topk_refresh(st).map(|(ins, del)| {
-            pgrx::info!(
-                "Stream table {}.{} refreshed (TopK MERGE: +{} -{})",
-                schema,
-                table_name,
-                ins,
-                del,
+        let topk_res = refresh::execute_topk_refresh(st)?;
+        if st.needs_reinit {
+            crate::catalog::promote_descendant_snapshots_after_reinit(st.pgt_id)?;
+            let sql = format!(
+                "UPDATE pgtrickle.pgt_stream_tables SET needs_reinit = FALSE WHERE pgt_id = {}",
+                st.pgt_id,
             );
-            (ins, del)
-        })
+            Spi::run(&sql).map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
+        }
+        pgrx::info!(
+            "Stream table {}.{} refreshed (TopK MERGE: +{} -{})",
+            schema,
+            table_name,
+            topk_res.0,
+            topk_res.1,
+        );
+        Ok(topk_res)
     } else if st.needs_reinit {
         // When needs_reinit is set (e.g. by DDL hooks for ATTACH/DETACH
         // PARTITION, or EC-16 function body change detection), force a
@@ -462,17 +524,11 @@ pub(crate) fn execute_manual_refresh(
             table_name,
         );
 
-        // Materialize the stored user query first so PostgreSQL resolves its
-        // current view/function dependencies under the captured search path.
-        let refresh_st = if let Some(original_query) = &st.original_query {
-            let mut refresh_st = st.clone();
-            refresh_st.defining_query = original_query.clone();
-            refresh_st
-        } else {
-            st.clone()
-        };
+        // Validate the rewritten source and capture inventory before touching
+        // the target; scheduler subtransactions can commit handled failures.
+        let updated = reinit_rewrite_if_needed(st)?;
         let full_result = execute_manual_full_refresh_target(
-            &refresh_st,
+            &updated,
             schema,
             table_name,
             source_oids,
@@ -480,22 +536,10 @@ pub(crate) fn execute_manual_refresh(
             false,
         )?;
 
-        // Replace the inlined query and all query-derived state only after the
-        // target was rebuilt from the current source definitions.
-        let updated = reinit_rewrite_if_needed(st)?;
         // Manual reinitialization must reconcile partition ancestry just like
         // the scheduled protected FULL path. Otherwise a missed partition DDL
         // notification keeps forcing reinitialization on later refreshes.
-        for dep in StDependency::get_for_st(st.pgt_id)? {
-            if dep.source_type == "TABLE"
-                && dep
-                    .column_snapshot
-                    .as_ref()
-                    .is_some_and(|snapshot| snapshot.get("partition_descendant_oids").is_some())
-            {
-                crate::catalog::store_column_snapshot_for_pgt_id(st.pgt_id, dep.source_relid)?;
-            }
-        }
+        crate::catalog::promote_descendant_snapshots_after_reinit(st.pgt_id)?;
         let _window_plan = crate::window_state::prepare_for_protected_refresh(&updated)?;
 
         // Clear the reinit flag after successful refresh.
@@ -603,13 +647,56 @@ pub(crate) fn execute_manual_refresh(
 /// `defining_query` so the full refresh uses the current view/function
 /// definitions.
 pub fn reinit_rewrite_if_needed(st: &StreamTableMeta) -> Result<StreamTableMeta, PgTrickleError> {
-    let original = match &st.original_query {
-        Some(oq) => oq.clone(),
-        None => return Ok(st.clone()),
-    };
+    let original = st
+        .original_query
+        .as_deref()
+        .unwrap_or(&st.defining_query)
+        .to_string();
 
-    let rw = refresh::with_stream_owner(st, || run_query_rewrite_pipeline(&original))?;
-    let new_defining = rw.query;
+    let (new_defining, candidate_oids, query_source_oids) = refresh::with_stream_owner(st, || {
+        let new_defining = if st.original_query.is_some() {
+            let rw = run_query_rewrite_pipeline(&original)?;
+            if st.topk_limit.is_some() {
+                crate::dvm::detect_topk_pattern(&rw.query)?
+                    .map(|topk| topk.base_query)
+                    .unwrap_or(rw.query)
+            } else {
+                rw.query
+            }
+        } else {
+            st.defining_query.clone()
+        };
+        // Resolve query relation OIDs under the stream owner's search_path and
+        // permissions without executing pgtrickle catalog SPI lookups inside
+        // the owner context or C query-tree walker.
+        let mut candidate_oids = Vec::new();
+        for query in [original.as_str(), new_defining.as_str()] {
+            if let Ok(oids) = extract_source_relation_oids(query) {
+                candidate_oids.extend(oids);
+            }
+        }
+        let query_source_oids = extract_source_relation_oids(&new_defining)?;
+        Ok((new_defining, candidate_oids, query_source_oids))
+    })?;
+    let dependencies = StDependency::get_for_st(st.pgt_id)?;
+    let query_sources = query_source_oids
+        .into_iter()
+        .map(|oid| (oid, super::helpers::classify_source_relation(oid)))
+        .collect::<Vec<_>>();
+    let used_columns = if st.refresh_mode == RefreshMode::Differential {
+        Some(refresh::with_stream_owner(st, || {
+            Ok(crate::dvm::parse_defining_query_full(&new_defining)?.source_columns_used())
+        })?)
+    } else {
+        None
+    };
+    if !reinit_dependencies_match(&query_sources, used_columns.as_ref(), &dependencies) {
+        return Err(PgTrickleError::InvalidArgument(format!(
+            "cannot safely reinitialize {}.{}: the rewritten query changed its registered sources or captured columns; use ALTER STREAM TABLE to reconcile its dependencies",
+            st.pgt_schema, st.pgt_name
+        )));
+    }
+    let view_oids = collect_transitive_view_oids_from_oids(&[], &candidate_oids)?;
     let query_hash = crate::catalog::compute_defining_query_hash(&new_defining);
     let plan_is_current = st
         .window_strategy
@@ -617,6 +704,7 @@ pub fn reinit_rewrite_if_needed(st: &StreamTableMeta) -> Result<StreamTableMeta,
         .is_none_or(|plan| plan.query_hash == query_hash);
     if new_defining == st.defining_query && st.defining_query_hash == query_hash && plan_is_current
     {
+        sync_view_dependencies(st.pgt_id, &view_oids)?;
         return Ok(st.clone());
     }
 
@@ -644,12 +732,46 @@ pub fn reinit_rewrite_if_needed(st: &StreamTableMeta) -> Result<StreamTableMeta,
         ],
     )
     .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
+    sync_view_dependencies(st.pgt_id, &view_oids)?;
 
     let mut updated = st.clone();
     updated.defining_query = new_defining;
     updated.defining_query_hash = query_hash;
     updated.window_strategy = None;
     Ok(updated)
+}
+
+fn reinit_dependencies_match(
+    query_sources: &[(pg_sys::Oid, String)],
+    used_columns: Option<&std::collections::HashMap<u32, Vec<String>>>,
+    dependencies: &[StDependency],
+) -> bool {
+    let query_sources = query_sources
+        .iter()
+        .filter(|(_, source_type)| source_type != "VIEW")
+        .map(|(oid, source_type)| (oid.to_u32(), source_type.as_str()))
+        .collect::<std::collections::BTreeMap<_, _>>();
+    let registered_sources = dependencies
+        .iter()
+        .filter(|dep| dep.source_type != "VIEW")
+        .map(|dep| (dep.source_relid.to_u32(), dep.source_type.as_str()))
+        .collect::<std::collections::BTreeMap<_, _>>();
+    if query_sources != registered_sources {
+        return false;
+    }
+
+    used_columns.is_none_or(|used_columns| {
+        used_columns.iter().all(|(source_oid, needed)| {
+            dependencies
+                .iter()
+                .find(|dep| dep.source_type != "VIEW" && dep.source_relid.to_u32() == *source_oid)
+                .is_some_and(|dep| {
+                    dep.columns_used.as_ref().is_none_or(|captured| {
+                        needed.iter().all(|column| captured.contains(column))
+                    })
+                })
+        })
+    })
 }
 
 /// When user triggers are detected (and the GUC is not `"off"`), they are
@@ -712,28 +834,39 @@ fn execute_manual_full_refresh_target(
     lock_sources: bool,
     distance_snapshot_prepared: bool,
 ) -> Result<(i64, i64), PgTrickleError> {
+    // Only the legacy IMMEDIATE transition trigger executes inside its
+    // source statement. It consumes no deferred CDC window.
+    if lock_sources || !st.refresh_mode.is_immediate() {
+        crate::cdc::window::require_complete()?;
+    }
     if schema == st.pgt_schema && table_name == st.pgt_name && st.is_populated && !st.needs_reinit {
-        let strategy = crate::config::pg_trickle_full_refresh_strategy();
-        let fallback = crate::config::pg_trickle_shadow_full_fallback();
-        let blocks_manual_full = strategy == crate::config::FullRefreshStrategy::ShadowRequired
-            || (matches!(
-                strategy,
-                crate::config::FullRefreshStrategy::ShadowPreferred
-                    | crate::config::FullRefreshStrategy::Auto
-            ) && fallback == crate::config::ShadowFullFallback::Defer);
-        if blocks_manual_full {
-            let code = if strategy == crate::config::FullRefreshStrategy::ShadowRequired {
-                "SHADOW_REQUIRED_INELIGIBLE_TX_BLOCK"
-            } else {
-                "SHADOW_INELIGIBLE_TX_BLOCK"
-            };
-            return Err(PgTrickleError::ShadowBuildAborted {
-                code: code.to_string(),
-                detail: format!(
-                    "cannot execute blocking manual FULL refresh on {schema}.{table_name} inside a transaction block with full_refresh_strategy='{}'",
-                    strategy.as_str()
-                ),
-            });
+        if crate::config::shadow_full_execution_contained() {
+            crate::refresh::shadow_eligibility::check_shadow_containment_for_full_refresh(
+                st, schema, table_name, true,
+            )?;
+        } else {
+            let strategy = crate::config::pg_trickle_full_refresh_strategy();
+            let fallback = crate::config::pg_trickle_shadow_full_fallback();
+            let blocks_manual_full = strategy == crate::config::FullRefreshStrategy::ShadowRequired
+                || (matches!(
+                    strategy,
+                    crate::config::FullRefreshStrategy::ShadowPreferred
+                        | crate::config::FullRefreshStrategy::Auto
+                ) && fallback == crate::config::ShadowFullFallback::Defer);
+            if blocks_manual_full {
+                let code = if strategy == crate::config::FullRefreshStrategy::ShadowRequired {
+                    "SHADOW_REQUIRED_INELIGIBLE_TX_BLOCK"
+                } else {
+                    "SHADOW_INELIGIBLE_TX_BLOCK"
+                };
+                return Err(PgTrickleError::ShadowBuildAborted {
+                    code: code.to_string(),
+                    detail: format!(
+                        "cannot execute blocking manual FULL refresh on {schema}.{table_name} inside a transaction block with full_refresh_strategy='{}'",
+                        strategy.as_str()
+                    ),
+                });
+            }
         }
     }
     refresh::ensure_scoped_full_policy(st, "manual refresh")?;
@@ -821,6 +954,7 @@ fn execute_manual_full_refresh_target(
     // FULL refresh therefore materializes only defining-query columns and
     // cleans up dual-count state from legacy storage.
     let needs_dual_count = refresh::with_stream_owner(st, || {
+        super::helpers::validate_stored_aggregate_admission(st)?;
         Ok(crate::dvm::query_needs_dual_count(&st.defining_query))
     })?;
     if needs_dual_count {
@@ -1095,7 +1229,7 @@ fn execute_manual_full_refresh_target(
     // rows between the INSERT and this point, advancing the frontier past
     // data the INSERT never saw.
     for (upstream_pgt_id, lsn) in &st_source_lsn_snapshot {
-        frontier.set_st_source(*upstream_pgt_id, lsn.clone(), data_ts.clone());
+        frontier.set_stream_source(*upstream_pgt_id, lsn.clone(), data_ts.clone());
     }
 
     // Detect no-op FULL refresh: check if any upstream ST source has a
@@ -1133,7 +1267,7 @@ fn execute_manual_full_refresh_target(
     let prev_frontier = st.frontier.clone().unwrap_or_default();
     let has_wal_change = slot_positions
         .iter()
-        .any(|(oid, lsn)| prev_frontier.get_lsn(*oid) != *lsn);
+        .any(|(oid, lsn)| prev_frontier.get_base_lsn(*oid) != *lsn);
 
     if has_upstream_st_change || has_wal_change || prev_frontier.is_empty() {
         StreamTableMeta::store_frontier_and_complete_refresh(st.pgt_id, &frontier, 0, false)?;
@@ -1181,7 +1315,7 @@ fn locked_manual_full_frontier(
     let positions = cdc::get_slot_positions_at_bound(source_oids, &bound, true)?;
     let mut frontier = version::compute_initial_frontier(&positions, data_ts);
     for (upstream_pgt_id, lsn) in upstream_st_source_positions(st, &bound)? {
-        frontier.set_st_source(upstream_pgt_id, lsn, data_ts.to_string());
+        frontier.set_stream_source(upstream_pgt_id, lsn, data_ts.to_string());
     }
     Ok(frontier)
 }
@@ -1263,7 +1397,7 @@ fn execute_manual_differential_refresh(
     let data_ts = get_data_timestamp_str();
     let mut new_frontier = version::compute_new_frontier(&slot_positions, &data_ts);
     for (upstream_pgt_id, lsn) in upstream_st_source_positions(st, &safe_bound)? {
-        new_frontier.set_st_source(upstream_pgt_id, lsn, data_ts.clone());
+        new_frontier.set_stream_source(upstream_pgt_id, lsn, data_ts.clone());
     }
     let _ = refresh::test_atomicity_barrier(st, "input_boundary", 0);
     // A bounded buffer position can trail the stored frontier. Never replay
@@ -1314,9 +1448,12 @@ fn execute_manual_differential_refresh(
     // strategy, RLS, set-operation state, etc.).  Such a rebuild reads the
     // source after acquiring SHARE locks, not at the differential's earlier
     // cut.  Persist the protected FULL frontier instead (#1417).
-    if refresh::current_effective_mode() == "FULL" {
+    let action = if refresh::current_effective_mode() == "FULL" {
         new_frontier = locked_manual_full_frontier(st, source_oids, &data_ts)?;
-    }
+        "FULL fallback"
+    } else {
+        "DIFFERENTIAL"
+    };
 
     // Store the new frontier and mark refresh complete in a single SPI call (S3).
     // Matches scheduler behavior: only update data_timestamp when rows were
@@ -1338,9 +1475,10 @@ fn execute_manual_differential_refresh(
     }
 
     pgrx::info!(
-        "Stream table {}.{} refreshed (DIFFERENTIAL: +{} -{})",
+        "Stream table {}.{} refreshed ({}: +{} -{})",
         schema,
         table_name,
+        action,
         rows_inserted,
         rows_deleted,
     );
@@ -1452,4 +1590,74 @@ pub(crate) fn source_oids_from_dependencies(deps: &[StDependency]) -> Vec<pg_sys
         })
         .map(|dep| dep.source_relid)
         .collect()
+}
+
+#[cfg(test)]
+mod reinit_dependency_tests {
+    use super::*;
+
+    fn dependency(oid: u32, source_type: &str, columns_used: Option<&[&str]>) -> StDependency {
+        StDependency {
+            pgt_id: 1,
+            source_relid: pg_sys::Oid::from(oid),
+            source_type: source_type.to_string(),
+            columns_used: columns_used
+                .map(|columns| columns.iter().map(|column| (*column).to_string()).collect()),
+            column_snapshot: None,
+            schema_fingerprint: None,
+            cdc_mode: crate::catalog::CdcMode::Trigger,
+            slot_name: None,
+            decoder_confirmed_lsn: None,
+            transition_started_at: None,
+            cutover_target: None,
+            cutover_lsn: None,
+            source_stable_name: None,
+            source_placement: "local".to_string(),
+        }
+    }
+
+    #[test]
+    fn reinit_dependencies_require_registered_sources_and_captured_columns() {
+        let dependencies = vec![
+            dependency(10, "TABLE", Some(&["id", "value"])),
+            dependency(11, "TABLE", Some(&["label"])),
+            dependency(12, "VIEW", None),
+        ];
+        let used = std::collections::HashMap::from([
+            (10, vec!["id".to_string()]),
+            (11, vec!["label".to_string()]),
+        ]);
+
+        assert!(reinit_dependencies_match(
+            &[
+                (pg_sys::Oid::from(10), "TABLE".to_string()),
+                (pg_sys::Oid::from(11), "TABLE".to_string()),
+            ],
+            Some(&used),
+            &dependencies,
+        ));
+        assert!(!reinit_dependencies_match(
+            &[
+                (pg_sys::Oid::from(10), "TABLE".to_string()),
+                (pg_sys::Oid::from(13), "TABLE".to_string()),
+            ],
+            Some(&used),
+            &dependencies,
+        ));
+
+        let uncaptured = std::collections::HashMap::from([(10, vec!["new_column".to_string()])]);
+        assert!(!reinit_dependencies_match(
+            &[
+                (pg_sys::Oid::from(10), "TABLE".to_string()),
+                (pg_sys::Oid::from(11), "TABLE".to_string()),
+            ],
+            Some(&uncaptured),
+            &dependencies,
+        ));
+        assert!(!reinit_dependencies_match(
+            &[(pg_sys::Oid::from(10), "STREAM_TABLE".to_string())],
+            None,
+            &dependencies,
+        ));
+    }
 }

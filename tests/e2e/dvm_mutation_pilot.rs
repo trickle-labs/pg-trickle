@@ -294,7 +294,7 @@ pub async fn refresh_target(db: &E2eDb, name: &str, expected_case: &str) {
             .rsplit_once(marker)
             .map(|(_, after)| {
                 after
-                    .split("-- Part 6a: delta_right INSERTS anti-join L₁")
+                    .split("-- Part 6: right changes unmatched")
                     .next()
                     .unwrap_or(after)
             })

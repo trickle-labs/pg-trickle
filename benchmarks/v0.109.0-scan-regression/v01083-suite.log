@@ -1,0 +1,594 @@
+BENCH_QUICK=1: using sample-size=100, measurement-time=5s, warm-up-time=1s
+Building libpg_stub.dylib ...
+Compiling benchmarks ...
+warning: `package.homepage` is redundant with `package.repository`
+ --> Cargo.toml:9:12
+  |
+8 | repository = "https://github.com/trickle-labs/pg-trickle"
+  |              --------------------------------------------
+9 | homepage = "https://github.com/trickle-labs/pg-trickle"
+  |            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  |
+  = note: `cargo::redundant_homepage` is set to `warn` by default
+help: consider removing `package.homepage`
+warning: `pg_trickle` (manifest) generated 1 warning
+   Compiling libc v0.2.185
+   Compiling allocator-api2 v0.2.21
+   Compiling thiserror v2.0.20
+   Compiling thiserror-impl v2.0.20
+   Compiling version_check v0.9.5
+   Compiling num-traits v0.2.19
+   Compiling serde_json v1.0.151
+   Compiling form_urlencoded v1.2.2
+   Compiling ctutils v0.4.2
+   Compiling url v2.5.8
+   Compiling digest v0.11.2
+   Compiling generic-array v0.14.7
+   Compiling hashbrown v0.17.0
+   Compiling chacha20 v0.10.0
+   Compiling bitflags v2.11.1
+   Compiling core-foundation-sys v0.8.7
+   Compiling hmac v0.13.0
+   Compiling rustix v1.1.4
+   Compiling indexmap v2.14.0
+   Compiling rustls v0.23.45
+   Compiling errno v0.3.14
+   Compiling mio v1.2.0
+   Compiling socket2 v0.6.3
+   Compiling getrandom v0.4.2
+   Compiling signal-hook-registry v1.4.8
+   Compiling rand v0.10.1
+   Compiling getrandom v0.2.17
+   Compiling cpufeatures v0.3.0
+   Compiling parking_lot_core v0.9.12
+   Compiling ring v0.17.14
+   Compiling tokio v1.53.1
+   Compiling sha2 v0.11.0
+   Compiling parking_lot v0.12.5
+   Compiling getrandom v0.3.4
+   Compiling clang-sys v1.8.1
+   Compiling pathsearch v0.2.0
+   Compiling md-5 v0.11.0
+   Compiling fnv v1.0.7
+   Compiling darling_core v0.20.11
+   Compiling pgrx-pg-config v0.18.0
+   Compiling rand_core v0.9.5
+   Compiling whoami v2.1.1
+   Compiling crypto-common v0.1.7
+   Compiling rustls-webpki v0.103.15
+   Compiling block-buffer v0.10.4
+   Compiling num-integer v0.1.46
+   Compiling petgraph v0.8.3
+   Compiling bindgen v0.72.1
+   Compiling postgres-protocol v0.6.12
+   Compiling pgrx-sql-entity-graph v0.18.0
+   Compiling darling_macro v0.20.11
+   Compiling rand_chacha v0.9.0
+   Compiling digest v0.10.7
+   Compiling darling v0.20.11
+   Compiling cpufeatures v0.2.17
+   Compiling futures-intrusive v0.5.0
+   Compiling derive_builder_core v0.20.2
+   Compiling sha2 v0.10.9
+   Compiling rand v0.9.4
+   Compiling cee-scape v0.2.0
+   Compiling postgres-types v0.2.14
+   Compiling num-bigint v0.4.6
+   Compiling tokio-util v0.7.18
+   Compiling tokio-stream v0.1.18
+   Compiling h2 v0.4.16
+   Compiling tower v0.5.3
+   Compiling pgrx-bindgen v0.18.0
+   Compiling ureq v3.3.0
+   Compiling axum v0.8.9
+   Compiling pgrx-macros v0.18.0
+   Compiling core-foundation v0.10.1
+   Compiling security-framework-sys v2.17.0
+   Compiling pgrx-pg-sys v0.18.0
+   Compiling sqlx-core v0.9.0
+   Compiling security-framework v3.7.0
+   Compiling tokio-rustls v0.26.4
+   Compiling num-rational v0.4.2
+   Compiling hkdf v0.13.0
+   Compiling tokio-postgres v0.7.18
+   Compiling hyper v1.9.0
+   Compiling derive_builder_macro v0.20.2
+   Compiling num-iter v0.1.45
+   Compiling uuid v1.23.1
+   Compiling iana-time-zone v0.1.65
+   Compiling strum_macros v0.27.2
+   Compiling num-complex v0.4.6
+   Compiling hashbrown v0.16.1
+   Compiling sqlx-postgres v0.9.0
+   Compiling num v0.4.3
+   Compiling serde_urlencoded v0.7.1
+   Compiling hyper-util v0.1.20
+   Compiling hashlink v0.11.0
+   Compiling postgres v0.19.14
+   Compiling tempfile v3.27.0
+   Compiling chrono v0.4.45
+   Compiling derive_builder v0.20.2
+   Compiling strum v0.27.2
+   Compiling rustls-native-certs v0.8.3
+   Compiling xattr v1.6.1
+   Compiling hyper-timeout v0.5.2
+   Compiling hyper-rustls v0.27.9
+   Compiling hyperlocal v0.9.1
+   Compiling tonic v0.14.5
+   Compiling filetime v0.2.27
+   Compiling pg_trickle v0.108.3 (/private/tmp/pg-trickle-v0108-baseline)
+   Compiling astral-tokio-tar v0.6.2
+   Compiling docker_credential v1.3.2
+   Compiling cargo_metadata v0.18.1
+   Compiling sqlx-macros-core v0.9.0
+   Compiling croner v3.0.1
+   Compiling ferroid v2.0.0
+   Compiling tonic-prost v0.14.5
+   Compiling bollard-buildkit-proto v0.7.0
+   Compiling wait-timeout v0.2.1
+   Compiling lru v0.18.4
+   Compiling atoi v2.0.0
+   Compiling bit-vec v0.8.0
+   Compiling xxhash-rust v0.8.18
+   Compiling rusty-fork v0.3.1
+   Compiling bit-set v0.8.0
+   Compiling sqlx-macros v0.9.0
+   Compiling clap-cargo v0.14.1
+   Compiling plotters v0.3.7
+   Compiling rand_xorshift v0.4.0
+   Compiling tinytemplate v1.2.1
+   Compiling is-terminal v0.4.17
+   Compiling sysinfo v0.34.2
+   Compiling bollard-stubs v1.52.1-rc.29.1.3
+   Compiling criterion v0.5.1
+   Compiling proptest v1.11.0
+   Compiling sqlx v0.9.0
+   Compiling bollard v0.20.2
+   Compiling pgrx v0.18.0
+   Compiling testcontainers v0.27.3
+   Compiling pgrx-tests v0.18.0
+   Compiling testcontainers-modules v0.15.0
+    Finished `bench` profile [optimized] target(s) in 3m 19s
+
+Running: diff_operators-e436e664f8d57277 (with libpg_stub.dylib)
+Gnuplot not found, using plotters backend
+Benchmarking diff_scan/3cols
+Benchmarking diff_scan/3cols: Warming up for 1.0000 s
+Benchmarking diff_scan/3cols: Collecting 200 samples in estimated 10.054 s (3.0M iterations)
+Benchmarking diff_scan/3cols: Analyzing
+diff_scan/3cols         time:   [3.2976 µs 3.3082 µs 3.3201 µs]
+Found 26 outliers among 200 measurements (13.00%)
+  24 (12.00%) high mild
+  2 (1.00%) high severe
+Benchmarking diff_scan/10cols
+Benchmarking diff_scan/10cols: Warming up for 1.0000 s
+Benchmarking diff_scan/10cols: Collecting 200 samples in estimated 10.130 s (1.3M iterations)
+Benchmarking diff_scan/10cols: Analyzing
+diff_scan/10cols        time:   [7.3968 µs 7.4127 µs 7.4322 µs]
+Found 2 outliers among 200 measurements (1.00%)
+  2 (1.00%) high mild
+Benchmarking diff_scan/20cols
+Benchmarking diff_scan/20cols: Warming up for 1.0000 s
+Benchmarking diff_scan/20cols: Collecting 200 samples in estimated 10.208 s (764k iterations)
+Benchmarking diff_scan/20cols: Analyzing
+diff_scan/20cols        time:   [13.411 µs 13.456 µs 13.507 µs]
+Found 19 outliers among 200 measurements (9.50%)
+  4 (2.00%) high mild
+  15 (7.50%) high severe
+
+Benchmarking diff_filter
+Benchmarking diff_filter: Warming up for 1.0000 s
+Benchmarking diff_filter: Collecting 100 samples in estimated 5.0201 s (1.2M iterations)
+Benchmarking diff_filter: Analyzing
+diff_filter             time:   [4.0267 µs 4.0461 µs 4.0690 µs]
+Found 15 outliers among 100 measurements (15.00%)
+  1 (1.00%) high mild
+  14 (14.00%) high severe
+
+Benchmarking diff_project
+Benchmarking diff_project: Warming up for 1.0000 s
+Benchmarking diff_project: Collecting 100 samples in estimated 5.0115 s (864k iterations)
+Benchmarking diff_project: Analyzing
+diff_project            time:   [5.7328 µs 5.7504 µs 5.7690 µs]
+Found 7 outliers among 100 measurements (7.00%)
+  6 (6.00%) high mild
+  1 (1.00%) high severe
+
+Benchmarking diff_aggregate/count_star_1group
+Benchmarking diff_aggregate/count_star_1group: Warming up for 1.0000 s
+Benchmarking diff_aggregate/count_star_1group: Collecting 100 samples in estimated 5.0192 s (1.1M iterations)
+Benchmarking diff_aggregate/count_star_1group: Analyzing
+diff_aggregate/count_star_1group
+                        time:   [4.4218 µs 4.4398 µs 4.4608 µs]
+Found 4 outliers among 100 measurements (4.00%)
+  2 (2.00%) high mild
+  2 (2.00%) high severe
+Benchmarking diff_aggregate/sum_count_avg_2groups
+Benchmarking diff_aggregate/sum_count_avg_2groups: Warming up for 1.0000 s
+Benchmarking diff_aggregate/sum_count_avg_2groups: Collecting 100 samples in estimated 5.0439 s (318k iterations)
+Benchmarking diff_aggregate/sum_count_avg_2groups: Analyzing
+diff_aggregate/sum_count_avg_2groups
+                        time:   [15.620 µs 15.689 µs 15.769 µs]
+Found 9 outliers among 100 measurements (9.00%)
+  5 (5.00%) high mild
+  4 (4.00%) high severe
+
+Benchmarking diff_vector_avg/vector_avg_1group
+Benchmarking diff_vector_avg/vector_avg_1group: Warming up for 1.0000 s
+Benchmarking diff_vector_avg/vector_avg_1group: Collecting 100 samples in estimated 5.0040 s (550k iterations)
+Benchmarking diff_vector_avg/vector_avg_1group: Analyzing
+diff_vector_avg/vector_avg_1group
+                        time:   [9.0171 µs 9.0623 µs 9.1109 µs]
+Found 10 outliers among 100 measurements (10.00%)
+  4 (4.00%) high mild
+  6 (6.00%) high severe
+Benchmarking diff_vector_avg/vector_sum_1group
+Benchmarking diff_vector_avg/vector_sum_1group: Warming up for 1.0000 s
+Benchmarking diff_vector_avg/vector_sum_1group: Collecting 100 samples in estimated 5.0154 s (545k iterations)
+Benchmarking diff_vector_avg/vector_sum_1group: Analyzing
+diff_vector_avg/vector_sum_1group
+                        time:   [9.1908 µs 9.2242 µs 9.2618 µs]
+Found 22 outliers among 100 measurements (22.00%)
+  9 (9.00%) low mild
+  5 (5.00%) high mild
+  8 (8.00%) high severe
+Benchmarking diff_vector_avg/vector_avg_sum_count_mixed
+Benchmarking diff_vector_avg/vector_avg_sum_count_mixed: Warming up for 1.0000 s
+Benchmarking diff_vector_avg/vector_avg_sum_count_mixed: Collecting 100 samples in estimated 5.0625 s (389k iterations)
+Benchmarking diff_vector_avg/vector_avg_sum_count_mixed: Analyzing
+diff_vector_avg/vector_avg_sum_count_mixed
+                        time:   [12.853 µs 12.894 µs 12.937 µs]
+Found 11 outliers among 100 measurements (11.00%)
+  3 (3.00%) low mild
+  7 (7.00%) high mild
+  1 (1.00%) high severe
+
+Benchmarking a44_7_join_codegen_depth/depth/2
+Benchmarking a44_7_join_codegen_depth/depth/2: Warming up for 1.0000 s
+Benchmarking a44_7_join_codegen_depth/depth/2: Collecting 100 samples in estimated 8.0181 s (773k iterations)
+Benchmarking a44_7_join_codegen_depth/depth/2: Analyzing
+a44_7_join_codegen_depth/depth/2
+                        time:   [10.336 µs 10.366 µs 10.395 µs]
+Found 18 outliers among 100 measurements (18.00%)
+  8 (8.00%) low mild
+  2 (2.00%) high mild
+  8 (8.00%) high severe
+Benchmarking a44_7_join_codegen_depth/depth/4
+Benchmarking a44_7_join_codegen_depth/depth/4: Warming up for 1.0000 s
+Benchmarking a44_7_join_codegen_depth/depth/4: Collecting 100 samples in estimated 8.0818 s (187k iterations)
+Benchmarking a44_7_join_codegen_depth/depth/4: Analyzing
+a44_7_join_codegen_depth/depth/4
+                        time:   [42.801 µs 42.926 µs 43.055 µs]
+Found 1 outliers among 100 measurements (1.00%)
+  1 (1.00%) high mild
+Benchmarking a44_7_join_codegen_depth/depth/8
+Benchmarking a44_7_join_codegen_depth/depth/8: Warming up for 1.0000 s
+Benchmarking a44_7_join_codegen_depth/depth/8: Collecting 100 samples in estimated 9.3269 s (35k iterations)
+Benchmarking a44_7_join_codegen_depth/depth/8: Analyzing
+a44_7_join_codegen_depth/depth/8
+                        time:   [257.16 µs 258.10 µs 259.05 µs]
+Found 9 outliers among 100 measurements (9.00%)
+  4 (4.00%) high mild
+  5 (5.00%) high severe
+Benchmarking a44_7_join_codegen_depth/depth/12
+Benchmarking a44_7_join_codegen_depth/depth/12: Warming up for 1.0000 s
+Benchmarking a44_7_join_codegen_depth/depth/12: Collecting 100 samples in estimated 8.7825 s (10k iterations)
+Benchmarking a44_7_join_codegen_depth/depth/12: Analyzing
+a44_7_join_codegen_depth/depth/12
+                        time:   [867.00 µs 870.34 µs 874.06 µs]
+Found 6 outliers among 100 measurements (6.00%)
+  6 (6.00%) high mild
+Benchmarking a44_7_join_codegen_depth/depth/16
+Benchmarking a44_7_join_codegen_depth/depth/16: Warming up for 1.0000 s
+
+Warning: Unable to complete 100 samples in 8.0s. You may wish to increase target time to 11.5s, enable flat sampling, or reduce sample count to 50.
+Benchmarking a44_7_join_codegen_depth/depth/16: Collecting 100 samples in estimated 11.463 s (5050 iterations)
+Benchmarking a44_7_join_codegen_depth/depth/16: Analyzing
+a44_7_join_codegen_depth/depth/16
+                        time:   [2.2371 ms 2.2456 ms 2.2549 ms]
+Found 5 outliers among 100 measurements (5.00%)
+  4 (4.00%) high mild
+  1 (1.00%) high severe
+
+Benchmarking a44_7_scan_agg_delta/n_groups/1
+Benchmarking a44_7_scan_agg_delta/n_groups/1: Warming up for 1.0000 s
+Benchmarking a44_7_scan_agg_delta/n_groups/1: Collecting 100 samples in estimated 8.0266 s (1.3M iterations)
+Benchmarking a44_7_scan_agg_delta/n_groups/1: Analyzing
+a44_7_scan_agg_delta/n_groups/1
+                        time:   [6.0118 µs 6.0237 µs 6.0360 µs]
+Found 21 outliers among 100 measurements (21.00%)
+  4 (4.00%) low mild
+  7 (7.00%) high mild
+  10 (10.00%) high severe
+Benchmarking a44_7_scan_agg_delta/n_groups/3
+Benchmarking a44_7_scan_agg_delta/n_groups/3: Warming up for 1.0000 s
+Benchmarking a44_7_scan_agg_delta/n_groups/3: Collecting 100 samples in estimated 8.0323 s (1.0M iterations)
+Benchmarking a44_7_scan_agg_delta/n_groups/3: Analyzing
+a44_7_scan_agg_delta/n_groups/3
+                        time:   [7.7589 µs 7.7864 µs 7.8175 µs]
+Found 10 outliers among 100 measurements (10.00%)
+  10 (10.00%) high mild
+Benchmarking a44_7_scan_agg_delta/n_groups/5
+Benchmarking a44_7_scan_agg_delta/n_groups/5: Warming up for 1.0000 s
+Benchmarking a44_7_scan_agg_delta/n_groups/5: Collecting 100 samples in estimated 8.0066 s (858k iterations)
+Benchmarking a44_7_scan_agg_delta/n_groups/5: Analyzing
+a44_7_scan_agg_delta/n_groups/5
+                        time:   [9.2990 µs 9.3201 µs 9.3413 µs]
+Found 2 outliers among 100 measurements (2.00%)
+  1 (1.00%) high mild
+  1 (1.00%) high severe
+
+Benchmarking diff_inner_join_3x3col
+Benchmarking diff_inner_join_3x3col: Warming up for 1.0000 s
+Benchmarking diff_inner_join_3x3col: Collecting 100 samples in estimated 5.0650 s (354k iterations)
+Benchmarking diff_inner_join_3x3col: Analyzing
+diff_inner_join_3x3col  time:   [14.227 µs 14.265 µs 14.307 µs]
+Found 24 outliers among 100 measurements (24.00%)
+  15 (15.00%) low severe
+  2 (2.00%) low mild
+  2 (2.00%) high mild
+  5 (5.00%) high severe
+
+Benchmarking diff_left_join_3x2col
+Benchmarking diff_left_join_3x2col: Warming up for 1.0000 s
+Benchmarking diff_left_join_3x2col: Collecting 100 samples in estimated 5.0606 s (369k iterations)
+Benchmarking diff_left_join_3x2col: Analyzing
+diff_left_join_3x2col   time:   [13.708 µs 13.757 µs 13.809 µs]
+Found 30 outliers among 100 measurements (30.00%)
+  16 (16.00%) low mild
+  4 (4.00%) high mild
+  10 (10.00%) high severe
+
+Benchmarking diff_distinct
+Benchmarking diff_distinct: Warming up for 1.0000 s
+Benchmarking diff_distinct: Collecting 100 samples in estimated 5.0229 s (990k iterations)
+Benchmarking diff_distinct: Analyzing
+diff_distinct           time:   [5.0452 µs 5.0584 µs 5.0719 µs]
+Found 25 outliers among 100 measurements (25.00%)
+  9 (9.00%) low severe
+  4 (4.00%) low mild
+  4 (4.00%) high mild
+  8 (8.00%) high severe
+
+Benchmarking diff_union_all/2_children
+Benchmarking diff_union_all/2_children: Warming up for 1.0000 s
+Benchmarking diff_union_all/2_children: Collecting 100 samples in estimated 5.0283 s (722k iterations)
+Benchmarking diff_union_all/2_children: Analyzing
+diff_union_all/2_children
+                        time:   [6.9003 µs 6.9219 µs 6.9465 µs]
+Found 15 outliers among 100 measurements (15.00%)
+  6 (6.00%) low severe
+  2 (2.00%) low mild
+  2 (2.00%) high mild
+  5 (5.00%) high severe
+Benchmarking diff_union_all/5_children
+Benchmarking diff_union_all/5_children: Warming up for 1.0000 s
+Benchmarking diff_union_all/5_children: Collecting 100 samples in estimated 5.0340 s (313k iterations)
+Benchmarking diff_union_all/5_children: Analyzing
+diff_union_all/5_children
+                        time:   [16.257 µs 16.307 µs 16.365 µs]
+Found 8 outliers among 100 measurements (8.00%)
+  8 (8.00%) high mild
+Benchmarking diff_union_all/10_children
+Benchmarking diff_union_all/10_children: Warming up for 1.0000 s
+Benchmarking diff_union_all/10_children: Collecting 100 samples in estimated 5.0927 s (162k iterations)
+Benchmarking diff_union_all/10_children: Analyzing
+diff_union_all/10_children
+                        time:   [31.744 µs 31.932 µs 32.124 µs]
+Found 1 outliers among 100 measurements (1.00%)
+  1 (1.00%) high mild
+
+Benchmarking diff_window_row_number
+Benchmarking diff_window_row_number: Warming up for 1.0000 s
+Benchmarking diff_window_row_number: Collecting 100 samples in estimated 5.0103 s (697k iterations)
+Benchmarking diff_window_row_number: Analyzing
+diff_window_row_number  time:   [7.1283 µs 7.1524 µs 7.1794 µs]
+Found 14 outliers among 100 measurements (14.00%)
+  3 (3.00%) high mild
+  11 (11.00%) high severe
+
+Benchmarking diff_join_aggregate
+Benchmarking diff_join_aggregate: Warming up for 1.0000 s
+Benchmarking diff_join_aggregate: Collecting 100 samples in estimated 5.0159 s (222k iterations)
+Benchmarking diff_join_aggregate: Analyzing
+diff_join_aggregate     time:   [22.624 µs 22.753 µs 22.889 µs]
+Found 24 outliers among 100 measurements (24.00%)
+  7 (7.00%) high mild
+  17 (17.00%) high severe
+
+Benchmarking differentiate_full/scan_only
+Benchmarking differentiate_full/scan_only: Warming up for 1.0000 s
+Benchmarking differentiate_full/scan_only: Collecting 100 samples in estimated 5.0166 s (1.1M iterations)
+Benchmarking differentiate_full/scan_only: Analyzing
+differentiate_full/scan_only
+                        time:   [4.7521 µs 4.7757 µs 4.8013 µs]
+Found 12 outliers among 100 measurements (12.00%)
+  12 (12.00%) high severe
+Benchmarking differentiate_full/filter_scan
+Benchmarking differentiate_full/filter_scan: Warming up for 1.0000 s
+Benchmarking differentiate_full/filter_scan: Collecting 100 samples in estimated 5.0249 s (990k iterations)
+Benchmarking differentiate_full/filter_scan: Analyzing
+differentiate_full/filter_scan
+                        time:   [4.9877 µs 5.0033 µs 5.0221 µs]
+Found 12 outliers among 100 measurements (12.00%)
+  9 (9.00%) high mild
+  3 (3.00%) high severe
+
+Benchmarking diff_tpch_q01
+Benchmarking diff_tpch_q01: Warming up for 1.0000 s
+Benchmarking diff_tpch_q01: Collecting 100 samples in estimated 5.0762 s (116k iterations)
+Benchmarking diff_tpch_q01: Analyzing
+diff_tpch_q01           time:   [43.570 µs 43.686 µs 43.831 µs]
+Found 7 outliers among 100 measurements (7.00%)
+  1 (1.00%) high mild
+  6 (6.00%) high severe
+
+Benchmarking diff_tpch_q05
+Benchmarking diff_tpch_q05: Warming up for 1.0000 s
+Benchmarking diff_tpch_q05: Collecting 100 samples in estimated 5.6225 s (30k iterations)
+Benchmarking diff_tpch_q05: Analyzing
+diff_tpch_q05           time:   [184.40 µs 184.95 µs 185.68 µs]
+Found 13 outliers among 100 measurements (13.00%)
+  3 (3.00%) low severe
+  2 (2.00%) low mild
+  4 (4.00%) high mild
+  4 (4.00%) high severe
+
+Benchmarking diff_tpch_q08
+Benchmarking diff_tpch_q08: Warming up for 1.0000 s
+Benchmarking diff_tpch_q08: Collecting 100 samples in estimated 6.6914 s (15k iterations)
+Benchmarking diff_tpch_q08: Analyzing
+diff_tpch_q08           time:   [440.52 µs 441.62 µs 443.04 µs]
+Found 12 outliers among 100 measurements (12.00%)
+  1 (1.00%) low severe
+  2 (2.00%) low mild
+  3 (3.00%) high mild
+  6 (6.00%) high severe
+
+Benchmarking diff_tpch_q18
+Benchmarking diff_tpch_q18: Warming up for 1.0000 s
+Benchmarking diff_tpch_q18: Collecting 100 samples in estimated 5.0544 s (71k iterations)
+Benchmarking diff_tpch_q18: Analyzing
+diff_tpch_q18           time:   [70.661 µs 70.901 µs 71.164 µs]
+Found 1 outliers among 100 measurements (1.00%)
+  1 (1.00%) high mild
+
+Benchmarking diff_tpch_q21
+Benchmarking diff_tpch_q21: Warming up for 1.0000 s
+Benchmarking diff_tpch_q21: Collecting 100 samples in estimated 5.6518 s (40k iterations)
+Benchmarking diff_tpch_q21: Analyzing
+diff_tpch_q21           time:   [137.77 µs 138.09 µs 138.44 µs]
+Found 4 outliers among 100 measurements (4.00%)
+  3 (3.00%) high mild
+  1 (1.00%) high severe
+
+Benchmarking diff_semi_join
+Benchmarking diff_semi_join: Warming up for 1.0000 s
+Benchmarking diff_semi_join: Collecting 100 samples in estimated 5.0282 s (444k iterations)
+Benchmarking diff_semi_join: Analyzing
+diff_semi_join          time:   [11.246 µs 11.262 µs 11.279 µs]
+Found 12 outliers among 100 measurements (12.00%)
+  1 (1.00%) low severe
+  3 (3.00%) low mild
+  5 (5.00%) high mild
+  3 (3.00%) high severe
+
+Benchmarking diff_anti_join
+Benchmarking diff_anti_join: Warming up for 1.0000 s
+Benchmarking diff_anti_join: Collecting 100 samples in estimated 5.0469 s (449k iterations)
+Benchmarking diff_anti_join: Analyzing
+diff_anti_join          time:   [11.089 µs 11.107 µs 11.127 µs]
+Found 16 outliers among 100 measurements (16.00%)
+  4 (4.00%) low mild
+  4 (4.00%) high mild
+  8 (8.00%) high severe
+
+Benchmarking diff_topk/1keys
+Benchmarking diff_topk/1keys: Warming up for 1.0000 s
+Benchmarking diff_topk/1keys: Collecting 200 samples in estimated 10.074 s (1.2M iterations)
+Benchmarking diff_topk/1keys: Analyzing
+diff_topk/1keys         time:   [8.5081 µs 8.5267 µs 8.5489 µs]
+Found 21 outliers among 200 measurements (10.50%)
+  11 (5.50%) high mild
+  10 (5.00%) high severe
+Benchmarking diff_topk/3keys
+Benchmarking diff_topk/3keys: Warming up for 1.0000 s
+Benchmarking diff_topk/3keys: Collecting 200 samples in estimated 10.184 s (965k iterations)
+Benchmarking diff_topk/3keys: Analyzing
+diff_topk/3keys         time:   [10.470 µs 10.494 µs 10.521 µs]
+Found 28 outliers among 200 measurements (14.00%)
+  2 (1.00%) low severe
+  1 (0.50%) low mild
+  4 (2.00%) high mild
+  21 (10.50%) high severe
+Benchmarking diff_topk/5keys
+Benchmarking diff_topk/5keys: Warming up for 1.0000 s
+Benchmarking diff_topk/5keys: Collecting 200 samples in estimated 10.066 s (824k iterations)
+Benchmarking diff_topk/5keys: Analyzing
+diff_topk/5keys         time:   [12.159 µs 12.181 µs 12.207 µs]
+Found 25 outliers among 200 measurements (12.50%)
+  1 (0.50%) low mild
+  8 (4.00%) high mild
+  16 (8.00%) high severe
+Benchmarking diff_topk/10keys
+Benchmarking diff_topk/10keys: Warming up for 1.0000 s
+Benchmarking diff_topk/10keys: Collecting 200 samples in estimated 10.136 s (603k iterations)
+Benchmarking diff_topk/10keys: Analyzing
+diff_topk/10keys        time:   [16.768 µs 16.805 µs 16.846 µs]
+Found 24 outliers among 200 measurements (12.00%)
+  1 (0.50%) low severe
+  2 (1.00%) low mild
+  6 (3.00%) high mild
+  15 (7.50%) high severe
+
+Benchmarking diff_aggregate_scaled/1keys
+Benchmarking diff_aggregate_scaled/1keys: Warming up for 1.0000 s
+Benchmarking diff_aggregate_scaled/1keys: Collecting 100 samples in estimated 10.047 s (712k iterations)
+Benchmarking diff_aggregate_scaled/1keys: Analyzing
+diff_aggregate_scaled/1keys
+                        time:   [14.090 µs 14.111 µs 14.134 µs]
+Found 17 outliers among 100 measurements (17.00%)
+  3 (3.00%) low mild
+  9 (9.00%) high mild
+  5 (5.00%) high severe
+Benchmarking diff_aggregate_scaled/5keys
+Benchmarking diff_aggregate_scaled/5keys: Warming up for 1.0000 s
+Benchmarking diff_aggregate_scaled/5keys: Collecting 100 samples in estimated 10.002 s (495k iterations)
+Benchmarking diff_aggregate_scaled/5keys: Analyzing
+diff_aggregate_scaled/5keys
+                        time:   [20.005 µs 20.049 µs 20.098 µs]
+Found 15 outliers among 100 measurements (15.00%)
+  1 (1.00%) low mild
+  6 (6.00%) high mild
+  8 (8.00%) high severe
+Benchmarking diff_aggregate_scaled/10keys
+Benchmarking diff_aggregate_scaled/10keys: Warming up for 1.0000 s
+Benchmarking diff_aggregate_scaled/10keys: Collecting 100 samples in estimated 10.097 s (369k iterations)
+Benchmarking diff_aggregate_scaled/10keys: Analyzing
+diff_aggregate_scaled/10keys
+                        time:   [27.389 µs 27.466 µs 27.562 µs]
+Found 21 outliers among 100 measurements (21.00%)
+  5 (5.00%) low mild
+  5 (5.00%) high mild
+  11 (11.00%) high severe
+Benchmarking diff_aggregate_scaled/20keys
+Benchmarking diff_aggregate_scaled/20keys: Warming up for 1.0000 s
+Benchmarking diff_aggregate_scaled/20keys: Collecting 100 samples in estimated 10.165 s (242k iterations)
+Benchmarking diff_aggregate_scaled/20keys: Analyzing
+diff_aggregate_scaled/20keys
+                        time:   [41.602 µs 41.727 µs 41.871 µs]
+Found 24 outliers among 100 measurements (24.00%)
+  4 (4.00%) low severe
+  7 (7.00%) low mild
+  5 (5.00%) high mild
+  8 (8.00%) high severe
+
+Benchmarking diff_join_chain/2tables
+Benchmarking diff_join_chain/2tables: Warming up for 1.0000 s
+Benchmarking diff_join_chain/2tables: Collecting 100 samples in estimated 10.002 s (646k iterations)
+Benchmarking diff_join_chain/2tables: Analyzing
+diff_join_chain/2tables time:   [15.478 µs 15.517 µs 15.560 µs]
+Found 17 outliers among 100 measurements (17.00%)
+  1 (1.00%) low mild
+  7 (7.00%) high mild
+  9 (9.00%) high severe
+Benchmarking diff_join_chain/3tables
+Benchmarking diff_join_chain/3tables: Warming up for 1.0000 s
+Benchmarking diff_join_chain/3tables: Collecting 100 samples in estimated 10.093 s (298k iterations)
+Benchmarking diff_join_chain/3tables: Analyzing
+diff_join_chain/3tables time:   [33.699 µs 33.766 µs 33.844 µs]
+Found 17 outliers among 100 measurements (17.00%)
+  6 (6.00%) low severe
+  2 (2.00%) low mild
+  4 (4.00%) high mild
+  5 (5.00%) high severe
+Benchmarking diff_join_chain/5tables
+Benchmarking diff_join_chain/5tables: Warming up for 1.0000 s
+Benchmarking diff_join_chain/5tables: Collecting 100 samples in estimated 10.478 s (96k iterations)
+Benchmarking diff_join_chain/5tables: Analyzing
+diff_join_chain/5tables time:   [109.04 µs 109.36 µs 109.71 µs]
+Found 18 outliers among 100 measurements (18.00%)
+  3 (3.00%) low mild
+  4 (4.00%) high mild
+  11 (11.00%) high severe
+

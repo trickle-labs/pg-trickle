@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuites name="nextest-run" tests="2" skipped="0" failures="1" errors="0" uuid="70d04868-dce3-486a-b4cf-0e92120bbbb9" timestamp="2026-12-29T10:25:35.503+01:00" time="6.220">
+    <testsuite name="pg_trickle::e2e_view_tests" tests="2" skipped="0" errors="0" failures="1">
+        <testcase name="test_view_reinitialize_uses_persisted_search_path" classname="pg_trickle::e2e_view_tests" timestamp="2026-12-29T10:25:35.505+01:00" time="5.519">
+            <failure message="thread &apos;test_view_reinitialize_uses_persisted_search_path&apos; (32258235) panicked at tests/e2e/mod.rs:1766:33" type="test failure with exit code 101">thread &apos;test_view_reinitialize_uses_persisted_search_path&apos; (32258235) panicked at tests/e2e/mod.rs:1766:33:
+Scalar query failed: error returned from database: column &quot;search_path&quot; does not exist at line 3854
+SQL: SELECT search_path FROM pgtrickle.pgt_stream_tables WHERE pgt_name = &apos;vi_reinit_path_st&apos;
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace</failure>
+            <system-out>
+running 1 test
+test test_view_reinitialize_uses_persisted_search_path ... FAILED
+
+failures:
+
+failures:
+    test_view_reinitialize_uses_persisted_search_path
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 31 filtered out; finished in 5.51s
+
+</system-out>
+            <system-err>
+thread &apos;test_view_reinitialize_uses_persisted_search_path&apos; (32258235) panicked at tests/e2e/mod.rs:1766:33:
+Scalar query failed: error returned from database: column &quot;search_path&quot; does not exist at line 3854
+SQL: SELECT search_path FROM pgtrickle.pgt_stream_tables WHERE pgt_name = &apos;vi_reinit_path_st&apos;
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+</system-err>
+        </testcase>
+        <testcase name="test_view_reinitialize_rejects_changed_source_before_full_refresh" classname="pg_trickle::e2e_view_tests" timestamp="2026-12-29T10:25:35.505+01:00" time="6.219"/>
+    </testsuite>
+</testsuites>

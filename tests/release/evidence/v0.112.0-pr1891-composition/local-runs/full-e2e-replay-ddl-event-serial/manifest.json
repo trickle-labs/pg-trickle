@@ -1,0 +1,8 @@
+{
+  "schema": "pg-trickle-test-report-manifest-v1",
+  "commit_sha": "7260228fd091eb27c3ad210650b5fe5dc44cdd60",
+  "run_id": "pr1891-7260228-ddl-event-serial",
+  "run_attempt": "1",
+  "job_name": "ddl-event-serial",
+  "created_at": "2026-12-29T07:24:50.217131+00:00"
+}

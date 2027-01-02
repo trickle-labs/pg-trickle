@@ -18,6 +18,189 @@ type PgTrickleSessionDiagnostics = (
 type SchedulerJobOutcome = (String, Option<String>, Option<String>, Option<String>);
 type SchedulerJobDiagnostic = (i64, String, Option<String>, Option<String>, Option<String>);
 
+#[tokio::test]
+async fn test_worker_error_recovery_clears_postgres_error_stack() {
+    let db = E2eDb::new().await.with_extension().await;
+    assert!(
+        db.query_scalar::<bool>("SELECT pgtrickle.e2e_worker_error_recovery()")
+            .await
+    );
+    db.execute("CREATE TABLE public.issue1761_rethrow (id int PRIMARY KEY)")
+        .await;
+    db.execute("INSERT INTO public.issue1761_rethrow VALUES (1)")
+        .await;
+    let error = sqlx::query("SELECT pgtrickle.e2e_rethrow_handled_error()")
+        .execute(&db.pool)
+        .await
+        .unwrap_err();
+    let error = error
+        .as_database_error()
+        .unwrap()
+        .downcast_ref::<sqlx::postgres::PgDatabaseError>();
+    assert_eq!(error.code(), "23505");
+    assert_eq!(error.schema(), Some("public"));
+    assert_eq!(error.table(), Some("issue1761_rethrow"));
+    assert_eq!(error.constraint(), Some("issue1761_rethrow_pkey"));
+    assert_eq!(db.query_scalar::<i32>("SELECT 1").await, 1);
+}
+
+#[tokio::test]
+async fn test_issue_1819_off_thread_window_hooks_do_not_abort() {
+    let db = E2eDb::new().await.with_extension().await;
+    db.execute("CREATE TABLE public.issue1819_src (id int PRIMARY KEY, val int)")
+        .await;
+    db.execute("INSERT INTO public.issue1819_src VALUES (1, 10), (2, 20)")
+        .await;
+    db.create_st(
+        "issue1819_st",
+        "SELECT id, val FROM public.issue1819_src",
+        "1h",
+        "DIFFERENTIAL",
+    )
+    .await;
+
+    // Pin a single backend so every off-thread call runs in the same process
+    // and TEMP table visibility / backend PID continuity are asserted directly.
+    let mut conn = db.pool.acquire().await.unwrap();
+    let backend_pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(&mut *conn)
+        .await
+        .unwrap();
+
+    // Exercise ExecutorRun, ExecutorFinish, and ProcessUtility (including
+    // COPY FROM and a caught PostgreSQL ERROR unwind) on a serialized worker
+    // thread while pgrx's active thread is claimed by the backend main thread.
+    // Refresh and assert stream-table contents after each off-thread mutation
+    // so a dropped intermediate capture cannot cancel out silently.
+    type OffThreadCase = (&'static str, i32, Option<Vec<(i32, i32)>>);
+    let cases: [OffThreadCase; 7] = [
+        ("SELECT count(*) FROM public.issue1819_src", 5, None),
+        (
+            "INSERT INTO public.issue1819_src VALUES (3, 30)",
+            7,
+            Some(vec![(1, 10), (2, 20), (3, 30)]),
+        ),
+        (
+            "UPDATE public.issue1819_src SET val = 35 WHERE id = 3",
+            9,
+            Some(vec![(1, 10), (2, 20), (3, 35)]),
+        ),
+        (
+            "DELETE FROM public.issue1819_src WHERE id = 3",
+            8,
+            Some(vec![(1, 10), (2, 20)]),
+        ),
+        ("CREATE TEMP TABLE issue1819_tmp (id int)", 4, None),
+        ("COPY issue1819_tmp FROM '/dev/null'", 4, None),
+        (
+            "DO $$ BEGIN \
+               BEGIN \
+                 INSERT INTO public.issue1819_src VALUES (1, 99); \
+                 RAISE EXCEPTION 'expected unique violation'; \
+               EXCEPTION WHEN unique_violation THEN NULL; \
+               END; \
+             END $$",
+            4,
+            None,
+        ),
+    ];
+    for (sql, expected_rc, expected_rows) in cases {
+        let rc: i32 = sqlx::query_scalar("SELECT pgtrickle.e2e_run_sql_off_thread($1)")
+            .bind(sql)
+            .fetch_one(&mut *conn)
+            .await
+            .unwrap_or_else(|e| panic!("off-thread SQL failed for {sql}: {e}"));
+        assert_eq!(rc, expected_rc, "unexpected SPI status for {sql}");
+        if let Some(expected_rows) = expected_rows {
+            sqlx::query("SELECT pgtrickle.refresh_stream_table('issue1819_st')")
+                .execute(&mut *conn)
+                .await
+                .unwrap();
+            let rows: Vec<(i32, i32)> =
+                sqlx::query_as("SELECT id, val FROM public.issue1819_st ORDER BY id")
+                    .fetch_all(&mut *conn)
+                    .await
+                    .unwrap();
+            assert_eq!(rows, expected_rows, "CDC mismatch after {sql}");
+        }
+    }
+
+    // Exercise an escaping PostgreSQL ERROR (not caught inside PL/pgSQL) so
+    // the worker-local sigsetjmp/subtransaction boundary catches the siglongjmp,
+    // rolls back cleanly, and restores WRITING and backend state.
+    let err = sqlx::query("SELECT pgtrickle.e2e_run_sql_off_thread($1)")
+        .bind("INSERT INTO public.issue1819_src VALUES (1, 99)")
+        .execute(&mut *conn)
+        .await
+        .expect_err("escaping unique violation must propagate as an error");
+    let err_msg = err.to_string();
+    assert!(
+        err_msg.contains("23505") && err_msg.contains("issue1819_src_pkey"),
+        "unexpected escaping error message: {err_msg}"
+    );
+
+    // A write started on the main thread must still fence an escaping
+    // off-thread refresh attempt as well as a PL/pgSQL-caught one.
+    let fenced_err = sqlx::query(
+        "UPDATE public.issue1819_src SET val = 11 WHERE id = 1 \
+         RETURNING pgtrickle.e2e_run_sql_off_thread(\
+           'SELECT pgtrickle.refresh_stream_table(''issue1819_st'')'\
+         )",
+    )
+    .execute(&mut *conn)
+    .await
+    .expect_err("escaping off-thread refresh during main-thread write must be fenced");
+    assert!(
+        fenced_err.to_string().contains("unfinished source capture"),
+        "unexpected fenced error: {fenced_err}"
+    );
+
+    // Now test the fenced refresh caught inside PL/pgSQL so the outer UPDATE commits.
+    let fenced_rc: i32 = sqlx::query_scalar(
+        "UPDATE public.issue1819_src SET val = 11 WHERE id = 1 \
+         RETURNING pgtrickle.e2e_run_sql_off_thread($sql$ \
+           DO $$ BEGIN \
+             BEGIN \
+               PERFORM pgtrickle.refresh_stream_table('issue1819_st'); \
+               RAISE EXCEPTION 'off-thread refresh consumed partial capture'; \
+             EXCEPTION WHEN OTHERS THEN \
+               IF SQLERRM NOT LIKE '%unfinished source capture%' THEN RAISE; END IF; \
+             END; \
+           END $$ \
+         $sql$)",
+    )
+    .fetch_one(&mut *conn)
+    .await
+    .unwrap();
+    assert_eq!(fenced_rc, 4);
+
+    // Confirm the exact pinned backend survived, WRITING was restored, and the
+    // stream table refreshes cleanly on that same backend.
+    let after_pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(&mut *conn)
+        .await
+        .unwrap();
+    assert_eq!(
+        after_pid, backend_pid,
+        "backend must survive all off-thread calls"
+    );
+    let before_val: i32 = sqlx::query_scalar("SELECT val FROM public.issue1819_st WHERE id = 1")
+        .fetch_one(&mut *conn)
+        .await
+        .unwrap();
+    assert_eq!(before_val, 10);
+    sqlx::query("SELECT pgtrickle.refresh_stream_table('issue1819_st')")
+        .execute(&mut *conn)
+        .await
+        .unwrap();
+    let rows: Vec<(i32, i32)> =
+        sqlx::query_as("SELECT id, val FROM public.issue1819_st ORDER BY id")
+            .fetch_all(&mut *conn)
+            .await
+            .unwrap();
+    assert_eq!(rows, vec![(1, 11), (2, 20)]);
+}
+
 async fn configure_fast_scheduler(db: &E2eDb) {
     db.alter_system_set_and_wait("pg_trickle.scheduler_interval_ms", "100", "100")
         .await;
@@ -36,6 +219,113 @@ fn docker_output(args: &[&str]) -> std::process::Output {
         .args(args)
         .output()
         .expect("docker command is available for the Testcontainers E2E run")
+}
+
+#[tokio::test]
+async fn test_centroid_accumulator_toast_and_error_recovery() {
+    let db = E2eDb::new_dedicated().await.with_extension().await;
+    db.execute_seq(&[
+        "CREATE TABLE external_state(s float8[])",
+        "ALTER TABLE external_state ALTER COLUMN s SET STORAGE EXTERNAL",
+        "INSERT INTO external_state SELECT array_fill(0::float8,ARRAY[3074],ARRAY[2])",
+        "CREATE TABLE external_vector(v real[])",
+        "ALTER TABLE external_vector ALTER COLUMN v SET STORAGE EXTERNAL",
+        "INSERT INTO external_vector SELECT array_agg(i::real ORDER BY i) FROM generate_series(1,1536) i",
+        "CREATE AGGREGATE public.delta_bad_seed(real[], smallint) (SFUNC = pgtrickle._centroid_delta_step, STYPE = double precision[], INITCOND = '{0,0,0,5,0,5}')",
+        "CREATE AGGREGATE public.delta_bad_magnitude(real[], smallint) (SFUNC = pgtrickle._centroid_delta_step, STYPE = double precision[], INITCOND = '{1,1,3,1}')",
+    ])
+    .await;
+    let normalized: bool = db.query_scalar(
+        "SELECT array_dims(pgtrickle._centroid_delta_step(s,NULL,1::smallint)) = '[1:3074]' \
+         AND pgtrickle._centroid_delta_step(s,NULL,1::smallint) = \
+             pgtrickle._centroid_delta_step(array_fill(0::float8,ARRAY[3074],ARRAY[2]),NULL,1::smallint) \
+         FROM external_state"
+    ).await;
+    assert!(normalized);
+    let toast_relation: String = db
+        .query_scalar(
+            "SELECT format('%I.%I', n.nspname, t.relname) FROM pg_class c \
+         JOIN pg_class t ON t.oid = c.reltoastrelid \
+         JOIN pg_namespace n ON n.oid = t.relnamespace WHERE c.oid = 'external_vector'::regclass",
+        )
+        .await;
+    let toast_rows: i64 = db
+        .query_scalar(&format!("SELECT count(*) FROM {toast_relation}"))
+        .await;
+    assert!(toast_rows > 0, "vector input must be stored in TOAST");
+    let mut tx = db.pool.begin().await.expect("begin");
+    sqlx::query("SAVEPOINT bad_seed")
+        .execute(&mut *tx)
+        .await
+        .expect("savepoint before invalid aggregate state");
+    let err = sqlx::query("SELECT public.delta_bad_seed(ARRAY[1,1]::real[], 1::smallint)")
+        .execute(&mut *tx)
+        .await
+        .expect_err("reject inconsistent aggregate state");
+    assert!(
+        err.to_string().contains("invalid accumulator state"),
+        "{err}"
+    );
+    sqlx::query("ROLLBACK TO SAVEPOINT bad_seed")
+        .execute(&mut *tx)
+        .await
+        .expect("recover from invalid aggregate state");
+    sqlx::query("SAVEPOINT bad_magnitude")
+        .execute(&mut *tx)
+        .await
+        .expect("savepoint before invalid magnitude state");
+    let err = sqlx::query("SELECT public.delta_bad_magnitude(ARRAY[1]::real[], 1::smallint)")
+        .execute(&mut *tx)
+        .await
+        .expect_err("reject an inconsistent nonempty aggregate INITCOND");
+    assert!(
+        err.to_string().contains("invalid accumulator state"),
+        "{err}"
+    );
+    sqlx::query("ROLLBACK TO SAVEPOINT bad_magnitude")
+        .execute(&mut *tx)
+        .await
+        .expect("recover from invalid aggregate INITCOND");
+    let toasted: Vec<f64> = sqlx::query_scalar(
+        "SELECT pgtrickle._centroid_delta(v, 1::smallint) FROM external_vector, generate_series(1,2)",
+    )
+    .fetch_one(&mut *tx)
+    .await
+    .expect("aggregate toasted vector across repeated transitions");
+    assert_eq!(toasted.len(), 3074);
+    assert_eq!(
+        (toasted[0], toasted[1], toasted[2], toasted[3073]),
+        (2.0, 2.0, 2.0, 3072.0)
+    );
+    sqlx::query("SAVEPOINT before_error")
+        .execute(&mut *tx)
+        .await
+        .expect("savepoint");
+    let err = sqlx::query(
+        "SELECT pgtrickle._centroid_delta( \
+            CASE WHEN i=5 THEN (SELECT array_agg(CASE WHEN j=1536 THEN 'NaN'::real ELSE 1::real END ORDER BY j) \
+                                FROM generate_series(1,1536) AS dims(j)) \
+                 ELSE array_fill(1::real,ARRAY[1536]) END, \
+            1::smallint ORDER BY i) FROM generate_series(1,10) AS input(i)",
+    )
+    .execute(&mut *tx)
+    .await
+    .expect_err("reject a late non-finite component after earlier component writes");
+    assert!(
+        err.to_string().contains("components must be finite"),
+        "{err}"
+    );
+    sqlx::query("ROLLBACK TO before_error")
+        .execute(&mut *tx)
+        .await
+        .expect("roll back the late-component failure");
+    let valid: bool = sqlx::query_scalar(
+        "SELECT cardinality(a)=32002 AND a[1]=9 AND a[2]=9 AND a[3]=9 AND a[32002]=9 \
+         FROM (SELECT pgtrickle._centroid_delta(CASE WHEN i<>5 THEN array_fill(1::real,ARRAY[16000]) END,1::smallint) a \
+               FROM generate_series(1,10)i)t"
+    ).fetch_one(&mut *tx).await.expect("aggregate after recovery");
+    assert!(valid);
+    tx.commit().await.expect("commit");
 }
 
 #[tokio::test]

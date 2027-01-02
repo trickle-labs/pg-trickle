@@ -317,11 +317,28 @@ fn output_schema(oid: pg_sys::Oid) -> Result<Value, PgTrickleError> {
     })
 }
 
+// One cache per contract build. Never carry facts across locking or reconciliation.
+// Authorization and the column snapshot still belong to each individual edge.
+#[derive(Default)]
+struct ContractRelations(BTreeMap<u32, RelationInfo>);
+
+impl ContractRelations {
+    fn lookup(&mut self, oid: pg_sys::Oid) -> Result<RelationInfo, PgTrickleError> {
+        if let Some(info) = self.0.get(&oid.to_u32()) {
+            return Ok(info.clone());
+        }
+        let info = relation_info(oid)?;
+        self.0.insert(oid.to_u32(), info.clone());
+        Ok(info)
+    }
+}
+
 fn source_payload(
     dep: &StDependency,
     known_streams: &BTreeSet<u32>,
+    relations: &mut ContractRelations,
 ) -> Result<Value, PgTrickleError> {
-    let info = relation_info(dep.source_relid)?;
+    let info = relations.lookup(dep.source_relid)?;
     if info.persistence == "t" {
         return Err(integration_error(
             "PGT_EXT_UNSUPPORTED_SOURCE",
@@ -386,8 +403,9 @@ fn build_stream_contract(
     meta: &StreamTableMeta,
     known_streams: &BTreeSet<u32>,
     known_dependencies: Option<&[StDependency]>,
+    relations: &mut ContractRelations,
 ) -> Result<BuiltContract, PgTrickleError> {
-    let info = relation_info(meta.pgt_relid).map_err(|error| {
+    let info = relations.lookup(meta.pgt_relid).map_err(|error| {
         integration_error(
             "PGT_EXT_GRAPH_INVALID",
             format!("could not inspect stream-table relation: {error}"),
@@ -418,7 +436,7 @@ fn build_stream_contract(
     let sources = dependencies
         .iter()
         .map(|dependency| {
-            source_payload(dependency, known_streams).map_err(|error| {
+            source_payload(dependency, known_streams, relations).map_err(|error| {
                 integration_error(
                     "PGT_EXT_GRAPH_INVALID",
                     format!(
@@ -570,7 +588,8 @@ fn build_stream_contract(
 pub(crate) fn stream_contract_digest(
     meta: &StreamTableMeta,
 ) -> Result<(Vec<u8>, i16), PgTrickleError> {
-    let contract = build_stream_contract(meta, &BTreeSet::new(), None)?;
+    let mut relations = ContractRelations::default();
+    let contract = build_stream_contract(meta, &BTreeSet::new(), None, &mut relations)?;
     Ok((
         contract.digest.to_vec(),
         meta.row_identity_version.unwrap_or(0),
@@ -608,7 +627,8 @@ pub fn stream_table_contract(
             format!("could not load stream-table metadata: {error}"),
         )),
     };
-    let contract = match build_stream_contract(&meta, &BTreeSet::new(), None) {
+    let mut relations = ContractRelations::default();
+    let contract = match build_stream_contract(&meta, &BTreeSet::new(), None, &mut relations) {
         Ok(contract) => contract,
         Err(error) => raise(error),
     };
@@ -644,35 +664,41 @@ fn graph_contract_data(roots: &[pg_sys::Oid]) -> Result<BuiltGraphContract, PgTr
             "graph_contract rejects duplicate roots",
         ));
     }
-    let mut pending = root_ids.iter().copied().collect::<Vec<_>>();
+    let mut pending = root_ids.clone();
     let mut members = BTreeMap::<u32, StreamTableMeta>::new();
     let mut dependencies = BTreeMap::new();
     let mut edges = BTreeSet::<(u32, u32)>::new();
-    while let Some(relid) = pending.pop() {
-        if members.contains_key(&relid) {
-            continue;
-        }
-        let oid = pg_sys::Oid::from(relid);
-        let meta = StreamTableMeta::get_by_relid(oid)?;
-        if meta.orchestration_mode.eq_ignore_ascii_case(MANAGED) {
-            return Err(integration_error(
-                "PGT_EXT_ORCHESTRATION_MODE",
-                format!(
-                    "graph member {} is MANAGED; set it to EXTERNAL first",
-                    relation_label(&relation_info(oid)?)
-                ),
-            ));
-        }
-        validate_mode_for_refresh(EXTERNAL, meta.refresh_mode)?;
-        let member_dependencies = StDependency::get_for_st(meta.pgt_id)?;
-        for dep in &member_dependencies {
-            if dep.source_type == "STREAM_TABLE" {
-                edges.insert((dep.source_relid.to_u32(), relid));
-                pending.push(dep.source_relid.to_u32());
+    while !pending.is_empty() {
+        let frontier = std::mem::take(&mut pending).into_iter().collect::<Vec<_>>();
+        let mut batch = StreamTableMeta::get_by_relids(&frontier)?;
+        let ids = batch.values().map(|meta| meta.pgt_id).collect::<Vec<_>>();
+        let mut by_id = StDependency::get_for_sts(&ids)?;
+        for relid in frontier {
+            let meta = batch
+                .remove(&relid)
+                .ok_or_else(|| PgTrickleError::NotFound(format!("relid={relid}")))?;
+            if meta.orchestration_mode.eq_ignore_ascii_case(MANAGED) {
+                return Err(integration_error(
+                    "PGT_EXT_ORCHESTRATION_MODE",
+                    format!(
+                        "graph member {} is MANAGED; set it to EXTERNAL first",
+                        relation_label(&relation_info(meta.pgt_relid)?)
+                    ),
+                ));
             }
+            validate_mode_for_refresh(EXTERNAL, meta.refresh_mode)?;
+            let member_dependencies = by_id.remove(&meta.pgt_id).unwrap_or_default();
+            for dep in &member_dependencies {
+                if dep.source_type == "STREAM_TABLE" {
+                    let upstream = dep.source_relid.to_u32();
+                    edges.insert((upstream, relid));
+                    pending.insert(upstream);
+                }
+            }
+            dependencies.insert(relid, member_dependencies);
+            members.insert(relid, meta);
         }
-        dependencies.insert(relid, member_dependencies);
-        members.insert(relid, meta);
+        pending.retain(|id| !members.contains_key(id));
     }
     root_ids.retain(|id| members.contains_key(id));
     if root_ids.is_empty() {
@@ -684,11 +710,13 @@ fn graph_contract_data(roots: &[pg_sys::Oid]) -> Result<BuiltGraphContract, PgTr
     let member_ids = members.keys().copied().collect::<BTreeSet<_>>();
     let mut built = BTreeMap::new();
     let mut source_map = BTreeMap::new();
+    let mut relations = ContractRelations::default();
     for (relid, meta) in &members {
         let contract = build_stream_contract(
             meta,
             &member_ids,
             dependencies.get(relid).map(Vec::as_slice),
+            &mut relations,
         )?;
         for source in &contract.sources {
             source_map.insert(source["source_relid"].as_u64().unwrap_or(0), source.clone());
@@ -839,12 +867,20 @@ pub fn graph_contract(
 fn build_source_boundary(
     graph: &Value,
     members: &[StreamTableMeta],
+    dependencies: &BTreeMap<u32, Vec<StDependency>>,
     safe_bound: &str,
     graph_refresh_id: i64,
 ) -> Result<(Value, [u8; 32]), PgTrickleError> {
     let mut table_oids = BTreeSet::new();
     for member in members {
-        for dependency in StDependency::get_for_st(member.pgt_id)? {
+        let relid = member.pgt_relid.to_u32();
+        let snapshot = dependencies.get(&relid).ok_or_else(|| {
+            integration_error(
+                "PGT_EXT_GRAPH_INVALID",
+                format!("graph member OID {relid} has no dependency snapshot"),
+            )
+        })?;
+        for dependency in snapshot {
             if dependency.source_type == "TABLE" {
                 if dependency.cdc_mode != crate::catalog::CdcMode::Trigger {
                     return Err(integration_error(
@@ -941,6 +977,7 @@ pub fn refresh_graph_strict(
     ),
 > {
     let result = (|| -> Result<_, PgTrickleError> {
+        crate::cdc::window::require_complete()?;
         let graph_started = std::time::Instant::now();
         super::require_v098_capability(super::GRAPH_V1_CAPABILITY)?;
         let policy = full_policy.trim().to_ascii_uppercase();
@@ -1014,18 +1051,18 @@ pub fn refresh_graph_strict(
         }
         let locks_elapsed = locks_started.elapsed();
         let BuiltGraphContract {
-            digest: graph_digest,
-            json: graph,
+            digest: locked_digest,
+            json: locked_graph,
             members: mut fresh_members,
-            dependencies: graph_dependencies,
+            ..
         } = graph_contract_data(&roots)?;
-        if expected_graph_digest != graph_digest {
+        if expected_graph_digest != locked_digest {
             return Err(integration_error(
                 "PGT_EXT_CONTRACT_MISMATCH",
                 "graph contract changed while the graph locks were acquired",
             ));
         }
-        member_ids = graph["topological_order"]
+        member_ids = locked_graph["topological_order"]
             .as_array()
             .ok_or_else(|| {
                 integration_error(
@@ -1059,6 +1096,64 @@ pub fn refresh_graph_strict(
                 "graph member identity changed while the graph locks were acquired",
             ));
         }
+        let consumers = locked_member_ids.values().copied().collect::<Vec<_>>();
+        // Rebuild capture and append any discontinuity barriers before choosing
+        // source locks, preserving topology-recovery lock ordering.
+        for (_, meta) in &mut member_ids {
+            match crate::catalog::reconcile_source_descendants(meta.pgt_id)? {
+                crate::catalog::DescendantReconcileOutcome::NoActionNeeded => {}
+                crate::catalog::DescendantReconcileOutcome::RequiresReinitialize => {
+                    StreamTableMeta::mark_for_reinitialize(meta.pgt_id)?;
+                    meta.needs_reinit = true;
+                }
+                crate::catalog::DescendantReconcileOutcome::Suspended(reason) => {
+                    return Err(PgTrickleError::InvalidArgument(reason));
+                }
+            }
+        }
+        crate::cdc::lock_consumer_sources(&consumers)?;
+        // Reconciliation may change a dependency from WAL to trigger capture.
+        // Rebuild the contract so its digest and boundary use the same capture mode.
+        let BuiltGraphContract {
+            digest: graph_digest,
+            json: graph,
+            members: mut reconciled_members,
+            dependencies: graph_dependencies,
+        } = graph_contract_data(&roots)?;
+        member_ids = graph["topological_order"]
+            .as_array()
+            .ok_or_else(|| {
+                integration_error(
+                    "PGT_EXT_GRAPH_INVALID",
+                    "graph contract has no topological order after source reconciliation",
+                )
+            })?
+            .iter()
+            .map(|value| {
+                let relid = value.as_u64().ok_or_else(|| {
+                    integration_error("PGT_EXT_GRAPH_INVALID", "graph member identity is invalid")
+                })? as u32;
+                Ok((
+                    relid,
+                    reconciled_members.remove(&relid).ok_or_else(|| {
+                        integration_error(
+                            "PGT_EXT_GRAPH_INVALID",
+                            "reconciled graph contract member is missing",
+                        )
+                    })?,
+                ))
+            })
+            .collect::<Result<Vec<_>, PgTrickleError>>()?;
+        if member_ids.len() != locked_member_ids.len()
+            || member_ids
+                .iter()
+                .any(|(relid, meta)| locked_member_ids.get(relid) != Some(&meta.pgt_id))
+        {
+            return Err(integration_error(
+                "PGT_EXT_CONTRACT_MISMATCH",
+                "graph member identity changed during source reconciliation",
+            ));
+        }
         let dependencies_for = |relid: u32| {
             graph_dependencies.get(&relid).ok_or_else(|| {
                 integration_error(
@@ -1085,8 +1180,6 @@ pub fn refresh_graph_strict(
             .values()
             .flatten()
             .all(|dependency| matches!(dependency.source_type.as_str(), "TABLE" | "STREAM_TABLE"));
-        let consumers = locked_member_ids.values().copied().collect::<Vec<_>>();
-        crate::cdc::lock_consumer_sources(&consumers)?;
         let safe_bound = crate::cdc::get_current_wal_lsn()?;
         let graph_refresh_id =
             Spi::get_one::<i64>("SELECT nextval('pgtrickle.pgt_graph_refresh_id_seq')::bigint")
@@ -1102,8 +1195,13 @@ pub fn refresh_graph_strict(
             .iter()
             .map(|(relid, meta)| (*relid, meta.pgt_id))
             .collect::<BTreeMap<_, _>>();
-        let (boundary, boundary_digest) =
-            build_source_boundary(&graph, &members, &safe_bound, graph_refresh_id)?;
+        let (boundary, boundary_digest) = build_source_boundary(
+            &graph,
+            &members,
+            &graph_dependencies,
+            &safe_bound,
+            graph_refresh_id,
+        )?;
         let mut node_results = serde_json::Map::new();
         let mut cost_summary_ids = Vec::with_capacity(member_ids.len());
         let nodes_started = std::time::Instant::now();

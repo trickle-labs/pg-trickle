@@ -130,6 +130,16 @@ tests and ten repetition passes. The push-only smoke job is a post-merge gate.
 | DAG performance matrices | Daily/manual `ci.yml` DAG benchmark jobs |
 | Soak, multi-database and Citus chaos | Daily/manual `stability-tests.yml` |
 | Extended fuzz exploration | `fuzz-nightly.yml` daily and `dvm-tiers.yml` extended weekly; ready-PR corpus replay stays |
+| Real TimescaleDB compatibility matrix, plus native PostgreSQL controls | `timescaledb-compatibility.yml`: targeted Tier A on relevant PR paths; complete Tier B weekly and manual; exact-package Tier C is integrated with `release.yml` |
+
+The TimescaleDB workflow uses the declarative matrix in
+[`tests/release/timescaledb-compatibility-matrix.json`](../tests/release/timescaledb-compatibility-matrix.json).
+Its PR path filter selects only compatibility infrastructure and related
+runtime/E2E changes; ordinary PostgreSQL CI remains independent of the optional
+TimescaleDB images. Each selected configuration retains its exact-case report,
+image/package provenance, and zero-retry execution log. See
+[`docs/integrations/timescaledb-compatibility.md`](integrations/timescaledb-compatibility.md)
+for the configuration IDs, run commands, and qualification boundaries.
 
 Repository maintainers own scheduled-failure triage. The author of the
 introducing change owns the fix once identified. A correctness failure must
@@ -1181,8 +1191,8 @@ defect replays, and branch-protection findings implemented for issue `#1525`.
 | [ci.yml](.github/workflows/ci.yml) (`windows-compile-gate`, `unit-tests-windows`, `unit-tests-macos`) | Ready PR (`windows-compile-gate`); `schedule`/`workflow_dispatch` (`unit-tests-*`) | Windows MSVC `pg_sys` bindgen width/type compatibility (e.g. `#1444` `src/hooks.rs`) & cross-OS lib check | `windows_compile_shared \|\| windows_compile_direct`: `src/**` (`!src/bin/**`), `verification/**`, `Cargo.*`, `build.rs`, `.cargo/**`, `sql/archive/**`, `scripts/gen_test_schema.py`, CI/policy | Skips test-only, non-archive SQL, docs, and benchmark PRs; `unit-tests-windows` (blocking) runs daily `03:00 UTC` |
 | [ci.yml](.github/workflows/ci.yml) (`shipping-image-upgrade`) | Ready PR, `push` (`shipping`), `schedule` (`0 3 * * *`), `workflow_dispatch` | `Dockerfile.ghcr` multi-stage build, `docker/pg_trickle-defaults.conf` GUCs, initdb bootstrap, `0.107.0 -> 0.108.2` upgrade | `shipping \|\| shipping_upgrade_shared \|\| shipping_upgrade_direct`: `Dockerfile.ghcr`, `.dockerignore`, `docker/`, `Cargo.*`, `pg_trickle.control`, `verification/**`, `sql/**`, `src/{lib.rs,config,api,catalog.rs,hooks.rs,shmem.rs,version.rs,cdc,scheduler,refresh,dvm/{mod,diff,parser,planner,row_id*,schema,snapshot}}`, CI/policy | Skips pure test, CI-script, docs, and isolated DVM-operator PRs; runs unconditionally daily `03:00 UTC` + `push` (`shipping`) |
 | [ci.yml](.github/workflows/ci.yml) (`release-evidence-runtime` step `Qualify published-source aggregate upgrade`) | Ready PR, `schedule` (`0 3 * * *`), `workflow_dispatch` | Live upgrade from published `v0.108.3` package (`SUM/AVG` state repair `#1420`, pgvector `0.8.7` index/sub, retention, WAL slot retirement `#1513`, v106 output delta cursors) | `published_upgrade_shared \|\| published_upgrade_direct`: `src/**` (`!src/bin/**`), `sql/**`, `Cargo.*`, `pg_trickle.control`, `build.rs`, `verification/**`, `scripts/{qualify_live_package_upgrade.sh,release_install_attestation.py,candidate_provenance.py,gen_test_schema.py,pg_stub.c}`, CI/policy | Skips pure test/CI-script PRs; fixed so nightly `03:00 UTC` and `workflow_dispatch` always run it |
-| [ci.yml](.github/workflows/ci.yml) (`e2e-smoke`, `e2e-tests`, `upgrade-e2e-*`, `production-recovery-qualification`, `pgbench-v087`, `bench-regression`, `benchmarks`, `dag-bench-*`, `dbt-*`, `cnpg-smoke-test`) | `push` (`e2e-smoke`, `benchmarks` on `benchmarks/runtime`, `dbt-getting-started`), `schedule` (`0 3 * * *`), `workflow_dispatch` | Full 161+ E2E sequential/parallel matrix, TPC-H correctness, `0.40.0+` upgrade pairs, 10-pass recovery, pgbench, Criterion regression, dbt 1.9/1.10, CNPG kind cluster | Full repo checkout on `push`/`schedule`/`workflow_dispatch` | Nightly/push/manual tiers; `ci-allocation-comparison.yml` is `workflow_call`-only for controlled replays |
-| [pgvector-conformance.yml](.github/workflows/pgvector-conformance.yml) | `pull_request` (`opened`, `synchronize`, `reopened`, `ready_for_review`, `converted_to_draft`), `schedule` (`0 4 * * *`), `workflow_dispatch` | Compatibility across pinned upstream `pgvector` `0.8.1` & `0.8.7` (centroid numerics, ANN worker/supervisor, HNSW/halfvec/sparsevec, subscriptions, hybrid/RAG, ignored 384-D drift) | `pgvector_shared \|\| pgvector_direct` in `.github/ci-paths.yml`: **all** `src/**` (`!src/bin/**`), `sql/**`, `pg_trickle.control`, `Cargo.*`, `build.rs`, `.cargo/**`, `verification/**`, `.dockerignore`, `benchmarks/pgvector/**` (`!results/**`), `tests/e2e_pgvector*.rs`, `tests/{e2e,common,fixtures/pgvector*,Dockerfile.e2e*,build_e2e*.sh}`, `scripts/{run_e2e_tests.sh,gen_test_schema.py,pg_stub.c,ann_*,check_ann_*,generate_pgvector_evidence_matrix.py,check_vector_aggregate_benchmark.py,ci_test_reports.py,check_ci_results.py}`, CI/policy | Skips drafts, docs-only, S1-only, dbt, monitoring, and non-pgvector test/script PRs; fast `select` + fail-closed `pgvector compatibility verdict`; nightly `04:00 UTC` covers both versions unconditionally |
+| [ci.yml](.github/workflows/ci.yml) (`e2e-smoke`, `e2e-tests`, `upgrade-e2e-*`, `production-recovery-qualification`, `pgbench-v087`, `bench-regression`, `benchmarks`, `dag-bench-*`, `dbt-*`, `cnpg-smoke-test`) | `push` (`e2e-smoke`, `benchmarks` on `benchmarks/runtime`, `dbt-getting-started`), `schedule` (`0 3 * * *`), `workflow_dispatch` | Full 161+ E2E sequential/parallel matrix, TPC-H correctness, `0.106.1+` upgrade pairs, 10-pass recovery, pgbench, Criterion regression, dbt 1.9/1.10, CNPG kind cluster | Full repo checkout on `push`/`schedule`/`workflow_dispatch` | Nightly/push/manual tiers; `ci-allocation-comparison.yml` is `workflow_call`-only for controlled replays |
+| [pgvector-conformance.yml](.github/workflows/pgvector-conformance.yml) | `pull_request` (`opened`, `synchronize`, `reopened`, `ready_for_review`, `converted_to_draft`), `schedule` (`0 4 * * *`), `workflow_dispatch` | Compatibility across pinned upstream `pgvector` `0.8.7` & `1.0.0` (centroid numerics, ANN worker/supervisor, HNSW/halfvec/sparsevec, subscriptions, hybrid/RAG, ignored 384-D drift) | `pgvector_shared \|\| pgvector_direct` in `.github/ci-paths.yml`: **all** `src/**` (`!src/bin/**`), `sql/**`, `pg_trickle.control`, `Cargo.*`, `build.rs`, `.cargo/**`, `verification/**`, `.dockerignore`, `benchmarks/pgvector/**` (`!results/**`), `tests/e2e_pgvector*.rs`, `tests/{e2e,common,fixtures/pgvector*,Dockerfile.e2e*,build_e2e*.sh}`, `scripts/{run_e2e_tests.sh,gen_test_schema.py,pg_stub.c,ann_*,check_ann_*,generate_pgvector_evidence_matrix.py,check_vector_aggregate_benchmark.py,ci_test_reports.py,check_ci_results.py}`, CI/policy | Skips drafts, docs-only, S1-only, dbt, monitoring, and non-pgvector test/script PRs; fast `select` + fail-closed `pgvector compatibility verdict`; nightly `04:00 UTC` covers both versions unconditionally |
 | [s1-qualification.yml](.github/workflows/s1-qualification.yml) | `pull_request` (`opened`, `synchronize`, `reopened`, `ready_for_review`, `converted_to_draft`), `workflow_dispatch`, `workflow_call` | R53 joint-stack admission rate (temporary `#1486` `>=35/min` PR floor, `>=40/min` release floor, `60/min` target), 300/300 admissions, 1,200/300 vectors, zero future receipts, due latency, storage/memory, MDM grants/JIT | `benchmarks/s1/**`, `src/**`, `sql/**`, `verification/**`, `benches/**`, `scripts/gen_test_schema.py`, `Cargo.*`, `build.rs`, `pg_trickle.control`, `.cargo/**`, `s1-qualification.yml`, `!**/*.md` | **Current code/SQL trigger, workload, thresholds, and cadence retained without alteration** (`!**/*.md` added to avoid ARM64 runs on markdown-only edits); ready PRs only (`!draft`) |
 | [live-rag-fixture.yml](.github/workflows/live-rag-fixture.yml) | `pull_request` (`opened`, `synchronize`, `reopened`, `ready_for_review`, `converted_to_draft`), `workflow_dispatch` | Live 384-D & 1536-D RAG revision convergence and stale-result exclusion (`pgvector 0.8.7`) | `benchmarks/pgvector/**`, `tests/e2e_pgvector_revision_tests.rs`, `tests/fixtures/pgvector_revision_pipeline.sql`, workflow | Added `!draft` guard and `ready_for_review`/`converted_to_draft` events |
 | [lint.yml](.github/workflows/lint.yml) | `push`, `pull_request` | `cargo fmt`, `cargo clippy -D warnings`, `check_sql_builder.sh`, `check_fuzz_targets.py` | Rust/test/archive-SQL/build inputs (`!tests/release/**`, `!**/*.md`) | Fast PR & draft check |
@@ -1191,18 +1201,18 @@ defect replays, and branch-protection findings implemented for issue `#1525`.
 | [pg-react-1198-joint-audit.yml](.github/workflows/pg-react-1198-joint-audit.yml) | `pull_request` (PR `#1199` only) | Pinned `pg-react`/`pg-mdm` joint audit for `#1198` | Runtime/SQL/conformance paths, gated by `pull_request.number == 1199` | Retained unchanged |
 | [stability-tests.yml](.github/workflows/stability-tests.yml) | `pull_request` (`tests/e2e_soak_tests.rs`), `schedule` (`0 16 * * *`), `workflow_dispatch` | 10-min soak, MDB isolation, Citus chaos, soak correctness regressions | `tests/e2e_soak_tests.rs` on PR; all stability suites daily `16:00 UTC` | Retained unchanged |
 | [dvm-tiers.yml](.github/workflows/dvm-tiers.yml), [fuzz-nightly.yml](.github/workflows/fuzz-nightly.yml), [tpch-nightly.yml](.github/workflows/tpch-nightly.yml), [sqlancer.yml](.github/workflows/sqlancer.yml), [tpch-explain-artifacts.yml](.github/workflows/tpch-explain-artifacts.yml), [e2e-benchmarks.yml](.github/workflows/e2e-benchmarks.yml), [coverage.yml](.github/workflows/coverage.yml), [benchmarks.yml](.github/workflows/benchmarks.yml) | `schedule` / `workflow_dispatch` (`benchmarks.yml` + `push`) | Deep DVM metamorphic/strategy/Nexmark/TPC-H-DAG, extended fuzzing, TPC-H SF-1/SF-10, SQLancer, benchmarks, Codecov | Full repo | Scheduled/manual deep tiers |
-| [release.yml](.github/workflows/release.yml), [ghcr.yml](.github/workflows/ghcr.yml), [pgxn.yml](.github/workflows/pgxn.yml), [docker-hub.yml](.github/workflows/docker-hub.yml), [builder-image.yml](.github/workflows/builder-image.yml), [build.yml](.github/workflows/build.yml), [codeql.yml](.github/workflows/codeql.yml), [docs.yml](.github/workflows/docs.yml) | Tag `v*`, `workflow_run` (`Release`), `schedule`, `push` (`docs.yml`), `workflow_dispatch` | Release qualification (`s1-release` 40/min, `qualification-heavy`, `qualification-unsafe-asan`, `qualification` incl. `pgvector-0.8.1`, `pgvector-0.8.7`, `pgvector-catalog-upgrade`, `wal-retirement-upgrade`), GHCR/Docker Hub/PGXN publishing, CodeQL, docs | Tag/release/push/weekly triggers | Release & publication contracts untouched |
+| [release.yml](.github/workflows/release.yml), [ghcr.yml](.github/workflows/ghcr.yml), [pgxn.yml](.github/workflows/pgxn.yml), [docker-hub.yml](.github/workflows/docker-hub.yml), [builder-image.yml](.github/workflows/builder-image.yml), [build.yml](.github/workflows/build.yml), [codeql.yml](.github/workflows/codeql.yml), [docs.yml](.github/workflows/docs.yml) | Tag `v*`, `workflow_run` (`Release`), `schedule`, `push` (`docs.yml`), `workflow_dispatch` | Release qualification (`s1-release` 40/min, parallel `qualification-heavy` 7 shards, `qualification-regular` 7 groups incl. `pgvector-0.8.7`, `pgvector-1.0.0`, `pgvector-catalog-upgrade`, sharded `criterion-regression`, `database-workloads`, and contract suites, `qualification-unsafe-asan`, `qualification-field-regressions`, and fail-closed fan-in `qualification` gate), GHCR/Docker Hub/PGXN publishing, CodeQL, docs | Tag/release/push/weekly triggers | Release & publication contracts enforced fail-closed |
 
 ### 2. Policy Decisions, S1 Retention Rationale & Owner Governance
 
 1. **`pgvector compatibility` (`pgvector-conformance.yml`)**:
    - **Why shared runtime paths stay included**: Git history shows pgvector/centroid defects arise from shared `src/refresh/` (`#1512`, `#1514`), `src/cdc/`, `src/scheduler/`, `src/dvm/`, and `sql/` changes as well as `src/api/ann_maintenance.rs` and `src/dvm/centroid_numerics.rs`. `pgvector_shared` therefore uses `**` minus provably disjoint exclusions (retaining all `src/**` except `src/bin/**`, plus `sql/**`, `Cargo.*`, `build.rs`, `verification/**`, `.dockerignore`, and any unknown path), ORed with `pgvector_direct` (`benchmarks/pgvector/**` minus `results/**`, `tests/e2e_pgvector*.rs`, shared E2E harness, `scripts/ann_*`, CI/policy).
-   - **Why both versions (`0.8.1` & `0.8.7`) remain on selected ready PRs**: `e2e-sensitive-gate` runs against the default E2E image's digest-pinned upstream pgvector `0.8.7` and excludes the ignored 384-D drift check. The default image copies the same SQL and shared-library artifacts as the dedicated compatibility overlay, avoiding PGDG package version drift; the compatibility matrix still explicitly tests both supported versions. `pgvector-conformance.yml` now skips drafts and non-pgvector PRs via `select`, reports immutable SHA-bound JUnit summaries via `ci_test_reports.py`, enforces fail-closed `pgvector compatibility verdict` (`check_ci_results.py --workflow pgvector`), and adds a daily `04:00 UTC` scheduled run.
+   - **Why both supported versions (`0.8.7` & `1.0.0`) run on selected ready PRs**: `e2e-sensitive-gate` runs against the default E2E image's digest-pinned upstream pgvector `0.8.7` and excludes the ignored 384-D drift check. The default image copies the same SQL and shared-library artifacts as the dedicated compatibility overlay, avoiding PGDG package version drift; the compatibility matrix explicitly targets both supported versions. The 0.8.1 target is retired by #1620; 0.8.7 is the minimum supported release. Historical qualification logs and timing cohorts below remain unchanged. The 1.0.0 job also requires all 49 functional release cases, including the real 0.8.7-to-1.0.0 upgrade witness. The 0.8.7 job requires all 48 functional release cases on pgvector-direct changes and scheduled/manual runs; other selected shared-runtime PRs retain the bounded 0.8.7 conformance and long centroid drift checks. `pgvector-conformance.yml` now skips drafts and non-pgvector PRs via `select`, reports immutable SHA-bound JUnit summaries via `ci_test_reports.py`, enforces fail-closed `pgvector compatibility verdict` (`check_ci_results.py --workflow pgvector`), and adds a daily `04:00 UTC` scheduled run.
 2. **`S1 exact-image qualification` (`s1-qualification.yml`)**:
    - **Why `src/**` / `sql/**` triggers are retained**: `benchmarks/s1/Dockerfile` compiles `Cargo.toml`, `Cargo.lock`, `build.rs`, `pg_trickle.control`, `src/**`, `verification/**`, `benches/**`, `sql/**`, `.cargo/config.toml`, and `scripts/gen_test_schema.py` into `pg_trickle.so` and exercises the joint stack end to end. Active `#1486` throughput regressions (`#1504` at `38.16/min`, `#1509` at `31.08/min`) span DVM, refresh, CDC, scheduler, and catalog code. Per issue `#1525`, S1's acceptance policy (`35/min` temporary merge floor, `40/min` release floor, `60/min` target), workload, candidate/control identity, and cadence cannot be altered without explicit owner approval. Only `!**/*.md` was added to `paths:` so markdown-only edits (such as `benchmarks/s1/README.md`) do not trigger a ~47-minute ARM64 run.
 3. **`Shipping image upgrade`, `Published-source upgrade`, and `Windows compile gate`**:
    - Narrowed via `.github/ci-paths.yml` (`shipping_upgrade_*`, `published_upgrade_*`, `windows_compile_*`) using `**` minus provably disjoint exclusions so unknown paths fail closed.
-   - `Qualify published-source aggregate upgrade` in `release-evidence-runtime` also fixed an existing gap where `if: github.event_name == 'pull_request' && !github.event.pull_request.draft` omitted `schedule` and `workflow_dispatch`; nightly `03:00 UTC` runs now exercise `qualify_live_package_upgrade.sh 0.108.3 "$candidate"` unconditionally alongside `upgrade-e2e-tests` (`0.40.0+`).
+   - `Qualify published-source aggregate upgrade` in `release-evidence-runtime` also fixed an existing gap where `if: github.event_name == 'pull_request' && !github.event.pull_request.draft` omitted `schedule` and `workflow_dispatch`; nightly `03:00 UTC` runs now exercise `qualify_live_package_upgrade.sh 0.108.3 "$candidate"` unconditionally alongside `upgrade-e2e-tests` (`0.106.1+`).
 4. **Scheduled / Release Owners & Failure / Stale-Evidence Handling**:
    - **Owners**: Core maintainers (`@grove`, `@BaardBouvet` per `.github/CODEOWNERS`) own daily/weekly scheduled triage (`ci.yml` `03:00 UTC`, `pgvector-conformance.yml` `04:00 UTC`, `dvm-tiers.yml`, `stability-tests.yml`, `tpch-nightly.yml`, `fuzz-nightly.yml`, `sqlancer.yml`); the author of the introducing commit owns the fix and must add a permanent pre-merge regression before merging the repair.
    - **SHA/Artifact Binding**: `release_evidence.py` and `run_release_suite.py` reject missing/stale commits, mismatched payload SHA-256 digests, and historical runs; `ci_test_reports.py` binds nightly and PR JUnit/JSON summaries to exact `(GITHUB_SHA, GITHUB_RUN_ID, GITHUB_RUN_ATTEMPT)`; `candidate_provenance.py` and `check_lsn_candidate_binding.py` bind candidate ELF/SQL payloads to `candidate_commit` and Verus proofs.
@@ -1400,7 +1410,7 @@ Repository-wide inspection (`git ls-files` and references across `Cargo.toml`, `
 |---|---|---|---|
 | Root / package instructions | `AGENTS.md`, `dbt-pgtrickle/AGENTS.md`, `docs/agents/*.md` | None (`!**/*.md`, `.dockerignore` excludes `docs/`) | Non-runtime Markdown |
 | OpenWiki knowledge base & MCP | `openwiki/**`, `.openwikiignore`, `.agents/skills/openwiki/**`, `.codex/config.toml` | Local Codex stdio MCP only | Non-runtime (existing exclusions) |
-| Repository & agent skills | `.github/skills/*/SKILL.md`, `.github/skills/*/REVIEW_CHECKLIST.md`, `.agents/skills/*/SKILL.md` | None (`.github/` ignored by `.dockerignore`; `build.rs` watches only `sql/archive` and `scripts/gen_test_schema.py`) | Non-runtime skill instructions (`SKILL.md` schema-checked) |
+| Repository & agent skills | `.agents/skills/*/SKILL.md`, `.agents/skills/*/REVIEW_CHECKLIST.md` (formerly `.github/skills/`) | None (shipping Dockerfile copies only build inputs; `build.rs` watches only `sql/archive` and `scripts/gen_test_schema.py`) | Non-runtime skill instructions (`SKILL.md` schema-checked) |
 | Skill license files | `.agents/skills/*/LICENSE` | None | Non-runtime plain text (`LICENSE`, non-executable, no `#!`) |
 | Declarative Codex agents | `.codex/agents/*.toml` | None | Non-runtime declarative TOML (strict key allowlist, `name == stem`) |
 | Unclassified / executable agent files | e.g. `.agents/skills/*/scripts/*`, `.agents/**/tool.py`, `.codex/hooks/**`, `.codex/shared.toml`, `.codex/agents/nested/*.toml` | Potentially executable or shared config | **Fail-closed runtime** (not excluded) |
@@ -1433,7 +1443,7 @@ Reproducing the exact 13-file [PR #1586](https://github.com/trickle-labs/pg-tric
 
 - Validates `.codex/agents/*.toml` via `tomllib`: requires non-empty `name == <stem>`, `description`, and `developer_instructions`, enforces an allowlist of declarative keys (`name`, `description`, `developer_instructions`, `model`, `model_reasoning_effort`), and rejects executable/hook/MCP keys (`command`, `args`, `hooks`, `mcp_servers`, `env`, `shell`, `exec`, `tools`).
 - Validates `.codex/config.toml` via `tomllib` and `.agents/skills/**` JSON/YAML metadata files.
-- Validates `.agents/skills/*/SKILL.md` and `.github/skills/*/SKILL.md` YAML frontmatter (`name == <skill_dir>`, non-empty `description`, non-empty instructions body) and `.agents/skills/*/LICENSE` (non-empty UTF-8 plain text).
+- Validates `.agents/skills/*/SKILL.md` and legacy `.github/skills/*/SKILL.md` YAML frontmatter (`name == <skill_dir>`, non-empty `description`, non-empty instructions body) and `.agents/skills/*/LICENSE` (non-empty UTF-8 plain text).
 - Rejects symlinks, NUL bytes, executable permission bits (`0o111`), and `#!` shebangs on all reviewed agent metadata files.
 
 ### 4. Baseline measurements, superseded cancellations, and hosted status
@@ -1453,7 +1463,7 @@ Collected via `gh api` and `scripts/ci_run_metrics.py` on Dec 6, 2026:
 
 ### 5. Draft-first/local-preflight workflow, merge requirements, and remaining limitations
 
-- **Draft-first / local-preflight workflow**: Documented in `AGENTS.md` and `.github/skills/create-pull-request/SKILL.md`. Iterative work uses draft PRs plus local preflight (`just fmt`, `just lint`, `python3 -m unittest discover -s scripts -p 'test_*.py'`, `just test-unit`, and applicable integration/light-E2E tiers) before marking ready (`gh pr ready`), preserving full current-SHA merge validation, first-attempt failure visibility, independent PR scoping, urgent-fix readiness, superseded-run cancellation, and evidence retention.
+- **Draft-first / local-preflight workflow**: Documented in `AGENTS.md` and `.agents/skills/create-pull-request/SKILL.md`. Iterative work uses draft PRs plus local preflight (`just fmt`, `just lint`, `python3 -m unittest discover -s scripts -p 'test_*.py'`, `just test-unit`, and applicable integration/light-E2E tiers) before marking ready (`gh pr ready`), preserving full current-SHA merge validation, first-attempt failure visibility, independent PR scoping, urgent-fix readiness, superseded-run cancellation, and evidence retention.
 - **Repository merge requirements**: Read-only REST inspection of `rulesets/13289237` (`Protect main`, `enforcement: active`) and `branches/main/protection` (`404`) confirmed linear history and PR requirement remain active with zero required status checks and zero required approvals; no repository settings were modified.
 - **Remaining limitations**:
   1. Because the `#1593` implementation PR itself modifies `.github/ci-paths.yml` and `.github/workflows/*.yml`, its hosted run exercises the fail-closed policy/harness gate rather than a metadata-only PR; live hosted metadata-only after-measurements (~4–5 min target driven by ~4.2m `release-qualification-contract` + ~20s `pgvector` select/verdict + ~50s `secret-scan`) must be observed after `#1593` lands on `main` (e.g. re-running PR `#1586`).
@@ -1624,6 +1634,8 @@ Without altering `Cargo.toml` release flags (`opt-level = 3`, `lto = "fat"`, `co
 
 ## Issue #1595 (Workstream A): Verified pgvector build-once/test-many
 
+Historical evidence: this audit describes the former 0.8.1/0.8.7 matrix, not the current support policy.
+
 ### 1. Pre-change hosted baseline cohort (20 recent `pgvector compatibility` runs)
 
 Collected from the GitHub Actions API (`pgvector-conformance.yml`) across 20 consecutive completed runs (`15` full-matrix successes, `1` fast non-pgvector skip [`47767527652`](https://github.com/trickle-labs/pg-trickle/actions/runs/47767527652) at `0.55m` wall / `0.25m` runner, `3` full-matrix cancellations [`47635905515`](https://github.com/trickle-labs/pg-trickle/actions/runs/47635905515), [`47634714618`](https://github.com/trickle-labs/pg-trickle/actions/runs/47634714618), [`47630795072`](https://github.com/trickle-labs/pg-trickle/actions/runs/47630795072) wasting `35.73m` runner-minutes, and `1` fast-skip cancellation [`47767521966`](https://github.com/trickle-labs/pg-trickle/actions/runs/47767521966)):
@@ -1684,3 +1696,399 @@ The updated [pgvector-conformance.yml](.github/workflows/pgvector-conformance.ym
 
   - Combined `build/assembly` step median across `Package` + `0.8.1` + `0.8.7` dropped from `636.0s` (`10.60m`) to **`316.0s` (`5.27m`, `-50.3%`)**.
   - **PR #1599 failure/cancellation accounting & end-to-end PR gate**: Initial draft runs (`47769669924` / `47769669902`) and merge-commit run [`47824342495`](https://github.com/trickle-labs/pg-trickle/actions/runs/47824342495) (superseded by rebase) were cancelled cleanly. Companion `CI` run `47769675634` (`41.10m` wall, `143.27m` runner) hit one unrelated atomicity timeout; after rebasing onto `main`, PR `CI` surfaced pre-existing scheduler races in `e2e_v078_tests::test_dvm2_correlated_aggregate_cte_rewrite` ([`47836101141`](https://github.com/trickle-labs/pg-trickle/actions/runs/47836101141), fixed in `78ccaf1c` -> `e8fd8fc0`) and `e2e_v108_conformance_tests::test_v108_snapshot_restore_reinitializes_downstream_and_invalidates_consumer` ([`47847183788`](https://github.com/trickle-labs/pg-trickle/actions/runs/47847183788), fixed in `d06cb19d` -> `b0e86fd8`), after which PR #1599 passed 26/26 non-skipped checks in [`47854928576`](https://github.com/trickle-labs/pg-trickle/actions/runs/47854928576) (`Sensitive E2E gate (1/2)` `31m24s`, `(2/2)` `29m34s`) + [`47854928147`](https://github.com/trickle-labs/pg-trickle/actions/runs/47854928147) (`10.35m` wall, `15.93m` runner). Sample limitation: `n=6` pre-merge PR runs (`< 10` target until nightly/post-merge runs on `main` accumulate).
+
+---
+
+## Issue #1707: Enforced Autonomous Merge Qualification & Base Freshness
+
+> Historical record of the December 20 activation. The workflow freshness
+> checks described here are superseded by the candidate-scoped policy below;
+> the live strict-required-checks ruleset remains active until an explicitly
+> authorized, separately verified merge-queue rollout.
+
+
+### 1. Live Repository Governance Inventory (2026-12-19)
+
+Direct GitHub REST and GraphQL inspection on `2026-12-19` recorded:
+- **Repository (`trickle-labs/pg-trickle`, public Organization repository)**:
+  - `default_branch`: `main`
+  - `allow_merge_commit`: `true`, `allow_squash_merge`: `true`, `allow_rebase_merge`: `true`
+  - `allow_auto_merge`: `false`, `delete_branch_on_merge`: `true`
+- **Classic branch protection (`/branches/main/protection`)**: `404 Branch not protected` (unset).
+- **Active repository ruleset `13289237` (`Protect main`)**:
+  - `target`: `branch`, `enforcement`: `active`, `conditions.ref_name.include`: `["~DEFAULT_BRANCH"]`
+  - Active rules: `deletion`, `non_fast_forward`, `pull_request` (`required_approving_review_count: 0`, `dismiss_stale_reviews_on_push: false`, `require_code_owner_review: false`, `require_last_push_approval: false`, `required_review_thread_resolution: false`, `require_extra_approval_for_unattributed_changes: true`, `allowed_merge_methods: ["merge", "squash", "rebase"]`), `required_linear_history`
+  - `bypass_actors`: `[]` (`current_user_can_bypass: "never"`)
+  - Missing enforcement prior to activation: **no `required_status_checks` rule** and **no `merge_queue` rule** (`mergeQueue: null` in GraphQL).
+- **Merge queue availability**: Supported on public organization repositories on GitHub, though not enabled.
+
+### 2. Base-Freshness Mechanism Selection
+
+| Mechanism | Evaluation |
+|---|---|
+| **Strict up-to-date branch protection** (`required_status_checks` with `strict_required_status_checks_policy: true`) | **Selected.** Mechanically requires `PR correctness` and `pgvector compatibility verdict` to pass on the PR head SHA *and* requires the PR head to be up to date with `main` at merge time. Preserves existing linear `squash`/`rebase` merges (`gh pr merge --squash --match-head-commit`), avoids `merge_group` payload incompatibility (`github.event.pull_request.*` is absent on `merge_group`), and avoids serializing fast docs-only PRs behind runtime PRs. |
+| **GitHub Merge Queue** (`merge_queue` + `merge_group`) | Not selected. Would require disabling direct PR merges, enabling auto-merge/enqueue flows, rewriting `.github/workflows/ci.yml` and `.github/workflows/pgvector-conformance.yml` for `merge_group` events (where `github.event.pull_request` is null), and paying an extra `merge_group` qualification cycle per PR. |
+
+### 3. Reliable Terminal Verdicts & Fail-Closed Freshness Controls
+
+1. **Unconditional `pull_request` triggers for required verdicts**:
+   - Removed `pull_request.paths-ignore` from [ci.yml](.github/workflows/ci.yml) so `AGENTS.md`-only, `openwiki/**`-only, `.openwikiignore`-only, `.agents/skills/openwiki/**`-only, `.codex/config.toml`-only, and `docs/agents/openwiki.md`-only PRs trigger `CI` and emit `PR correctness` alongside `pgvector compatibility verdict` ([pgvector-conformance.yml](.github/workflows/pgvector-conformance.yml)).
+   - Risk-based path classification remains in [.github/ci-paths.yml](.github/ci-paths.yml), keeping `runtime=false` and `pgvector_shared=false` so docs/agent-metadata PRs skip Rust compilation, Docker builds, and E2E suites while still running static contracts and pinned proofs.
+2. **Fail-closed head, base, and draft/ready verification (`scripts/check_ci_results.py`)**:
+   - `release-qualification-contract` (`ci.yml`) and `select` (`pgvector-conformance.yml`) export `candidate_commit`, `base_commit`, and `pr_draft`.
+   - `pr-correctness` and `pgvector-verdict` resolve the live target base SHA (`git ls-remote origin "refs/heads/${GITHUB_BASE_REF}"`) and, when ready (`!draft`), check GitHub's `compare/${current_base}...${head}` status.
+   - `scripts/check_ci_results.py` fails closed when:
+     - Any selected job is `failure`, `cancelled`, `skipped`, or `missing` (or any non-selected dependency is `failure` or `cancelled`).
+     - `candidate_commit` is missing, malformed, or mismatches `CI_HEAD_SHA`.
+     - `base_commit` is missing, malformed, or mismatches `CI_BASE_SHA`.
+     - `pr_draft == "true"` is evaluated under a ready/merge context (`CI_DRAFT=false`), even for non-runtime PRs with no skipped jobs.
+     - On ready PRs (`!draft`), `base_commit` mismatches live `CI_CURRENT_BASE_SHA` (target base moved mid-run) or `CI_BASE_COMPARE_STATUS` is not `"ahead"` or `"identical"` (head is behind/diverged from `main`).
+3. **Run-scoped candidate package binding**:
+   - [ci.yml](.github/workflows/ci.yml) (`light-e2e-package`, `phase0-sensitive-qualification`, `release-evidence-runtime`, `light-e2e-tests`, `lsn-candidate-runtime`, `e2e-sensitive-gate`) and [scripts/run_light_e2e_tests.sh](scripts/run_light_e2e_tests.sh) bind packaged artifacts to exact `(candidate_commit, GITHUB_RUN_ID, GITHUB_RUN_ATTEMPT)` with `PGT_REQUIRE_PROVENANCE=1`, rejecting missing or substituted packages from other runs.
+4. **Executable regression controls (`scripts/test_ci_pr_suite.py`, `scripts/test_candidate_provenance.py`)**:
+   - Cover passing/failed/missing/skipped/cancelled jobs, stale head SHA, stale event/live base SHA, behind/diverged heads, draft-only qualification presented as complete, substituted package `run_id`s, docs-only/AGENTS-only/OpenWiki-only PRs, policy-only PRs, and concurrent-base-change two-PR race simulations.
+
+### 4. Owner-Authorized Ruleset Activation & Emergency Recovery Procedure
+
+> **Activation gate**: Updating live Ruleset `13289237` requires explicit repository-owner authorization and must be executed only after the workflow/script PR is merged and verified on `main`.
+
+**Activation record (2026-12-20)**: With explicit owner authorization, ruleset `13289237` was updated through the REST API (no bypass actors, `bypass_actors: []`). Rules are now `deletion`, `non_fast_forward`, `pull_request`, `required_linear_history` and `required_status_checks` (`strict_required_status_checks_policy: true`; `PR correctness` and `pgvector compatibility verdict`, `integration_id: 15368`). Allowed merge methods are unchanged. The pre-change ruleset is the rollback reference: removing the `required_status_checks` rule restores it.
+
+**Approved ruleset update (`PUT /repos/trickle-labs/pg-trickle/rulesets/13289237`)**:
+Retain all existing rules (`deletion`, `non_fast_forward`, `pull_request`, `required_linear_history`) and append:
+```json
+{
+  "type": "required_status_checks",
+  "parameters": {
+    "strict_required_status_checks_policy": true,
+    "do_not_enforce_on_create": false,
+    "required_status_checks": [
+      { "context": "PR correctness", "integration_id": 15368 },
+      { "context": "pgvector compatibility verdict", "integration_id": 15368 }
+    ]
+  }
+}
+```
+(`integration_id: 15368` is GitHub Actions.)
+
+**Post-activation verification**:
+1. Inspect `gh api repos/trickle-labs/pg-trickle/rulesets/13289237` and verify `required_status_checks` lists `PR correctness` and `pgvector compatibility verdict` with `strict_required_status_checks_policy: true` and `bypass_actors: []`.
+2. Positive check: confirm a ready, up-to-date PR with both required checks `success` is mergeable (`mergeable_state == "clean"`).
+3. Negative checks (without admin bypass):
+   - Confirm a PR with missing, pending, or failed `PR correctness` or `pgvector compatibility verdict` is blocked (`mergeable_state == "blocked"`).
+   - Concurrent-base check: given two PRs passing against initial base `M0`, merge PR 1 (`M0 -> M1`) and confirm PR 2 becomes `mergeable_state == "behind"` and cannot merge until updated onto `M1` and re-qualified.
+
+**Emergency recovery procedure**:
+If a GitHub Actions outage or runner incident prevents `PR correctness` or `pgvector compatibility verdict` from running during an urgent production fix:
+1. Do **not** add silent permanent bypass actors or disable `required_linear_history`/`pull_request` rules.
+2. Repository owner records an incident note on the emergency issue/PR, explicitly documents why local equivalent qualification passed for the exact `(head_sha, base_sha)` pair, and temporarily switches Ruleset `13289237` `enforcement` to `"evaluate"` (or removes the affected check via `PUT /repos/trickle-labs/pg-trickle/rulesets/13289237`) only for the duration of the emergency merge.
+3. Immediately restore `enforcement: "active"` with `strict_required_status_checks_policy: true` and both required checks (`PR correctness`, `pgvector compatibility verdict`), verify via `gh api`, and trigger full CI on `main` once runners recover.
+
+
+---
+
+## Candidate-scoped CI freshness and integration qualification (2026-12-22)
+
+### Policy
+
+| Qualification | Immutable identity | What success means |
+|---|---|---|
+| Draft/ready PR validation | Event PR head SHA, event base SHA, workflow SHA (synthetic PR merge), draft state and event kind | Selected static/runtime checks passed for the recorded snapshot. A subsequent movement of `main` is not a test failure. |
+| Integration (`merge_group.checks_requested`) | Queue event `head_sha` (= workflow SHA) and `base_sha`; non-draft event kind | All selected required checks passed against the actual combined candidate, including queued predecessors. A replacement group needs its own verdicts. |
+| Push/nightly/manual | Exact workflow SHA | Existing post-merge or scheduled coverage, not permission to merge a different commit. |
+| Release qualification/publication | Exact release source, build and accepted publication evidence identities | Existing release contract, artifact digests, installation attestations and run/attempt checks remain mandatory. PR/queue green checks are not release proof. |
+
+Both required check names remain unchanged: **PR correctness** and
+**pgvector compatibility verdict**. Their terminal steps no longer call
+`git ls-remote` or GitHub's live compare API. These mutable reads raced with
+other merges, could fail on network errors, and were not atomic with a merge.
+They now reject missing/malformed or mismatched event head/base/workflow SHA,
+event kind, draft state and selected job results. A PR head and its synthetic
+workflow SHA are deliberately recorded separately: contract/light E2E jobs
+use the PR head, while normal checkout and pgvector package jobs use the
+workflow SHA. No artifact is relabelled. Package and test report verification
+continues to bind the actual checkout's commit, run ID, attempt and payload
+digests; queue jobs use the group SHA throughout. Release workflows and their
+evidence consumers are unchanged.
+
+Both workflows now subscribe to `merge_group: checks_requested`, select paths
+against the immutable queue base/head pair with paths-filter v4, and run the
+same ready-only gates when selected (including package E2E, sensitive, upgrade,
+Windows, recovery, ASan, intersect and pgvector checks). Missing queue filter
+outputs fail closed. Queue concurrency is separate from PR/push/nightly events;
+GitHub determines which group SHA is current. Metadata-only groups retain
+cheap checks. A group with runtime changes can incur another full selected
+qualification cycle; no cross-run artifact reuse is introduced.
+
+### Availability and safe rollout
+
+Read-only REST inspection on 2026-12-22 at main
+`d5736a205bfd92d430396f1f2f5ce3475e9df57e` found a public organization repository,
+`allow_auto_merge=false`, and active
+[ruleset 13289237](https://github.com/trickle-labs/pg-trickle/rules/13289237)
+with `strict_required_status_checks_policy=true`, both Actions-sourced required
+checks, linear history and no bypass actors. No merge-queue rule is configured.
+Classic protection detail was unavailable to the connector (403).
+[GitHub's availability documentation](https://docs.github.com/en/pull-requests/how-tos/merge-and-close-pull-requests/merging-a-pull-request-with-a-merge-queue)
+confirms eligibility for public repositories owned by organizations; actual
+queue settings and activation must be verified by a repository administrator.
+
+1. Merge and verify this workflow change under the existing strict protection
+   using the trusted base policy. Do not relax required checks to get it merged.
+2. **Until queue activation:** keep strict up-to-date checks and current
+   head/base qualification at merge time. PR results are still meaningful
+   after base movement, but GitHub can require an update/requalification
+   before merging. Do not treat green PR validation as merge authorization.
+3. After explicit owner approval, configure the repository-level merge queue
+   on the default branch (no wildcard), retain both required checks with
+   GitHub Actions as source, no bypass actors and linear history (squash or
+   rebase as supported by queue settings). Replace strict up-to-date gating
+   only as part of the same enforced queue transition. Choose timeout and
+   build concurrency from observed ready-CI durations; do not silently
+   bypass failures. Confirm any applicable companion qualification (S1,
+   lint, security, shipping and other project-mandated gates) is satisfied
+   for the integrated candidate or mechanically enforced before admitting
+   unattended queue merges. Those workflows' triggers are unchanged here.
+4. In a controlled rollout, enqueue two passing PRs; verify both required
+   checks run on and approve each exact merge-group SHA, including the
+   selected runtime and pgvector artifact checks. Advance the base or remove
+   a predecessor and verify GitHub invalidates/replaces the affected group.
+   A missing, cancelled or failing required check must prevent merging.
+   Verify a metadata-only group remains cheap and a release cannot consume
+   unrelated PR/group artifacts. Record observed group SHAs and run IDs.
+5. If queue configuration or live qualification is unavailable or fails,
+   restore/retain strict up-to-date gating and both required checks with no
+   bypass. Never leave a permissive direct-merge gap. Keep the branch-tip
+   policy in server-side rules, not a verdict's last-second network query.
+
+This code change does not activate or modify repository settings. Queue
+availability is established from repository type and GitHub documentation;
+actual hosted merge-group behavior remains to be proven during rollout.
+
+---
+
+## Capacity-constrained merge queue qualification (2026-12-22)
+
+### Observed capacity and baseline
+
+Read-only inspection after PR #1786 merged at
+`aa3fea04dfc7ba35347e492ed381216d8fce7c34` confirmed the mandatory
+`Protect main` merge queue (ALLGREEN, squash, both Actions-sourced verdicts,
+no bypass actors). The owner reduced build concurrency from 3 to 1; the
+observed configuration retains min/max merge group sizes 1/3 and the
+180-minute check timeout. Strict up-to-date checks are still enabled in the
+observed API response. The first observed merge-group CI and pgvector runs
+([CI 51039585634](https://github.com/trickle-labs/pg-trickle/actions/runs/51039585634),
+[pgvector 51039585449](https://github.com/trickle-labs/pg-trickle/actions/runs/51039585449))
+were running, not yet a verified successful merge.
+
+The 30-day PR workflow listing (2026-11-22 through 2026-12-22) was API-capped at
+2,500 results. Sampled completed CI/pgvector job executions at three points
+in that period, measuring sum of non-skipped job start-to-completion minutes
+(including failures, excluding queue wait; not billed minutes):
+
+| PR CI / pgvector run IDs | Outcome (CI / pgvector) | Observed runner-min | Jobs now deferred (runner-min) |
+|---|---|---:|---:|
+| 45280137027 / 45280137006 (Nov 23) | success / success | 195.8 | 188.2 |
+| 48120876534 / 48120876499 (Dec 8) | success / success | 154.1 | 145.2 |
+| 48110818688 / 48110818450 (Dec 8) | success / success | 170.6 | 162.1 |
+| 51018118512 / 51018118246 (Dec 22) | failure / success | 184.6 | 177.6 |
+| 51019118013 / 51019117846 (Dec 22) | failure / success | 197.1 | 189.7 |
+
+These deliberately selected runtime-heavy examples are not a random sample
+or a prediction of repository-wide savings. They demonstrate the size of
+the duplicated proof layer; a green PR followed by a comparable queue group
+could avoid roughly 145–190 runner-minutes of PR-side duplicate work in these
+examples. Failed candidates may now fail later in the queue instead of on PR
+CI; no savings are assumed for those failures. The API listing also showed
+superseded cancelled runs and simultaneous scheduled, PR, push and merge
+group jobs. Actual cache hit savings, full 30-day runner totals and
+post-rollout comparisons remain unmeasured.
+
+### Workload allocation
+
+| Check | Ordinary draft/ready PR with verified queue | Merge group | Queue unavailable / policy-changing PR |
+|---|---|---|---|
+| Static contract, formatting, path selection, candidate provenance | Retain | Retain | Retain |
+| Runtime unit tests | Retain | Retain | Retain |
+| Integration tests | Defer | Retain | Retain |
+| Package/light E2E and LSN runtime | Defer | Retain when selected | Existing ready-PR selection |
+| Release evidence runtime, sensitive Phase 0 and broad sensitive E2E | Defer | Full tier only | Existing ready-PR selection |
+| Windows, shipping, recovery, ASan, INTERSECT | Defer | Retain when selected | Existing ready-PR selection |
+| Published upgrade runtime | Defer | Full tier when selected | Existing ready-PR selection |
+| pgvector package/install matrix | Defer | 1.0.0 for routine shared changes; both 0.8.7 and 1.0.0 for full/direct changes | Existing ready-PR selection |
+| Companion workflows (S1, lint, security, dependency policy, etc.) | Unchanged | Unchanged | Unchanged |
+| Push, nightly/manual, release/publication | Phase 0 also runs on scheduled/manual CI; otherwise unchanged | N/A | Same |
+
+Both required verdicts remain stable and validate explicit
+`defer_to_queue` selector output. A merge-group, scheduled or manual run
+cannot report deferred qualification. The exact queue SHA and base,
+workflow/run/attempt and package/report digests still bind all evidence;
+no cross-run artifact reuse or release-proof substitution is introduced.
+
+The small read-only governance check in `scripts/ci_queue_policy.py`
+allows deferral only for ordinary PRs to main in this repository, after
+confirming ruleset 13289237 is active, targets the default branch, requires
+both Actions verdicts and an ALLGREEN squash queue, and retains existing
+linear history, PR and non-fast-forward/deletion protection. GitHub may omit
+bypass actors for read-only callers; maintainers must preserve the verified
+no-bypass invariant. If the API fails, the ruleset changes unexpectedly,
+the diff is incomplete, the PR head predates the helper, or the PR modifies
+CI/qualification policy, fall back to the previous full PR selection.
+The governance read is not a test of a moving base SHA and cannot make a
+valid PR fail due to a base change.
+
+Companion gates remain project requirements even though the queue mechanically
+enforces only the two aggregate checks. Verify these before enqueueing or
+automated admission. Do not enqueue a policy-changing PR solely on its own
+modified, cheaper validation. This PR triggers the original selected ready
+qualification plus the queue gates.
+
+### Representative integration tier
+
+A healthy main branch does not require every release-grade test on every
+small merge. For the exact integrated merge group, use a limited routine
+tier only when the **entire** diff consists of Cargo.lock, src/bin/**,
+src/diagnostics.rs, src/metrics_server.rs, src/monitor/** or src/otel.rs.
+The positive allowlist and its complementary filter must both prove this;
+mixed groups, missing selection, core, unknown, test, SQL and CI-policy
+changes do not get reduced qualification. A selected sensitive-runtime
+flag is incompatible with the routine verdict.
+
+Routine runtime groups still need unit and integration tests, the exact
+candidate package, all three installed light E2E shards and the checked LSN
+runtime. They retain selected Windows, shipping and risk-specific checks.
+The broad sensitive E2E gate, two-BGW Phase 0 and release-evidence runtime
+(including the published-upgrade runtime) move off this routine critical
+path. The latter runtime and broader E2E remain on scheduled/manual CI;
+Phase 0 is also run there. Shared pgvector changes retain installed 1.0.0
+coverage (including the upgrade witness using 0.8.7); direct pgvector changes,
+other groups and scheduled/manual conformance retain both versions.
+
+This is an explicit risk trade-off: a regression outside representative
+coverage can reach main and be discovered by scheduled or release testing.
+The release workflow and its exact-candidate package qualification are not
+changed, and scheduled/full checks are not represented as equivalent
+evidence for a routine group. No reuse of an earlier successful release
+or another queue candidate is allowed. Light E2E consumers explicitly
+select the verified downloaded package directory instead of the cached
+local light-E2E directory, while still requiring commit/run/attempt
+provenance.
+
+### Rollout, rollback, and measurement
+
+- Keep build concurrency at 1 initially. This bounds speculative queue work;
+  it does not itself reduce total CI minutes. Do not cancel live jobs merely
+  to improve statistics.
+- Keep both required checks and the mandatory queue. If the queue is to be
+  disabled, first restore full PR selection and retrigger/revalidate all
+  open PRs that had deferred results, then change governance with explicit
+  owner approval. A green old deferred PR must not authorize a direct merge.
+- Dependabot already ran weekly; group Cargo patch version updates and
+  GitHub Actions minor/patch version updates. Major and security updates
+  are not grouped by this configuration. Docker updates remain unchanged.
+- Observe the first cheap ordinary PR verdict and representative and full queue verdicts on
+  matching events, inspect selected jobs and exact artifact bindings, and
+  compare runner-minutes per merged PR, queued job time, queue invalidations
+  and first-attempt outcomes over a comparable 30-day window. Audit nightly,
+  cache misses and matrix parallelism before making further reductions;
+  no release or companion proof cuts are proposed here. Measure the added scheduled Phase 0 cost as well as avoided routine queue work.
+
+## Merge queue profiling and staged subsystem selection
+
+The merge queue still requires both aggregate verdicts. PR deferral, draft
+behavior, companion checks, the proof dependency before packaging and the
+separate release qualification contract are unchanged. No candidate package
+or test result crosses a workflow run, run attempt or candidate boundary.
+This policy change itself must pass full ready-PR and queue qualification.
+
+### Changes effective on merge
+
+- The container builder already supplies pgrx. Skip host setup in the CI
+  packaging job only. Keep separate CI and pgvector packages because their
+  run IDs and immutable evidence are independent.
+- Move the isolated mixed-scheduling binary from shard 2 to shard 1. In
+  [#1790's CI run](https://github.com/trickle-labs/pg-trickle/actions/runs/51062242460)
+  it took 150 seconds of the 33-minute shard. The other shard took 28
+  minutes including recovery repetitions. Keep the two runners, serial
+  phases and isolated barriers. This is a measured static rebalance.
+- Queue the two longest vector drift cases first. When the same installed
+  image job also runs the functional manifest, subtract exact binary/case
+  pairs from the two-thread bounded invocation. The functional verifier
+  requires each declared case exactly once with no retries. Both 0.109.0
+  and 0.110.0 pgvector inventories currently agree. The release runner
+  retains its existing manifest. The independent, single-thread 384-dimension
+  drift check remains required even though the test name also occurs in
+  the two-thread suite.
+- Keep the source-owner RLS test in the full harness even for routine
+  groups by using the existing LSN job's installed image. Require its
+  passing case ID there or on sensitive shard 1. The
+  [#1778 queue diff](https://github.com/trickle-labs/pg-trickle/actions/runs/51039585634)
+  was lockfile-only and encountered this failure. Light coverage alone
+  did not reproduce the full-harness conditions.
+- Isolate the exact fuse restart observation in nextest. Disable the
+  background scheduler only in three manually driven fixtures implicated
+  in nightly failures. Require completed refreshes before checking the
+  DDL and rank results. Keep the exact assertions and zero test retries.
+- The daily **Merge queue performance and nightly health** workflow
+  also supports manual dispatch. It reads the latest completed attempts
+  for up to ten groups and three nightly runs per workflow, paginates jobs
+  and writes a step summary and 30-day JSON artifact. Compare by SHA.
+  Use the slower completion for elapsed time and sum runner execution
+  across workflows. Wait is job creation to start on the traced dependency
+  path. Historical paths use the checked-out workflow definitions.
+  This diagnostic does not qualify candidates.
+
+### Observe and activate
+
+Leave the Actions repository variable `PGT_QUEUE_MODE` unset during
+observation. The default preserves #1790's existing routine and full
+selection, with the improvements above. Each merge-group selector reports
+the proposed and active plan. For proposed subsystem plans, inspect
+`selection-audit.json` in each sensitive shard artifact alongside the full
+test reports. The audit identifies failed or retried cases outside the
+proposal. A failed or incomplete shard cannot demonstrate equivalence.
+Check pgvector's bounded, drift and functional results independently.
+Review representative groups, historical failures and any omissions before
+setting the repository variable to `targeted`.
+
+With targeted mode requested, each workflow independently checks its own
+three most recent completed scheduled main runs. They must all be successful
+on attempt one, with maximum ages of 48, 72 and 96 hours respectively.
+A stale, failed, missing or unreadable history restores that workflow's
+previous selection. These runs are a health signal only. They cannot
+satisfy a queue or release verdict. Clear the variable to roll back for
+new groups. Requalify in-flight groups if the selection is suspect.
+
+The selector compares the event's exact base and head with renames disabled.
+It never consults the latest main tip. Outside merge groups it cannot reduce
+coverage. Unknown modules, additions outside the cycle pattern, deletions,
+mode changes, policy edits, unrelated test changes or incomplete comparisons
+retain the prior selection. A union of recognized modules selects the union
+of their tests. Broader regressions may first appear in nightly CI when
+targeted mode is active. Keep release testing independent.
+
+| Integrated change | Sensitive coverage when targeted |
+|---|---|
+| Known scheduler, CDC/WAL, DVM operator, shadow refresh, security-context or vector modules | Mandatory core plus every selected subsystem in scripts/ci_merge_plan.py |
+| Mechanical version cycle | Core, upgrade, dump, preflight and conformance binaries |
+| Existing routine allowlist | Existing representative package, light and LSN checks plus full-harness RLS |
+| Broad or uncertain changes | Existing full selection |
+
+A cycle must include a version-only Cargo package and lockfile transition,
+a byte-identical installation archive and a new comment-only migration.
+Other paths are limited to the documented metadata, examples, version pins
+and mechanically checked upgrade fixtures in the selector. Catalog, shipping,
+published upgrade, ASan, failure recovery, mutation, Windows, Phase 0,
+integration and provenance gates retain their existing path conditions.
+The cycle classifier does not waive upgrade checks.
+
+For eligible routine, scheduler-only, shadow-only and verified cycle groups,
+pgvector retains the selected version matrix, bounded conformance, long
+single-thread centroid check and real 0.8.7 to 1.0.0 upgrade on the 1.0.0
+leg. Only the remaining functional suite moves off that queue path. A
+direct vector change retains full functional coverage. The cycle exception
+covers only a mechanically checked SQL policy archive pointer update.
+Scheduled/manual pgvector runs still qualify both versions. Track first
+attempt failures, median and p90 elapsed time, runner minutes and nightly
+failures separately before broadening the eligible paths.

@@ -18,6 +18,23 @@ import run_ci_allocation
 
 
 class AllocationTests(unittest.TestCase):
+    def test_v0111_stale_window_recovery_has_a_pinned_scheduled_invocation(self):
+        case = "e2e_upgrade_tests::test_upgrade_v0111_stale_grouped_window_requires_reinitialize"
+        policy = json.loads((ci_pr_suite.ROOT / ".github/ci-suites.json").read_text())
+        self.assertEqual(policy["case_allocations"][case]["allocation"], "scheduled_only")
+        self.assertIn(case, policy["scheduled_cases"])
+
+        workflow = (ci_pr_suite.ROOT / ".github/workflows/ci.yml").read_text()
+        upgrade = workflow.split("  upgrade-e2e-tests:\n")[1].split(
+            "  # ── Benchmark regression gate", 1
+        )[0]
+        self.assertIn("if: matrix.from == '0.108.3'", upgrade)
+        self.assertIn("c19b7dbb477a65f9917857d21c9f643a7acee900f94f2c3125094aaeea54f6da", upgrade)
+        self.assertIn('echo "PGS_UPGRADE_V0111_DIR=$history/package"', upgrade)
+        self.assertIn("not test(test_upgrade_v0111_stale_grouped_window_requires_reinitialize)", upgrade)
+        self.assertIn("--no-tests fail --retries 0", upgrade)
+        self.assertIn("test(test_upgrade_v0111_stale_grouped_window_requires_reinitialize)", upgrade)
+
     def test_current_inventory_and_permanent_regressions_are_covered(self):
         full = ci_pr_suite.targets()
         for name in (
@@ -308,7 +325,8 @@ class AllocationTests(unittest.TestCase):
         self.assertIn("scripts/check_upgrade_completeness.sh", contract_job)
         self.assertIn("Exercise OpenTelemetry Collector OTLP/HTTP contract", contract_job)
         evidence_job = workflow.split("  release-evidence-runtime:\n")[1].split("  light-e2e-tests:\n")[0]
-        self.assertIn("bash scripts/qualify_live_package_upgrade.sh 0.108.3", evidence_job)
+        for source in ("0.106.1", "0.108.3", "0.109.0"):
+            self.assertIn(f'bash scripts/qualify_live_package_upgrade.sh {source} "$candidate"', evidence_job)
         for wf_name in ("pgvector-conformance.yml", "live-rag-fixture.yml", "security.yml"):
             wf_text = (ci_pr_suite.ROOT / ".github/workflows" / wf_name).read_text()
             self.assertIn("cancel-in-progress: true", wf_text)
@@ -345,8 +363,10 @@ class AllocationTests(unittest.TestCase):
              "      - name: Run pinned Verus baseline and mutation control\n        continue-on-error: true\n"),
             ("run: python3 scripts/check_lsn_verification.py\n", "run: python3 scripts/check_lsn_verification.py --contract-only\n"),
             ("needs: [release-qualification-contract]", "needs: []"),
-            ("    if: needs.release-qualification-contract.outputs.runtime == 'true' && (github.event_name != 'pull_request'",
-             "    if: always() && needs.release-qualification-contract.outputs.runtime == 'true' && (github.event_name != 'pull_request'"),
+            ("    if: >\n      needs.release-qualification-contract.outputs.defer_to_queue != 'true' &&\n"
+             "      (needs.release-qualification-contract.outputs.runtime == 'true' && (github.event_name != 'pull_request'",
+             "    if: >\n      always() && needs.release-qualification-contract.outputs.defer_to_queue != 'true' &&\n"
+             "      (needs.release-qualification-contract.outputs.runtime == 'true' && (github.event_name != 'pull_request'"),
         ):
             with self.subTest(mutation=new), self.assertRaises(ValueError):
                 self.assertIn(old, workflow)
@@ -652,6 +672,8 @@ class VerdictTests(unittest.TestCase):
         needs["release-qualification-contract"]["result"] = "success"
         needs["release-qualification-contract"]["outputs"].update({
             "runtime": str(runtime).lower(),
+            "defer_to_queue": "false",
+            "routine_merge": "false",
             "shipping": "false",
             "shipping_upgrade": str(shipping_upgrade).lower(),
             "published_upgrade": str(published_upgrade).lower(),
@@ -781,6 +803,220 @@ class VerdictTests(unittest.TestCase):
         needs["intersect-semantic-mutants"] = {"result": "success", "outputs": {}}
         self.assertEqual(check_ci_results.check(needs, draft=False), [])
 
+    def _fresh_ci_needs(
+        self,
+        *,
+        runtime=True,
+        draft=False,
+        head_sha="a" * 40,
+        base_sha="b" * 40,
+    ):
+        needs = self.needs(runtime=runtime)
+        needs["release-qualification-contract"]["outputs"].update({
+            "candidate_commit": head_sha,
+            "base_commit": base_sha,
+            "pr_draft": str(draft).lower(),
+        })
+        if runtime and not draft:
+            for name in (
+                "light-e2e-package", "light-e2e-tests",
+                "release-evidence-runtime", "lsn-candidate-runtime",
+                "e2e-sensitive-gate", "phase0-sensitive-qualification",
+            ):
+                needs[name]["result"] = "success"
+        return needs
+
+    def test_immutable_event_provenance_and_draft_fail_closed(self):
+        head, base, merge, other = ("1" * 40, "2" * 40, "3" * 40, "4" * 40)
+        for runtime in (True, False):
+            ci = self._fresh_ci_needs(runtime=runtime, head_sha=head, base_sha=base)
+            pgv = PgvectorVerdictTests()._fresh_pgv_needs(shared=runtime, head_sha=head, base_sha=base)
+            for fn, needs, job in (
+                (check_ci_results.check, ci, "release-qualification-contract"),
+                (check_ci_results.check_pgvector, pgv, "select"),
+            ):
+                outputs = needs[job]["outputs"]
+                outputs.update(qualification_event="pull_request", workflow_commit=merge)
+                kwargs = dict(draft=False, expected_head_sha=head, expected_base_sha=base,
+                              expected_workflow_sha=merge, require_provenance=True)
+                self.assertEqual(fn(needs, **kwargs), [])
+                for field, bad in (
+                    ("candidate_commit", other), ("base_commit", other),
+                    ("workflow_commit", other), ("qualification_event", "merge_group"),
+                    ("pr_draft", "true"),
+                ):
+                    with self.subTest(job=job, field=field):
+                        bad_needs = copy.deepcopy(needs)
+                        bad_needs[job]["outputs"][field] = bad
+                        self.assertTrue(fn(bad_needs, **kwargs))
+                        del bad_needs[job]["outputs"][field]
+                        self.assertTrue(fn(bad_needs, **kwargs))
+                for key in ("expected_head_sha", "expected_base_sha", "expected_workflow_sha"):
+                    with self.subTest(job=job, missing=key):
+                        self.assertTrue(fn(needs, **{**kwargs, key: None}))
+                        self.assertTrue(fn(needs, **{**kwargs, key: "invalid"}))
+                outputs["pr_draft"] = "true"
+                self.assertEqual(fn(needs, **{**kwargs, "draft": True}), [])
+
+    def test_two_prs_keep_validation_but_new_merge_group_requires_new_evidence(self):
+        base_m0, base_m1, head_b, pr_merge, group1, group2 = (
+            "0" * 40, "1" * 40, "b" * 40, "c" * 40, "d" * 40, "e" * 40
+        )
+        for fn, make, job in (
+            (check_ci_results.check, self._fresh_ci_needs, "release-qualification-contract"),
+            (check_ci_results.check_pgvector,
+             lambda **kw: PgvectorVerdictTests()._fresh_pgv_needs(shared=True, **kw), "select"),
+        ):
+            pr = make(head_sha=head_b, base_sha=base_m0)
+            pr[job]["outputs"].update(qualification_event="pull_request", workflow_commit=pr_merge)
+            pr_context = dict(draft=False, expected_head_sha=head_b, expected_base_sha=base_m0,
+                              expected_workflow_sha=pr_merge, require_provenance=True)
+            self.assertEqual(fn(pr, **pr_context), [])
+            # Main advances to M1. The event remains immutable; this is not
+            # a claim that the PR is mergeable under strict branch protection.
+            self.assertEqual(fn(pr, **pr_context), [])
+            queue_context = dict(draft=False, event_name="merge_group", expected_head_sha=group1,
+                                 expected_base_sha=base_m1, expected_workflow_sha=group1,
+                                 require_provenance=True)
+            self.assertTrue(fn(pr, **queue_context))
+            queued = make(head_sha=group1, base_sha=base_m1)
+            queued[job]["outputs"].update(qualification_event="merge_group", workflow_commit=group1)
+            self.assertEqual(fn(queued, **queue_context), [])
+            self.assertTrue(fn(queued, **{**queue_context, "expected_head_sha": group2,
+                                         "expected_workflow_sha": group2}))
+            self.assertTrue(fn(queued, **{**queue_context, "expected_base_sha": base_m0}))
+            self.assertTrue(fn(queued, **{**queue_context, "expected_workflow_sha": group2}))
+            self.assertTrue(fn(queued, **{**queue_context, "draft": True}))
+            # A selected integration job cannot be skipped just because PR CI passed.
+            selected_job = "light-e2e-tests" if job == "release-qualification-contract" else "installed-extension"
+            broken = copy.deepcopy(queued)
+            broken[selected_job]["result"] = "skipped"
+            self.assertIn(f"{selected_job}: skipped", fn(broken, **queue_context))
+
+    def test_check_ci_results_cli_does_not_consult_live_base(self):
+        head, base, merge, newer = ("4" * 40, "5" * 40, "6" * 40, "7" * 40)
+        for workflow, needs, job in (
+            ("ci", self._fresh_ci_needs(runtime=False, head_sha=head, base_sha=base),
+             "release-qualification-contract"),
+            ("pgvector", PgvectorVerdictTests()._fresh_pgv_needs(head_sha=head, base_sha=base),
+             "select"),
+        ):
+            for event, candidate, workflow_sha in (
+                ("pull_request", head, merge), ("merge_group", merge, merge),
+            ):
+                needs[job]["outputs"].update(candidate_commit=candidate, merge_plan="full",
+                    qualification_event=event, workflow_commit=workflow_sha)
+                env = {**os.environ, "CI_NEEDS": json.dumps(needs),
+                       "CI_DRAFT": "false", "CI_EVENT_NAME": event,
+                       "CI_HEAD_SHA": candidate, "CI_BASE_SHA": base,
+                       "GITHUB_SHA": workflow_sha}
+                command = ["python3", str(ci_pr_suite.ROOT / "scripts/check_ci_results.py"),
+                           "--workflow", workflow]
+                for extra in ({}, {"CI_CURRENT_BASE_SHA": newer, "CI_BASE_COMPARE_STATUS": "diverged"}):
+                    result = subprocess.run(command, env={**env, **extra}, capture_output=True, text=True)
+                    self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                for key in ("CI_HEAD_SHA", "CI_BASE_SHA", "GITHUB_SHA"):
+                    result = subprocess.run(command, env={**env, key: newer}, capture_output=True, text=True)
+                    self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+
+    def test_queue_deferred_pr_retains_fast_checks_and_full_group_rejects_skips(self):
+        needs = self.needs(runtime=True, shipping_upgrade=True, windows_compile=True)
+        outputs = needs["release-qualification-contract"]["outputs"]
+        outputs.update(defer_to_queue="true", unsafe_boundary_changed="true",
+                       production_recovery_changed="true", intersect_mutants="true")
+        needs["integration-tests"]["result"] = "skipped"
+        self.assertEqual(check_ci_results.check(needs, draft=False), [])
+        self.assertEqual(check_ci_results.check(needs, draft=True), [])
+        for job in ("unit-tests", "release-qualification-contract"):
+            broken = copy.deepcopy(needs)
+            broken[job]["result"] = "skipped"
+            self.assertIn(f"{job}: skipped", check_ci_results.check(broken, draft=False))
+        # Even deferred jobs may never silently swallow real failures.
+        for result in ("failure", "cancelled"):
+            broken = copy.deepcopy(needs)
+            broken["integration-tests"]["result"] = result
+            self.assertIn(f"integration-tests: {result}", check_ci_results.check(broken, draft=False))
+        errors = check_ci_results.check(needs, draft=False, event_name="merge_group")
+        self.assertTrue(any("only pull_request" in error for error in errors))
+        outputs["defer_to_queue"] = "false"
+        errors = check_ci_results.check(needs, draft=False, event_name="merge_group")
+        for job in ("integration-tests", "light-e2e-package", "light-e2e-tests",
+                    "release-evidence-runtime", "lsn-candidate-runtime", "phase0-sensitive-qualification",
+                    "e2e-sensitive-gate", "windows-compile-gate", "shipping-image-upgrade",
+                    "unsafe-boundary-asan", "production-recovery-qualification", "intersect-semantic-mutants"):
+            self.assertIn(f"{job}: skipped", errors)
+        del outputs["defer_to_queue"]
+        self.assertIn("release-qualification-contract: missing/invalid defer_to_queue",
+                      check_ci_results.check(needs, draft=False))
+
+    def test_routine_queue_retains_core_and_selected_checks(self):
+        needs = self.needs(shipping_upgrade=True, windows_compile=True)
+        outputs = needs["release-qualification-contract"]["outputs"]
+        outputs["routine_merge"] = "true"
+        retained = ("light-e2e-package", "light-e2e-tests", "lsn-candidate-runtime",
+                    "shipping-image-upgrade", "windows-compile-gate")
+        for name in retained:
+            needs[name]["result"] = "success"
+        self.assertEqual(check_ci_results.check(needs, draft=False, event_name="merge_group"), [])
+        for name in (*retained, "unit-tests", "integration-tests"):
+            incomplete = copy.deepcopy(needs)
+            incomplete[name]["result"] = "skipped"
+            self.assertIn(f"{name}: skipped", check_ci_results.check(
+                incomplete, draft=False, event_name="merge_group"))
+        for flag in ("unsafe_boundary_changed", "failure_recovery_changed",
+                     "production_recovery_changed", "intersect_mutants"):
+            mixed = copy.deepcopy(needs)
+            mixed["release-qualification-contract"]["outputs"][flag] = "true"
+            self.assertIn("release-qualification-contract: routine group selected sensitive runtime paths",
+                          check_ci_results.check(mixed, draft=False, event_name="merge_group"))
+        for event in ("pull_request", "schedule", "workflow_dispatch", "push"):
+            self.assertIn("release-qualification-contract: only merge_group may use routine qualification",
+                          check_ci_results.check(needs, draft=False, event_name=event))
+        outputs["routine_merge"] = "false"
+        errors = check_ci_results.check(needs, draft=False, event_name="merge_group")
+        for name in ("release-evidence-runtime", "e2e-sensitive-gate", "phase0-sensitive-qualification"):
+            self.assertIn(f"{name}: skipped", errors)
+        del outputs["routine_merge"]
+        self.assertIn("release-qualification-contract: missing/invalid routine_merge",
+                      check_ci_results.check(needs, draft=False, event_name="merge_group"))
+
+    def test_light_ci_consumers_bind_verified_download_not_cached_package(self):
+        workflow = (ci_pr_suite.ROOT / ".github/workflows/ci.yml").read_text()
+        for name in ("Run light-E2E test suite", "Run packaged light LSN E2E"):
+            step = workflow.split(f"      - name: {name}\n", 1)[1].split("      - name:", 1)[0]
+            self.assertIn("PGT_EXTENSION_DIR: ${{ github.workspace }}/target/release/pg_trickle-pg18", step)
+            self.assertIn('PGT_REQUIRE_PROVENANCE: "1"', step)
+            self.assertIn("PGT_EXPECTED_RUN_ID: ${{ github.run_id }}", step)
+            self.assertIn("PGT_EXPECTED_RUN_ATTEMPT: ${{ github.run_attempt }}", step)
+
+    def test_required_workflows_qualify_queue_snapshot(self):
+        for filename, terminal in (("ci.yml", "pr-correctness"),
+                                   ("pgvector-conformance.yml", "pgvector-verdict")):
+            workflow = (ci_pr_suite.ROOT / ".github/workflows" / filename).read_text()
+            self.assertIn("merge_group:\n    types: [checks_requested]", workflow)
+            self.assertIn("github.event.merge_group.base_sha", workflow)
+            self.assertIn("github.event.merge_group.head_sha", workflow)
+            self.assertIn("qualification_event: ${{ github.event_name }}", workflow)
+            self.assertIn("defer_to_queue: ${{ steps.queue_policy.outputs.defer == 'true' }}", workflow)
+            self.assertIn("QUEUE_POLICY_CHANGED: ${{ steps.paths.outputs.queue_policy }}", workflow)
+            self.assertIn("python3 scripts/ci_queue_policy.py", workflow)
+            deferred_jobs = (
+                ("integration-tests", "windows-compile-gate", "light-e2e-package",
+                 "phase0-sensitive-qualification", "shipping-image-upgrade",
+                 "production-recovery-qualification", "unsafe-boundary-asan",
+                 "intersect-semantic-mutants", "e2e-sensitive-gate")
+                if filename == "ci.yml" else ("package-extension", "installed-extension")
+            )
+            for job in deferred_jobs:
+                job_body = workflow.split(f"  {job}:\n", 1)[1].split("    steps:", 1)[0]
+                self.assertIn("outputs.defer_to_queue != 'true'", job_body)
+            self.assertIn("workflow_commit: ${{ github.sha }}", workflow)
+            verdict = workflow.split(f"  {terminal}:\n", 1)[1]
+            self.assertNotIn("git ls-remote", verdict)
+            self.assertNotIn("CI_CURRENT_BASE_SHA", verdict)
+            self.assertNotIn("CI_BASE_COMPARE_STATUS", verdict)
+            self.assertIn('test "$(git rev-parse HEAD)" = "$GITHUB_SHA"', verdict)
+
 
 class PgvectorVerdictTests(unittest.TestCase):
     def needs(self, *, shared=False, direct=False, package="skipped", installed="skipped", select="success"):
@@ -788,6 +1024,9 @@ class PgvectorVerdictTests(unittest.TestCase):
             "select": {
                 "result": select,
                 "outputs": {
+                    "defer_to_queue": "false",
+                    "routine_merge": "false",
+                    "pgvector_matrix": '["0.8.7","1.0.0"]',
                     "pgvector_shared": str(shared).lower(),
                     "pgvector_direct": str(direct).lower(),
                 },
@@ -795,6 +1034,23 @@ class PgvectorVerdictTests(unittest.TestCase):
             "package-extension": {"result": package, "outputs": {}},
             "installed-extension": {"result": installed, "outputs": {}},
         }
+
+    def test_routine_pgvector_matrix_is_representative_only_on_queue(self):
+        needs = self.needs(shared=True, package="success", installed="success")
+        outputs = needs["select"]["outputs"]
+        outputs.update(routine_merge="true", pgvector_matrix='["1.0.0"]')
+        self.assertEqual(check_ci_results.check_pgvector(needs, draft=False, event_name="merge_group"), [])
+        for event in ("pull_request", "schedule", "workflow_dispatch", "push"):
+            self.assertIn("select: only merge_group may use routine qualification",
+                          check_ci_results.check_pgvector(needs, draft=False, event_name=event))
+        outputs["pgvector_direct"] = "true"
+        self.assertIn("select: missing/invalid pgvector_matrix for qualification tier",
+                      check_ci_results.check_pgvector(needs, draft=False, event_name="merge_group"))
+        outputs["pgvector_matrix"] = '["0.8.7","1.0.0"]'
+        self.assertEqual(check_ci_results.check_pgvector(needs, draft=False, event_name="merge_group"), [])
+        del outputs["routine_merge"]
+        self.assertIn("select: missing/invalid routine_merge",
+                      check_ci_results.check_pgvector(needs, draft=False, event_name="merge_group"))
 
     def test_draft_and_non_pgvector_prs_pass_when_skipped(self):
         self.assertEqual(
@@ -840,6 +1096,64 @@ class PgvectorVerdictTests(unittest.TestCase):
         for status in ("failure", "cancelled", "skipped"):
             needs = self.needs(select=status)
             self.assertIn(f"select: {status}", check_ci_results.check_pgvector(needs, draft=False))
+
+    def _fresh_pgv_needs(
+        self,
+        *,
+        shared=False,
+        direct=False,
+        draft=False,
+        head_sha="a" * 40,
+        base_sha="b" * 40,
+    ):
+        selected = (shared or direct) and not draft
+        return {
+            "select": {
+                "result": "success",
+                "outputs": {
+                    "candidate_commit": head_sha,
+                    "base_commit": base_sha,
+                    "pr_draft": str(draft).lower(),
+                    "defer_to_queue": "false",
+                    "routine_merge": "false",
+                    "pgvector_matrix": '["0.8.7","1.0.0"]',
+                    "pgvector_shared": str(shared).lower(),
+                    "pgvector_direct": str(direct).lower(),
+                },
+            },
+            "package-extension": {"result": "success" if selected else "skipped", "outputs": {}},
+            "installed-extension": {"result": "success" if selected else "skipped", "outputs": {}},
+        }
+
+    def test_queue_deferred_pgvector_requires_full_integration_and_scheduled_checks(self):
+        needs = self.needs(shared=True, direct=True)
+        outputs = needs["select"]["outputs"]
+        outputs["defer_to_queue"] = "true"
+        self.assertEqual(check_ci_results.check_pgvector(needs, draft=False), [])
+        for event in ("merge_group", "schedule", "workflow_dispatch"):
+            errors = check_ci_results.check_pgvector(needs, draft=False, event_name=event)
+            self.assertTrue(any("only pull_request" in error for error in errors))
+            self.assertIn("installed-extension: skipped", errors)
+            self.assertIn("package-extension: skipped", errors)
+        outputs["defer_to_queue"] = "false"
+        self.assertIn("installed-extension: skipped", check_ci_results.check_pgvector(needs, draft=False))
+        del outputs["defer_to_queue"]
+        self.assertIn("select: missing/invalid defer_to_queue",
+                      check_ci_results.check_pgvector(needs, draft=False))
+
+    def test_scheduled_pgvector_uses_exact_workflow_commit(self):
+        head = "7" * 40
+        scheduled = self._fresh_pgv_needs(shared=True, head_sha=head)
+        outputs = scheduled["select"]["outputs"]
+        outputs.update(qualification_event="schedule", workflow_commit=head)
+        del outputs["base_commit"]
+        del outputs["pr_draft"]
+        kwargs = dict(draft=False, event_name="schedule", expected_head_sha=head,
+                      expected_workflow_sha=head, require_provenance=True)
+        self.assertEqual(check_ci_results.check_pgvector(scheduled, **kwargs), [])
+        self.assertTrue(check_ci_results.check_pgvector(scheduled, **{
+            **kwargs, "expected_workflow_sha": "8" * 40,
+        }))
 
 
 def _load_ci_paths(root: Path = ci_pr_suite.ROOT) -> dict[str, list[str]]:
@@ -981,6 +1295,21 @@ class PathSelectionTests(unittest.TestCase):
             "s1": _matches_some_with_excludes(s1_patterns, changed_files),
         }
 
+    def test_routine_merge_requires_entire_nonempty_diff_to_match_allowlist(self):
+        filters = _load_ci_paths()
+        def routine(files):
+            return (_matches_some_with_excludes(filters["routine_merge"], files)
+                    and not _matches_some_with_excludes(filters["nonroutine_merge"], files))
+        for files in (["Cargo.lock"], ["src/bin/cli.rs", "src/monitor/stats.rs"],
+                      ["src/diagnostics.rs", "src/metrics_server.rs", "src/otel.rs"]):
+            self.assertTrue(routine(files), files)
+        for path in ("src/dvm/mod.rs", "src/refresh/orchestrator.rs", "Cargo.toml",
+                     "sql/update.sql", "tests/e2e_tests.rs", ".github/workflows/ci.yml",
+                     "scripts/run_light_e2e_tests.sh", "unknown/new.rs", "README.md"):
+            self.assertFalse(routine([path]), path)
+            self.assertFalse(routine(["Cargo.lock", path]), path)
+        self.assertFalse(routine([]))
+
     def test_pr_1586_and_agent_metadata_only_cohorts_skip_runtime_while_retaining_contracts(self):
         filters = _load_ci_paths()
         for catch_all in (
@@ -1008,6 +1337,25 @@ class PathSelectionTests(unittest.TestCase):
             [".agents/skills/aase-deliver/LICENSE"],
             [".codex/agents/pg_trickle_architect.toml"],
             [".github/skills/create-pull-request/SKILL.md"],
+            [".agents/skills/create-pull-request/SKILL.md"],
+            # Treat all old/new paths of the skill migration as reviewed
+            # non-runtime Markdown, including the supplementary checklist.
+            [
+                ".github/skills/create-pull-request/SKILL.md",
+                ".agents/skills/create-pull-request/SKILL.md",
+                ".github/skills/enrich-release-roadmap/SKILL.md",
+                ".agents/skills/enrich-release-roadmap/SKILL.md",
+                ".github/skills/grill-me/SKILL.md",
+                ".agents/skills/grill-me/SKILL.md",
+                ".github/skills/implement-roadmap-version/SKILL.md",
+                ".agents/skills/implement-roadmap-version/SKILL.md",
+                ".github/skills/improve-documentation/SKILL.md",
+                ".agents/skills/improve-documentation/SKILL.md",
+                ".github/skills/improve-documentation/REVIEW_CHECKLIST.md",
+                ".agents/skills/improve-documentation/REVIEW_CHECKLIST.md",
+                ".github/skills/write-release-changelog/SKILL.md",
+                ".agents/skills/write-release-changelog/SKILL.md",
+            ],
             [
                 ".agents/skills/openwiki/SKILL.md",
                 ".agents/skills/openwiki/.openwiki-install.json",
@@ -1019,14 +1367,52 @@ class PathSelectionTests(unittest.TestCase):
                 result = self.evaluate(files)
                 self.assertFalse(any(result.values()), result)
 
-        # Neither ci.yml nor secret-scan.yml blanket-ignores AASE skills or .codex/agents/*.toml,
-        # so release-qualification-contract (with check_agent_metadata.py + Verus) and Gitleaks still run.
-        ci_ignores = _load_paths_ignore(ci_pr_suite.ROOT / ".github/workflows/ci.yml")
+        # Neither ci.yml nor pgvector-conformance.yml excludes any PR path at workflow level,
+        # ensuring AGENTS.md-only and OpenWiki-only PRs still emit required verdicts.
+        for wf_name in ("ci.yml", "pgvector-conformance.yml"):
+            wf_lines = (ci_pr_suite.ROOT / ".github/workflows" / wf_name).read_text(encoding="utf-8").splitlines()
+            on_start = wf_lines.index("on:")
+            pr_block: list[str] = []
+            in_pr = False
+            for line in wf_lines[on_start + 1 :]:
+                if line and not line.startswith(" "):
+                    break
+                if line == "  pull_request:":
+                    in_pr = True
+                    continue
+                if in_pr:
+                    if line.startswith("  ") and not line.startswith("    ") and line.strip():
+                        break
+                    pr_block.append(line)
+            self.assertTrue(pr_block, f"{wf_name} missing on.pull_request")
+            for forbidden in ("paths:", "paths-ignore:"):
+                self.assertFalse(
+                    any(item.strip() == forbidden for item in pr_block),
+                    f"{wf_name} on.pull_request must not define {forbidden}",
+                )
+
+        # secret-scan.yml does not blanket-ignore AASE skills or .codex/agents/*.toml.
         secret_ignores = _load_paths_ignore(ci_pr_suite.ROOT / ".github/workflows/secret-scan.yml")
-        self.assertTrue(any(not _matches_some_with_excludes(ci_ignores, [p]) for p in self.PR_1586_COHORT))
         self.assertTrue(any(not _matches_some_with_excludes(secret_ignores, [p]) for p in self.PR_1586_COHORT))
         ci_text = (ci_pr_suite.ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
         self.assertIn("python3 scripts/check_agent_metadata.py", ci_text)
+        for job_marker in (
+            "  light-e2e-package:\n",
+            "  phase0-sensitive-qualification:\n",
+            "  release-evidence-runtime:\n",
+            "  light-e2e-tests:\n",
+            "  lsn-candidate-runtime:\n",
+            "  e2e-sensitive-gate:\n",
+        ):
+            self.assertIn(job_marker, ci_text)
+        for needle in (
+            'PGT_REQUIRE_PROVENANCE: "1"',
+            "PGT_EXPECTED_RUN_ID: ${{ github.run_id }}",
+            "PGT_EXPECTED_RUN_ATTEMPT: ${{ github.run_attempt }}",
+            '--expected-run-id "$GITHUB_RUN_ID"',
+            '--expected-run-attempt "$GITHUB_RUN_ATTEMPT"',
+        ):
+            self.assertIn(needle, ci_text)
 
     def test_mixed_agent_metadata_and_runtime_selects_full_gates(self):
         mixed_dvm = self.evaluate(self.PR_1586_COHORT + ["src/dvm/operators/join.rs"])
@@ -1144,6 +1530,7 @@ class PathSelectionTests(unittest.TestCase):
                 result = self.evaluate([path])
                 for key in ("runtime", "pgvector", "shipping_upgrade", "published_upgrade", "windows_compile"):
                     self.assertTrue(result[key], f"{path} missed {key}: {result}")
+        self.assertTrue(self.evaluate(["src/dvm/centroid_numerics.rs"])["unsafe_boundary"])
         ci_wf = self.evaluate([".github/workflows/ci.yml"])
         for key in ("runtime", "shipping_upgrade", "published_upgrade", "windows_compile", "failure_recovery", "unsafe_boundary", "intersect_mutants"):
             self.assertTrue(ci_wf[key], f"ci.yml missed {key}: {ci_wf}")
@@ -1161,6 +1548,7 @@ class PathSelectionTests(unittest.TestCase):
     def test_scheduler_and_cdc_changes_select_recovery_qualification(self):
         for path in ("src/scheduler/mod.rs", "src/scheduler/dispatch.rs",
                      "src/scheduler/new_boundary.rs", "src/config/scheduler.rs",
+                     "vendor/pgrx-pg-sys/src/submodules/panic.rs",
                      "tests/e2e_scheduler_tests.rs"):
             with self.subTest(path=path):
                 result = self.evaluate([path])
@@ -1237,6 +1625,20 @@ class PathSelectionTests(unittest.TestCase):
         self.assertIn("needs: [select, package-extension]", inst_job)
         self.assertIn("--from-package target/release/pg_trickle-pg18", inst_job)
         self.assertIn("verify-pgvector-image", inst_job)
+        self.assertIn("pgvector: ${{ fromJSON(needs.select.outputs.pgvector_matrix) }}", inst_job)
+        self.assertIn('["0.8.7","1.0.0"]', pgv)
+        self.assertIn('["1.0.0"]', pgv)
+        self.assertNotIn("0.8.1", inst_job)
+        self.assertIn("versions+=(0.8.7)", inst_job)
+        release_step = inst_job.split("id: run-release-cases\n", 1)[1].split("\n      - name:", 1)[0]
+        self.assertIn("if: needs.select.outputs.merge_plan == 'full' && (matrix.pgvector == '1.0.0' || needs.select.outputs.pgvector_direct == 'true')", release_step)
+        self.assertIn("--require-label pgvector-upgrade", inst_job)
+        self.assertIn("needs.select.outputs.merge_plan == 'bounded' && matrix.pgvector == '1.0.0'", inst_job)
+        self.assertIn('PGS_E2E_IMAGE: pg_trickle_e2e_pgvector:${{ matrix.pgvector }}', release_step)
+        self.assertIn('python3 scripts/run_release_pgvector_suite.py "$PGVECTOR_VERSION"', release_step)
+        self.assertIn('if [ "${{ matrix.pgvector == \'1.0.0\' || needs.select.outputs.pgvector_direct == \'true\' }}" = "true" ]; then', inst_job)
+        self.assertIn("--require-label pgvector-functional-release", inst_job)
+        self.assertIn("--require-passed-case e2e_pgvector_upgrade_tests::test_pgvector_upgrade_087_to_100", inst_job)
         verdict_job = pgv.split("  pgvector-verdict:\n", 1)[1]
         self.assertIn("- package-extension", verdict_job)
         self.assertIn("- installed-extension", verdict_job)

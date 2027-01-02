@@ -9,7 +9,7 @@ After the second failure, the configured two-failure limit held beyond the
 approximately 60-second deadline while a different index's request completed;
 the committed source and refreshed stream matched.
 
-The [pgvector 0.8.1](pgvector-081.log) and [0.8.7](pgvector-087.log) runs
+The [pgvector 0.8.1](../../../EVIDENCE_ARCHIVE.md) and [0.8.7](../../../EVIDENCE_ARCHIVE.md) runs
 passed in 98.78 and 99.39 seconds, respectively. Logged lock timeouts are
 intentional. They used the earlier v0.109.0 candidate
 `1e291536bf0380b37a509b730155ca3d3a0ccea4` and extracted supervisor and

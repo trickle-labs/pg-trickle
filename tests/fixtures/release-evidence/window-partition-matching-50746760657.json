@@ -1,0 +1,9 @@
+{
+  "run_id": 50746760657,
+  "run_attempt": 1,
+  "artifact_id": 17417353425,
+  "artifact_name": "qualification-evidence-regular-window-partition-matching",
+  "artifact_sha256": "2511fbf1509e6f37aacf515c575be4114ff82653d497c8a00c42172910d06b0f",
+  "candidate_commit": "7743e873ee94d4fdb40b2c6c8463133b234f8742",
+  "candidate_package_sha256": "307d94941c493bc552d9171f0a22d41332458e70d13922bcb9d9e47ba6d2a2d2"
+}

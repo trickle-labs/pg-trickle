@@ -98,14 +98,18 @@ pub extern "C-unwind" fn pg_trickle_on_ddl_start_wrapper(
     let dropped = resolve_drop_table_targets(fcinfo);
     if !matches!(
         hint,
-        AlterTableHint::DetachPartition | AlterTableHint::DetachPartitionConcurrent
+        AlterTableHint::InheritanceChange { .. }
+            | AlterTableHint::DetachPartition
+            | AlterTableHint::DetachPartitionConcurrent
     ) && dropped.is_none()
     {
         return pg_sys::Datum::null();
     }
     // SAFETY: classify_alter_table verified that the live event contains an
     // AlterTableStmt; PostgreSQL owns its RangeVar for the duration of this call.
-    let parent = if dropped.is_none() {
+    let parent = if let AlterTableHint::InheritanceChange { table_oid, .. } = &hint {
+        *table_oid
+    } else if dropped.is_none() {
         unsafe {
             let event = &*((*fcinfo).context as *const pg_sys::EventTriggerData);
             let stmt = &*(event.parsetree as *const pg_sys::AlterTableStmt);
@@ -197,6 +201,61 @@ pub extern "C-unwind" fn pg_trickle_on_ddl_start_wrapper(
         level
     };
     let suspend = || -> Result<(), PgTrickleError> {
+        if let AlterTableHint::InheritanceChange {
+            table_oid,
+            changes,
+            other_actions,
+        } = &hint
+        {
+            return crate::api::helpers::with_invoker_search_path(
+                "pg_catalog, pgtrickle, pg_temp",
+                || {
+                    #[cfg(not(test))]
+                    {
+                        ensure_no_active_shadow_source_topology_change()?;
+                        ensure_no_pending_retention_source_ddl(*table_oid).map_err(|e| {
+                            PgTrickleError::InternalError(format!(
+                                "source DDL blocked during retention detach: {e}"
+                            ))
+                        })?;
+                        for change in changes {
+                            ensure_no_pending_retention_source_ddl(change.parent_oid).map_err(
+                                |e| {
+                                    PgTrickleError::InternalError(format!(
+                                        "source DDL blocked during retention detach: {e}"
+                                    ))
+                                },
+                            )?;
+                        }
+                    }
+                    let mut sources = Vec::new();
+                    for change in changes {
+                        sources.push(change.parent_oid);
+                        sources.extend(tracked_partition_ancestors(change.parent_oid)?);
+                    }
+                    if *other_actions {
+                        sources.push(*table_oid);
+                    }
+                    sources.sort_unstable_by_key(|source| source.to_u32());
+                    sources.dedup();
+
+                    let mut ids = Vec::new();
+                    for &source in &sources {
+                        ids.extend(find_downstream_pgt_ids(source)?);
+                    }
+                    ids.extend(find_transitive_downstream_sts(&ids)?);
+                    ids.sort_unstable();
+                    ids.dedup();
+                    for id in ids {
+                        crate::api::alter::lock_alter_target(id)?;
+                    }
+                    // Refreshes lock consumers before source relations. Fence the
+                    // topology before PostgreSQL takes the altered child's AX lock.
+                    crate::cdc::lock_source_topology(&sources)?;
+                    Ok(())
+                },
+            );
+        }
         Spi::run("SET LOCAL search_path = pg_catalog, pgtrickle, pg_temp")
             .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
         #[cfg(not(test))]
@@ -369,7 +428,7 @@ pub extern "C-unwind" fn pg_trickle_on_ddl_start_wrapper(
     };
     if let Err(error) = result {
         pgrx::error!(
-            "pg_trickle: cannot suspend consumers before concurrent detach: {}",
+            "pg_trickle: cannot fence source topology before DDL: {}",
             error
         );
     }
@@ -457,7 +516,7 @@ pub extern "C-unwind" fn pg_trickle_on_ddl_end_wrapper(
         return pg_sys::Datum::null();
     }
     let alter_table_hint = classify_alter_table(fcinfo);
-    let trigger_state_change = is_trigger_state_change(fcinfo);
+    let (trigger_state_change, trigger_capture_disabled) = trigger_state_change(fcinfo);
     // Query the event trigger context for affected objects.
     // pg_event_trigger_ddl_commands() is only available inside an
     // event trigger context — calling it elsewhere will error.
@@ -484,12 +543,29 @@ pub extern "C-unwind" fn pg_trickle_on_ddl_end_wrapper(
         if matches!(cmd.kind, DdlCommandKind::AlterTable)
             && !matches!(alter_table_hint, AlterTableHint::DetachPartitionConcurrent)
         {
-            ensure_no_pending_retention_source_ddl(cmd.objid).unwrap_or_else(|e| {
-                pgrx::error!(
-                    "pg_trickle: source DDL blocked during retention detach: {}",
-                    e
-                )
-            });
+            if let AlterTableHint::InheritanceChange { changes, .. } = &alter_table_hint {
+                ensure_no_pending_retention_source_ddl(cmd.objid).unwrap_or_else(|e| {
+                    pgrx::error!(
+                        "pg_trickle: source DDL blocked during retention detach: {}",
+                        e
+                    )
+                });
+                for change in changes {
+                    ensure_no_pending_retention_source_ddl(change.parent_oid).unwrap_or_else(|e| {
+                        pgrx::error!(
+                            "pg_trickle: source DDL blocked during retention detach: {}",
+                            e
+                        )
+                    });
+                }
+            } else {
+                ensure_no_pending_retention_source_ddl(cmd.objid).unwrap_or_else(|e| {
+                    pgrx::error!(
+                        "pg_trickle: source DDL blocked during retention detach: {}",
+                        e
+                    )
+                });
+            }
         }
         #[cfg(not(test))]
         if trigger_state_change && matches!(cmd.kind, DdlCommandKind::AlterTable) {
@@ -497,10 +573,15 @@ pub extern "C-unwind" fn pg_trickle_on_ddl_end_wrapper(
                 pgrx::error!("pg_trickle: cannot disable retention capture: {}", e)
             });
         }
+        #[cfg(not(test))]
+        if trigger_capture_disabled && matches!(cmd.kind, DdlCommandKind::AlterTable) {
+            mark_capture_trigger_discontinuity(cmd.objid, false)
+                .unwrap_or_else(|e| pgrx::error!("pg_trickle: cannot fence CDC: {}", e));
+        }
         handle_ddl_command(cmd, &alter_table_hint);
     }
     #[cfg(test)]
-    let _ = trigger_state_change;
+    let _ = (trigger_state_change, trigger_capture_disabled);
     pg_sys::Datum::null()
 }
 
@@ -558,45 +639,83 @@ fn ensure_no_pending_retention_source_ddl(relation: pg_sys::Oid) -> Result<(), P
     Ok(())
 }
 
-fn is_trigger_state_change(fcinfo: pg_sys::FunctionCallInfo) -> bool {
+fn trigger_state_change(fcinfo: pg_sys::FunctionCallInfo) -> (bool, bool) {
     // SAFETY: The parse tree and command list belong to this event trigger invocation.
     unsafe {
         let Some(call) = fcinfo.as_ref() else {
-            return false;
+            return (false, false);
         };
         let Some(event) = (call.context as *const pg_sys::EventTriggerData).as_ref() else {
-            return false;
+            return (false, false);
         };
         let Some(node) = event.parsetree.as_ref() else {
-            return false;
+            return (false, false);
         };
         if node.type_ != pg_sys::NodeTag::T_AlterTableStmt {
-            return false;
+            return (false, false);
         }
         let stmt = &*(event.parsetree as *const pg_sys::AlterTableStmt);
+        let mut changed = false;
+        let mut disabled = false;
         for index in 0..pg_sys::list_length(stmt.cmds) {
             let Some(cmd) =
                 (pg_sys::list_nth(stmt.cmds, index) as *const pg_sys::AlterTableCmd).as_ref()
             else {
                 continue;
             };
-            if cmd.type_ == pg_sys::NodeTag::T_AlterTableCmd
-                && matches!(
-                    cmd.subtype,
+            if cmd.type_ == pg_sys::NodeTag::T_AlterTableCmd {
+                match cmd.subtype {
                     pg_sys::AlterTableType::AT_DisableTrig
-                        | pg_sys::AlterTableType::AT_DisableTrigAll
-                        | pg_sys::AlterTableType::AT_DisableTrigUser
-                        | pg_sys::AlterTableType::AT_EnableReplicaTrig
-                        | pg_sys::AlterTableType::AT_EnableTrig
-                        | pg_sys::AlterTableType::AT_EnableTrigAll
-                        | pg_sys::AlterTableType::AT_EnableTrigUser
-                )
-            {
-                return true;
+                    | pg_sys::AlterTableType::AT_DisableTrigAll
+                    | pg_sys::AlterTableType::AT_DisableTrigUser
+                    | pg_sys::AlterTableType::AT_EnableReplicaTrig => {
+                        changed = true;
+                        disabled = true;
+                    }
+                    pg_sys::AlterTableType::AT_EnableTrig
+                    | pg_sys::AlterTableType::AT_EnableTrigAll
+                    | pg_sys::AlterTableType::AT_EnableTrigUser => changed = true,
+                    _ => {}
+                }
             }
         }
+        (changed, disabled)
     }
-    false
+}
+
+#[cfg(not(test))]
+fn mark_capture_trigger_discontinuity(
+    relation: pg_sys::Oid,
+    trigger_was_dropped: bool,
+) -> Result<(), PgTrickleError> {
+    let mut sources = tracked_partition_ancestors(relation)?;
+    sources.push(relation);
+    sources.sort_unstable_by_key(|oid| oid.to_u32());
+    sources.dedup();
+    for source in sources {
+        if StDependency::effective_cdc_mode_for_source(source)?.as_deref() != Some("trigger")
+            || find_downstream_pgt_ids(source)?.is_empty()
+        {
+            continue;
+        }
+        let hypertable = crate::cdc::is_timescaledb_hypertable(source)?;
+        if !trigger_was_dropped {
+            let healthy = if hypertable {
+                crate::cdc::hypertable_capture_triggers_healthy(source)?
+            } else {
+                crate::cdc::source_capture_triggers_healthy(source)?
+            };
+            if healthy {
+                continue;
+            }
+        }
+        if hypertable {
+            crate::cdc::mark_hypertable_capture_discontinuity(source)?;
+        } else {
+            crate::cdc::mark_source_capture_discontinuity(source)?;
+        }
+    }
+    Ok(())
 }
 
 #[cfg(not(test))]
@@ -633,11 +752,99 @@ fn classify_alter_table(fcinfo: pg_sys::FunctionCallInfo) -> AlterTableHint {
         let Some(node) = event.parsetree.as_ref() else {
             return AlterTableHint::Other;
         };
+        // ALTER TABLE RENAME and SET SCHEMA have their own parse node types.
+        // They can change identifiers embedded in cached storage SQL.
+        if matches!(
+            node.type_,
+            pg_sys::NodeTag::T_RenameStmt | pg_sys::NodeTag::T_AlterObjectSchemaStmt
+        ) {
+            return AlterTableHint::StorageShapeChange;
+        }
         if node.type_ != pg_sys::NodeTag::T_AlterTableStmt {
             return AlterTableHint::Other;
         }
         let stmt = &*(event.parsetree as *const pg_sys::AlterTableStmt);
-        if pg_sys::list_length(stmt.cmds) != 1 {
+        // Inheritance topology needs every parent even when combined with other actions.
+        let ncmds = pg_sys::list_length(stmt.cmds);
+        let mut inheritance_changes = Vec::new();
+        let mut other_actions = false;
+        let mut storage_shape_change = false;
+        for i in 0..ncmds {
+            let cmd = pg_sys::list_nth(stmt.cmds, i) as *const pg_sys::AlterTableCmd;
+            let Some(cmd) = cmd.as_ref() else {
+                continue;
+            };
+            if cmd.type_ != pg_sys::NodeTag::T_AlterTableCmd {
+                continue;
+            }
+            match cmd.subtype {
+                pg_sys::AlterTableType::AT_AddInherit | pg_sys::AlterTableType::AT_DropInherit => {
+                    let Some(def) = cmd.def.as_ref() else {
+                        continue;
+                    };
+                    if def.type_ != pg_sys::NodeTag::T_RangeVar {
+                        continue;
+                    }
+                    let parent_oid = pg_sys::RangeVarGetRelidExtended(
+                        cmd.def as *mut pg_sys::RangeVar,
+                        pg_sys::AccessShareLock as pg_sys::LOCKMODE,
+                        0,
+                        None,
+                        std::ptr::null_mut(),
+                    );
+                    if parent_oid != pg_sys::InvalidOid {
+                        let parent = cmd.def as *mut pg_sys::RangeVar;
+                        if (*parent).schemaname.is_null() {
+                            // Keep the caller-resolved schema through the DDL-end hook.
+                            let previous_context =
+                                pg_sys::MemoryContextSwitchTo(pg_sys::TopTransactionContext);
+                            (*parent).schemaname =
+                                pg_sys::get_namespace_name(pg_sys::get_rel_namespace(parent_oid));
+                            pg_sys::MemoryContextSwitchTo(previous_context);
+                        }
+                        inheritance_changes.push(InheritanceChange {
+                            parent_oid,
+                            detached: cmd.subtype == pg_sys::AlterTableType::AT_DropInherit,
+                        });
+                    }
+                }
+                pg_sys::AlterTableType::AT_AddColumn
+                | pg_sys::AlterTableType::AT_DropColumn
+                | pg_sys::AlterTableType::AT_AlterColumnType => {
+                    storage_shape_change = true;
+                    other_actions = true;
+                }
+                _ => other_actions = true,
+            }
+        }
+        if !inheritance_changes.is_empty() {
+            let table_oid = pg_sys::RangeVarGetRelidExtended(
+                stmt.relation,
+                pg_sys::AccessShareLock as pg_sys::LOCKMODE,
+                if stmt.missing_ok {
+                    pg_sys::RVROption::RVR_MISSING_OK as _
+                } else {
+                    0
+                },
+                None,
+                std::ptr::null_mut(),
+            );
+            if table_oid != pg_sys::InvalidOid && (*stmt.relation).schemaname.is_null() {
+                let previous_context = pg_sys::MemoryContextSwitchTo(pg_sys::TopTransactionContext);
+                (*stmt.relation).schemaname =
+                    pg_sys::get_namespace_name(pg_sys::get_rel_namespace(table_oid));
+                pg_sys::MemoryContextSwitchTo(previous_context);
+            }
+            return AlterTableHint::InheritanceChange {
+                table_oid,
+                changes: inheritance_changes,
+                other_actions,
+            };
+        }
+        if storage_shape_change {
+            return AlterTableHint::StorageShapeChange;
+        }
+        if ncmds != 1 {
             return AlterTableHint::Other;
         }
         let cmd = pg_sys::list_nth(stmt.cmds, 0) as *const pg_sys::AlterTableCmd;
@@ -720,16 +927,29 @@ fn pg_string(value: *const std::ffi::c_char) -> Option<String> {
 #[derive(Debug, Clone)]
 enum AlterTableHint {
     Other,
+    // Output column layout, type, typmod, or storage identifier changes.
+    StorageShapeChange,
     OwnerOnly,
     ReplicaIdentityFull,
     AttachPartition {
         schema: Option<String>,
         relation: String,
     },
+    InheritanceChange {
+        table_oid: pg_sys::Oid,
+        changes: Vec<InheritanceChange>,
+        other_actions: bool,
+    },
     DetachPartition,
     // The first phase of CONCURRENTLY can commit before the detach finishes.
     // Do not reinitialize from an intermediate parent snapshot.
     DetachPartitionConcurrent,
+}
+
+#[derive(Debug, Clone)]
+struct InheritanceChange {
+    parent_oid: pg_sys::Oid,
+    detached: bool,
 }
 
 /// A single DDL command extracted from `pg_event_trigger_ddl_commands()`.
@@ -897,6 +1117,46 @@ fn handle_ddl_command(cmd: &DdlCommand, alter_table_hint: &AlterTableHint) {
     match cmd.kind {
         DdlCommandKind::AlterTable => {
             let identity = cmd.object_identity.as_deref().unwrap_or("unknown");
+            if let AlterTableHint::InheritanceChange {
+                changes,
+                other_actions,
+                ..
+            } = alter_table_hint
+            {
+                let mut affected = std::collections::HashMap::new();
+                for change in changes {
+                    let mut sources = vec![change.parent_oid];
+                    sources.extend(
+                        tracked_partition_ancestors(change.parent_oid).unwrap_or_else(|e| {
+                            pgrx::error!(
+                                "pg_trickle: cannot inspect partition ancestors of {}: {}",
+                                identity,
+                                e
+                            )
+                        }),
+                    );
+                    for source in sources {
+                        *affected.entry(source).or_insert(false) |= change.detached;
+                    }
+                }
+                let mut affected: Vec<_> = affected.into_iter().collect();
+                affected.sort_unstable_by_key(|(source, _)| source.to_u32());
+                for (source, detached) in affected {
+                    let source_hint = AlterTableHint::InheritanceChange {
+                        table_oid: cmd.objid,
+                        changes: vec![InheritanceChange {
+                            parent_oid: source,
+                            detached,
+                        }],
+                        other_actions: false,
+                    };
+                    handle_alter_table(source, cmd.objid, identity, &source_hint);
+                }
+                if *other_actions {
+                    handle_alter_table(cmd.objid, cmd.objid, identity, &AlterTableHint::Other);
+                }
+                return;
+            }
             let ancestors = if matches!(
                 alter_table_hint,
                 AlterTableHint::AttachPartition { .. }
@@ -1484,6 +1744,22 @@ fn handle_alter_table(
     identity: &str,
     alter_table_hint: &AlterTableHint,
 ) {
+    // Invalidate storage templates only for DDL that can change their
+    // column layout, types, typmods or identifiers. Benign ALTER TABLE
+    // operations (including refresh-internal trigger toggles) must not
+    // evict warm templates or advance the cluster-wide cache generation.
+    #[cfg(not(test))]
+    if matches!(alter_table_hint, AlterTableHint::StorageShapeChange)
+        && let Ok(Some(pgt_id)) = Spi::get_one_with_args::<i64>(
+            "SELECT pgt_id FROM pgtrickle.pgt_stream_tables WHERE pgt_relid = $1",
+            &[objid.into()],
+        )
+    {
+        crate::template_cache::invalidate(pgt_id);
+        crate::refresh::invalidate_merge_cache(pgt_id);
+        shmem::bump_cache_generation();
+    }
+
     // Check if this OID is an upstream source of any ST.
     // Fail closed when relevance cannot be determined: allowing the DDL could
     // leave a tracked source's CDC and downstream stream tables inconsistent.
@@ -1640,17 +1916,21 @@ fn handle_alter_table(
             continue;
         }
 
-        let kind = match detect_schema_change_kind(objid, *pgt_id) {
-            Ok(k) => k,
-            Err(e) => {
-                // On error, fall back to conservative reinit.
-                pgrx::debug1!(
-                    "pg_trickle_ddl_tracker: schema change detection failed for ST {}: {}, \
-                     falling back to reinit",
-                    pgt_id,
-                    e,
-                );
-                SchemaChangeKind::ColumnChange
+        let kind = if matches!(alter_table_hint, AlterTableHint::InheritanceChange { .. }) {
+            SchemaChangeKind::PartitionChange
+        } else {
+            match detect_schema_change_kind(objid, *pgt_id) {
+                Ok(k) => k,
+                Err(e) => {
+                    // On error, fall back to conservative reinit.
+                    pgrx::debug1!(
+                        "pg_trickle_ddl_tracker: schema change detection failed for ST {}: {}, \
+                         falling back to reinit",
+                        pgt_id,
+                        e,
+                    );
+                    SchemaChangeKind::ColumnChange
+                }
             }
         };
 
@@ -1690,6 +1970,24 @@ fn handle_alter_table(
                             e,
                         );
                     }
+                    continue;
+                }
+                // ADD COLUMN changes every keyless identity, including the
+                // identities of unchanged live rows. Keep complete capture,
+                // but never consume deltas across that descriptor boundary.
+                if cdc::resolve_pk_columns(objid)
+                    .unwrap_or_else(|e| {
+                        pgrx::error!("cannot verify CDC identity for {}: {}", identity, e)
+                    })
+                    .is_empty()
+                {
+                    let cs = config::pg_trickle_change_buffer_schema();
+                    invalidate_keyless_consumers(objid)
+                        .and_then(|_| cdc::alter_change_buffer_add_columns(objid, &cs, *pgt_id))
+                        .unwrap_or_else(|e| {
+                            pgrx::error!("cannot rebuild keyless capture for {}: {}", identity, e)
+                        });
+                    reinit_pgt_ids.push(*pgt_id);
                     continue;
                 }
                 // Task 3.5: Only new columns were added — extend the change buffer
@@ -1761,6 +2059,38 @@ fn handle_alter_table(
                 suspended_pgt_ids.push(*pgt_id);
             }
             SchemaChangeKind::PartitionChange => {
+                if matches!(alter_table_hint, AlterTableHint::InheritanceChange { changes, .. } if changes.iter().any(|change| change.detached))
+                {
+                    let mut removed_oids: Vec<pg_sys::Oid> =
+                        crate::catalog::query_partition_descendant_oids(partition_parent)
+                            .unwrap_or_else(|e| {
+                                pgrx::error!(
+                                    "pg_trickle: cannot inspect detached descendants of {}: {}",
+                                    identity,
+                                    e
+                                )
+                            })
+                            .into_iter()
+                            .map(|oid| {
+                                pg_sys::Oid::from(u32::try_from(oid).unwrap_or_else(|_| {
+                                    pgrx::error!(
+                                        "pg_trickle: invalid detached descendant OID {} for {}",
+                                        oid,
+                                        identity
+                                    )
+                                }))
+                            })
+                            .collect();
+                    removed_oids.push(partition_parent);
+                    crate::cdc::cleanup_detached_child_triggers(objid, &removed_oids)
+                        .unwrap_or_else(|e| {
+                            pgrx::error!(
+                                "pg_trickle: cannot clean detached child capture for {}: {}",
+                                identity,
+                                e
+                            )
+                        });
+                }
                 if matches!(alter_table_hint, AlterTableHint::DetachPartition)
                     && crate::dvm::retention::finish_prepared_retained_detach(*pgt_id, objid, None)
                         .unwrap_or_else(|e| {
@@ -1805,6 +2135,15 @@ fn handle_alter_table(
                 if immediate
                     || matches!(alter_table_hint, AlterTableHint::DetachPartitionConcurrent)
                 {
+                    if immediate {
+                        StreamTableMeta::mark_for_reinitialize(*pgt_id).unwrap_or_else(|e| {
+                            pgrx::error!(
+                                "pg_trickle: cannot mark stream table {} for topology recovery: {}",
+                                pgt_id,
+                                e,
+                            )
+                        });
+                    }
                     suspend_for_source_ddl(*pgt_id, AlterReasonCode::DependencyAmbiguous, identity);
                     suspended_pgt_ids.push(*pgt_id);
                 } else {
@@ -2361,6 +2700,12 @@ fn pg_trickle_on_sql_drop() {
                 &[schema.as_str().into(), table.as_str().into()],
             ).unwrap_or_else(|e| pgrx::error!("pg_trickle: cannot resolve dropped trigger relation: {}", e));
             if let Some(relation) = relation {
+                if trigger.starts_with("pg_trickle_cdc_") {
+                    // The trigger can be recreated before refresh, hiding writes made while it was absent.
+                    mark_capture_trigger_discontinuity(relation, true).unwrap_or_else(|e| {
+                        pgrx::error!("pg_trickle: cannot fence dropped CDC: {}", e)
+                    });
+                }
                 validate_retention_trigger_state(relation).unwrap_or_else(|e| {
                     pgrx::error!("pg_trickle: cannot drop retention capture: {}", e)
                 });
@@ -2862,6 +3207,18 @@ fn handle_dropped_function(obj: &DroppedObject) {
 
 // ── Dependency queries ─────────────────────────────────────────────────────
 
+/// A new keyless generation cannot consume pending images of the old one.
+pub(crate) fn invalidate_keyless_consumers(source: pg_sys::Oid) -> Result<(), PgTrickleError> {
+    let roots = find_downstream_pgt_ids(source)?;
+    let descendants = find_transitive_downstream_sts(&roots)?;
+    for id in roots.into_iter().chain(descendants) {
+        StreamTableMeta::mark_for_reinitialize(id)?;
+        crate::template_cache::invalidate(id);
+    }
+    shmem::bump_cache_generation();
+    Ok(())
+}
+
 /// Find ST IDs that directly depend on a given base or foreign-table source OID.
 ///
 /// Stream-table dependencies are handled separately by DAG/SCC logic. They
@@ -2890,18 +3247,39 @@ fn find_downstream_pgt_ids(source_oid: pg_sys::Oid) -> Result<Vec<i64>, PgTrickl
     })
 }
 
-/// Find ST IDs that directly depend on a given view OID.
+/// Find ST IDs that depend on a given view OID directly or through outer views.
 ///
 /// Used when a view is altered or dropped: views are recorded as
 /// `source_type = 'VIEW'` in `pgt_dependencies` and are not covered by
-/// the CDC-focused `find_downstream_pgt_ids`.
+/// the CDC-focused `find_downstream_pgt_ids`. Walking `pg_depend` / `pg_rewrite`
+/// transitively also catches outer views that reference `view_oid` in
+/// pre-existing catalogs or un-inlined subqueries.
 fn find_view_downstream_pgt_ids(view_oid: pg_sys::Oid) -> Result<Vec<i64>, PgTrickleError> {
     Spi::connect(|client| {
         let table = client
             .select(
-                "SELECT pgt_id FROM pgtrickle.pgt_dependencies \
-                 WHERE source_relid = $1 \
-                   AND source_type = 'VIEW'",
+                "WITH RECURSIVE upstream_views(view_oid) AS (
+                     SELECT $1::oid
+                     UNION
+                     SELECT rw.ev_class
+                     FROM upstream_views uv
+                     JOIN pg_catalog.pg_depend d
+                       ON d.refclassid = 'pg_catalog.pg_class'::regclass
+                      AND d.refobjid = uv.view_oid
+                      AND d.classid = 'pg_catalog.pg_rewrite'::regclass
+                     JOIN pg_catalog.pg_rewrite rw
+                       ON rw.oid = d.objid
+                      AND rw.ev_class <> uv.view_oid
+                      AND rw.ev_type = '1'
+                     JOIN pg_catalog.pg_class c
+                       ON c.oid = rw.ev_class
+                      AND c.relkind = 'v'
+                 )
+                 SELECT DISTINCT dep.pgt_id
+                 FROM pgtrickle.pgt_dependencies dep
+                 JOIN upstream_views uv ON uv.view_oid = dep.source_relid
+                 WHERE dep.source_type = 'VIEW'
+                 ORDER BY dep.pgt_id",
                 None,
                 &[view_oid.into()],
             )

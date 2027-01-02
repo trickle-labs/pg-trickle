@@ -106,10 +106,13 @@ start_shared_full_e2e_container() {
     local cid
     cid="$(docker "${docker_args[@]}")"
     docker start "$cid" >/dev/null
+    local port
+    port="$(docker inspect --format='{{(index (index .NetworkSettings.Ports "5432/tcp") 0).HostPort}}' "$cid")"
 
     local i=0
     until docker logs "$cid" 2>&1 | grep -F 'PostgreSQL init process complete; ready for start up.' >/dev/null \
-        && docker exec "$cid" psql -U postgres -d postgres -Atqc 'SELECT 1' >/dev/null 2>&1; do
+        && docker exec "$cid" psql -U postgres -d postgres -Atqc 'SELECT 1' >/dev/null 2>&1 \
+        && pg_isready -q -h 127.0.0.1 -p "$port" -U postgres -d postgres; do
         i=$((i + 1))
         if [[ $i -gt 120 ]]; then
             echo "ERROR: shared full-E2E container failed to become ready" >&2
@@ -143,8 +146,6 @@ start_shared_full_e2e_container() {
             --output "${PGT_RELEASE_ATTESTATION_PATH}"
     fi
 
-    local port
-    port="$(docker inspect --format='{{(index (index .NetworkSettings.Ports "5432/tcp") 0).HostPort}}' "$cid")"
     export PGT_FULL_E2E_PORT="$port"
     export PGT_FULL_E2E_CONTAINER_ID="$cid"
     export PGT_FULL_E2E_TEMPLATE_DB="$template_db"
@@ -158,10 +159,35 @@ if [[ "$use_shared_container" == true && -z "${PGT_FULL_E2E_PORT:-}" ]]; then
 fi
 
 if [[ "${PGT_RELEASE_MACHINE_FORMAT:-0}" == "1" ]]; then
-    NEXTEST_EXPERIMENTAL_LIBTEST_JSON=1 cargo nextest run "$@" \
-        --message-format libtest-json-plus \
-        --no-fail-fast \
-        --retries "${PGT_RELEASE_NEXTEST_RETRIES:-2}"
+    machine_args=(--message-format libtest-json-plus)
+    nextest_args=()
+    test_args=()
+    has_retries=false
+    has_no_fail_fast=false
+    after_separator=false
+    for arg in "$@"; do
+        if [[ "$after_separator" == true ]]; then
+            test_args+=("$arg")
+            continue
+        fi
+        case "$arg" in
+            --) after_separator=true; test_args+=("$arg"); continue ;;
+            --retries|--retries=*) has_retries=true ;;
+            --no-fail-fast|--nff) has_no_fail_fast=true ;;
+            --fail-fast|--ff|--max-fail|--max-fail=*|--message-format|--message-format=*)
+                echo "ERROR: $arg conflicts with machine-format execution" >&2
+                exit 2 ;;
+        esac
+        nextest_args+=("$arg")
+    done
+    if [[ "$has_no_fail_fast" != true ]]; then
+        machine_args+=(--no-fail-fast)
+    fi
+    if [[ "$has_retries" != true ]]; then
+        machine_args+=(--retries "${PGT_RELEASE_NEXTEST_RETRIES:-2}")
+    fi
+    NEXTEST_EXPERIMENTAL_LIBTEST_JSON=1 cargo nextest run "${nextest_args[@]}" \
+        "${machine_args[@]}" ${test_args[@]+"${test_args[@]}"}
 elif [[ "${PGT_DISABLE_NEXTEST:-0}" == "1" ]]; then
     cargo_test_args=(--nocapture)
     if [[ -n "${PGT_RELEASE_ATTESTATION_PATH:-}" ]]; then

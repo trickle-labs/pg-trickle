@@ -191,11 +191,22 @@ def check_contract() -> None:
     cdc = (runner.ROOT / "src/cdc/mod.rs").read_text()
     if cdc.count("crate::cdc_elision::can_compact_history(") != 2:
         raise ValueError("base and stream-table compaction must use the checked barrier decision")
-    if cdc.count("crate::cdc_elision::compaction_prune_sql(") != 2:
-        raise ValueError("base and stream-table compaction must use the checked prune decision")
-    if cdc.count("ROW_NUMBER() OVER (PARTITION BY __pgt_row_id ORDER BY change_id)") != 2 or \
-            cdc.count("ROW_NUMBER() OVER (PARTITION BY __pgt_row_id ORDER BY change_id DESC)") != 2:
-        raise ValueError("base and stream-table compaction must rank independently by row identity")
+    compact = cdc.split("fn build_compact_sql(", 1)[1].split("// Compaction uses", 1)[0]
+    for base in ("true", "false"):
+        if f"build_compact_sql(&table,prev_lsn,new_lsn,&compact_payload(&table)?,{base})" not in "".join(cdc.split()):
+            raise ValueError("both compactors must use the shared image certificate")
+    for clause in (
+        "crate::cdc_elision::compaction_prune_sql(",
+        "ROW_NUMBER() OVER (PARTITION BY __pgt_row_id ORDER BY change_id)",
+        "ROW_NUMBER() OVER (PARTITION BY __pgt_row_id ORDER BY change_id DESC)",
+        "ROW({payload}) USING OPERATOR(pg_catalog.*<)",
+        'crate::cdc_elision::image_event_weight_sql("action")',
+        "SUM({weight}) OVER (PARTITION BY __pgt_row_id,image_rank)",
+        "FROM ranked WHERE {prune}", "WHERE balance=0",
+        "DELETE FROM {table} WHERE change_id IN (SELECT change_id FROM removable)",
+    ):
+        if clause not in compact:
+            raise ValueError(f"missing signed compaction obligation: {clause}")
     if "COMPACTION_PRUNE_PREDICATE" in cdc:
         raise ValueError("compaction SQL must not bypass the checked prune adapter")
     scheduler_watermark = (runner.ROOT / "src/scheduler/watermark.rs").read_text()

@@ -182,12 +182,6 @@ async fn test_v08714_live_metamorphic_families() {
         db.create_st(&st_b, query_b, "1h", "DIFFERENTIAL").await;
         db.refresh_st(&st_a).await;
         db.refresh_st(&st_b).await;
-        e2e::oracle::assert_effective_refresh_mode(&db, &st_a, "DIFFERENTIAL")
-            .await
-            .unwrap_or_else(|failure| panic!("{family}: {failure:?}"));
-        e2e::oracle::assert_effective_refresh_mode(&db, &st_b, "DIFFERENTIAL")
-            .await
-            .unwrap_or_else(|failure| panic!("{family}: {failure:?}"));
         db.execute(&format!(
             "UPDATE {source_a} SET value = value + 5 WHERE id = 1"
         ))
@@ -209,6 +203,12 @@ async fn test_v08714_live_metamorphic_families() {
         dvm_fuzz::refresh_changed_differential(&db, &st_b)
             .await
             .unwrap_or_else(|failure| panic!("{family}: {failure}"));
+        e2e::oracle::assert_effective_refresh_mode(&db, &st_a, "DIFFERENTIAL")
+            .await
+            .unwrap_or_else(|failure| panic!("{family}: {failure:?}"));
+        e2e::oracle::assert_effective_refresh_mode(&db, &st_b, "DIFFERENTIAL")
+            .await
+            .unwrap_or_else(|failure| panic!("{family}: {failure:?}"));
         e2e::oracle::assert_st_query_exact(&db, &st_a, query_a, family).await;
         e2e::oracle::assert_st_query_exact(&db, &st_b, query_b, family).await;
         e2e::oracle::compare_sts(&db, &st_a, &st_b)

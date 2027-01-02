@@ -7,6 +7,9 @@ edition = "2024"
 # Keep fuzz crate out of the parent workspace
 [workspace]
 
+[patch.crates-io]
+pgrx-pg-sys = { path = "../vendor/pgrx-pg-sys" }
+
 [package.metadata]
 cargo-fuzz = true
 

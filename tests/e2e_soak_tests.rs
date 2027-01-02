@@ -11,12 +11,12 @@
 //! Run manually or via CI:
 //!
 //! ```bash
-//! just test-soak          # Default: 10 minutes (configurable via SOAK_DURATION_SECS)
+//! just test-soak          # Default: 1 hour (pass a duration in hours)
 //! just test-soak-short    # Quick: 2 minutes
 //! ```
 //!
 //! Environment variables:
-//!   SOAK_DURATION_SECS  — Total soak duration in seconds (default: 600 = 10 min)
+//!   SOAK_DURATION_SECS  — Positive duration in seconds (direct runner default: 600)
 //!   SOAK_CYCLE_MS       — Milliseconds between DML batches (default: 500)
 //!   SOAK_BATCH_SIZE     — Rows per INSERT/UPDATE/DELETE batch (default: 50)
 //!   SOAK_NUM_SOURCES    — Number of source tables (default: 5)
@@ -30,32 +30,25 @@ use std::time::{Duration, Instant};
 
 // ── Configuration ──────────────────────────────────────────────────────
 
-fn soak_duration_secs() -> u64 {
-    std::env::var("SOAK_DURATION_SECS")
-        .ok()
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(600)
+fn soak_setting<T: std::str::FromStr>(name: &str, default: T) -> T {
+    match std::env::var(name) {
+        Err(std::env::VarError::NotPresent) => default,
+        Err(e) => panic!("invalid {name}: {e}"),
+        Ok(raw) => raw
+            .parse()
+            .unwrap_or_else(|_| panic!("invalid {name}: {raw:?}")),
+    }
 }
 
-fn cycle_delay_ms() -> u64 {
-    std::env::var("SOAK_CYCLE_MS")
-        .ok()
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(500)
+fn soak_duration(seconds: u64) -> Duration {
+    assert!(seconds > 0, "SOAK_DURATION_SECS must be positive");
+    Duration::from_secs(seconds)
 }
 
-fn batch_size() -> usize {
-    std::env::var("SOAK_BATCH_SIZE")
-        .ok()
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(50)
-}
-
-fn num_sources() -> usize {
-    std::env::var("SOAK_NUM_SOURCES")
-        .ok()
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(5)
+#[test]
+#[should_panic(expected = "SOAK_DURATION_SECS must be positive")]
+fn test_soak_rejects_zero_duration() {
+    soak_duration(0);
 }
 
 // ── Schema Setup ───────────────────────────────────────────────────────
@@ -172,12 +165,8 @@ async fn create_stream_tables(db: &E2eDb, n: usize) {
 async fn apply_dml_batch(db: &E2eDb, source_idx: usize, batch: usize, cycle: u64) {
     let table = format!("source_{source_idx}");
 
-    // INSERT batch — labels include cycle number to ensure uniqueness.
-    // Without this, repeated 'batch_{batch}_N' labels across cycles create
-    // duplicate (category, label) pairs in source tables.  For soak_join
-    // (which projects label but not s2.id), duplicate output rows share the
-    // same __pgt_row_id, violating the UNIQUE constraint and causing
-    // monotonic row-count drift during differential refresh.
+    // Keep the historical soak workload stable. The bounded JOIN test
+    // separately exercises repeated labels and duplicate NULLs.
     db.execute(&format!(
         "INSERT INTO {table} (category, value, label)
          SELECT (random() * 10)::int,
@@ -256,21 +245,23 @@ async fn check_no_error_states(db: &E2eDb) -> Result<(), String> {
     Ok(())
 }
 
-/// Check that the background worker is running (not crashed).
-async fn check_worker_alive(db: &E2eDb) -> Result<(), String> {
-    let alive: bool = db
-        .query_scalar(
-            "SELECT EXISTS (
-                SELECT 1 FROM pg_stat_activity
-                WHERE backend_type = 'pg_trickle scheduler'
-            )",
-        )
-        .await;
+async fn scheduler_pid(db: &E2eDb) -> Option<i32> {
+    db.query_scalar_opt(
+        "SELECT pid FROM pg_stat_activity
+         WHERE backend_type = 'pg_trickle scheduler' AND datname = current_database()",
+    )
+    .await
+}
 
-    if !alive {
-        return Err("pg_trickle scheduler background worker not found in pg_stat_activity".into());
+/// A replacement worker must not hide a crash between checkpoints.
+async fn check_worker_alive(db: &E2eDb, expected: i32) -> Result<(), String> {
+    match scheduler_pid(db).await {
+        Some(pid) if pid == expected => Ok(()),
+        Some(pid) => Err(format!(
+            "database scheduler changed from PID {expected} to {pid}"
+        )),
+        None => Err(format!("database scheduler PID {expected} disappeared")),
     }
-    Ok(())
 }
 
 const RSS_GROWTH_LIMIT_PCT: i64 = 20;
@@ -322,6 +313,10 @@ async fn get_rss_sample(conn: &mut sqlx::PgConnection) -> Result<RssSample, Stri
 
     let rss_kb =
         parse_rss_kb(&status).map_err(|e| format!("PostgreSQL backend PID {backend_pid}: {e}"))?;
+    // Shared buffer pages also count toward the unchanged total RSS limit.
+    for line in status.lines().filter(|line| line.starts_with("Rss")) {
+        println!("  PID {backend_pid} {line}");
+    }
     Ok(RssSample {
         backend_pid,
         rss_kb,
@@ -502,15 +497,28 @@ async fn run_final_correctness(db: &E2eDb, active_sts: &[&str], failures: &mut V
     run_correctness_checkpoint(db, active_sts, "final", failures, false).await;
 }
 
+async fn refresh_on_measured_backend(
+    conn: &mut sqlx::PgConnection,
+    st: &str,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        "SELECT pgtrickle.refresh_stream_table('{st}')"
+    )))
+    .execute(conn)
+    .await?;
+    Ok(())
+}
+
 // ── Main Soak Test ─────────────────────────────────────────────────────
 
 #[tokio::test]
 #[ignore]
 async fn test_soak_stability() {
-    let duration = Duration::from_secs(soak_duration_secs());
-    let cycle_delay = Duration::from_millis(cycle_delay_ms());
-    let batch = batch_size();
-    let n_sources = num_sources();
+    let duration = soak_duration(soak_setting("SOAK_DURATION_SECS", 600));
+    let cycle_delay = Duration::from_millis(soak_setting("SOAK_CYCLE_MS", 500));
+    let batch = soak_setting("SOAK_BATCH_SIZE", 50);
+    let n_sources = soak_setting("SOAK_NUM_SOURCES", 5);
+    assert!(batch > 0, "SOAK_BATCH_SIZE must be positive");
     assert!(
         (1..=5).contains(&n_sources),
         "SOAK_NUM_SOURCES must be between 1 and 5"
@@ -562,17 +570,19 @@ async fn test_soak_stability() {
         .await
         .expect("Failed to reserve PostgreSQL backend for RSS measurements");
 
-    // Measure growth after warming the same backend through every refresh
-    // operator. The source set stays bounded during the measurement window,
-    // avoiding expected RSS high-water growth from ever-larger join results.
-    apply_dml_batch(&db, 1, batch, 0).await;
-    for st in &active_sts {
-        sqlx::query(sqlx::AssertSqlSafe(format!(
-            "SELECT pgtrickle.refresh_stream_table('{st}')"
-        )))
-        .execute(&mut *rss_conn)
-        .await
-        .unwrap_or_else(|e| panic!("Failed to warm backend refresh for {st}: {e}"));
+    // Warm every source and stream table through multiple non-empty
+    // differential refreshes so Postgres LocalBufferContext (up to
+    // temp_buffers) and catalog/plan caches settle before baseline capture.
+    for warmup_round in 0..15u64 {
+        let warmup_cycle = 9_000_000_000_000_000_000u64 + warmup_round;
+        for source_idx in 1..=n_sources {
+            apply_dml_batch(&db, source_idx, batch, warmup_cycle).await;
+        }
+        for st in &active_sts {
+            refresh_on_measured_backend(&mut rss_conn, st)
+                .await
+                .unwrap_or_else(|e| panic!("Failed to warm backend refresh for {st}: {e}"));
+        }
     }
 
     let initial_rss = get_rss_sample(&mut rss_conn)
@@ -582,6 +592,13 @@ async fn test_soak_stability() {
         "  Initial RSS (PostgreSQL backend PID {}): {} kB",
         initial_rss.backend_pid, initial_rss.rss_kb
     );
+    assert!(
+        db.wait_for_scheduler(Duration::from_secs(30)).await,
+        "no scheduler for the soak database"
+    );
+    let worker_pid = scheduler_pid(&db)
+        .await
+        .expect("scheduler disappeared at startup");
 
     // ── Soak Loop ──────────────────────────────────────────────────────
     let start = Instant::now();
@@ -608,25 +625,13 @@ async fn test_soak_stability() {
 
         // Manual refresh on the measured backend, so its RSS reflects
         // actual extension work (rather than an idle, pinned session).
-        // Retry once on transient deadlock before recording a failure.
+        // Preserve the first error even if a later cycle recovers.
         let st_idx = (cycle as usize - 1) % active_sts.len();
         let st = active_sts[st_idx];
-        let refresh_sql = format!("SELECT pgtrickle.refresh_stream_table('{st}')");
-        let refresh_result = {
-            let r = sqlx::query(sqlx::AssertSqlSafe(refresh_sql.clone()))
-                .execute(&mut *rss_conn)
-                .await;
-            if r.is_err() {
-                tokio::time::sleep(tokio::time::Duration::from_millis(250)).await;
-                sqlx::query(sqlx::AssertSqlSafe(refresh_sql))
-                    .execute(&mut *rss_conn)
-                    .await
-            } else {
-                r
-            }
-        };
-        if let Err(e) = refresh_result {
-            health_check_failures.push(format!("Cycle {cycle}: refresh failed for {st}: {e}"));
+        if let Err(e) = refresh_on_measured_backend(&mut rss_conn, st).await {
+            let failure = format!("Cycle {cycle}: refresh failed for {st}: {e}");
+            eprintln!("{failure}");
+            health_check_failures.push(failure);
         } else {
             total_refreshes += 1;
         }
@@ -645,11 +650,11 @@ async fn test_soak_stability() {
             }
 
             // Check worker alive
-            if let Err(e) = check_worker_alive(&db).await {
+            if let Err(e) = check_worker_alive(&db, worker_pid).await {
                 println!("FAIL — {e}");
                 health_check_failures.push(format!("[{elapsed}s] {e}"));
             } else {
-                print!("worker OK");
+                println!("worker OK");
             }
 
             // RSS diagnostics are always taken from the reserved backend.
@@ -662,7 +667,7 @@ async fn test_soak_stability() {
             let growth_pct = rss_growth_percent(initial_rss, rss)
                 .unwrap_or_else(|e| panic!("[{elapsed}s] RSS measurement unqualified: {e}"));
             print!(
-                ", RSS backend PID {}: {} kB (growth={growth_pct:+.1}%)",
+                "  RSS backend PID {}: {} kB (growth={growth_pct:+.1}%)",
                 rss.backend_pid, rss.rss_kb
             );
 
@@ -734,7 +739,7 @@ async fn test_soak_stability() {
     if let Err(e) = check_no_error_states(&db).await {
         health_check_failures.push(format!("[final] {e}"));
     }
-    if let Err(e) = check_worker_alive(&db).await {
+    if let Err(e) = check_worker_alive(&db, worker_pid).await {
         health_check_failures.push(format!("[final] {e}"));
     }
 
@@ -890,15 +895,20 @@ async fn corrupt_one_public_join_row(db: &E2eDb) {
 async fn test_soak_join_dml_completes_nonempty_differential_and_matches_exactly() {
     let db = E2eDb::new().await.with_extension().await;
     setup_bounded_join(&db).await;
-    db.execute("INSERT INTO source_1 VALUES (3, 1, 30)").await;
-    let witness = verify_correctness(&db, "soak_join")
-        .await
-        .expect("healthy JOIN must match after DML");
-    assert_eq!(witness.action, "DIFFERENTIAL");
-    assert!(
-        witness.affected_rows > 0,
-        "a completed, nonempty differential refresh is required: {witness:?}"
-    );
+    // The projection omits source_2.id. Removing one copy must preserve its twin.
+    for sql in [
+        "INSERT INTO source_1 VALUES (3, 1, 30)",
+        "INSERT INTO source_2 VALUES (4, 1, 'a'), (5, 1, NULL), (6, 1, NULL)",
+        "DELETE FROM source_2 WHERE id IN (1, 5)",
+        "UPDATE source_2 SET category = 2 WHERE id = 6",
+    ] {
+        db.execute(sql).await;
+        let witness = verify_correctness(&db, "soak_join")
+            .await
+            .unwrap_or_else(|e| panic!("{sql}: {e}"));
+        assert_eq!(witness.action, "DIFFERENTIAL", "{sql}");
+        assert!(witness.affected_rows > 0, "{sql}: {witness:?}");
+    }
 }
 
 #[tokio::test]
@@ -912,6 +922,58 @@ async fn test_soak_periodic_checkpoint_reports_join_row_drift() {
     assert!(failures[0].contains("CORRECTNESS VIOLATION for soak_join"));
     assert!(failures[0].contains("Extra rows in ST"));
     assert!(failures[0].contains("Missing rows from ST"));
+}
+
+#[tokio::test]
+async fn test_soak_worker_check_rejects_other_database_scheduler() {
+    let db = E2eDb::new().await.with_extension().await;
+    assert!(db.wait_for_scheduler(Duration::from_secs(30)).await);
+    let pid = scheduler_pid(&db).await.unwrap();
+    check_worker_alive(&db, pid).await.unwrap();
+    assert!(check_worker_alive(&db, pid + 1).await.is_err());
+    e2e::disable_scheduler(&db).await;
+    assert!(
+        db.wait_for_condition(
+            "only other databases have schedulers",
+            "SELECT count(*) > 0 AND bool_and(datname <> current_database())
+             FROM pg_stat_activity WHERE backend_type = 'pg_trickle scheduler'",
+            Duration::from_secs(15),
+            Duration::from_millis(100),
+        )
+        .await
+    );
+    check_worker_alive(&db, pid)
+        .await
+        .expect_err("another database cannot certify this scheduler");
+}
+
+#[tokio::test]
+async fn test_soak_measured_backend_reports_first_refresh_error() {
+    let db = E2eDb::new().await.with_extension().await;
+    setup_bounded_join(&db).await;
+    // Sequence increments survive rollback. Only the first refresh fails.
+    db.execute_seq(&[
+        "CREATE SEQUENCE public.soak_attempt",
+        "CREATE FUNCTION public.soak_fail_once() RETURNS trigger LANGUAGE plpgsql AS $$
+         BEGIN
+             IF nextval('public.soak_attempt') = 1 THEN
+                 RAISE EXCEPTION 'first soak attempt';
+             END IF;
+             RETURN NEW;
+         END $$",
+        "CREATE TRIGGER soak_fail_once AFTER INSERT ON public.soak_join
+         FOR EACH ROW EXECUTE FUNCTION public.soak_fail_once()",
+        "INSERT INTO source_1 VALUES (3, 2, 30)",
+    ])
+    .await;
+    let mut conn = db.pool.acquire().await.unwrap();
+    let err = refresh_on_measured_backend(&mut conn, "soak_join")
+        .await
+        .expect_err("a successful retry must not erase a refresh error");
+    assert!(err.to_string().contains("first soak attempt"), "{err}");
+    let witness = verify_correctness(&db, "soak_join").await.unwrap();
+    assert_eq!(witness.action, "DIFFERENTIAL");
+    assert_eq!(witness.affected_rows, 1);
 }
 
 #[tokio::test]

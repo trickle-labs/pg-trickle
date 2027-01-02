@@ -94,7 +94,7 @@ When a defining query joins multiple source tables:
 | `JSON_AGG(x)` | ❌ No | Order-dependent; use FULL mode |
 | `PERCENTILE_CONT(f) WITHIN GROUP (ORDER BY x)` | ❌ No | Requires global sort |
 | `MODE()` | ❌ No | Requires global frequency computation |
-| Custom user-defined aggregates | ⚠️ Maybe | Supported if the aggregate provides `sfunc` + `finalfunc` that pg_trickle can decompose; marked `STRICT` aggregates are rejected |
+| Custom user-defined aggregates | ⚠️ Conditional | Eligible calls use group rescans. TimescaleDB `histogram` requires a matching column `IS NOT NULL` filter. See [time-series SQL qualification](integrations/timescaledb-compatibility.md#time-series-sql-qualification-1665). |
 
 ---
 
@@ -106,6 +106,7 @@ When a defining query joins multiple source tables:
 |-------------|-----------|-------|
 | Regular heap tables | ✅ Yes | Full CDC support |
 | Partitioned tables (declarative) | ✅ Yes | Triggers installed on each partition |
+| TimescaleDB hypertables | ⚠️ Conditional (`FULL` / `DIFFERENTIAL` / `AUTO` with row CDC) | Demonstrated only on PostgreSQL 18.7 / TimescaleDB 2.32.3. Statement trigger settings resolve to row triggers per source; WAL CDC and `IMMEDIATE` are fail-closed, and hypertable `TRIM`/`RETAIN` is not admitted. Other version pairs are unqualified; see [CDC_MODES.md](CDC_MODES.md#tested-timescaledb-scope-and-compatibility-matrix). |
 | Foreign tables (postgres_fdw) | ✅ Yes | Snapshot-comparison mode |
 | Materialized views | ✅ Yes | Snapshot-comparison mode |
 | Other stream tables | ✅ Yes | DAG chaining supported |

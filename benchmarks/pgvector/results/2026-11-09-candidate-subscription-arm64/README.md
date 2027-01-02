@@ -14,8 +14,8 @@ pgvector 0.8.7; Docker resource allocations were not recorded.
 Each run measured 1,000, 10,000 and 100,000 rows, 0, 1, 10 and 100
 subscriptions, 384 dimensions, analyzed and unanalyzed tables, and two
 alternating one-row updates per case. Each subscribed refresh produced the
-expected real LISTEN notifications. The [forced-trigger samples](forced.json)
-and [trigger-free samples](bounded.json) preserve the complete measurements.
+expected real LISTEN notifications. The [forced-trigger samples](../../../EVIDENCE_ARCHIVE.md)
+and [trigger-free samples](../../../EVIDENCE_ARCHIVE.md) preserve the complete measurements.
 Nested `auto_explain` instrumentation was enabled throughout; timings include
 its overhead. The forced run preceded the trigger-free run. There was no
 controlled concurrent load, randomized run order, CPU or WAL measurement, and
@@ -33,12 +33,12 @@ At 100,000 rows, mean refresh times in milliseconds for the two samples were:
 The no-op row trigger forces `explicit_dml` in every forced control and causes
 a full pre-refresh stream snapshot when subscriptions exist. With no
 subscriptions, the unanalyzed case still returned 100,000 sequential stream
-tuples. Its [captured plan](forced-plans.json) identifies a fallback `COUNT(*)`
+tuples. Its [captured plan](../../../EVIDENCE_ARCHIVE.md) identifies a fallback `COUNT(*)`
 used to estimate stream size; with analyzed statistics this subplan did not
 execute. Thus a whole-stream visit can occur without subscription evaluation.
 
 The forced 100-subscription case exposes a separate real cost: its first
-round's [captured plans](forced-plans.json) show a full snapshot and an
+round's [captured plans](../../../EVIDENCE_ARCHIVE.md) show a full snapshot and an
 evaluation query over both the snapshot and the current 100,000-row stream.
 The unanalyzed transaction returned 10,200,000 sequential stream tuples per
 refresh. The analyzed plan instead used a stream index scan for the evaluation;
@@ -51,7 +51,7 @@ A targeted development change later committed at
 `f2ce6935e729f0fe000e994921a279b9753a5d91` reuses each identical
 column/vector/operator/threshold result within a refresh and still sends a
 separate notification to every channel. It retains the full snapshot for user
-triggers. The [modified-image samples](optimized.json) repeat the 100,000-row
+triggers. The [modified-image samples](../../../EVIDENCE_ARCHIVE.md) repeat the 100,000-row
 forced-trigger cases with the same 0, 1, 10 and 100 identical predicates,
 both statistics states and two rounds. At 100 subscriptions, the captured
 unanalyzed first round executed the membership query 100 times before the
@@ -68,17 +68,17 @@ using pg_trickle library SHA-256
 and pgvector 0.8.7 image ID
 `sha256:0fa00f6d9c9951be4ea6e975c86993c1e129a7718ac6365bd4bf5d09383f08f0`.
 It is a development image, not a final v0.109.0 release archive. The
-[representative plans](optimized-plans.json) retain one plan for each
+[representative plans](../../../EVIDENCE_ARCHIVE.md) retain one plan for each
 100,000-row zero- and 100-subscription statistics case; the complete local log
 has SHA-256 `20ce22aaf1909fac479c927967ed92735c39b7448f1ecff11ed30f3c7ef11079`.
 
 On this modified library, the duplicate-predicate/user-trigger, concurrent
 commit and rollback, membership crossing, and typed-predicate authorization
-tests passed on both [pgvector 0.8.1](optimized-tests-081.log) and
-[0.8.7](optimized-tests-087.log). The new test checks separate notifications
+tests passed on both [pgvector 0.8.1](../../../EVIDENCE_ARCHIVE.md) and
+[0.8.7](../../../EVIDENCE_ARCHIVE.md). The new test checks separate notifications
 for duplicate predicates, a different pivot, and no event for a wider threshold.
 Distinct predicates still require separate evaluation. A further
-[mixed-pivot run](mixed-pivots.json), using benchmark source later committed as
+[mixed-pivot run](../../../EVIDENCE_ARCHIVE.md), using benchmark source later committed as
 `7b8d26465c3819651e4fc77257bc27ef22337e64`, passed 12 cases with 10,000 and
 100,000 rows, 1, 10 and 100 subscriptions, up to 100 nearby distinct pivots,
 both statistics states and two rounds. With 100,000 rows and 100 distinct
@@ -86,14 +86,14 @@ pivots, the first unanalyzed round executed 100 membership queries and returned
 10,200,000 sequential stream tuples. Mean refresh times were 24.7 seconds
 unanalyzed and 32.3 seconds analyzed. The run overlapped a development-image
 build; these instrumented timings are not controlled performance estimates.
-[Representative plans](mixed-pivots-plans.json) are retained, and the complete
+[Representative plans](../../../EVIDENCE_ARCHIVE.md) are retained, and the complete
 local nested-plan log has SHA-256
 `666ed890f65813c3160eaf12f25b3ab2d22d8c870583eeee54b2a48ec2c8e645`.
 Full snapshots and scans remain expensive for distinct predicates; broader
 mixed-pivot workloads remain outstanding.
 
 Without the trigger, subscribed cases used a bounded one-row identity snapshot;
-their [plans](bounded-plans.json) show index probes for the affected row. The
+their [plans](../../../EVIDENCE_ARCHIVE.md) show index probes for the affected row. The
 zero-subscription control used `delete_insert`, whereas subscribed cases used
 `explicit_dml`, so the trigger-free zero control is not a same-strategy timing
 comparison. These runs do not establish an operating limit for 1,000

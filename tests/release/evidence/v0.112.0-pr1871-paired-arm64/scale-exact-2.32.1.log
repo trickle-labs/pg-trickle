@@ -1,0 +1,136 @@
+Full E2E run id: full-e2e-16696-1798377513
+warning: pgrx-pg-sys@0.18.0: In file included from /private/tmp/pg-trickle3-pr1871/target/debug/build/pgrx-pg-sys/709c2c67096657d0/out/pgrx-cshim.c:15:
+warning: pgrx-pg-sys@0.18.0: In file included from /private/tmp/pg-trickle3-pr1871/target/debug/build/pgrx-pg-sys/709c2c67096657d0/out/pgrx-cshim-static-pg18.c:1:
+warning: pgrx-pg-sys@0.18.0: In file included from /private/tmp/pg-trickle3-pr1871/vendor/pgrx-pg-sys/include/pg18.h:14:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/funcapi.h:21:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/executor/executor.h:17:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/executor/execdesc.h:18:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/nodes/execnodes.h:32:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/access/tupconvert.h:20:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/executor/tuptable.h:18:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/access/htup_details.h:21:
+warning: pgrx-pg-sys@0.18.0: /opt/homebrew/include/postgresql@18/server/storage/bufpage.h:329:44: warning: unused parameter 'page' [-Wunused-parameter]
+warning: pgrx-pg-sys@0.18.0:   329 | PageValidateSpecialPointer(const PageData *page)
+warning: pgrx-pg-sys@0.18.0:       |                                            ^
+warning: pgrx-pg-sys@0.18.0: In file included from /private/tmp/pg-trickle3-pr1871/target/debug/build/pgrx-pg-sys/709c2c67096657d0/out/pgrx-cshim.c:15:
+warning: pgrx-pg-sys@0.18.0: In file included from /private/tmp/pg-trickle3-pr1871/target/debug/build/pgrx-pg-sys/709c2c67096657d0/out/pgrx-cshim-static-pg18.c:1:
+warning: pgrx-pg-sys@0.18.0: In file included from /private/tmp/pg-trickle3-pr1871/vendor/pgrx-pg-sys/include/pg18.h:14:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/funcapi.h:21:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/executor/executor.h:17:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/executor/execdesc.h:18:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/nodes/execnodes.h:35:
+warning: pgrx-pg-sys@0.18.0: /opt/homebrew/include/postgresql@18/server/lib/ilist.h:537:29: warning: unused parameter 'head' [-Wunused-parameter]
+warning: pgrx-pg-sys@0.18.0:   537 | dlist_next_node(dlist_head *head, dlist_node *node)
+warning: pgrx-pg-sys@0.18.0:       |                             ^
+warning: pgrx-pg-sys@0.18.0: /opt/homebrew/include/postgresql@18/server/lib/ilist.h:547:29: warning: unused parameter 'head' [-Wunused-parameter]
+warning: pgrx-pg-sys@0.18.0:   547 | dlist_prev_node(dlist_head *head, dlist_node *node)
+warning: pgrx-pg-sys@0.18.0:       |                             ^
+warning: pgrx-pg-sys@0.18.0: /opt/homebrew/include/postgresql@18/server/lib/ilist.h:1054:29: warning: unused parameter 'head' [-Wunused-parameter]
+warning: pgrx-pg-sys@0.18.0:  1054 | slist_next_node(slist_head *head, slist_node *node)
+warning: pgrx-pg-sys@0.18.0:       |                             ^
+warning: pgrx-pg-sys@0.18.0: In file included from /private/tmp/pg-trickle3-pr1871/target/debug/build/pgrx-pg-sys/709c2c67096657d0/out/pgrx-cshim.c:15:
+warning: pgrx-pg-sys@0.18.0: In file included from /private/tmp/pg-trickle3-pr1871/target/debug/build/pgrx-pg-sys/709c2c67096657d0/out/pgrx-cshim-static-pg18.c:1:
+warning: pgrx-pg-sys@0.18.0: In file included from /private/tmp/pg-trickle3-pr1871/vendor/pgrx-pg-sys/include/pg18.h:25:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/access/heapam.h:23:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/access/tableam.h:24:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/storage/read_stream.h:17:
+warning: pgrx-pg-sys@0.18.0: /opt/homebrew/include/postgresql@18/server/storage/bufmgr.h:406:26: warning: unused parameter 'buffer' [-Wunused-parameter]
+warning: pgrx-pg-sys@0.18.0:   406 | BufferGetPageSize(Buffer buffer)
+warning: pgrx-pg-sys@0.18.0:       |                          ^
+warning: pgrx-pg-sys@0.18.0: 5 warnings generated.
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.19s
+────────────
+ Nextest run ID 397a0916-aa77-4dd1-b9db-aea159af3c43 with nextest profile: default
+    Starting 1 test across 1 binary (4 tests skipped)
+        SLOW [> 60.000s] (───) pg_trickle::e2e_timescaledb_recovery_tests test_timescaledb_topology_metadata_scales_with_chunks_and_consumers
+        SLOW [>120.000s] (───) pg_trickle::e2e_timescaledb_recovery_tests test_timescaledb_topology_metadata_scales_with_chunks_and_consumers
+        FAIL [ 132.983s] (1/1) pg_trickle::e2e_timescaledb_recovery_tests test_timescaledb_topology_metadata_scales_with_chunks_and_consumers
+  stdout ───
+
+    running 1 test
+    test test_timescaledb_topology_metadata_scales_with_chunks_and_consumers has been running for over 60 seconds
+    test test_timescaledb_topology_metadata_scales_with_chunks_and_consumers ... FAILED
+
+    failures:
+
+    failures:
+        test_timescaledb_topology_metadata_scales_with_chunks_and_consumers
+
+    test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 4 filtered out; finished in 132.97s
+
+  stderr ───
+
+    thread 'test_timescaledb_topology_metadata_scales_with_chunks_and_consumers' (19873066) panicked at tests/e2e/mod.rs:350:17:
+    Failed to get mapped PostgreSQL port: container '937066c192593d3599d8fe0d997f4229e09ec39dd1d9cf3efbcc80cb6cdc6d82' does not expose port 5432/tcp; container logs:
+    The files belonging to this database system will be owned by user "postgres".
+    This user must also own the server process.
+
+    The database cluster will be initialized with locale "en_US.utf8".
+    The default database encoding has accordingly been set to "UTF8".
+    The default text search configuration will be set to "english".
+
+    Data page checksums are enabled.
+
+    fixing permissions on existing directory /var/lib/postgresql/18/docker ... ok
+    creating subdirectories ... ok
+    selecting dynamic shared memory implementation ... posix
+    selecting default "max_connections" ... 100
+    selecting default "shared_buffers" ... 128MB
+    selecting default time zone ... Etc/UTC
+    creating configuration files ... ok
+    running bootstrap script ... ok
+    performing post-bootstrap initialization ... ok
+    syncing data to disk ... ok
+
+
+    Success. You can now start the database server using:
+
+        pg_ctl -D /var/lib/postgresql/18/docker -l logfile start
+
+    waiting for server to start....2026-12-27 13:18:35.042 UTC [37] LOG:  pg_trickle: initialized (shared_preload_libraries)
+    2026-12-27 13:18:35.057 UTC [37] LOG:  starting PostgreSQL 18.7 (Debian 18.7-1.pgdg12+2) on aarch64-unknown-linux-gnu, compiled by gcc (Debian 12.2.0-14+deb12u1) 12.2.0, 64-bit
+    2026-12-27 13:18:35.058 UTC [37] LOG:  listening on Unix socket "/var/run/postgresql/.s.PGSQL.5432"
+    2026-12-27 13:18:35.061 UTC [43] LOG:  database system was shut down at 2026-12-27 13:18:34 UTC
+    2026-12-27 13:18:35.063 UTC [37] LOG:  database system is ready to accept connections
+    2026-12-27 13:18:35.066 UTC [47] LOG:  TimescaleDB background worker launcher connected to shared catalogs
+     done
+    server started
+    CREATE DATABASE
+
+
+    /usr/local/bin/docker-entrypoint.sh: running /docker-entrypoint-initdb.d/00-create-pg-trickle.sql
+    CREATE EXTENSION
+
+
+    waiting for server to shut down....2026-12-27 13:18:35.317 UTC [37] LOG:  received fast shutdown request
+    2026-12-27 13:18:35.318 UTC [37] LOG:  aborting any active transactions
+    2026-12-27 13:18:35.318 UTC [47] FATAL:  terminating background worker "TimescaleDB Background Worker Launcher" due to administrator command
+    2026-12-27 13:18:35.320 UTC [37] LOG:  background worker "TimescaleDB Background Worker Launcher" (PID 47) exited with exit code 1
+    2026-12-27 13:18:35.320 UTC [37] LOG:  background worker "logical replication launcher" (PID 48) exited with exit code 1
+    2026-12-27 13:18:35.325 UTC [41] LOG:  shutting down
+    2026-12-27 13:18:35.326 UTC [41] LOG:  checkpoint starting: shutdown immediate
+    2026-12-27 13:18:35.435 UTC [41] LOG:  checkpoint complete: wrote 1187 buffers (7.2%), wrote 4 SLRU buffers; 0 WAL file(s) added, 0 removed, 0 recycled; write=0.020 s, sync=0.087 s, total=0.110 s; sync files=521, longest=0.005 s, average=0.001 s; distance=7665 kB, estimate=7665 kB; lsn=0/1FB7620, redo lsn=0/1FB7620
+    2026-12-27 13:18:35.447 UTC [37] LOG:  database system is shut down
+     done
+    server stopped
+
+    PostgreSQL init process complete; ready for start up.
+
+    2026-12-27 13:18:34.735 UTC [29] LOG:  pg_trickle: initialized (shared_preload_libraries)
+    initdb: warning: enabling "trust" authentication for local connections
+    initdb: hint: You can change this by editing pg_hba.conf or using the option -A, or --auth-local and --auth-host, the next time you run initdb.
+    2026-12-27 13:18:35.537 UTC [1] LOG:  pg_trickle: initialized (shared_preload_libraries)
+    2026-12-27 13:18:35.548 UTC [1] LOG:  starting PostgreSQL 18.7 (Debian 18.7-1.pgdg12+2) on aarch64-unknown-linux-gnu, compiled by gcc (Debian 12.2.0-14+deb12u1) 12.2.0, 64-bit
+    2026-12-27 13:18:35.548 UTC [1] LOG:  listening on IPv4 address "0.0.0.0", port 5432
+    2026-12-27 13:18:35.548 UTC [1] LOG:  listening on IPv6 address "::", port 5432
+    2026-12-27 13:18:35.549 UTC [1] LOG:  listening on Unix socket "/var/run/postgresql/.s.PGSQL.5432"
+    2026-12-27 13:18:35.553 UTC [68] LOG:  database system was shut down at 2026-12-27 13:18:35 UTC
+    2026-12-27 13:18:35.568 UTC [1] LOG:  database system is ready to accept connections
+    2026-12-27 13:18:35.571 UTC [72] LOG:  TimescaleDB background worker launcher connected to shared catalogs
+
+    note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+────────────
+     Summary [ 132.985s] 1 test run: 0 passed, 1 failed, 4 skipped
+        FAIL [ 132.983s] (1/1) pg_trickle::e2e_timescaledb_recovery_tests test_timescaledb_topology_metadata_scales_with_chunks_and_consumers
+error: test run failed

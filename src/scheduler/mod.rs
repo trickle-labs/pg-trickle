@@ -40,7 +40,7 @@ use std::panic::AssertUnwindSafe;
 use std::time::Duration;
 
 use crate::catalog::SchedulerJob;
-use crate::catalog::{RefreshRecord, StreamTableMeta};
+use crate::catalog::{RefreshRecord, StreamTableEligibility, StreamTableMeta};
 use crate::cdc;
 use crate::config;
 use crate::dag::{DiamondSchedulePolicy, NodeId, RefreshMode, Scc, StDag, StStatus};
@@ -48,6 +48,73 @@ use crate::dag::{DiamondSchedulePolicy, NodeId, RefreshMode, Scc, StDag, StStatu
 thread_local! {
     static LAST_SUCCESSFUL_ALERT_EMISSION: RefCell<HashMap<(u32, i64, monitor::AlertEvent), u64>> =
         RefCell::new(HashMap::new());
+    /// Stream table IDs whose catalog row lock (`FOR UPDATE`) and refresh
+    /// writes are held by the active scheduler transaction. While held, no
+    /// other session can publish to `changes_pgt_{id}`, so downstream members
+    /// in the same transaction can safely read uncapped `MAX(lsn)` instead of
+    /// lagging behind the job's pre-publication `tick_watermark_lsn` (#1637).
+    static SAME_TX_REFRESHED_STS: RefCell<HashSet<i64>> = RefCell::new(HashSet::new());
+}
+
+/// RAII scope guard for `SAME_TX_REFRESHED_STS`.
+///
+/// Restores the prior set on drop (including panic unwinds) so aborted or
+/// failed worker jobs and sub-transactions never leak refreshed IDs.
+pub(super) struct SameTxRefreshedGuard {
+    previous: HashSet<i64>,
+    merge_on_commit: bool,
+    committed: bool,
+}
+
+impl SameTxRefreshedGuard {
+    /// Enter a top-level transaction scope with an empty refreshed set.
+    pub(super) fn enter() -> Self {
+        let previous = SAME_TX_REFRESHED_STS.with(|set| std::mem::take(&mut *set.borrow_mut()));
+        Self {
+            previous,
+            merge_on_commit: false,
+            committed: false,
+        }
+    }
+
+    /// Enter a nested sub-transaction scope that preserves outer IDs and
+    /// discards inner additions unless [`commit_to_parent`](Self::commit_to_parent)
+    /// is called.
+    pub(super) fn enter_nested() -> Self {
+        let previous = SAME_TX_REFRESHED_STS.with(|set| set.borrow().clone());
+        Self {
+            previous,
+            merge_on_commit: true,
+            committed: false,
+        }
+    }
+
+    /// Retain IDs added inside this nested scope in the outer transaction set.
+    pub(super) fn commit_to_parent(mut self) {
+        self.committed = true;
+    }
+}
+
+impl Drop for SameTxRefreshedGuard {
+    fn drop(&mut self) {
+        if self.merge_on_commit && self.committed {
+            return;
+        }
+        let prev = std::mem::take(&mut self.previous);
+        SAME_TX_REFRESHED_STS.with(|set| {
+            *set.borrow_mut() = prev;
+        });
+    }
+}
+
+pub(super) fn mark_same_tx_refreshed(pgt_id: i64) {
+    SAME_TX_REFRESHED_STS.with(|set| {
+        set.borrow_mut().insert(pgt_id);
+    });
+}
+
+fn is_same_tx_refreshed(pgt_id: i64) -> bool {
+    SAME_TX_REFRESHED_STS.with(|set| set.borrow().contains(&pgt_id))
 }
 
 fn reminder_due(last_emitted_ms: Option<u64>, now_ms: u64, interval_ms: u64) -> bool {
@@ -185,6 +252,21 @@ impl Drop for SubTransaction {
     }
 }
 
+/// Catch worker errors and clear handled PostgreSQL error state.
+/// Only use at a top-level worker recovery boundary: handling an error clears
+/// PostgreSQL's error stack, including any outer error being processed.
+pub(crate) fn catch_worker_error<T>(f: impl FnOnce() -> T) -> std::thread::Result<T> {
+    pgrx::PgTryBuilder::new(AssertUnwindSafe(|| Ok(f())))
+        .catch_others(|error| {
+            use pgrx::pg_sys::panic::CaughtError;
+            Err(match error {
+                CaughtError::RustPanic { payload, .. } => payload,
+                other => Box::new(other),
+            })
+        })
+        .execute()
+}
+
 /// Run `f` behind a PostgreSQL exception boundary and return any panic or
 /// PostgreSQL `ERROR` as `Err`, preserving the original panic payload.
 ///
@@ -200,10 +282,9 @@ impl Drop for SubTransaction {
 /// across the `extern "C"` frame so `pg_guard_ffi_boundary` executes its normal
 /// stack-restoration path. A raw PostgreSQL `ERROR` `longjmp` that nothing
 /// inside `f` caught still lands in `pg_guard_ffi_boundary`, which converts it
-/// into a Rust panic outside the trampoline where the outer `catch_unwind`
-/// captures it. Flattening the nested `Result` avoids an unnecessary second
-/// unwind while preserving the original panic payload for
-/// `extract_panic_details()`.
+/// into a Rust panic outside the trampoline. An inner panic is resumed only
+/// after the trampoline returns, so the outer handler can clear PostgreSQL
+/// error state while preserving the panic payload.
 ///
 /// # Safety invariants
 /// - **Main PostgreSQL thread only**: must only be called from a PostgreSQL
@@ -219,17 +300,17 @@ impl Drop for SubTransaction {
 ///   must be owned by PostgreSQL memory contexts/resource owners or guarded
 ///   with `PgTryBuilder`.
 fn catch_unwind_at_pg_boundary<T>(f: impl FnOnce() -> T) -> std::thread::Result<T> {
-    std::panic::catch_unwind(AssertUnwindSafe(|| {
+    catch_worker_error(|| {
         // SAFETY: Called only on the main PostgreSQL thread (bgworker or
         // backend). The inner `catch_unwind` guarantees no Rust panic unwinds
         // across `pg_guard_ffi_boundary`'s `extern "C"` trampoline.
-        unsafe {
+        let result = unsafe {
             pgrx::pg_sys::ffi::pg_guard_ffi_boundary(|| {
                 std::panic::catch_unwind(AssertUnwindSafe(f))
             })
-        }
-    }))
-    .and_then(|result| result)
+        };
+        result.unwrap_or_else(|payload| std::panic::resume_unwind(payload))
+    })
 }
 
 /// Execute a singleton unit: refresh a single stream table using the existing inline path.
@@ -361,6 +442,7 @@ fn execute_worker_atomic_group(job: &SchedulerJob, is_repeatable_read: bool) -> 
     );
 
     let subtxn = SubTransaction::begin();
+    let _same_tx_guard = SameTxRefreshedGuard::enter();
 
     // #536: Use holdback-aware watermark for dynamic workers.
     let tick_watermark = job.tick_watermark_lsn.clone();
@@ -452,6 +534,7 @@ fn execute_worker_atomic_group(job: &SchedulerJob, is_repeatable_read: bool) -> 
         match result {
             RefreshOutcome::Success => {
                 refreshed_count += 1;
+                mark_same_tx_refreshed(st.pgt_id);
             }
             RefreshOutcome::RetryableFailure
             | RefreshOutcome::PermanentFailure
@@ -739,6 +822,8 @@ fn execute_worker_fused_chain(job: &SchedulerJob) -> RefreshOutcome {
     // did not publish effective downstream CDC or maintain the ordinary
     // auxiliary-state/finalization contract. Grouping worker jobs remains
     // supported; every member now uses the ordinary refresh executor.
+    let _same_tx_guard = SameTxRefreshedGuard::enter();
+    let mut refreshed_upstream_intervals: HashMap<i64, Option<i64>> = HashMap::new();
     let mut refreshed_count = 0usize;
 
     for &pgt_id in &job.member_pgt_ids {
@@ -752,6 +837,32 @@ fn execute_worker_fused_chain(job: &SchedulerJob) -> RefreshOutcome {
         }
 
         if is_external_orchestration(&st) {
+            continue;
+        }
+
+        // D-1b: Check for UNLOGGED buffer crash recovery before evaluating due-ness.
+        check_unlogged_buffer_crash_recovery(&st);
+        let st = match load_st_by_id(pgt_id) {
+            Some(st) => st,
+            None => continue,
+        };
+        if st.status != StStatus::Active && st.status != StStatus::Initializing {
+            continue;
+        }
+        if is_external_orchestration(&st) {
+            continue;
+        }
+
+        // #1637: Skip members that are neither due nor triggered by a refreshed
+        // upstream in this job, so shorter-schedule or CALCULATED consumers do
+        // not record NO_DATA and shift a producer's last_refresh_at schedule.
+        if !is_fused_chain_member_due(&st, job.root_pgt_id, &refreshed_upstream_intervals) {
+            pgrx::debug1!(
+                "pg_trickle refresh worker: skipping {}.{} — not due (fused chain job {})",
+                st.pgt_schema,
+                st.pgt_name,
+                job.job_id,
+            );
             continue;
         }
 
@@ -823,6 +934,8 @@ fn execute_worker_fused_chain(job: &SchedulerJob) -> RefreshOutcome {
         match result {
             RefreshOutcome::Success => {
                 refreshed_count += 1;
+                mark_same_tx_refreshed(st.pgt_id);
+                refreshed_upstream_intervals.insert(st.pgt_id, effective_duration_secs(&st));
             }
             RefreshOutcome::RetryableFailure
             | RefreshOutcome::PermanentFailure
@@ -1173,7 +1286,7 @@ fn count_pending_changes(
         let (buffer, previous) = match dep.source_type.as_str() {
             "TABLE" | "FOREIGN_TABLE" | "MATVIEW" => (
                 crate::cdc::buffer_qualified_name_for_oid(&schema, dep.source_relid),
-                frontier.get_lsn(dep.source_relid.to_u32()),
+                frontier.get_base_lsn(dep.source_relid.to_u32()),
             ),
             "STREAM_TABLE" => {
                 let id = StreamTableMeta::pgt_id_for_relid(dep.source_relid).ok_or_else(|| {
@@ -1181,7 +1294,7 @@ fn count_pending_changes(
                 })?;
                 (
                     crate::sql_builder::qualified(&schema, &format!("changes_pgt_{id}")),
-                    frontier.get_st_lsn(id),
+                    frontier.get_stream_lsn(id),
                 )
             }
             _ => continue,
@@ -1422,15 +1535,24 @@ fn current_epoch_ms() -> u64 {
 ///
 /// Reads the `diamond_schedule_policy` from each convergence node in the group
 /// and returns the strictest (`Slowest > Fastest`). Falls back to `'fastest'`.
-fn group_schedule_policy(group: &crate::dag::ConsistencyGroup) -> DiamondSchedulePolicy {
+fn group_schedule_policy(
+    group: &crate::dag::ConsistencyGroup,
+    elig_map: Option<&HashMap<i64, StreamTableEligibility>>,
+) -> DiamondSchedulePolicy {
     group
         .convergence_points
         .iter()
         .fold(DiamondSchedulePolicy::Fastest, |acc, node| {
             if let NodeId::StreamTable(id) = node {
-                load_st_by_id(*id)
-                    .map(|st| acc.stricter(st.diamond_schedule_policy))
-                    .unwrap_or(acc)
+                match elig_map {
+                    Some(map) => map
+                        .get(id)
+                        .map(|e| acc.stricter(e.diamond_schedule_policy))
+                        .unwrap_or(acc),
+                    None => load_st_by_id(*id)
+                        .map(|st| acc.stricter(st.diamond_schedule_policy))
+                        .unwrap_or(acc),
+                }
             } else {
                 acc
             }
@@ -1446,12 +1568,21 @@ fn is_group_due(
     group: &crate::dag::ConsistencyGroup,
     policy: DiamondSchedulePolicy,
     dag: &StDag,
+    elig_map: Option<&HashMap<i64, StreamTableEligibility>>,
+    database_oid: u32,
 ) -> bool {
     let member_due: Vec<bool> = group
         .members
         .iter()
         .filter_map(|m| {
             if let NodeId::StreamTable(id) = m {
+                if let Some(map) = elig_map {
+                    let elig = map.get(id)?;
+                    if evaluate_eligibility(elig, database_oid, None) == EligibilityDecision::NotDue
+                    {
+                        return Some(false);
+                    }
+                }
                 load_st_by_id(*id).map(|st| {
                     // D-1b: Check for UNLOGGED buffer crash recovery before
                     // evaluating schedule. This may set needs_reinit=true.
@@ -1689,10 +1820,39 @@ fn run_post_refresh_reindex(st: &StreamTableMeta) {
     }
 }
 
+#[derive(Clone, Copy)]
+struct ScheduleBackoff {
+    refresh_id: i64,
+    factor: f64,
+}
+
+/// Return the new factor only when it changes. A skipped scheduler tick
+/// can see the same completed history row as the preceding tick.
+fn record_backoff_sample(
+    factors: &mut HashMap<i64, ScheduleBackoff>,
+    pgt_id: i64,
+    refresh_id: i64,
+    elapsed_ms: i64,
+    schedule_ms: i64,
+) -> Option<f64> {
+    let previous = factors.get(&pgt_id).copied();
+    if previous.is_some_and(|sample| sample.refresh_id == refresh_id) {
+        return None;
+    }
+    if is_falling_behind(elapsed_ms, schedule_ms, 0.95).is_none() {
+        return factors.remove(&pgt_id).map(|_| 1.0);
+    }
+
+    let old_factor = previous.map_or(1.0, |sample| sample.factor);
+    let factor = (old_factor * 2.0).min(8.0);
+    factors.insert(pgt_id, ScheduleBackoff { refresh_id, factor });
+    (factor > old_factor).then_some(factor)
+}
+
 /// P3-5: Update the auto-backoff factor for a stream table based on its
 /// last refresh timing. Doubles the factor when falling behind; resets to
 /// 1.0 on the first on-time cycle.
-fn update_backoff_factor(pgt_id: i64, backoff_factors: &mut HashMap<i64, f64>) {
+fn update_backoff_factor(pgt_id: i64, factors: &mut HashMap<i64, ScheduleBackoff>) {
     let st = match load_st_by_id(pgt_id) {
         Some(st) => st,
         None => return,
@@ -1705,37 +1865,28 @@ fn update_backoff_factor(pgt_id: i64, backoff_factors: &mut HashMap<i64, f64>) {
         Ok(s) => s,
         Err(_) => return,
     };
-    let schedule_ms = max_secs * 1000;
+    let schedule_ms = max_secs.saturating_mul(1000);
     if schedule_ms <= 0 {
         return;
     }
 
-    // Check last refresh duration from history
-    let elapsed_ms: Option<i64> = Spi::get_one_with_args::<i64>(
-        "SELECT EXTRACT(EPOCH FROM (end_time - start_time))::BIGINT * 1000 \
+    // Convert to milliseconds before discarding the fractional part. Casting
+    // seconds first rounds a 900 ms refresh up to a full second.
+    let Ok((Some(refresh_id), Some(elapsed_ms))) = Spi::get_two_with_args::<i64, i64>(
+        "SELECT refresh_id, floor(EXTRACT(EPOCH FROM (end_time - start_time)) * 1000)::bigint \
          FROM pgtrickle.pgt_refresh_history \
          WHERE pgt_id = $1 AND status = 'COMPLETED' AND end_time IS NOT NULL \
          ORDER BY refresh_id DESC LIMIT 1",
         &[pgt_id.into()],
-    )
-    .unwrap_or(None);
-
-    let elapsed_ms = match elapsed_ms {
-        Some(ms) => ms,
-        None => return,
+    ) else {
+        return;
     };
 
-    // Use a 95% threshold: only back off when refresh genuinely cannot keep
-    // up with the schedule. The lower 80% threshold used by EC-11 alerting
-    // is intentionally more sensitive (early warning), whereas backoff should
-    // only activate when the situation is clearly unsustainable.
-    if is_falling_behind(elapsed_ms, schedule_ms, 0.95).is_some() {
-        // Double the backoff factor, cap at 8x.
-        // An 8x cap limits worst-case slowdown to 8× the configured interval
-        // and self-heals immediately on the first on-time refresh cycle.
-        let factor = backoff_factors.get(&pgt_id).copied().unwrap_or(1.0);
-        let new_factor = (factor * 2.0).min(8.0);
-        backoff_factors.insert(pgt_id, new_factor);
+    let change = record_backoff_sample(factors, pgt_id, refresh_id, elapsed_ms, schedule_ms);
+    let Some(new_factor) = change else {
+        return;
+    };
+    if new_factor > 1.0 {
         pgrx::warning!(
             "pg_trickle: auto-backoff for pgt_id={} increased to {:.0}x \
              (refresh {}ms, schedule {}ms). The effective refresh interval \
@@ -1748,48 +1899,218 @@ fn update_backoff_factor(pgt_id: i64, backoff_factors: &mut HashMap<i64, f64>) {
             (schedule_ms as f64 * new_factor) as i64,
         );
     } else {
-        // On-time: reset backoff
-        if backoff_factors.remove(&pgt_id).is_some() {
+        pgrx::warning!(
+            "pg_trickle: auto-backoff for pgt_id={} reset to 1x (refresh \
+             completed on time at {}ms vs {}ms schedule).",
+            pgt_id,
+            elapsed_ms,
+            schedule_ms,
+        );
+    }
+}
+
+/// Outcome of Stage 1 lightweight scheduler eligibility evaluation (#1681).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum EligibilityDecision {
+    /// Narrow projection proves this stream is not due on this tick.
+    NotDue,
+    /// Narrow projection indicates this stream is likely due; reload full
+    /// `StreamTableMeta` and confirm via the full decision path.
+    PotentiallyDue,
+    /// Narrow projection cannot safely decide (e.g. CALCULATED, INTERVAL target,
+    /// unpopulated, needs_reinit, unparseable schedule, or due frozen reminder);
+    /// fall back to the full decision path.
+    NeedsFullCheck,
+}
+
+/// Load a per-tick map of active stream-table eligibility projections.
+///
+/// Returns `None` on catalog query failure so callers can fall back to the
+/// existing per-ID full metadata path without treating active streams as absent.
+pub(super) fn load_st_eligibilities_by_ids(
+    pgt_ids: &[i64],
+) -> Option<HashMap<i64, StreamTableEligibility>> {
+    match StreamTableEligibility::get_active_by_ids(pgt_ids) {
+        Ok(map) => Some(map),
+        Err(e) => {
             pgrx::warning!(
-                "pg_trickle: auto-backoff for pgt_id={} reset to 1x (refresh \
-                 completed on time at {}ms vs {}ms schedule).",
-                pgt_id,
-                elapsed_ms,
-                schedule_ms,
+                "Failed to load lightweight stream table eligibility batch ({} ids): {}",
+                pgt_ids.len(),
+                e
             );
+            None
         }
     }
 }
 
-/// Load a stream table by its pgt_id, or return None if not found.
-fn load_st_by_id(pgt_id: i64) -> Option<StreamTableMeta> {
-    Spi::connect(|client| {
-        let table = client
-            .select(
-                "SELECT pgt_id, pgt_relid, pgt_name, pgt_schema, defining_query, \
-                 schedule, refresh_mode, status, is_populated, data_timestamp, \
-                 consecutive_errors, needs_reinit, frontier \
-                 FROM pgtrickle.pgt_stream_tables WHERE pgt_id = $1",
-                None,
-                &[pgt_id.into()],
-            )
-            .ok()?;
+/// Load-shedding exemption check operating on the narrow eligibility projection.
+/// Must match [`is_load_shed_exempt`].
+pub(super) fn is_eligibility_load_shed_exempt(
+    elig: &StreamTableEligibility,
+    buffer_guard_ids: Option<&HashSet<i64>>,
+) -> bool {
+    if elig.needs_reinit
+        || !elig.is_populated
+        || elig.refresh_mode.is_immediate()
+        || elig.freshness_deadline_ms.is_some()
+    {
+        return true;
+    }
 
-        if table.is_empty() {
-            return None;
+    buffer_guard_ids.is_none_or(|ids| ids.contains(&elig.pgt_id))
+}
+
+/// Pure Stage 1 eligibility evaluation using only narrow catalog columns.
+///
+/// Preserves the active-only contract established by #1679: non-`Active`
+/// streams return `NotDue`. Any case that requires upstream buffer checks,
+/// controller state, volatility inspection, warning emission, or alert
+/// reminders returns `NeedsFullCheck` so Stage 2 runs the authoritative path.
+pub(super) fn evaluate_eligibility_pure(
+    elig: &StreamTableEligibility,
+    now_epoch_ms: u64,
+    database_oid: u32,
+    scheduler_interval_ms: u64,
+    tiered_scheduling: bool,
+    jitter_pgt_id: Option<i64>,
+    frozen_alert_due: bool,
+) -> EligibilityDecision {
+    if elig.status != StStatus::Active {
+        return EligibilityDecision::NotDue;
+    }
+
+    if elig.needs_reinit {
+        return EligibilityDecision::NeedsFullCheck;
+    }
+
+    if elig.orchestration_mode.eq_ignore_ascii_case("EXTERNAL") {
+        return EligibilityDecision::NotDue;
+    }
+
+    if elig.schedule.as_deref() == Some("manual") {
+        return EligibilityDecision::NotDue;
+    }
+
+    if elig.refresh_mode.is_immediate() {
+        return EligibilityDecision::NotDue;
+    }
+
+    if !elig.is_populated {
+        return EligibilityDecision::NeedsFullCheck;
+    }
+
+    if elig.target_freshness_mode.as_deref() == Some("INTERVAL") {
+        return EligibilityDecision::NeedsFullCheck;
+    }
+
+    if tiered_scheduling && RefreshTier::from_sql_str(&elig.refresh_tier) == RefreshTier::Frozen {
+        return if frozen_alert_due {
+            EligibilityDecision::NeedsFullCheck
+        } else {
+            EligibilityDecision::NotDue
+        };
+    }
+
+    if let Some(ref schedule_str) = elig.schedule {
+        let trimmed = schedule_str.trim();
+        if trimmed.starts_with('@') || trimmed.contains(' ') {
+            let last_refresh_epoch = elig.last_refresh_epoch_secs.map(|e| e as i64);
+            let due = match jiff::Timestamp::from_millisecond(now_epoch_ms as i64) {
+                Ok(now_ts) => crate::api::cron_is_due_at(trimmed, last_refresh_epoch, now_ts),
+                Err(_) => crate::api::cron_is_due(trimmed, last_refresh_epoch),
+            };
+            return if due {
+                EligibilityDecision::PotentiallyDue
+            } else {
+                EligibilityDecision::NotDue
+            };
         }
 
-        // Use get_by_name as a workaround — we have the data already
-        None
-    })
-    // Fallback: try via the catalog API
-    .or_else(|| {
-        // Load all active STs and find the one we need
-        StreamTableMeta::get_all_active()
-            .ok()?
-            .into_iter()
-            .find(|st| st.pgt_id == pgt_id)
-    })
+        if let Ok(max_secs) = crate::api::parse_duration(trimmed) {
+            let effective_secs = if tiered_scheduling {
+                let tier = RefreshTier::from_sql_str(&elig.refresh_tier);
+                let mult = tier.schedule_multiplier().unwrap_or(1.0);
+                ((max_secs as f64) * mult) as i64
+            } else {
+                max_secs
+            };
+            let interval_ms = (effective_secs.max(0) as u64).saturating_mul(1_000);
+            let jitter_ms = tenancy::deterministic_jitter_ms(
+                database_oid,
+                jitter_pgt_id.unwrap_or(elig.pgt_id),
+                effective_secs.max(0) as u64,
+                interval_ms,
+                scheduler_interval_ms,
+            );
+            return if pure_duration_schedule_due_ms(
+                elig.last_refresh_epoch_secs,
+                now_epoch_ms,
+                interval_ms,
+                jitter_ms,
+            ) {
+                EligibilityDecision::PotentiallyDue
+            } else {
+                EligibilityDecision::NotDue
+            };
+        }
+
+        // Unparseable schedule: fall back to full path to preserve warning log.
+        return EligibilityDecision::NeedsFullCheck;
+    }
+
+    // CALCULATED stream (schedule IS NULL): requires upstream change inspection.
+    EligibilityDecision::NeedsFullCheck
+}
+
+/// Evaluate Stage 1 eligibility for an active stream using the current runtime
+/// clock, database identity, tiering setting, and in-memory alert reminder state.
+pub(super) fn evaluate_eligibility(
+    elig: &StreamTableEligibility,
+    database_oid: u32,
+    jitter_pgt_id: Option<i64>,
+) -> EligibilityDecision {
+    let now_epoch_ms = current_epoch_ms();
+    let scheduler_interval_ms = config::pg_trickle_scheduler_interval_ms() as u64;
+    let tiered_scheduling = config::pg_trickle_tiered_scheduling();
+    let frozen_alert_due = tiered_scheduling
+        && RefreshTier::from_sql_str(&elig.refresh_tier) == RefreshTier::Frozen
+        && !elig.pooler_compatibility_mode
+        && elig.since_last_or_created_secs.is_some_and(|s| s >= 60.0)
+        && {
+            let key = (
+                database_oid,
+                elig.pgt_id,
+                monitor::AlertEvent::FrozenTierSkip,
+            );
+            LAST_SUCCESSFUL_ALERT_EMISSION.with(|entries| {
+                reminder_due(entries.borrow().get(&key).copied(), now_epoch_ms, 60_000)
+            })
+        };
+
+    evaluate_eligibility_pure(
+        elig,
+        now_epoch_ms,
+        database_oid,
+        scheduler_interval_ms,
+        tiered_scheduling,
+        jitter_pgt_id,
+        frozen_alert_due,
+    )
+}
+
+/// Load an active stream table by its pgt_id.
+fn load_st_by_id(pgt_id: i64) -> Option<StreamTableMeta> {
+    match StreamTableMeta::get_by_id(pgt_id) {
+        Ok(st) => st.filter(|st| st.status == StStatus::Active),
+        Err(e) => {
+            pgrx::warning!(
+                "Skipping stream table catalog row for pgt_id={}: {}",
+                pgt_id,
+                e
+            );
+            None
+        }
+    }
 }
 
 fn is_external_orchestration(st: &StreamTableMeta) -> bool {
@@ -1836,6 +2157,209 @@ fn determine_scheduled_refresh_action(
 /// dependants are unaffected: they detect upstream changes via
 /// `has_stream_table_source_changes()` independently.
 fn check_schedule(st: &StreamTableMeta, _dag: &StDag) -> bool {
+    check_schedule_for_st(st, None)
+}
+
+pub(super) fn check_schedule_with_jitter(
+    st: &StreamTableMeta,
+    _dag: &StDag,
+    jitter_pgt_id: Option<i64>,
+) -> bool {
+    check_schedule_for_st(st, jitter_pgt_id)
+}
+
+fn is_scheduler_ineligible(st: &StreamTableMeta) -> bool {
+    is_external_orchestration(st)
+        || st.schedule.as_deref() == Some("manual")
+        || st.refresh_mode.is_immediate()
+        || (config::pg_trickle_tiered_scheduling()
+            && RefreshTier::from_sql_str(&st.refresh_tier) == RefreshTier::Frozen)
+}
+
+fn is_interval_freshness_target(pgt_id: i64) -> bool {
+    Spi::get_one_with_args::<bool>(
+        "SELECT target_freshness_mode = 'INTERVAL'
+           FROM pgtrickle.pgt_stream_tables WHERE pgt_id = $1",
+        &[pgt_id.into()],
+    )
+    .unwrap_or(None)
+    .unwrap_or(false)
+}
+
+fn effective_duration_secs(st: &StreamTableMeta) -> Option<i64> {
+    if is_scheduler_ineligible(st) || is_interval_freshness_target(st.pgt_id) {
+        return None;
+    }
+    let trimmed = st.schedule.as_deref()?.trim();
+    if trimmed.starts_with('@') || trimmed.contains(' ') {
+        return None;
+    }
+    let max_secs = crate::api::parse_duration(trimmed).ok()?;
+    if config::pg_trickle_tiered_scheduling() {
+        let tier = RefreshTier::from_sql_str(&st.refresh_tier);
+        let mult = tier.schedule_multiplier().unwrap_or(1.0);
+        Some(((max_secs as f64) * mult) as i64)
+    } else {
+        Some(max_secs)
+    }
+}
+
+fn pure_duration_schedule_due_ms(
+    last_refresh_epoch_secs: Option<f64>,
+    now_epoch_ms: u64,
+    interval_ms: u64,
+    jitter_ms: u64,
+) -> bool {
+    let due_after_ms = interval_ms.saturating_add(jitter_ms);
+    last_refresh_epoch_secs
+        .map(|epoch| now_epoch_ms > (epoch.max(0.0) * 1_000.0) as u64 + due_after_ms)
+        .unwrap_or(true)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn should_run_fused_chain_member_pure(
+    needs_reinit: bool,
+    is_populated: bool,
+    scheduler_ineligible: bool,
+    schedule_due: bool,
+    st_duration_secs: Option<i64>,
+    elapsed_without_jitter_due: bool,
+    has_direct_refreshed_upstream: bool,
+    has_fresh_delta_within_cadence: bool,
+) -> bool {
+    if needs_reinit || !is_populated {
+        return true;
+    }
+    if scheduler_ineligible {
+        return false;
+    }
+    if schedule_due {
+        return true;
+    }
+    if st_duration_secs.is_some() && has_direct_refreshed_upstream {
+        return has_fresh_delta_within_cadence || elapsed_without_jitter_due;
+    }
+    false
+}
+
+fn last_refresh_epoch_secs(pgt_id: i64) -> Option<f64> {
+    Spi::get_one_with_args::<f64>(
+        "SELECT EXTRACT(EPOCH FROM last_refresh_at)::double precision \
+         FROM pgtrickle.pgt_stream_tables WHERE pgt_id = $1",
+        &[pgt_id.into()],
+    )
+    .unwrap_or(None)
+}
+
+fn has_st_buffer_rows_after_frontier(
+    frontier: &crate::version::Frontier,
+    upstream_pgt_id: i64,
+    change_schema: &str,
+) -> bool {
+    let prev_lsn = frontier.get_stream_lsn(upstream_pgt_id);
+    let buffer =
+        crate::sql_builder::qualified(change_schema, &format!("changes_pgt_{upstream_pgt_id}"));
+    // nosemgrep: rust.spi.get_one_with_args.dynamic-format — buffer is a quoted catalog-derived relation; frontier LSN is a parameter.
+    Spi::get_one_with_args::<bool>(
+        &format!("SELECT EXISTS(SELECT 1 FROM {buffer} WHERE lsn > $1::pg_lsn)"),
+        &[prev_lsn.as_str().into()],
+    )
+    .unwrap_or(Some(false))
+    .unwrap_or(false)
+}
+
+fn has_st_buffer_delta_for_upstream(st: &StreamTableMeta, upstream_pgt_id: i64) -> bool {
+    let change_schema = config::pg_trickle_change_buffer_schema();
+    if !crate::cdc::has_st_change_buffer(upstream_pgt_id, &change_schema) {
+        return false;
+    }
+    let frontier = st
+        .frontier
+        .as_ref()
+        .unwrap_or(crate::version::Frontier::empty_ref());
+    has_st_buffer_rows_after_frontier(frontier, upstream_pgt_id, &change_schema)
+}
+
+fn is_fused_chain_member_due(
+    st: &StreamTableMeta,
+    chain_root_pgt_id: i64,
+    refreshed_upstream_intervals: &HashMap<i64, Option<i64>>,
+) -> bool {
+    if st.needs_reinit || !st.is_populated {
+        return true;
+    }
+    let ineligible = is_scheduler_ineligible(st);
+    if ineligible {
+        if config::pg_trickle_tiered_scheduling()
+            && RefreshTier::from_sql_str(&st.refresh_tier) == RefreshTier::Frozen
+        {
+            emit_frozen_tier_skip(st);
+        }
+        return false;
+    }
+
+    let schedule_due = check_schedule_for_st(st, Some(chain_root_pgt_id));
+    if schedule_due {
+        return true;
+    }
+
+    let st_duration_secs = effective_duration_secs(st);
+    let mut has_direct_refreshed_upstream = false;
+    let mut has_fresh_delta_within_cadence = false;
+    if let Some(st_secs) = st_duration_secs
+        && !refreshed_upstream_intervals.is_empty()
+    {
+        for dep in crate::catalog::StDependency::get_for_st(st.pgt_id).unwrap_or_default() {
+            if dep.source_type != "STREAM_TABLE" {
+                continue;
+            }
+            let Some(upstream_pgt_id) =
+                crate::catalog::StreamTableMeta::pgt_id_for_relid(dep.source_relid)
+            else {
+                continue;
+            };
+            let Some(&up_interval) = refreshed_upstream_intervals.get(&upstream_pgt_id) else {
+                continue;
+            };
+            has_direct_refreshed_upstream = true;
+            if let Some(up_secs) = up_interval
+                && st_secs <= up_secs
+                && has_st_buffer_delta_for_upstream(st, upstream_pgt_id)
+            {
+                has_fresh_delta_within_cadence = true;
+                break;
+            }
+        }
+    }
+
+    let elapsed_without_jitter_due = if let Some(st_secs) = st_duration_secs
+        && has_direct_refreshed_upstream
+        && !has_fresh_delta_within_cadence
+    {
+        let interval_ms = (st_secs.max(0) as u64).saturating_mul(1_000);
+        pure_duration_schedule_due_ms(
+            last_refresh_epoch_secs(st.pgt_id),
+            current_epoch_ms(),
+            interval_ms,
+            0,
+        )
+    } else {
+        false
+    };
+
+    should_run_fused_chain_member_pure(
+        st.needs_reinit,
+        st.is_populated,
+        ineligible,
+        schedule_due,
+        st_duration_secs,
+        elapsed_without_jitter_due,
+        has_direct_refreshed_upstream,
+        has_fresh_delta_within_cadence,
+    )
+}
+
+fn check_schedule_for_st(st: &StreamTableMeta, jitter_pgt_id: Option<i64>) -> bool {
     // v0.93.0: EXTERNAL stream tables advance only through their coordinator.
     if is_external_orchestration(st) {
         return false;
@@ -1860,14 +2384,7 @@ fn check_schedule(st: &StreamTableMeta, _dag: &StDag) -> bool {
 
     // v0.90.0: interval targets are controller-owned. The persisted next due
     // time keeps scheduling independent of the legacy `schedule` string.
-    let interval_target = Spi::get_one_with_args::<bool>(
-        "SELECT target_freshness_mode = 'INTERVAL'
-           FROM pgtrickle.pgt_stream_tables WHERE pgt_id = $1",
-        &[st.pgt_id.into()],
-    )
-    .unwrap_or(None)
-    .unwrap_or(false);
-    if interval_target {
+    if is_interval_freshness_target(st.pgt_id) {
         return check_controller_due(st.pgt_id)
             && (check_upstream_changes(st)
                 || (check_interval_elapsed(st.pgt_id) && requires_query_reevaluation(st)));
@@ -1889,13 +2406,7 @@ fn check_schedule(st: &StreamTableMeta, _dag: &StDag) -> bool {
         if trimmed.starts_with('@') || trimmed.contains(' ') {
             // Cron-based: check if the cron schedule says we're due
             // (tier multiplier not applied to cron schedules)
-            let last_refresh_epoch = Spi::get_one_with_args::<f64>(
-                "SELECT EXTRACT(EPOCH FROM last_refresh_at)::double precision \
-                 FROM pgtrickle.pgt_stream_tables WHERE pgt_id = $1",
-                &[st.pgt_id.into()],
-            )
-            .unwrap_or(None)
-            .map(|e| e as i64);
+            let last_refresh_epoch = last_refresh_epoch_secs(st.pgt_id).map(|e| e as i64);
 
             return crate::api::cron_is_due(trimmed, last_refresh_epoch);
         }
@@ -1915,12 +2426,7 @@ fn check_schedule(st: &StreamTableMeta, _dag: &StDag) -> bool {
             } else {
                 max_secs
             };
-            let last_refresh_epoch = Spi::get_one_with_args::<f64>(
-                "SELECT EXTRACT(EPOCH FROM last_refresh_at)::double precision \
-                 FROM pgtrickle.pgt_stream_tables WHERE pgt_id = $1",
-                &[st.pgt_id.into()],
-            )
-            .unwrap_or(None);
+            let last_refresh_epoch = last_refresh_epoch_secs(st.pgt_id);
             let interval_ms = (effective_secs.max(0) as u64).saturating_mul(1_000);
             // Stable phase spreading avoids synchronized periodic refreshes;
             // the offset is derived only from server identity, table identity,
@@ -1929,15 +2435,17 @@ fn check_schedule(st: &StreamTableMeta, _dag: &StDag) -> bool {
             let database_oid = unsafe { pg_sys::MyDatabaseId.to_u32() };
             let jitter_ms = tenancy::deterministic_jitter_ms(
                 database_oid,
-                st.pgt_id,
+                jitter_pgt_id.unwrap_or(st.pgt_id),
                 effective_secs.max(0) as u64,
                 interval_ms,
                 config::pg_trickle_scheduler_interval_ms() as u64,
             );
-            let due_after_ms = interval_ms.saturating_add(jitter_ms);
-            return last_refresh_epoch
-                .map(|epoch| current_epoch_ms() > (epoch.max(0.0) * 1_000.0) as u64 + due_after_ms)
-                .unwrap_or(true);
+            return pure_duration_schedule_due_ms(
+                last_refresh_epoch,
+                current_epoch_ms(),
+                interval_ms,
+                jitter_ms,
+            );
         }
 
         // Unparseable schedule — log a warning and skip
@@ -1988,28 +2496,178 @@ fn load_shed_buffer_guard_sample_due(last_sample_ms: u64, now_ms: u64) -> bool {
     last_sample_ms == 0 || now_ms.saturating_sub(last_sample_ms) >= LOAD_SHED_BUFFER_GUARD_SAMPLE_MS
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ChangeBufferGuardTarget {
+    cb_oid: i64,
+    qualified_name: String,
+    pgt_ids: Vec<i64>,
+}
+
+fn group_change_buffer_guard_targets(
+    rows: impl IntoIterator<Item = (i64, String, i64)>,
+) -> Vec<ChangeBufferGuardTarget> {
+    let mut by_oid: std::collections::BTreeMap<i64, (String, Vec<i64>)> =
+        std::collections::BTreeMap::new();
+    for (cb_oid, qualified_name, pgt_id) in rows {
+        let entry = by_oid
+            .entry(cb_oid)
+            .or_insert_with(|| (qualified_name, Vec::new()));
+        if !entry.1.contains(&pgt_id) {
+            entry.1.push(pgt_id);
+        }
+    }
+    by_oid
+        .into_iter()
+        .map(
+            |(cb_oid, (qualified_name, pgt_ids))| ChangeBufferGuardTarget {
+                cb_oid,
+                qualified_name,
+                pgt_ids,
+            },
+        )
+        .collect()
+}
+
+fn is_undefined_table_error(sqlstate: Option<&str>, message: &str) -> bool {
+    sqlstate == Some("42P01") || message.contains("does not exist")
+}
+
+fn extract_caught_error_info(error: &pgrx::pg_sys::panic::CaughtError) -> (Option<String>, String) {
+    use pgrx::pg_sys::panic::CaughtError;
+    match error {
+        CaughtError::PostgresError(ereport)
+        | CaughtError::ErrorReport(ereport)
+        | CaughtError::RustPanic { ereport, .. } => {
+            let code = ereport.sql_error_code() as isize as u32;
+            let sqlstate = (code != 0).then(|| crate::error::sqlstate_to_string(code));
+            (sqlstate, ereport.message().to_owned())
+        }
+    }
+}
+
+fn probe_buffer_sizes_nowait(
+    targets: &[ChangeBufferGuardTarget],
+    budget: i64,
+) -> Result<HashSet<i64>, (Option<String>, String)> {
+    let qualified_list = targets
+        .iter()
+        .map(|target| target.qualified_name.as_str())
+        .collect::<Vec<_>>()
+        .join(", ");
+    let oids_arg: Vec<pg_sys::Oid> = targets
+        .iter()
+        .map(|target| pg_sys::Oid::from(target.cb_oid as u32))
+        .collect();
+
+    let subtxn = SubTransaction::begin();
+    let probe_result: Result<Vec<i64>, (Option<String>, String)> =
+        pgrx::PgTryBuilder::new(AssertUnwindSafe(|| {
+            // Acquire AccessShareLock NOWAIT only on the catalog-matched buffer
+            // relations so pg_total_relation_size() neither scans unrelated
+            // pg_class entries nor waits on an AccessExclusiveLock.
+            // nosemgrep: rust.spi.run.dynamic-format -- identifiers come from pg_catalog.format('%I.%I') on catalog OIDs.
+            Spi::run(&format!(
+                "LOCK TABLE {qualified_list} IN ACCESS SHARE MODE NOWAIT"
+            ))
+            .map_err(|e| (None, e.to_string()))?;
+
+            Spi::connect(|client| {
+                let rows = client
+                    .select(
+                        "SELECT o::bigint \
+                         FROM unnest($2::oid[]) AS o \
+                         WHERE pg_catalog.pg_total_relation_size(o) >= $1",
+                        None,
+                        &[budget.into(), oids_arg.into()],
+                    )
+                    .map_err(|e| (None, e.to_string()))?;
+                Ok(rows
+                    .filter_map(|row| row.get::<i64>(1).ok().flatten())
+                    .collect())
+            })
+        }))
+        .catch_others(|error| Err(extract_caught_error_info(&error)))
+        .execute();
+
+    match probe_result {
+        Ok(over_oids) => {
+            subtxn.commit();
+            let over_set: HashSet<i64> = over_oids.into_iter().collect();
+            let mut guarded_ids = HashSet::new();
+            for target in targets {
+                if over_set.contains(&target.cb_oid) {
+                    guarded_ids.extend(target.pgt_ids.iter().copied());
+                }
+            }
+            Ok(guarded_ids)
+        }
+        Err(err) => {
+            subtxn.rollback();
+            Err(err)
+        }
+    }
+}
+
 /// Stream tables whose source buffer reached the storage guard.
 fn load_shed_buffer_guard_ids() -> Option<HashSet<i64>> {
     let change_schema = config::pg_trickle_change_buffer_schema();
     let budget = config::pg_trickle_memory_budget().change_buffer_bytes as i64;
-    Spi::connect(|client| {
+    let raw_rows: Vec<(i64, String, i64)> = Spi::connect(|client| {
         let rows = client
             .select(
-                "SELECT DISTINCT d.pgt_id \
+                "SELECT cb.oid::bigint, \
+                        pg_catalog.format('%I.%I', n.nspname, cb.relname)::text, \
+                        d.pgt_id \
                  FROM pgtrickle.pgt_dependencies d \
                  JOIN pgtrickle.pgt_change_tracking ct ON ct.source_relid = d.source_relid \
-                 JOIN pg_class cb ON cb.relname = 'changes_' || ct.source_stable_name \
-                 JOIN pg_namespace n ON n.oid = cb.relnamespace AND n.nspname = $2 \
-                 WHERE pg_total_relation_size(cb.oid) >= $1",
+                 JOIN pg_catalog.pg_namespace n ON n.nspname = $1 \
+                 JOIN pg_catalog.pg_class cb \
+                   ON cb.relnamespace = n.oid \
+                  AND cb.relname = 'changes_' || COALESCE(NULLIF(ct.source_stable_name, ''), ct.source_relid::text) \
+                  AND cb.relkind IN ('r', 'p') \
+                 ORDER BY cb.oid, d.pgt_id",
                 None,
-                &[budget.into(), change_schema.trim_matches('"').into()],
+                &[change_schema.trim_matches('"').into()],
             )
             .ok()?;
         Some(
-            rows.filter_map(|row| row.get::<i64>(1).ok().flatten())
-                .collect(),
+            rows.filter_map(|row| {
+                Some((
+                    row.get::<i64>(1).ok().flatten()?,
+                    row.get::<String>(2).ok().flatten()?,
+                    row.get::<i64>(3).ok().flatten()?,
+                ))
+            })
+            .collect(),
         )
-    })
+    })?;
+
+    let targets = group_change_buffer_guard_targets(raw_rows);
+    if targets.is_empty() {
+        return Some(HashSet::new());
+    }
+
+    if let Ok(guarded_ids) = probe_buffer_sizes_nowait(&targets, budget) {
+        return Some(guarded_ids);
+    }
+
+    // One or more change buffers were concurrently locked or dropped; probe
+    // each buffer individually so an isolated lock never blocks or hides others.
+    let mut guarded_ids = HashSet::new();
+    for target in targets {
+        match probe_buffer_sizes_nowait(std::slice::from_ref(&target), budget) {
+            Ok(ids) => guarded_ids.extend(ids),
+            Err((sqlstate, message)) => {
+                if !is_undefined_table_error(sqlstate.as_deref(), &message) {
+                    // Lock contention (e.g. AccessExclusiveLock on this buffer):
+                    // treat its stream tables as over-guard so overflow handling
+                    // is never missed without blocking the scheduler.
+                    guarded_ids.extend(target.pgt_ids.iter().copied());
+                }
+            }
+        }
+    }
+    Some(guarded_ids)
 }
 
 /// Work that must bypass application-load deferral.
@@ -2217,9 +2875,27 @@ pub(crate) fn batched_has_source_changes(
     let quoted_change_schema = change_schema.replace('"', "\"\"");
     let mut polled_sources = HashMap::new();
     let mut failed_sts = HashSet::new();
+    let mut topology_changed_sts = HashSet::new();
     let mut arms: Vec<String> = Vec::with_capacity(sts.len());
 
     for st in sts {
+        // Topology checks must never silently degrade into NO_DATA decisions.
+        match crate::catalog::partition_snapshot_changed(st.pgt_id) {
+            Ok(true) => {
+                topology_changed_sts.insert(st.pgt_id);
+            }
+            Ok(false) => {}
+            Err(error) => {
+                warning!(
+                    "pg_trickle: topology check failed for {}.{}: {}",
+                    st.pgt_schema,
+                    st.pgt_name,
+                    error
+                );
+                failed_sts.insert(st.pgt_id);
+                continue;
+            }
+        }
         // Reinitializations still poll external sources before their FULL
         // baseline so shared-buffer siblings retain their pending changes.
         if st.refresh_mode.is_immediate() {
@@ -2296,7 +2972,7 @@ pub(crate) fn batched_has_source_changes(
     }
 
     if arms.is_empty() {
-        return Ok((HashSet::new(), failed_sts));
+        return Ok((topology_changed_sts, failed_sts));
     }
 
     // Execute once: collect all pgt_ids with pending changes.
@@ -2305,12 +2981,13 @@ pub(crate) fn batched_has_source_changes(
         arms = arms.join(" UNION ALL "),
     );
 
-    let ids: HashSet<i64> =
+    let mut ids: HashSet<i64> =
         Spi::get_one::<Vec<i64>>(&sql) // nosemgrep: rust.spi.get-one.dynamic-format — change_schema is config-derived, OIDs are system values
             .map_err(|e| crate::error::PgTrickleError::SpiError(e.to_string()))?
             .unwrap_or_default()
             .into_iter()
             .collect();
+    ids.extend(topology_changed_sts);
 
     Ok((ids, failed_sts))
 }
@@ -2358,18 +3035,7 @@ fn has_stream_table_source_changes(st: &StreamTableMeta) -> bool {
 
         // If a change buffer exists, check for rows beyond the frontier LSN.
         if crate::cdc::has_st_change_buffer(upstream_pgt_id, &change_schema) {
-            let prev_lsn = frontier.get_st_lsn(upstream_pgt_id);
-            let has_new_rows = Spi::get_one::<bool>(&format!(
-                "SELECT EXISTS(SELECT 1 FROM {schema}.changes_pgt_{id} \
-                 WHERE lsn > '{lsn}'::pg_lsn)",
-                schema = change_schema,
-                id = upstream_pgt_id,
-                lsn = prev_lsn,
-            ))
-            .unwrap_or(Some(false))
-            .unwrap_or(false);
-
-            if has_new_rows {
+            if has_st_buffer_rows_after_frontier(frontier, upstream_pgt_id, &change_schema) {
                 return true;
             }
 
@@ -2380,19 +3046,21 @@ fn has_stream_table_source_changes(st: &StreamTableMeta) -> bool {
             // CALCULATED downstreams stall indefinitely because they never
             // detect the "upstream refreshed" signal.
             //
-            // Compare `last_refresh_at` timestamps: if the upstream has
-            // refreshed more recently than we have, we should re-evaluate.
-            // A NoData run on our side advances our own `last_refresh_at`
-            // past the upstream's, preventing re-triggering until the
-            // upstream refreshes again.
+            // A differential apply can consume input without writing output.
+            // In that case last_refresh_at is only a liveness signal. Preserve
+            // the FULL refresh fallback above, including for empty captures.
             let upstream_refreshed_since = Spi::get_one::<bool>(&format!(
                 "SELECT EXISTS ( \
                    SELECT 1 \
                    FROM pgtrickle.pgt_stream_tables upstream \
                    JOIN pgtrickle.pgt_stream_tables us ON us.pgt_id = {my_id} \
                    WHERE upstream.pgt_relid = {up_relid}::oid \
-                     AND upstream.last_refresh_at \
-                         > COALESCE(us.last_refresh_at, '-infinity'::timestamptz) \
+                     AND CASE WHEN upstream.effective_refresh_mode = 'DIFFERENTIAL' \
+                         THEN upstream.data_timestamp > COALESCE(\
+                             us.last_refresh_at, us.data_timestamp, '-infinity'::timestamptz) \
+                         ELSE upstream.last_refresh_at > COALESCE(\
+                             us.last_refresh_at, '-infinity'::timestamptz) \
+                         END \
                  )",
                 my_id = st.pgt_id,
                 up_relid = dep.source_relid.to_u32(),
@@ -2649,6 +3317,31 @@ fn iterate_to_fixpoint(
 }
 
 // ── COORD-10/11/12/13/14 — moved to citus.rs sub-module ──────────────────
+
+/// Only measured executions can advance or clear a stream's streak.
+/// Return the observed count before consuming a completed streak.
+fn record_merge_spill(
+    counters: &mut HashMap<i64, i32>,
+    pgt_id: i64,
+    blocks: i64,
+    threshold: i32,
+    limit: i32,
+) -> Option<i32> {
+    if blocks < 0 || threshold <= 0 {
+        return None;
+    }
+    if blocks <= i64::from(threshold) {
+        counters.remove(&pgt_id);
+        return None;
+    }
+    let count = counters.entry(pgt_id).or_default();
+    *count += 1;
+    let observed = *count;
+    if observed >= limit {
+        counters.remove(&pgt_id);
+    }
+    Some(observed)
+}
 
 /// Refresh a single (non-group) stream table with full retry handling.
 ///
@@ -2999,6 +3692,7 @@ fn refresh_single_st(
                 && let Ok(count) = StreamTableMeta::record_scheduled_failure(
                     pgt_id,
                     failure.kind.code(),
+                    &failure.message,
                     true,
                     reduce_memory,
                     increase_lock_backoff,
@@ -3033,6 +3727,7 @@ fn refresh_single_st(
     match result {
         RefreshOutcome::Success => {
             retry.reset();
+            mark_same_tx_refreshed(pgt_id);
 
             // PH-E2: Spill-aware refresh tracking.
             // After a successful refresh, check whether the MERGE spilled
@@ -3040,11 +3735,11 @@ fn refresh_single_st(
             let spill_threshold = config::pg_trickle_spill_threshold_blocks();
             if spill_threshold > 0 {
                 let temp_blks = refresh::take_last_temp_blks_written();
-                if temp_blks > spill_threshold as i64 {
-                    let count = spill_counters.entry(pgt_id).or_insert(0);
-                    *count += 1;
-                    let limit = config::pg_trickle_spill_consecutive_limit();
-                    if *count >= limit {
+                let limit = config::pg_trickle_spill_consecutive_limit();
+                if let Some(count) =
+                    record_merge_spill(spill_counters, pgt_id, temp_blks, spill_threshold, limit)
+                {
+                    if count >= limit {
                         pgrx::warning!(
                             "pg_trickle: {}.{} spilled for {} consecutive refreshes \
                              ({} temp blocks > {} threshold) — forcing FULL refresh",
@@ -3060,12 +3755,11 @@ fn refresh_single_st(
                             &st.pgt_name,
                             temp_blks,
                             spill_threshold as i64,
-                            *count,
+                            count,
                             limit,
                             st.pooler_compatibility_mode,
                         );
                         let _ = StreamTableMeta::mark_for_reinitialize(st.pgt_id);
-                        *count = 0;
                     } else {
                         log!(
                             "pg_trickle: {}.{} spilled ({} temp blocks > {} threshold, \
@@ -3078,11 +3772,7 @@ fn refresh_single_st(
                             limit,
                         );
                     }
-                } else if temp_blks >= 0 {
-                    // Non-spilling refresh: reset counter.
-                    spill_counters.remove(&pgt_id);
                 }
-                // temp_blks == -1 means detection was disabled/unavailable; leave counter as-is.
             }
         }
         RefreshOutcome::RetryableFailure => {
@@ -3186,6 +3876,15 @@ fn should_inject_before_apply_chaos(
         && chaos_phase == "before_apply"
 }
 
+thread_local! {
+    static LAST_ATTEMPTED_REFRESH: std::cell::Cell<Option<(i64, RefreshAction)>> =
+        const { std::cell::Cell::new(None) };
+}
+
+pub(super) fn take_last_attempted_refresh() -> Option<(i64, RefreshAction)> {
+    LAST_ATTEMPTED_REFRESH.with(|cell| cell.take())
+}
+
 /// Execute a scheduled refresh for a stream table.
 ///
 /// Returns a [`RefreshOutcome`] indicating whether the refresh succeeded,
@@ -3207,6 +3906,7 @@ fn execute_scheduled_refresh(
     drift_counter: Option<&mut i32>,
 ) -> RefreshOutcome {
     refresh::reset_execution_state();
+    LAST_ATTEMPTED_REFRESH.with(|cell| cell.set(None));
 
     if let Err(e) = apply_scheduled_deadlines(st) {
         pgrx::warning!(
@@ -3266,18 +3966,23 @@ fn execute_scheduled_refresh(
         }
     };
     // Reconcile after taking the catalog row lock, rather than trust a DDL
-    // event hook that might have been missed around backup/restore.
-    match crate::catalog::partition_snapshot_changed(st.pgt_id) {
-        Ok(true) => {
+    // event hook that might have been missed around backup/restore or internal
+    // chunk drop/detach. Never downgrade a failed topology check to NO_DATA.
+    match crate::catalog::reconcile_source_descendants(st.pgt_id) {
+        Ok(crate::catalog::DescendantReconcileOutcome::NoActionNeeded) => {}
+        Ok(crate::catalog::DescendantReconcileOutcome::RequiresReinitialize) => {
             if let Err(e) = StreamTableMeta::mark_for_reinitialize(st.pgt_id) {
-                pgrx::warning!("pg_trickle: cannot recover partition ancestry: {e}");
+                pgrx::warning!("pg_trickle: cannot recover partition/chunk ancestry: {e}");
                 return RefreshOutcome::RetryableFailure;
             }
             st.needs_reinit = true;
         }
-        Ok(false) => {}
+        Ok(crate::catalog::DescendantReconcileOutcome::Suspended(reason)) => {
+            pgrx::warning!("pg_trickle: {reason}");
+            return RefreshOutcome::Success;
+        }
         Err(e) => {
-            pgrx::warning!("pg_trickle: cannot verify partition ancestry: {e}");
+            pgrx::warning!("pg_trickle: cannot verify partition/chunk ancestry: {e}");
             return RefreshOutcome::RetryableFailure;
         }
     }
@@ -3301,6 +4006,7 @@ fn execute_scheduled_refresh(
     } else {
         action
     };
+    LAST_ATTEMPTED_REFRESH.with(|cell| cell.set(Some((st.pgt_id, action))));
 
     // v0.93.0: Re-check after acquiring the row lock so a mode change racing
     // with scheduler dispatch cannot enter the refresh path.
@@ -3566,7 +4272,13 @@ fn execute_scheduled_refresh(
                 }
                 // A protected FULL baseline reads the locked upstream's current
                 // contents, including same-tick changes above safe_bound (#1160).
-                // Only differential windows must retain the immutable tick cap.
+                // Likewise, when an upstream ST was already refreshed in the same
+                // scheduler transaction (e.g. a fused chain or atomic group), this
+                // transaction holds its FOR UPDATE catalog row lock until commit,
+                // so no other session can publish to its buffer and its fresh
+                // delta is safe to consume in the same job (#1637). Other
+                // upstream STs retain the immutable tick cap.
+                let uncapped = full_baseline || is_same_tx_refreshed(upstream_pgt_id);
                 let lsn = Spi::get_one_with_args::<String>(
                     &format!(
                         "SELECT (CASE WHEN $2 THEN COALESCE(MAX(lsn), '0/0'::pg_lsn) \
@@ -3576,7 +4288,7 @@ fn execute_scheduled_refresh(
                         schema = change_schema_for_st,
                         id = upstream_pgt_id,
                     ),
-                    &[safe_bound.into(), full_baseline.into()],
+                    &[safe_bound.into(), uncapped.into()],
                 )
                 .map_err(|e| crate::error::PgTrickleError::CdcStateInvalid {
                     pgt_id: st.pgt_id,
@@ -3613,7 +4325,7 @@ fn execute_scheduled_refresh(
 
     let augment_frontier = |frontier: &mut version::Frontier| {
         for (upstream_pgt_id, lsn) in &st_source_positions {
-            frontier.set_st_source(*upstream_pgt_id, lsn.clone(), data_ts_frontier.clone());
+            frontier.set_stream_source(*upstream_pgt_id, lsn.clone(), data_ts_frontier.clone());
         }
     };
 
@@ -3911,14 +4623,14 @@ fn execute_scheduled_refresh(
                         }
                     };
                 for (oid, lsn) in source_positions {
-                    frontier.set_source(oid, lsn, data_ts_frontier.clone());
+                    frontier.set_base_source(oid, lsn, data_ts_frontier.clone());
                 }
                 let positions = match read_st_source_positions(true) {
                     Ok(positions) => positions,
                     Err(e) => pgrx::error!("pg_trickle: FULL baseline frontier failed: {}", e),
                 };
                 for (upstream_pgt_id, lsn) in positions {
-                    frontier.set_st_source(upstream_pgt_id, lsn, data_ts_frontier.clone());
+                    frontier.set_stream_source(upstream_pgt_id, lsn, data_ts_frontier.clone());
                 }
             }
             let execution = refresh::RefreshExecution {
@@ -4024,10 +4736,12 @@ fn execute_scheduled_refresh(
                 }
             }
 
+            LAST_ATTEMPTED_REFRESH.with(|cell| cell.set(None));
             let _ = StreamTableMeta::record_scheduled_success(st.pgt_id);
             RefreshOutcome::Success
         }
         Err(e) => {
+            LAST_ATTEMPTED_REFRESH.with(|cell| cell.set(None));
             // Executor faults can occur after applying target DML. Route the
             // deliberate fault through the same rollback boundary used by
             // the after-apply and during-finalize atomicity witnesses.
@@ -4133,6 +4847,7 @@ fn execute_scheduled_refresh(
                 match StreamTableMeta::record_scheduled_failure(
                     st.pgt_id,
                     failure.kind.code(),
+                    &failure.message,
                     is_retryable,
                     reduce_memory,
                     increase_lock_backoff,
@@ -4438,6 +5153,118 @@ fn compute_freshness_deadline(st: &StreamTableMeta) -> Option<TimestampWithTimeZ
         .unwrap_or(None)
 }
 
+/// Reconcile active `IMMEDIATE` stream tables against silent source topology
+/// changes (such as heap-to-hypertable conversion via `create_hypertable()` or
+/// silent inheritance child detachment) even though `IMMEDIATE` streams do not
+/// run on a scheduled refresh cadence.
+pub(super) fn reconcile_active_immediate_topology() -> Result<(), crate::error::PgTrickleError> {
+    use crate::error::PgTrickleError;
+
+    let active_immediate_ids: Vec<i64> = Spi::connect(|client| {
+        let rows = client.select(
+            "SELECT pgt_id FROM pgtrickle.pgt_stream_tables \
+             WHERE refresh_mode = 'IMMEDIATE' AND status = 'ACTIVE' \
+             ORDER BY pgt_id",
+            None,
+            &[],
+        )?;
+        let mut ids = Vec::new();
+        for row in rows {
+            if let Some(id) = row.get::<i64>(1)? {
+                ids.push(id);
+            }
+        }
+        Ok::<_, pgrx::spi::SpiError>(ids)
+    })
+    .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
+
+    let mut any_suspended = false;
+    for pgt_id in active_immediate_ids {
+        let changed = match crate::catalog::partition_snapshot_changed(pgt_id) {
+            Ok(changed) => changed,
+            Err(e) => {
+                warning!(
+                    "pg_trickle: topology check failed for IMMEDIATE stream table pgt_id={}: {}",
+                    pgt_id,
+                    e,
+                );
+                continue;
+            }
+        };
+        if !changed {
+            continue;
+        }
+
+        // Best-effort cleanup of stale IVM triggers on any source that became a
+        // TimescaleDB hypertable, guarded by NOWAIT lock acquisition inside a
+        // subtransaction BEFORE locking pgt_stream_tables FOR UPDATE so we never
+        // invert lock order or block on concurrent writers.
+        if let Ok(deps) = crate::catalog::StDependency::get_for_st(pgt_id) {
+            for dep in deps.iter().filter(|d| d.source_type == "TABLE") {
+                if crate::cdc::is_timescaledb_hypertable_or_chunk(dep.source_relid).unwrap_or(false)
+                {
+                    let subtxn = SubTransaction::begin();
+                    let locked_and_cleaned = pgrx::PgTryBuilder::new(AssertUnwindSafe(|| {
+                        let source_name = Spi::get_one_with_args::<String>(
+                            "SELECT format('%I.%I', n.nspname, c.relname) \
+                             FROM pg_catalog.pg_class c \
+                             JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
+                             WHERE c.oid = $1",
+                            &[dep.source_relid.into()],
+                        )
+                        .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
+                        if let Some(fqn) = source_name {
+                            // nosemgrep: rust.spi.run.dynamic-format -- schema/table identifiers are quoted via format('%I.%I').
+                            Spi::run(&format!("LOCK TABLE {fqn} IN ACCESS EXCLUSIVE MODE NOWAIT"))
+                                .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
+                            crate::ivm::cleanup_ivm_triggers(dep.source_relid, pgt_id)?;
+                        }
+                        Ok::<(), PgTrickleError>(())
+                    }))
+                    .catch_others(|error| Err(PgTrickleError::SpiError(format!("{error:?}"))))
+                    .execute();
+                    if locked_and_cleaned.is_ok() {
+                        subtxn.commit();
+                    } else {
+                        subtxn.rollback();
+                    }
+                }
+            }
+        }
+
+        let locked = Spi::get_one_with_args::<i64>(
+            "SELECT pgt_id FROM pgtrickle.pgt_stream_tables \
+             WHERE pgt_id = $1 AND status = 'ACTIVE' FOR UPDATE SKIP LOCKED",
+            &[pgt_id.into()],
+        )
+        .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
+        if locked.is_none() {
+            continue;
+        }
+
+        match crate::catalog::reconcile_source_descendants(pgt_id) {
+            Ok(crate::catalog::DescendantReconcileOutcome::Suspended(reason)) => {
+                warning!("pg_trickle: {reason}");
+                any_suspended = true;
+            }
+            Ok(_) => {}
+            Err(e) => {
+                warning!(
+                    "pg_trickle: failed to reconcile IMMEDIATE stream table pgt_id={}: {}",
+                    pgt_id,
+                    e,
+                );
+            }
+        }
+    }
+
+    if any_suspended {
+        crate::shmem::signal_dag_rebuild();
+        crate::shmem::bump_cache_generation();
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::dispatch::{
@@ -4447,6 +5274,34 @@ mod tests {
     use super::*;
     use crate::dag::{ExecutionUnitDag, ExecutionUnitId};
     use std::collections::VecDeque;
+
+    #[test]
+    fn test_spill_streak_uses_independent_measured_executions() {
+        let mut counters = HashMap::new();
+        for blocks in [150, 0, 0] {
+            assert_ne!(
+                record_merge_spill(&mut counters, 1, blocks, 100, 3),
+                Some(3)
+            );
+        }
+        assert!(counters.is_empty());
+        assert_eq!(record_merge_spill(&mut counters, 1, 150, 100, 3), Some(1));
+        assert_eq!(record_merge_spill(&mut counters, 2, 150, 100, 3), Some(1));
+        assert_eq!(record_merge_spill(&mut counters, 1, -1, 100, 3), None);
+        assert_eq!(record_merge_spill(&mut counters, 1, 150, 0, 3), None);
+        assert_eq!(record_merge_spill(&mut counters, 1, 150, 100, 3), Some(2));
+        assert_eq!(record_merge_spill(&mut counters, 1, 150, 100, 3), Some(3));
+        assert_eq!(record_merge_spill(&mut counters, 1, 150, 100, 3), Some(1));
+        assert_eq!(record_merge_spill(&mut counters, 2, 100, 100, 3), None);
+        assert!(!counters.contains_key(&2));
+    }
+
+    #[test]
+    fn test_catch_worker_error_preserves_rust_panic_payload() {
+        assert_eq!(catch_worker_error(|| 42).unwrap(), 42);
+        let payload = catch_worker_error(|| std::panic::panic_any(123_u32)).unwrap_err();
+        assert_eq!(payload.downcast_ref::<u32>(), Some(&123));
+    }
 
     #[test]
     fn test_scheduler_requires_matching_installed_extension_version() {
@@ -4485,6 +5340,44 @@ mod tests {
         assert!(load_shed_buffer_guard_sample_due(0, 1));
         assert!(!load_shed_buffer_guard_sample_due(1, 10_000));
         assert!(load_shed_buffer_guard_sample_due(1, 10_001));
+    }
+
+    #[test]
+    fn test_group_change_buffer_guard_targets_dedups_and_orders() {
+        let targets = group_change_buffer_guard_targets(vec![
+            (300, "\"pgtrickle_changes\".\"changes_b\"".to_string(), 20),
+            (100, "\"pgtrickle_changes\".\"changes_a\"".to_string(), 10),
+            (100, "\"pgtrickle_changes\".\"changes_a\"".to_string(), 10),
+            (100, "\"pgtrickle_changes\".\"changes_a\"".to_string(), 11),
+        ]);
+        assert_eq!(
+            targets,
+            vec![
+                ChangeBufferGuardTarget {
+                    cb_oid: 100,
+                    qualified_name: "\"pgtrickle_changes\".\"changes_a\"".to_string(),
+                    pgt_ids: vec![10, 11],
+                },
+                ChangeBufferGuardTarget {
+                    cb_oid: 300,
+                    qualified_name: "\"pgtrickle_changes\".\"changes_b\"".to_string(),
+                    pgt_ids: vec![20],
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn test_is_undefined_table_error() {
+        assert!(is_undefined_table_error(Some("42P01"), "anything"));
+        assert!(is_undefined_table_error(
+            None,
+            "relation \"pgtrickle_changes.changes_x\" does not exist"
+        ));
+        assert!(!is_undefined_table_error(
+            Some("55P03"),
+            "could not obtain lock on relation"
+        ));
     }
 
     #[test]
@@ -4604,6 +5497,21 @@ mod tests {
     }
 
     // ── is_falling_behind tests ─────────────────────────────────────
+
+    #[test]
+    fn test_auto_backoff_counts_each_completed_refresh_once() {
+        let mut factors = HashMap::new();
+        let mut sample = |id, ms| record_backoff_sample(&mut factors, 7, id, ms, 1000);
+        assert_eq!(sample(1, 900), None);
+        assert_eq!(sample(2, 950), Some(2.0));
+        assert_eq!(sample(2, 950), None);
+        assert_eq!(sample(3, 950), Some(4.0));
+        assert_eq!(sample(4, 1100), Some(8.0));
+        assert_eq!(sample(5, 1100), None);
+        assert_eq!(sample(6, 949), Some(1.0));
+        assert_eq!(sample(6, 949), None);
+        assert!(factors.is_empty());
+    }
 
     #[test]
     fn test_falling_behind_at_80_percent_ec11_threshold() {
@@ -4812,6 +5720,198 @@ mod tests {
         // With no members, iter().any() returns false → not due.
         let result = unit.member_pgt_ids.iter().any(|_| true);
         assert!(!result);
+    }
+
+    fn sample_eligibility(pgt_id: i64) -> crate::catalog::StreamTableEligibility {
+        crate::catalog::StreamTableEligibility {
+            pgt_id,
+            status: StStatus::Active,
+            schedule: Some("1h".into()),
+            refresh_mode: RefreshMode::Differential,
+            is_populated: true,
+            needs_reinit: false,
+            orchestration_mode: "MANAGED".into(),
+            refresh_tier: "hot".into(),
+            target_freshness_mode: None,
+            last_refresh_epoch_secs: Some(1_000.0),
+            last_refresh_age_secs: Some(10.0),
+            since_last_or_created_secs: Some(10.0),
+            diamond_consistency: crate::dag::DiamondConsistency::Atomic,
+            diamond_schedule_policy: DiamondSchedulePolicy::Fastest,
+            freshness_deadline_ms: None,
+            in_shadow_build: false,
+            pooler_compatibility_mode: false,
+        }
+    }
+
+    #[test]
+    fn test_evaluate_eligibility_pure_idle_and_due_duration() {
+        let elig = sample_eligibility(42);
+        // 10s elapsed on a 1h schedule -> NotDue
+        assert_eq!(
+            evaluate_eligibility_pure(&elig, 1_010_000, 1, 100, false, None, false),
+            EligibilityDecision::NotDue
+        );
+        // 2h elapsed on a 1h schedule -> PotentiallyDue
+        assert_eq!(
+            evaluate_eligibility_pure(&elig, 1_000_000 + 7_200_000, 1, 100, false, None, false),
+            EligibilityDecision::PotentiallyDue
+        );
+        // Never refreshed (last_refresh_epoch_secs = None) -> PotentiallyDue
+        let mut never = sample_eligibility(42);
+        never.last_refresh_epoch_secs = None;
+        assert_eq!(
+            evaluate_eligibility_pure(&never, 1_010_000, 1, 100, false, None, false),
+            EligibilityDecision::PotentiallyDue
+        );
+    }
+
+    #[test]
+    fn test_evaluate_eligibility_pure_exclusions_and_active_only() {
+        for status in [StStatus::Initializing, StStatus::Suspended, StStatus::Error] {
+            let mut elig = sample_eligibility(7);
+            elig.status = status;
+            elig.needs_reinit = true;
+            assert_eq!(
+                evaluate_eligibility_pure(&elig, 9_999_999, 1, 100, false, None, false),
+                EligibilityDecision::NotDue,
+                "non-Active status {status:?} must remain excluded"
+            );
+        }
+
+        let mut ext = sample_eligibility(8);
+        ext.orchestration_mode = "external".into();
+        ext.last_refresh_epoch_secs = None;
+        assert_eq!(
+            evaluate_eligibility_pure(&ext, 9_999_999, 1, 100, false, None, false),
+            EligibilityDecision::NotDue
+        );
+
+        let mut manual = sample_eligibility(9);
+        manual.schedule = Some("manual".into());
+        manual.last_refresh_epoch_secs = None;
+        assert_eq!(
+            evaluate_eligibility_pure(&manual, 9_999_999, 1, 100, false, None, false),
+            EligibilityDecision::NotDue
+        );
+
+        let mut imm = sample_eligibility(10);
+        imm.refresh_mode = RefreshMode::Immediate;
+        imm.last_refresh_epoch_secs = None;
+        assert_eq!(
+            evaluate_eligibility_pure(&imm, 9_999_999, 1, 100, false, None, false),
+            EligibilityDecision::NotDue
+        );
+    }
+
+    #[test]
+    fn test_evaluate_eligibility_pure_conservative_fallbacks() {
+        let mut reinit = sample_eligibility(11);
+        reinit.needs_reinit = true;
+        assert_eq!(
+            evaluate_eligibility_pure(&reinit, 1_010_000, 1, 100, false, None, false),
+            EligibilityDecision::NeedsFullCheck
+        );
+
+        let mut unpop = sample_eligibility(12);
+        unpop.is_populated = false;
+        assert_eq!(
+            evaluate_eligibility_pure(&unpop, 1_010_000, 1, 100, false, None, false),
+            EligibilityDecision::NeedsFullCheck
+        );
+
+        let mut interval_target = sample_eligibility(13);
+        interval_target.target_freshness_mode = Some("INTERVAL".into());
+        assert_eq!(
+            evaluate_eligibility_pure(&interval_target, 1_010_000, 1, 100, false, None, false),
+            EligibilityDecision::NeedsFullCheck
+        );
+
+        let mut calculated = sample_eligibility(14);
+        calculated.schedule = None;
+        assert_eq!(
+            evaluate_eligibility_pure(&calculated, 1_010_000, 1, 100, false, None, false),
+            EligibilityDecision::NeedsFullCheck
+        );
+
+        let mut bad_sched = sample_eligibility(15);
+        bad_sched.schedule = Some("not-a-duration".into());
+        assert_eq!(
+            evaluate_eligibility_pure(&bad_sched, 1_010_000, 1, 100, false, None, false),
+            EligibilityDecision::NeedsFullCheck
+        );
+    }
+
+    #[test]
+    fn test_evaluate_eligibility_pure_tiering_and_frozen() {
+        let mut warm = sample_eligibility(20);
+        warm.schedule = Some("10s".into());
+        warm.refresh_tier = "warm".into();
+        warm.last_refresh_epoch_secs = Some(1_000.0);
+        // Warm multiplier is > 1.0, so at 15s it is due without tiering but not with tiering.
+        assert_eq!(
+            evaluate_eligibility_pure(&warm, 1_015_000, 1, 100, false, None, false),
+            EligibilityDecision::PotentiallyDue
+        );
+        assert_eq!(
+            evaluate_eligibility_pure(&warm, 1_015_000, 1, 100, true, None, false),
+            EligibilityDecision::NotDue
+        );
+
+        let mut frozen = sample_eligibility(21);
+        frozen.refresh_tier = "frozen".into();
+        frozen.last_refresh_epoch_secs = None;
+        assert_eq!(
+            evaluate_eligibility_pure(&frozen, 9_999_999, 1, 100, true, None, false),
+            EligibilityDecision::NotDue
+        );
+        assert_eq!(
+            evaluate_eligibility_pure(&frozen, 9_999_999, 1, 100, true, None, true),
+            EligibilityDecision::NeedsFullCheck
+        );
+    }
+
+    #[test]
+    fn test_evaluate_eligibility_pure_cron() {
+        let mut cron = sample_eligibility(30);
+        cron.schedule = Some("@hourly".into());
+        // Last refreshed at 1700000000 (Nov 14 22:13:20 UTC); check 60s later vs 2h later.
+        cron.last_refresh_epoch_secs = Some(1_700_000_000.0);
+        assert_eq!(
+            evaluate_eligibility_pure(&cron, 1_700_000_060_000, 1, 100, false, None, false),
+            EligibilityDecision::NotDue
+        );
+        assert_eq!(
+            evaluate_eligibility_pure(&cron, 1_700_007_200_000, 1, 100, false, None, false),
+            EligibilityDecision::PotentiallyDue
+        );
+    }
+
+    #[test]
+    fn test_is_eligibility_load_shed_exempt_matches_contract() {
+        let mut elig = sample_eligibility(50);
+        let empty_guards = HashSet::new();
+        assert!(!is_eligibility_load_shed_exempt(&elig, Some(&empty_guards)));
+        assert!(is_eligibility_load_shed_exempt(&elig, None));
+
+        let mut guards = HashSet::new();
+        guards.insert(50);
+        assert!(is_eligibility_load_shed_exempt(&elig, Some(&guards)));
+
+        elig.freshness_deadline_ms = Some(1_000);
+        assert!(is_eligibility_load_shed_exempt(&elig, Some(&empty_guards)));
+        elig.freshness_deadline_ms = None;
+
+        elig.needs_reinit = true;
+        assert!(is_eligibility_load_shed_exempt(&elig, Some(&empty_guards)));
+        elig.needs_reinit = false;
+
+        elig.is_populated = false;
+        assert!(is_eligibility_load_shed_exempt(&elig, Some(&empty_guards)));
+        elig.is_populated = true;
+
+        elig.refresh_mode = RefreshMode::Immediate;
+        assert!(is_eligibility_load_shed_exempt(&elig, Some(&empty_guards)));
     }
 
     // ── FUSE unit tests ────────────────────────────────────────────────
@@ -5250,6 +6350,102 @@ mod tests {
         assert_eq!(sorted[1], uid_b);
     }
 
+    #[test]
+    fn test_sort_priority_mixed_kinds_stable_and_missing_ids() {
+        use crate::dag::ExecutionUnitKind::*;
+        let ids: Vec<_> = (0..10).map(ExecutionUnitId).collect();
+        let dag = make_single_dag(&[
+            (ids[0], ImmediateClosure),
+            (ids[1], ImmediateClosure),
+            (ids[2], AtomicGroup),
+            (ids[3], RepeatableReadGroup),
+            (ids[4], FusedChain),
+            (ids[5], Singleton),
+            (ids[6], CyclicScc),
+            (ids[7], Singleton),
+        ]);
+        let queue = vec![
+            ids[9], ids[6], ids[5], ids[4], ids[1], ids[3], ids[8], ids[7], ids[0], ids[2],
+        ];
+        let tiers = HashMap::from([
+            (ids[0], 0),
+            (ids[1], 2), // Queued first, stays first even though it is Cold.
+            (ids[2], 2),
+            (ids[3], 1),
+            (ids[4], 1),
+            (ids[5], 0),
+            (ids[6], 0),
+            (ids[7], 0),
+            (ids[8], 0),
+        ]);
+        let sorted = sort_ready_queue_by_priority(queue.into(), &dag, &tiers);
+        assert_eq!(
+            sorted,
+            VecDeque::from(vec![
+                ids[1], ids[0], ids[4], ids[3], ids[2], ids[5], ids[7], ids[6], ids[9], ids[8]
+            ])
+        );
+    }
+
+    #[test]
+    fn test_sort_priority_matches_stable_reference_across_tiers() {
+        use crate::dag::ExecutionUnitKind::*;
+        use proptest::prelude::RngExt;
+        use proptest::test_runner::{RngAlgorithm, TestRng};
+
+        let mut rng = TestRng::from_seed(RngAlgorithm::ChaCha, &[84; 32]);
+        let kinds = [
+            ImmediateClosure,
+            AtomicGroup,
+            RepeatableReadGroup,
+            FusedChain,
+            Singleton,
+            CyclicScc,
+        ];
+        for size in [0, 1, 8, 32, 256, 500, 1000, 2000, 4096] {
+            let mut ids: Vec<_> = (0..size).map(ExecutionUnitId).collect();
+            for case in 0..8 {
+                let mut entries = Vec::new();
+                let mut tiers = HashMap::new();
+                for &id in &ids {
+                    if case >= 2 && rng.random_ratio(1, 13) {
+                        continue;
+                    }
+                    let kind = if case < 2 {
+                        Singleton
+                    } else {
+                        kinds[rng.random_range(0..kinds.len())]
+                    };
+                    entries.push((id, kind));
+                    if case == 1 {
+                        tiers.insert(id, id.0 as u8);
+                    } else if case >= 3 && rng.random_ratio(7, 8) {
+                        tiers.insert(id, rng.random::<u8>());
+                    }
+                }
+                let dag = make_single_dag(&entries);
+                for i in (1..ids.len()).rev() {
+                    ids.swap(i, rng.random_range(0..=i));
+                }
+                let mut expected = ids.clone();
+                expected.sort_by_key(|&id| {
+                    let tier = tiers.get(&id).copied().unwrap_or_default();
+                    match dag.unit_by_id(id).map(|unit| unit.kind) {
+                        Some(ImmediateClosure) => (0, 0),
+                        Some(AtomicGroup | RepeatableReadGroup | FusedChain) => (1, tier),
+                        Some(Singleton) => (2, tier),
+                        Some(CyclicScc) => (3, tier),
+                        None => (4, 0),
+                    }
+                });
+                assert_eq!(
+                    sort_ready_queue_by_priority(ids.clone().into(), &dag, &tiers),
+                    expected
+                );
+            }
+        }
+    }
+
     // ── PermanentFailed downstream unblocking tests ───────────────────────
 
     #[test]
@@ -5405,5 +6601,177 @@ mod tests {
         // base = 1, max_cluster = 10, threshold = 8, active = 0
         // burst = max(1*3/2=1, 1+1=2) = 2
         assert_eq!(compute_per_db_quota(1, 4, 10, 0), 2);
+    }
+
+    // ── #1637: Same-transaction refreshed tracking & fused-chain due-ness ──
+
+    #[test]
+    fn test_same_tx_refreshed_guard_top_level_clears_on_drop_and_panic() {
+        assert!(!is_same_tx_refreshed(101));
+        {
+            let _guard = SameTxRefreshedGuard::enter();
+            mark_same_tx_refreshed(101);
+            mark_same_tx_refreshed(102);
+            assert!(is_same_tx_refreshed(101));
+            assert!(is_same_tx_refreshed(102));
+            assert!(!is_same_tx_refreshed(103));
+        }
+        assert!(!is_same_tx_refreshed(101));
+        assert!(!is_same_tx_refreshed(102));
+
+        let panicked = std::panic::catch_unwind(|| {
+            let _guard = SameTxRefreshedGuard::enter();
+            mark_same_tx_refreshed(201);
+            assert!(is_same_tx_refreshed(201));
+            panic!("simulated PG error unwind");
+        });
+        assert!(panicked.is_err());
+        assert!(
+            !is_same_tx_refreshed(201),
+            "panic unwind must still clear SAME_TX_REFRESHED_STS"
+        );
+    }
+
+    #[test]
+    fn test_same_tx_refreshed_guard_nested_commit_and_rollback() {
+        let _outer = SameTxRefreshedGuard::enter();
+        mark_same_tx_refreshed(10);
+        assert!(is_same_tx_refreshed(10));
+
+        // Rolled-back subtransaction discards inner additions while keeping outer.
+        {
+            let _inner = SameTxRefreshedGuard::enter_nested();
+            assert!(is_same_tx_refreshed(10));
+            mark_same_tx_refreshed(20);
+            assert!(is_same_tx_refreshed(20));
+        }
+        assert!(is_same_tx_refreshed(10));
+        assert!(!is_same_tx_refreshed(20));
+
+        // Committed subtransaction retains inner additions in the outer scope.
+        {
+            let inner = SameTxRefreshedGuard::enter_nested();
+            mark_same_tx_refreshed(30);
+            inner.commit_to_parent();
+        }
+        assert!(is_same_tx_refreshed(10));
+        assert!(is_same_tx_refreshed(30));
+    }
+
+    #[test]
+    fn test_pure_duration_schedule_due_ms_respects_jitter_and_base_interval() {
+        // Missing last_refresh_at is always due.
+        assert!(pure_duration_schedule_due_ms(None, 1_000, 10_000, 500));
+
+        // last_refresh at 10.0s, interval 10s, jitter 500ms -> due after 20.5s.
+        assert!(!pure_duration_schedule_due_ms(
+            Some(10.0),
+            20_500,
+            10_000,
+            500
+        ));
+        assert!(pure_duration_schedule_due_ms(
+            Some(10.0),
+            20_501,
+            10_000,
+            500
+        ));
+        // Without jitter (0ms), 20.1s > 20.0s is due.
+        assert!(pure_duration_schedule_due_ms(Some(10.0), 20_100, 10_000, 0));
+    }
+
+    #[test]
+    fn test_should_run_fused_chain_member_pure_cases() {
+        // Initial population / reinit always runs.
+        assert!(should_run_fused_chain_member_pure(
+            true, false, false, false, None, false, false, false
+        ));
+        assert!(should_run_fused_chain_member_pure(
+            false, false, true, false, None, false, false, false
+        ));
+
+        // Scheduler-ineligible (manual / Frozen / Immediate) never runs when populated & !reinit.
+        assert!(!should_run_fused_chain_member_pure(
+            false,
+            true,
+            true,
+            true,
+            Some(10),
+            true,
+            true,
+            true
+        ));
+
+        // Directly due member (e.g. calculated consumer after upstream published, or due schedule).
+        assert!(should_run_fused_chain_member_pure(
+            false,
+            true,
+            false,
+            true,
+            Some(10),
+            false,
+            false,
+            false
+        ));
+
+        // Shorter consumer due -> longer producer NOT due and no refreshed upstream -> skipped!
+        assert!(!should_run_fused_chain_member_pure(
+            false,
+            true,
+            false,
+            false,
+            Some(1800),
+            false,
+            false,
+            false
+        ));
+
+        // Upstream refreshed in this job + fresh delta + consumer cadence <= upstream -> runs!
+        assert!(should_run_fused_chain_member_pure(
+            false,
+            true,
+            false,
+            false,
+            Some(10),
+            false,
+            true,
+            true
+        ));
+
+        // Upstream refreshed in this job + NO fresh delta + consumer interval not yet elapsed -> skipped!
+        assert!(!should_run_fused_chain_member_pure(
+            false,
+            true,
+            false,
+            false,
+            Some(5),
+            false,
+            true,
+            false
+        ));
+
+        // Upstream refreshed in this job + NO fresh delta + consumer base interval elapsed (jitter sync) -> runs!
+        assert!(should_run_fused_chain_member_pure(
+            false,
+            true,
+            false,
+            false,
+            Some(10),
+            true,
+            true,
+            false
+        ));
+
+        // Longer-schedule consumer (1h) after fast producer (10s) -> skipped!
+        assert!(!should_run_fused_chain_member_pure(
+            false,
+            true,
+            false,
+            false,
+            Some(3600),
+            false,
+            true,
+            false
+        ));
     }
 }

@@ -169,36 +169,148 @@ fn endpoint_key_columns(
     (lt == rt && crate::join_plan::admitted_equality_type(lt)).then(|| (lk.clone(), rk.clone(), lt))
 }
 
-pub(crate) fn computed_projection_needs_endpoints(tree: &OpTree) -> bool {
-    let OpTree::Project {
-        expressions, child, ..
-    } = tree
-    else {
-        return false;
-    };
-    let computed = expressions
+fn unwrap_filters(mut tree: &OpTree) -> &OpTree {
+    while let OpTree::Filter { child, .. } = tree {
+        tree = child;
+    }
+    tree
+}
+
+fn project_has_computed_expression(expressions: &[Expr]) -> bool {
+    expressions
         .iter()
-        .any(|e| !matches!(e, Expr::ColumnRef { .. } | Expr::Literal(_)));
-    let (condition, left, right) = match child.as_ref() {
+        .any(|e| !matches!(e, Expr::ColumnRef { .. } | Expr::Literal(_)))
+}
+
+fn any_child(tree: &OpTree, mut f: impl FnMut(&OpTree) -> bool) -> bool {
+    match tree {
+        OpTree::Scan { .. } | OpTree::ConstantSelect { .. } | OpTree::RecursiveSelfRef { .. } => {
+            false
+        }
+        OpTree::Filter { child, .. }
+        | OpTree::Project { child, .. }
+        | OpTree::Subquery { child, .. }
+        | OpTree::Aggregate { child, .. }
+        | OpTree::Distinct { child }
+        | OpTree::Window { child, .. }
+        | OpTree::LateralFunction { child, .. }
+        | OpTree::LateralSubquery { child, .. } => f(child),
+        OpTree::CteScan { body, .. } => body.as_deref().is_some_and(f),
+        OpTree::InnerJoin { left, right, .. }
+        | OpTree::LeftJoin { left, right, .. }
+        | OpTree::FullJoin { left, right, .. }
+        | OpTree::SemiJoin { left, right, .. }
+        | OpTree::AntiJoin { left, right, .. }
+        | OpTree::Intersect { left, right, .. }
+        | OpTree::Except { left, right, .. } => f(left) || f(right),
+        OpTree::ScalarSubquery {
+            child, subquery, ..
+        } => f(child) || f(subquery),
+        OpTree::RecursiveCte {
+            base, recursive, ..
+        } => f(base) || f(recursive),
+        OpTree::UnionAll { children } => children.iter().any(f),
+    }
+}
+
+fn tree_needs_endpoints(tree: &OpTree, in_computed_projection: bool) -> bool {
+    match tree {
+        OpTree::Project {
+            expressions, child, ..
+        } => {
+            let has_computed = project_has_computed_expression(expressions);
+            let join_node = unwrap_filters(child);
+            if has_computed {
+                if let OpTree::InnerJoin {
+                    condition,
+                    left,
+                    right,
+                } = join_node
+                    && endpoint_key_columns(condition, left, right).is_some()
+                {
+                    return true;
+                }
+                if nested_endpoint_join_recompute_is_eligible(join_node) {
+                    if all_computed_expressions_resolve_aliases(expressions, join_node) {
+                        return true;
+                    }
+                    if !in_computed_projection {
+                        return false;
+                    }
+                }
+            }
+            tree_needs_endpoints(child, in_computed_projection || has_computed)
+        }
         OpTree::InnerJoin {
             condition,
             left,
             right,
+        } => {
+            (in_computed_projection
+                && (endpoint_key_columns(condition, left, right).is_some()
+                    || nested_endpoint_join_recompute_is_eligible(tree)))
+                || tree_needs_endpoints(left, in_computed_projection)
+                || tree_needs_endpoints(right, in_computed_projection)
         }
-        | OpTree::LeftJoin {
-            condition,
-            left,
-            right,
-        } => (condition, left, right),
-        _ => return false,
-    };
-    let simple_inner_endpoint = matches!(child.as_ref(), OpTree::InnerJoin { .. })
-        && endpoint_key_columns(condition, left, right).is_some();
-    computed
-        && (simple_inner_endpoint
-            .then_some(())
-            .or_else(|| nested_endpoint_recompute_is_eligible(tree).then_some(()))
-            .is_some())
+        OpTree::LeftJoin { left, right, .. } => {
+            (in_computed_projection && nested_endpoint_join_recompute_is_eligible(tree))
+                || tree_needs_endpoints(left, in_computed_projection)
+                || tree_needs_endpoints(right, in_computed_projection)
+        }
+        _ => any_child(tree, |child| {
+            tree_needs_endpoints(child, in_computed_projection)
+        }),
+    }
+}
+
+pub(crate) fn computed_projection_needs_endpoints(tree: &OpTree) -> bool {
+    tree_needs_endpoints(tree, false)
+}
+
+pub(crate) fn parse_result_needs_endpoints(result: &crate::dvm::parser::ParseResult) -> bool {
+    computed_projection_needs_endpoints(&result.tree)
+        || result
+            .cte_registry
+            .entries
+            .iter()
+            .any(|(_, body)| computed_projection_needs_endpoints(body))
+}
+
+fn tree_needs_builtin_equality_with_context(tree: &OpTree, in_computed_projection: bool) -> bool {
+    match tree {
+        OpTree::Project {
+            expressions, child, ..
+        } => {
+            let next_computed =
+                in_computed_projection || project_has_computed_expression(expressions);
+            tree_needs_builtin_equality_with_context(child, next_computed)
+        }
+        OpTree::InnerJoin { left, right, .. } => {
+            in_computed_projection
+                || matches!(left.as_ref(), OpTree::LateralFunction { .. })
+                || tree_needs_builtin_equality_with_context(left, in_computed_projection)
+                || tree_needs_builtin_equality_with_context(right, in_computed_projection)
+        }
+        OpTree::LeftJoin { left, right, .. } => {
+            in_computed_projection
+                || tree_needs_builtin_equality_with_context(left, in_computed_projection)
+                || tree_needs_builtin_equality_with_context(right, in_computed_projection)
+        }
+        _ => any_child(tree, |child| {
+            tree_needs_builtin_equality_with_context(child, in_computed_projection)
+        }),
+    }
+}
+
+pub(crate) fn parse_result_needs_builtin_equality(
+    result: &crate::dvm::parser::ParseResult,
+) -> bool {
+    tree_needs_builtin_equality_with_context(&result.tree, false)
+        || result
+            .cte_registry
+            .entries
+            .iter()
+            .any(|(_, body)| tree_needs_builtin_equality_with_context(body, false))
 }
 
 fn has_nested_join(tree: &OpTree) -> bool {
@@ -293,6 +405,40 @@ fn all_endpoint_joins_have_keys(tree: &OpTree) -> bool {
     }
 }
 
+fn all_computed_expressions_resolve_aliases(expressions: &[Expr], source_tree: &OpTree) -> bool {
+    expressions.iter().all(|expression| {
+        if matches!(expression, Expr::ColumnRef { .. } | Expr::Literal(_)) {
+            return true;
+        }
+        let mut aliases = Vec::new();
+        collect_qualified_aliases(expression, &mut aliases, source_tree)
+    })
+}
+
+fn has_cross_source_computed_expression(expressions: &[Expr], source_tree: &OpTree) -> bool {
+    expressions.iter().any(|expression| {
+        if matches!(expression, Expr::ColumnRef { .. } | Expr::Literal(_)) {
+            return false;
+        }
+        let mut aliases = Vec::new();
+        if collect_qualified_aliases(expression, &mut aliases, source_tree) {
+            aliases.sort_unstable();
+            aliases.dedup();
+            aliases.len() > 1
+        } else {
+            false
+        }
+    })
+}
+
+fn nested_endpoint_recompute_is_eligible_parts(expressions: &[Expr], child: &OpTree) -> bool {
+    let effective_child = unwrap_filters(child);
+    nested_endpoint_join_recompute_is_eligible(effective_child)
+        && all_computed_expressions_resolve_aliases(expressions, effective_child)
+        && has_cross_source_computed_expression(expressions, effective_child)
+}
+
+#[cfg(test)]
 fn nested_endpoint_recompute_is_eligible(tree: &OpTree) -> bool {
     let OpTree::Project {
         expressions, child, ..
@@ -300,27 +446,7 @@ fn nested_endpoint_recompute_is_eligible(tree: &OpTree) -> bool {
     else {
         return false;
     };
-    nested_endpoint_join_recompute_is_eligible(child)
-        && expressions.iter().all(|expression| {
-            if matches!(expression, Expr::ColumnRef { .. } | Expr::Literal(_)) {
-                return true;
-            }
-            let mut aliases = Vec::new();
-            collect_qualified_aliases(expression, &mut aliases, child)
-        })
-        && expressions.iter().any(|expression| {
-            if matches!(expression, Expr::ColumnRef { .. } | Expr::Literal(_)) {
-                return false;
-            }
-            let mut aliases = Vec::new();
-            if collect_qualified_aliases(expression, &mut aliases, child) {
-                aliases.sort_unstable();
-                aliases.dedup();
-                aliases.len() > 1
-            } else {
-                false
-            }
-        })
+    nested_endpoint_recompute_is_eligible_parts(expressions, child)
 }
 
 fn is_simple_equi_condition(condition: &Expr) -> Option<(String, String, String, String)> {
@@ -364,7 +490,9 @@ fn scan_column_type(tree: &OpTree, alias: &str, column: &str) -> Option<u32> {
         OpTree::InnerJoin { left, right, .. } | OpTree::LeftJoin { left, right, .. } => {
             scan_column_type(left, alias, column).or_else(|| scan_column_type(right, alias, column))
         }
-        OpTree::LateralFunction { child, .. } => scan_column_type(child, alias, column),
+        OpTree::Filter { child, .. } | OpTree::LateralFunction { child, .. } => {
+            scan_column_type(child, alias, column)
+        }
         _ => None,
     }
 }
@@ -562,20 +690,39 @@ fn collect_raw_sql_aliases(sql: &str, tree: &OpTree, aliases: &mut Vec<String>) 
     ];
     let cast_types = [
         "bigint",
+        "bool",
         "boolean",
         "bytea",
+        "char",
+        "character",
+        "date",
         "decimal",
+        "double",
+        "float4",
+        "float8",
         "int",
-        "integer",
         "int2",
         "int4",
         "int8",
+        "integer",
+        "interval",
+        "json",
+        "jsonb",
+        "name",
         "numeric",
+        "oid",
+        "precision",
+        "real",
+        "regclass",
         "smallint",
         "text",
+        "time",
+        "timestamp",
         "timestamptz",
         "uuid",
         "varchar",
+        "varying",
+        "xml",
     ];
     let mut index = 0;
     while index < tokens.len() {
@@ -697,9 +844,7 @@ fn collect_qualified_aliases(expression: &Expr, aliases: &mut Vec<String>, tree:
     }
 }
 
-/// Unsafe nested computed projections use endpoint recomputation only for
-/// keyed inner/left join trees with supported endpoint predicates.
-pub(crate) fn computed_projection_needs_nested_join_fallback(tree: &OpTree) -> bool {
+fn root_project_needs_non_endpoint_fallback(tree: &OpTree) -> bool {
     fn projection_has_unsafe_cross_source_expression(
         expressions: &[Expr],
         source_tree: &OpTree,
@@ -718,30 +863,97 @@ pub(crate) fn computed_projection_needs_nested_join_fallback(tree: &OpTree) -> b
         })
     }
 
-    let OpTree::Project {
-        expressions, child, ..
-    } = tree
-    else {
-        return false;
-    };
-    has_nested_join(child)
-        && projection_has_unsafe_cross_source_expression(expressions, child)
-        && !nested_endpoint_recompute_is_eligible(tree)
+    match tree {
+        OpTree::Filter { child, .. }
+        | OpTree::Aggregate { child, .. }
+        | OpTree::Distinct { child }
+        | OpTree::Window { child, .. } => root_project_needs_non_endpoint_fallback(child),
+        OpTree::Project {
+            expressions, child, ..
+        } => {
+            let effective_child = unwrap_filters(child);
+            has_nested_join(effective_child)
+                && projection_has_unsafe_cross_source_expression(expressions, effective_child)
+                && !nested_endpoint_recompute_is_eligible_parts(expressions, effective_child)
+        }
+        _ => false,
+    }
+}
+
+fn tree_needs_builtin_equality_fallback(
+    tree: &OpTree,
+    is_builtin_equality: &dyn Fn(u32) -> bool,
+    in_computed_projection: bool,
+) -> bool {
+    match tree {
+        OpTree::Project {
+            expressions, child, ..
+        } => {
+            let effective_child = unwrap_filters(child);
+            let has_computed = project_has_computed_expression(expressions);
+            let next_computed = in_computed_projection || has_computed;
+            if next_computed
+                && nested_endpoint_join_recompute_is_eligible(effective_child)
+                && !nested_endpoint_operators_are_builtin(effective_child, &|oid| {
+                    is_builtin_equality(oid)
+                })
+            {
+                return true;
+            }
+            tree_needs_builtin_equality_fallback(child, is_builtin_equality, next_computed)
+        }
+        OpTree::InnerJoin { left, right, .. } | OpTree::LeftJoin { left, right, .. } => {
+            if in_computed_projection
+                && nested_endpoint_join_recompute_is_eligible(tree)
+                && !nested_endpoint_operators_are_builtin(tree, &|oid| is_builtin_equality(oid))
+            {
+                return true;
+            }
+            tree_needs_builtin_equality_fallback(left, is_builtin_equality, in_computed_projection)
+                || tree_needs_builtin_equality_fallback(
+                    right,
+                    is_builtin_equality,
+                    in_computed_projection,
+                )
+        }
+        _ => any_child(tree, |child| {
+            tree_needs_builtin_equality_fallback(child, is_builtin_equality, in_computed_projection)
+        }),
+    }
+}
+
+fn tree_needs_nested_join_fallback(
+    tree: &OpTree,
+    is_builtin_equality: Option<&dyn Fn(u32) -> bool>,
+    in_computed_projection: bool,
+) -> bool {
+    root_project_needs_non_endpoint_fallback(tree)
+        || is_builtin_equality.is_some_and(|is_builtin| {
+            tree_needs_builtin_equality_fallback(tree, is_builtin, in_computed_projection)
+        })
+}
+
+/// Unsafe nested computed projections use endpoint recomputation only for
+/// keyed inner/left join trees with supported endpoint predicates.
+pub(crate) fn computed_projection_needs_nested_join_fallback(tree: &OpTree) -> bool {
+    tree_needs_nested_join_fallback(tree, None, false)
 }
 
 pub(crate) fn computed_projection_needs_nested_join_fallback_with_equality(
     tree: &OpTree,
     is_builtin_equality: impl Fn(u32) -> bool,
 ) -> bool {
-    computed_projection_needs_nested_join_fallback(tree)
-        || (nested_endpoint_recompute_is_eligible(tree)
-            && !nested_endpoint_operators_are_builtin(
-                match tree {
-                    OpTree::Project { child, .. } => child,
-                    _ => tree,
-                },
-                &is_builtin_equality,
-            ))
+    tree_needs_nested_join_fallback(tree, Some(&is_builtin_equality), false)
+}
+
+pub(crate) fn parse_result_needs_nested_join_fallback_with_equality(
+    result: &crate::dvm::parser::ParseResult,
+    is_builtin_equality: impl Fn(u32) -> bool,
+) -> bool {
+    tree_needs_nested_join_fallback(&result.tree, Some(&is_builtin_equality), false)
+        || result.cte_registry.entries.iter().any(|(_, body)| {
+            tree_needs_nested_join_fallback(body, Some(&is_builtin_equality), false)
+        })
 }
 
 fn scoped_source_endpoints(
@@ -994,68 +1206,36 @@ pub fn diff_inner_join(ctx: &mut DiffContext, op: &OpTree) -> Result<DiffResult,
     let left_prefix = left.alias();
     let right_prefix = right.alias();
 
-    let mut output_cols = Vec::new();
+    let mut output_cols = Vec::with_capacity(left_cols.len() + right_cols.len());
+    let mut all_cols_part1 = String::with_capacity((left_cols.len() + right_cols.len()) * 32);
+    let mut all_cols_part2 = String::with_capacity((left_cols.len() + right_cols.len()) * 32);
+    let mut all_cols_correction = String::with_capacity((left_cols.len() + right_cols.len()) * 32);
+
+    let push_aliased_col = |buf: &mut String, alias: &str, src: &str, dst: &str| {
+        if !buf.is_empty() {
+            buf.push_str(", ");
+        }
+        buf.push_str(alias);
+        buf.push('.');
+        crate::dvm::diff::push_quoted_ident(buf, src);
+        buf.push_str(" AS ");
+        crate::dvm::diff::push_quoted_ident(buf, dst);
+    };
+
     for c in left_cols {
-        output_cols.push(snapshot_join_column_name(left_prefix, c));
+        let joined_name = snapshot_join_column_name(left_prefix, c);
+        push_aliased_col(&mut all_cols_part1, "dl", c, &joined_name);
+        push_aliased_col(&mut all_cols_part2, "l", c, &joined_name);
+        push_aliased_col(&mut all_cols_correction, "dl", c, &joined_name);
+        output_cols.push(joined_name);
     }
     for c in right_cols {
-        output_cols.push(snapshot_join_column_name(right_prefix, c));
+        let joined_name = snapshot_join_column_name(right_prefix, c);
+        push_aliased_col(&mut all_cols_part1, "r", c, &joined_name);
+        push_aliased_col(&mut all_cols_part2, "dr", c, &joined_name);
+        push_aliased_col(&mut all_cols_correction, "dr", c, &joined_name);
+        output_cols.push(joined_name);
     }
-
-    let left_col_refs: Vec<String> = left_cols
-        .iter()
-        .map(|c| {
-            format!(
-                "dl.{} AS {}",
-                quote_ident(c),
-                quote_ident(&snapshot_join_column_name(left_prefix, c))
-            )
-        })
-        .collect();
-    let right_col_refs: Vec<String> = right_cols
-        .iter()
-        .map(|c| {
-            format!(
-                "r.{} AS {}",
-                quote_ident(c),
-                quote_ident(&snapshot_join_column_name(right_prefix, c))
-            )
-        })
-        .collect();
-    let left_col_refs2: Vec<String> = left_cols
-        .iter()
-        .map(|c| {
-            format!(
-                "l.{} AS {}",
-                quote_ident(c),
-                quote_ident(&snapshot_join_column_name(left_prefix, c))
-            )
-        })
-        .collect();
-    let right_col_refs2: Vec<String> = right_cols
-        .iter()
-        .map(|c| {
-            format!(
-                "dr.{} AS {}",
-                quote_ident(c),
-                quote_ident(&snapshot_join_column_name(right_prefix, c))
-            )
-        })
-        .collect();
-
-    let all_cols_part1 = [left_col_refs.as_slice(), right_col_refs.as_slice()]
-        .concat()
-        .join(", ");
-    let all_cols_part2 = [left_col_refs2.as_slice(), right_col_refs2.as_slice()]
-        .concat()
-        .join(", ");
-
-    // Part 3 correction term columns: left data from delta_left (dl), right
-    // data from delta_right (dr). Reuses left_col_refs (which reference dl.)
-    // and right_col_refs2 (which reference dr.).
-    let all_cols_correction = [left_col_refs.as_slice(), right_col_refs2.as_slice()]
-        .concat()
-        .join(", ");
 
     // Row ID: hash of both sides' PK / non-nullable key columns.
     //
@@ -1083,11 +1263,11 @@ pub fn diff_inner_join(ctx: &mut DiffContext, op: &OpTree) -> Result<DiffResult,
 
     // Part 1: delta_left ⋈ base_right → hash(left_pks_from_dl, right_pks_from_r)
     let mut hash1_args = left_key_exprs_dl.clone();
-    hash1_args.extend(right_key_exprs_r.clone());
+    hash1_args.extend(right_key_exprs_r);
     let hash_part1 = crate::hash::build_composite_hash_expr(&hash1_args);
 
     // Part 2: base_left ⋈ delta_right → hash(left_pks_from_l, right_pks_from_dr)
-    let mut hash2_args = left_key_exprs_l.clone();
+    let mut hash2_args = left_key_exprs_l;
     hash2_args.extend(right_key_exprs_dr.clone());
     let hash_part2 = crate::hash::build_composite_hash_expr(&hash2_args);
 
@@ -1238,40 +1418,25 @@ pub fn diff_inner_join(ctx: &mut DiffContext, op: &OpTree) -> Result<DiffResult,
             if equi_keys.is_empty() {
                 pre_change
             } else {
-                let filters: Vec<String> = equi_keys
-                    .iter()
-                    .map(|(left_key, right_key)| {
-                        format!(
-                            "{left_key} IN (SELECT DISTINCT {right_key} FROM {})",
-                            right_result.cte_name
-                        )
-                    })
-                    .collect();
-                format!(
-                    "(SELECT * FROM {pre_change} __l0 WHERE {filters})",
-                    filters = filters.join(" AND "),
-                )
+                let filter =
+                    build_semijoin_filter_expr(&equi_keys, &right_result.cte_name, JoinSide::Left);
+                format!("(SELECT * FROM {pre_change} __l0 WHERE {filter})")
             }
         } else {
             // Scan, Subquery/Aggregate child: use L₀ via single-table
             // snapshot (DI-2: NOT EXISTS for Scan, EXCEPT ALL fallback)
-            let filters = equi_keys
-                .iter()
-                .map(|(left_key, right_key)| {
-                    format!(
-                        "{left_key} IN (SELECT DISTINCT {right_key} FROM {})",
-                        right_result.cte_name
-                    )
-                })
-                .collect::<Vec<_>>()
-                .join(" AND ");
+            let filter = if equi_keys.is_empty() {
+                String::new()
+            } else {
+                build_semijoin_filter_expr(&equi_keys, &right_result.cte_name, JoinSide::Left)
+            };
             build_filtered_leaf_snapshot_sql(
                 left,
                 &left_result.cte_name,
                 left_cols,
-                ctx.fallback_leaf_oids(),
+                ctx.leaf_policy(),
                 ctx.st_source_pgt_ids(),
-                (!filters.is_empty()).then_some(filters.as_str()),
+                (!filter.is_empty()).then_some(filter.as_str()),
             )
         }
     } else {
@@ -1345,40 +1510,25 @@ pub fn diff_inner_join(ctx: &mut DiffContext, op: &OpTree) -> Result<DiffResult,
             if equi_keys.is_empty() {
                 pre_change
             } else {
-                let filters: Vec<String> = equi_keys
-                    .iter()
-                    .map(|(left_key, right_key)| {
-                        format!(
-                            "{right_key} IN (SELECT DISTINCT {left_key} FROM {})",
-                            left_result.cte_name
-                        )
-                    })
-                    .collect();
-                format!(
-                    "(SELECT * FROM {pre_change} __r0 WHERE {filters})",
-                    filters = filters.join(" AND "),
-                )
+                let filter =
+                    build_semijoin_filter_expr(&equi_keys, &left_result.cte_name, JoinSide::Right);
+                format!("(SELECT * FROM {pre_change} __r0 WHERE {filter})")
             }
         } else {
             // Scan, Subquery/Aggregate child: use R₀ via single-table
             // snapshot (DI-2: NOT EXISTS for Scan, EXCEPT ALL fallback)
-            let filters = equi_keys
-                .iter()
-                .map(|(left_key, right_key)| {
-                    format!(
-                        "{right_key} IN (SELECT DISTINCT {left_key} FROM {})",
-                        left_result.cte_name
-                    )
-                })
-                .collect::<Vec<_>>()
-                .join(" AND ");
+            let filter = if equi_keys.is_empty() {
+                String::new()
+            } else {
+                build_semijoin_filter_expr(&equi_keys, &left_result.cte_name, JoinSide::Right)
+            };
             build_filtered_leaf_snapshot_sql(
                 right,
                 &right_result.cte_name,
                 right_cols,
-                ctx.fallback_leaf_oids(),
+                ctx.leaf_policy(),
                 ctx.st_source_pgt_ids(),
-                (!filters.is_empty()).then_some(filters.as_str()),
+                (!filter.is_empty()).then_some(filter.as_str()),
             )
         }
     } else {
@@ -1608,12 +1758,33 @@ pub(crate) fn diff_join_by_endpoints(
         .collect();
     let output_cols = [left_output_cols.as_slice(), right_output_cols.as_slice()].concat();
 
+    let key_type = |result: &DiffResult, key: &str| {
+        result
+            .schema
+            .0
+            .iter()
+            .find(|c| quote_ident(&c.name) == key)
+            .map(|c| c.type_oid)
+    };
     let scope = if is_left_join {
         left_endpoint_scope_condition(
             condition,
             equi_keys,
             &left_result.cte_name,
             &right_result.cte_name,
+        )
+    } else if matches!(left.as_ref(), OpTree::LateralFunction { child, .. } if matches!(child.as_ref(), OpTree::Scan { .. }))
+        && matches!(right.as_ref(), OpTree::Scan { .. })
+        && let [(lk, rk)] = equi_keys
+        && let Some(oid) = key_type(left_result, lk)
+        && key_type(right_result, rk) == Some(oid)
+        && crate::join_plan::admitted_equality_type(oid)
+        && ctx.has_builtin_equality(oid)
+    {
+        // Matched keys are equal, so both probes can run before the lateral expansion.
+        format!(
+            "(l.{lk} IN (SELECT {rk} FROM {}) OR l.{lk} IN (SELECT {lk} FROM {}))",
+            right_result.cte_name, left_result.cte_name
         )
     } else {
         endpoint_scope_condition(
@@ -1665,27 +1836,13 @@ pub(crate) fn diff_join_by_endpoints(
         .map(|column| quote_ident(column))
         .collect::<Vec<_>>()
         .join(", ");
-    let inserted_cols = output_cols
-        .iter()
-        .map(|column| format!("__pgt_inserted.{}", quote_ident(column)))
-        .collect::<Vec<_>>()
-        .join(", ");
-    let deleted_cols = output_cols
-        .iter()
-        .map(|column| format!("__pgt_deleted.{}", quote_ident(column)))
-        .collect::<Vec<_>>()
-        .join(", ");
-    let sql = format!(
-        "SELECT __pgt_inserted.__pgt_row_id, 'I'::CHAR(1) AS __pgt_action, {inserted_cols} \
-         FROM (SELECT __pgt_row_id, {selected_output_cols} FROM {new_cte} \
-               EXCEPT ALL \
-               SELECT __pgt_row_id, {selected_output_cols} FROM {old_cte}) __pgt_inserted \
+    // SQL equality (e.g. 1 month = 30 days) can cancel distinct stored images.
+    let signed = format!(
+        "SELECT __pgt_row_id, 'I'::text AS __pgt_action, {selected_output_cols} FROM {new_cte} \
          UNION ALL \
-         SELECT __pgt_deleted.__pgt_row_id, 'D'::CHAR(1) AS __pgt_action, {deleted_cols} \
-         FROM (SELECT __pgt_row_id, {selected_output_cols} FROM {old_cte} \
-               EXCEPT ALL \
-               SELECT __pgt_row_id, {selected_output_cols} FROM {new_cte}) __pgt_deleted"
+         SELECT __pgt_row_id, 'D'::text AS __pgt_action, {selected_output_cols} FROM {old_cte}"
     );
+    let sql = crate::refresh::build_keyless_weight_agg(&signed, &selected_output_cols);
     let cte_name = ctx.next_cte_name("join");
     ctx.add_cte(cte_name.clone(), sql);
 
@@ -1922,9 +2079,12 @@ fn output_column_type_oid(tree: &OpTree, name: &str) -> Option<u32> {
             output_column_type_oid(body, source_name)
         }
         OpTree::Aggregate {
-            group_by, child, ..
+            group_by,
+            child,
+            aggregates,
         } => {
-            let expression = group_by.iter().find(|expr| expr.output_name() == name)?;
+            let keys = crate::dvm::parser::aggregate_group_names(group_by, aggregates);
+            let expression = group_by.get(keys.iter().position(|key| key == name)?)?;
             let Expr::ColumnRef { column_name, .. } = expression else {
                 return None;
             };
@@ -2089,6 +2249,46 @@ fn classify_column_side(expr: &Expr, left_alias: &str, right_alias: &str) -> Col
 ///
 /// If no equi-join keys were extracted, returns the plain table reference
 /// (no optimization applied).
+/// Build a single semi-join predicate over `equi_keys`.
+///
+/// For a single key pair, emits `k IN (SELECT DISTINCT d_k FROM delta_cte)`.
+/// For composite multi-key joins (2+ key pairs), emits a single row-constructor
+/// predicate `(k1, k2, ...) IN (SELECT DISTINCT d1, d2, ... FROM delta_cte)`
+/// so PostgreSQL executes one semi-join (and can use composite indexes) instead
+/// of stacking `K` independent `Hash Semi Join`s and re-evaluating `delta_cte`
+/// `K` times. NULL semantics are preserved because any NULL component makes
+/// both the `INNER JOIN` equality and the row-constructor `IN` evaluate to
+/// UNKNOWN (filtered out).
+fn build_semijoin_filter_expr(
+    equi_keys: &[EquiKeyPair],
+    delta_cte: &str,
+    side: JoinSide,
+) -> String {
+    if equi_keys.len() == 1 {
+        let (left_key, right_key) = &equi_keys[0];
+        return match side {
+            JoinSide::Left => {
+                format!("{left_key} IN (SELECT DISTINCT {right_key} FROM {delta_cte})")
+            }
+            JoinSide::Right => {
+                format!("{right_key} IN (SELECT DISTINCT {left_key} FROM {delta_cte})")
+            }
+        };
+    }
+    let (target_keys, delta_keys): (Vec<&str>, Vec<&str>) = equi_keys
+        .iter()
+        .map(|(left_key, right_key)| match side {
+            JoinSide::Left => (left_key.as_str(), right_key.as_str()),
+            JoinSide::Right => (right_key.as_str(), left_key.as_str()),
+        })
+        .unzip();
+    format!(
+        "({target}) IN (SELECT DISTINCT {delta} FROM {delta_cte})",
+        target = target_keys.join(", "),
+        delta = delta_keys.join(", "),
+    )
+}
+
 fn build_semijoin_subquery(
     base_table: &str,
     equi_keys: &[EquiKeyPair],
@@ -2099,27 +2299,8 @@ fn build_semijoin_subquery(
         return base_table.to_string();
     }
 
-    // Build WHERE ... AND ... clauses for each key pair
-    let filters: Vec<String> = equi_keys
-        .iter()
-        .map(|(left_key, right_key)| {
-            match side {
-                JoinSide::Left => {
-                    // Filtering left table: left_key IN (SELECT DISTINCT right_key FROM delta_right)
-                    format!("{left_key} IN (SELECT DISTINCT {right_key} FROM {delta_cte})")
-                }
-                JoinSide::Right => {
-                    // Filtering right table: right_key IN (SELECT DISTINCT left_key FROM delta_left)
-                    format!("{right_key} IN (SELECT DISTINCT {left_key} FROM {delta_cte})")
-                }
-            }
-        })
-        .collect();
-
-    format!(
-        "(SELECT * FROM {base_table} WHERE {filters})",
-        filters = filters.join(" AND "),
-    )
+    let filter = build_semijoin_filter_expr(equi_keys, delta_cte, side);
+    format!("(SELECT * FROM {base_table} WHERE {filter})")
 }
 
 /// Get the current-state table reference for a node.
@@ -2159,8 +2340,20 @@ pub fn mark_leaf_delta_ctes_not_materialized(op: &OpTree, ctx: &mut DiffContext)
         }
         OpTree::Filter { child, .. }
         | OpTree::Project { child, .. }
-        | OpTree::Subquery { child, .. } => {
+        | OpTree::Subquery { child, .. }
+        | OpTree::Aggregate { child, .. }
+        | OpTree::LateralFunction { child, .. } => {
             mark_leaf_delta_ctes_not_materialized(child, ctx);
+        }
+        OpTree::CteScan {
+            body: Some(body), ..
+        } => {
+            mark_leaf_delta_ctes_not_materialized(body, ctx);
+        }
+        OpTree::UnionAll { children } => {
+            for child in children {
+                mark_leaf_delta_ctes_not_materialized(child, ctx);
+            }
         }
         _ => {}
     }
@@ -2514,6 +2707,316 @@ mod tests {
     }
 
     #[test]
+    fn test_union_all_nested_uuid_join_computed_projection_endpoint_detection() {
+        use crate::dvm::diff::{DeltaSource, TransitionTableNames};
+        use crate::dvm::parser::{CteRegistry, ParseResult};
+        use std::collections::HashMap;
+
+        let with_uuid_types = |mut tree: OpTree, uuid_cols: &[&str]| {
+            if let OpTree::Scan { columns, .. } = &mut tree {
+                for col in columns.iter_mut() {
+                    if uuid_cols.contains(&col.name.as_str()) {
+                        col.type_oid = 2950;
+                    } else if col.name == "meta" {
+                        col.type_oid = 114;
+                    } else {
+                        col.type_oid = 25;
+                    }
+                }
+            }
+            tree
+        };
+
+        let membership = with_uuid_types(
+            scan_with_pk(
+                1,
+                "membership",
+                "public",
+                "m",
+                &["id", "org_id", "prod_id"],
+                &["id"],
+            ),
+            &["id", "org_id", "prod_id"],
+        );
+        let org = with_uuid_types(
+            scan_with_pk(2, "org", "public", "o", &["id", "name"], &["id"]),
+            &["id"],
+        );
+        let prod = with_uuid_types(
+            scan_with_pk(3, "prod", "public", "p", &["id", "meta"], &["id"]),
+            &["id"],
+        );
+        let other = with_uuid_types(
+            scan_with_pk(4, "other_src", "public", "x", &["id", "meta"], &["id"]),
+            &["id"],
+        );
+
+        let nested_join = inner_join(
+            eq_cond("m", "prod_id", "p", "id"),
+            inner_join(eq_cond("o", "id", "m", "org_id"), membership, org),
+            prod,
+        );
+        let branch1 = project(
+            vec![
+                Expr::Raw("\"o\".\"id\"::text || ':' || \"p\".\"id\"::text".into()),
+                Expr::Raw("CAST(\"p\".\"meta\" AS text)".into()),
+            ],
+            vec!["computed_id", "payload"],
+            nested_join,
+        );
+        let branch2 = project(
+            vec![
+                Expr::Raw("CAST(\"x\".\"id\" AS text)".into()),
+                Expr::Raw("CAST(\"x\".\"meta\" AS text)".into()),
+            ],
+            vec!["computed_id", "payload"],
+            other,
+        );
+        let tree = union_all(vec![branch1, branch2]);
+        let parse_result = ParseResult {
+            tree: tree.clone(),
+            cte_registry: CteRegistry::default(),
+            warnings: vec![],
+            has_recursion: false,
+            window_strategy: None,
+        };
+
+        assert!(computed_projection_needs_endpoints(&tree));
+        assert!(parse_result_needs_endpoints(&parse_result));
+        assert!(parse_result_needs_builtin_equality(&parse_result));
+        assert!(!computed_projection_needs_nested_join_fallback(&tree));
+        assert!(
+            !computed_projection_needs_nested_join_fallback_with_equality(&tree, |oid| oid == 2950)
+        );
+        assert!(computed_projection_needs_nested_join_fallback_with_equality(&tree, |_| false));
+
+        // Simulate IMMEDIATE mode transition-table differentiation.
+        let mut tables = HashMap::new();
+        tables.insert(
+            4,
+            TransitionTableNames {
+                new_name: None,
+                old_name: Some("__pgt_oldtable_4".into()),
+            },
+        );
+        let mut ctx = test_ctx().with_delta_source(DeltaSource::TransitionTable {
+            tables: tables.clone(),
+        });
+        ctx.set_builtin_equality_types([2950].into_iter().collect());
+        let sql = ctx.differentiate(&tree).expect("IVM diff should succeed");
+        assert!(sql.contains("join_endpoint_new"), "{sql}");
+        assert!(sql.contains("join_endpoint_old"), "{sql}");
+
+        // Without visible pg_catalog UUID equality, endpoint safety must fail closed.
+        let mut missing_ctx = test_ctx().with_delta_source(DeltaSource::TransitionTable { tables });
+        let err = missing_ctx
+            .differentiate(&tree)
+            .expect_err("missing builtin equality must fail closed");
+        assert!(
+            err.to_string().contains(
+                "nested endpoint recomputation requires visible pg_catalog equality operators"
+            ),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn test_nested_join_computed_projection_under_filter_subquery_and_cte() {
+        use crate::dvm::parser::{CteRegistry, ParseResult};
+
+        let make_scan =
+            |oid, name, alias| scan_with_pk(oid, name, "public", alias, &["id", "k", "v"], &["id"]);
+        let nested = inner_join(
+            eq_cond("m", "k", "r", "k"),
+            inner_join(
+                eq_cond("l", "k", "m", "k"),
+                make_scan(1, "l_src", "l"),
+                make_scan(2, "m_src", "m"),
+            ),
+            make_scan(3, "r_src", "r"),
+        );
+
+        // 1. WHERE filter between Project and nested join.
+        let filtered_project = project(
+            vec![binop("+", qcolref("l", "v"), qcolref("r", "v"))],
+            vec!["sum_v"],
+            filter(binop(">", qcolref("l", "v"), lit("0")), nested.clone()),
+        );
+        assert!(computed_projection_needs_endpoints(&filtered_project));
+        assert!(!computed_projection_needs_nested_join_fallback(
+            &filtered_project
+        ));
+        assert!(
+            !computed_projection_needs_nested_join_fallback_with_equality(
+                &filtered_project,
+                |oid| oid == 23
+            )
+        );
+        assert!(
+            computed_projection_needs_nested_join_fallback_with_equality(&filtered_project, |_| {
+                false
+            })
+        );
+
+        // 2. Single-source computed projection on a nested join still triggers
+        // endpoint recomputation in diff_project -> diff_inner_join.
+        let single_source_nested = project(
+            vec![binop("+", qcolref("l", "v"), lit("1"))],
+            vec!["next_v"],
+            nested.clone(),
+        );
+        assert!(computed_projection_needs_endpoints(&single_source_nested));
+        assert!(
+            !computed_projection_needs_nested_join_fallback_with_equality(
+                &single_source_nested,
+                |oid| oid == 23
+            )
+        );
+        assert!(
+            computed_projection_needs_nested_join_fallback_with_equality(
+                &single_source_nested,
+                |_| false
+            )
+        );
+
+        // 3. Nested join + computed projection inside a CTE body.
+        let cte_body = project(
+            vec![binop("-", qcolref("l", "v"), qcolref("r", "v"))],
+            vec!["diff_v"],
+            nested,
+        );
+        let cte_registry = CteRegistry {
+            entries: vec![("joined".into(), cte_body)],
+        };
+        let cte_scan = OpTree::CteScan {
+            cte_id: 0,
+            cte_name: "joined".into(),
+            alias: "j".into(),
+            columns: vec!["diff_v".into()],
+            cte_def_aliases: vec![],
+            column_aliases: vec![],
+            body: None,
+        };
+        let cte_result = ParseResult {
+            tree: union_all(vec![cte_scan, scan(4, "other", "public", "o", &["diff_v"])]),
+            cte_registry,
+            warnings: vec![],
+            has_recursion: false,
+            window_strategy: None,
+        };
+        assert!(parse_result_needs_endpoints(&cte_result));
+        assert!(parse_result_needs_builtin_equality(&cte_result));
+        assert!(!parse_result_needs_nested_join_fallback_with_equality(
+            &cte_result,
+            |oid| oid == 23
+        ));
+        assert!(parse_result_needs_nested_join_fallback_with_equality(
+            &cte_result,
+            |_| false
+        ));
+
+        // 4. Aggregate, Distinct, and Window wrappers over nested join + computed projection.
+        let agg = OpTree::Aggregate {
+            group_by: vec![colref("diff_v")],
+            aggregates: vec![],
+            child: Box::new(filtered_project.clone()),
+        };
+        let distinct = OpTree::Distinct {
+            child: Box::new(filtered_project.clone()),
+        };
+        let window = OpTree::Window {
+            partition_by: vec![colref("diff_v")],
+            pass_through: vec![],
+            window_exprs: vec![],
+            child: Box::new(filtered_project),
+        };
+        for wrapped in [&agg, &distinct, &window] {
+            assert!(computed_projection_needs_endpoints(wrapped));
+            assert!(
+                !computed_projection_needs_nested_join_fallback_with_equality(wrapped, |oid| {
+                    oid == 23
+                })
+            );
+            assert!(
+                computed_projection_needs_nested_join_fallback_with_equality(wrapped, |_| false)
+            );
+        }
+
+        // 5. Expanded cast list (`jsonb`) resolves cleanly without false fallback, and
+        // non-endpoint LeftJoin + LateralFunction trees inside UNION ALL / Subquery
+        // (such as pg-mdm `normalized/birth_date` and `evidence/person`) do not trigger
+        // a false FULL-refresh fallback.
+        let meta_col = scan_with_pk(10, "docs", "public", "d", &["id", "meta"], &["id"]);
+        let joined_meta = OpTree::InnerJoin {
+            condition: eq_cond("m", "oid_a", "a", "id"),
+            left: Box::new(OpTree::InnerJoin {
+                condition: eq_cond("m", "oid_b", "d", "id"),
+                left: Box::new(scan_with_pk(
+                    1,
+                    "mem",
+                    "public",
+                    "m",
+                    &["id", "oid_a", "oid_b"],
+                    &["id"],
+                )),
+                right: Box::new(meta_col.clone()),
+            }),
+            right: Box::new(scan_with_pk(
+                11,
+                "att",
+                "public",
+                "a",
+                &["id", "tag"],
+                &["id"],
+            )),
+        };
+        let jsonb_cast_project = project(
+            vec![Expr::Raw("d.meta::jsonb".into())],
+            vec!["meta_b"],
+            joined_meta,
+        );
+        assert!(computed_projection_needs_endpoints(&jsonb_cast_project));
+        assert!(
+            !computed_projection_needs_nested_join_fallback_with_equality(
+                &jsonb_cast_project,
+                |oid| oid == 23
+            )
+        );
+
+        let mdm_like_union = union_all(vec![project(
+            vec![binop("::", qcolref("d", "meta"), lit("text"))],
+            vec!["raw_value"],
+            OpTree::InnerJoin {
+                condition: eq_cond("m", "oid_a", "a", "id"),
+                left: Box::new(OpTree::LateralFunction {
+                    func_sql: "normalize_date(m.oid_b)".into(),
+                    alias: "n".into(),
+                    column_aliases: vec!["state".into()],
+                    declared_columns: vec![],
+                    with_ordinality: false,
+                    is_left_join: false,
+                    join_condition: None,
+                    child: Box::new(scan_with_pk(
+                        1,
+                        "mem",
+                        "public",
+                        "m",
+                        &["id", "oid_a", "oid_b"],
+                        &["id"],
+                    )),
+                }),
+                right: Box::new(meta_col),
+            },
+        )]);
+        assert!(
+            !computed_projection_needs_nested_join_fallback_with_equality(
+                &mdm_like_union,
+                |oid| oid == 23
+            )
+        );
+    }
+
+    #[test]
     fn test_plain_projection_keeps_existing_join_path() {
         let tree = project(
             vec![qcolref("l", "id")],
@@ -2532,6 +3035,42 @@ mod tests {
         let left = scan_with_pk(1, "left_src", "public", "a", &["id", "b__x"], &["id"]);
         let right = scan_with_pk(2, "right_src", "public", "a__b", &["id", "x"], &["id"]);
         assert!(endpoint_key_columns(&eq_cond("a", "id", "a__b", "id"), &left, &right).is_none());
+    }
+
+    #[test]
+    fn test_lateral_endpoint_probes_require_matching_builtin_equality() {
+        for (visible, right_oid, pushed) in
+            [(true, 23, true), (false, 23, false), (true, 20, false)]
+        {
+            let mut ctx = test_ctx();
+            if visible {
+                ctx.set_builtin_equality_types([20, 23].into_iter().collect());
+            }
+            let lateral = OpTree::LateralFunction {
+                func_sql: "generate_series(1, s.id)".into(),
+                alias: "v".into(),
+                column_aliases: vec!["n".into()],
+                declared_columns: vec![],
+                with_ordinality: false,
+                is_left_join: false,
+                join_condition: None,
+                child: Box::new(scan(1, "items", "public", "s", &["id"])),
+            };
+            let mut right = scan(2, "links", "public", "t", &["k", "active"]);
+            if let OpTree::Scan { columns, .. } = &mut right {
+                columns[0].type_oid = right_oid;
+            }
+            let condition = binop("AND", eq_cond("s", "id", "t", "k"), qcolref("t", "active"));
+            let result = diff_inner_join(&mut ctx, &inner_join(condition, lateral, right)).unwrap();
+            let sql = ctx.build_with_query(&result.cte_name);
+            assert_eq!(sql.matches("l.\"id\" IN (SELECT \"k\"").count(), 2, "{sql}");
+            let probe = if pushed { "l.\"id\"" } else { "r.\"k\"" };
+            assert_eq!(
+                sql.matches(&format!("{probe} IN (SELECT \"id\"")).count(),
+                2,
+                "{sql}"
+            );
+        }
     }
 
     #[test]
@@ -2640,7 +3179,7 @@ mod tests {
         let result = diff_inner_join(&mut ctx, &tree).unwrap();
         let sql = ctx.build_with_query(&result.cte_name);
 
-        assert_sql_contains(&sql, "EXCEPT ALL");
+        assert_sql_contains(&sql, "USING OPERATOR(pg_catalog.*<)");
         assert_sql_contains(&sql, "__pgt_cte_join_endpoint_new_");
         assert_sql_contains(&sql, "__pgt_cte_join_endpoint_old_");
         assert_sql_contains(&sql, "l.\"id\" IN (SELECT \"id\" FROM");
@@ -2809,6 +3348,29 @@ mod tests {
             JoinSide::Right,
         );
         assert_eq!(result, "\"public\".\"customers\"");
+    }
+
+    #[test]
+    fn test_build_semijoin_subquery_composite_keys_uses_single_tuple_in() {
+        let keys = vec![
+            ("\"d__id\"".to_string(), "\"document_id\"".to_string()),
+            ("\"d__revision\"".to_string(), "\"revision\"".to_string()),
+            (
+                "\"a__model_version\"".to_string(),
+                "\"model_version\"".to_string(),
+            ),
+        ];
+        let result = build_semijoin_subquery(
+            "\"embedding_demo\".\"results\"",
+            &keys,
+            "__pgt_cte_join_11",
+            JoinSide::Right,
+        );
+        assert_eq!(
+            result,
+            "(SELECT * FROM \"embedding_demo\".\"results\" WHERE (\"document_id\", \"revision\", \"model_version\") IN (SELECT DISTINCT \"d__id\", \"d__revision\", \"a__model_version\" FROM __pgt_cte_join_11))"
+        );
+        assert_eq!(result.matches("SELECT DISTINCT").count(), 1);
     }
 
     // ── get_current_table_ref tests ─────────────────────────────────

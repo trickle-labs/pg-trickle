@@ -21,7 +21,7 @@ class AttestationTests(unittest.TestCase):
                 "release-candidate.json": json.dumps({"candidate_commit": self.commit, "build_kind": "exact-release", "feature_scope": "default-release"}).encode(),
                 "lib/pg_trickle.so": b"library",
                 "extension/pg_trickle.control": b"control",
-                "extension/pg_trickle--0.109.0.sql": b"sql",
+                f"extension/pg_trickle--{attestation.PACKAGE_VERSION}.sql": b"sql",
             }.items():
                 member = tarfile.TarInfo("candidate/" + name)
                 member.size = len(data)
@@ -35,6 +35,11 @@ class AttestationTests(unittest.TestCase):
             attestation.archive_payload(self.archive, "0" * 64, self.commit)
         with self.assertRaisesRegex(ValueError, "manifest"):
             attestation.archive_payload(self.archive, self.digest, "b" * 40)
+
+    def test_other_version_install_sql_is_rejected(self):
+        with patch.object(attestation, "PACKAGE_VERSION", "0.0.0"):
+            with self.assertRaisesRegex(ValueError, "incomplete payload"):
+                attestation.archive_payload(self.archive, self.digest, self.commit)
 
     def test_duplicate_manifest_is_rejected(self):
         duplicate = Path(self.tmp.name) / "duplicate.tar.gz"

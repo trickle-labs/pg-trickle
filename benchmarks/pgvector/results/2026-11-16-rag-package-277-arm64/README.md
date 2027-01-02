@@ -35,8 +35,8 @@ recall@10 of 0.9, 0.8 and 0.8 across the three cycles and no underfill. The
 application and periodic-full diagnostics used B-tree paths, so their recall
 values are not ANN measurements.
 
-The normalized report and full plans are in [`10k-384.json`](10k-384.json);
-the complete run output is in [`10k-384-run.log`](10k-384-run.log).
+The normalized report and full plans are in [`10k-384.json`](../../../EVIDENCE_ARCHIVE.md);
+the complete run output is in [`10k-384-run.log`](../../../EVIDENCE_ARCHIVE.md).
 
 ## Exact-package 100k/768 run
 
@@ -65,9 +65,9 @@ selected only for differential and had recall@10 of zero for this query.
 Final relation sizes including indexes were 860 MB for application, 841 MB for
 periodic full, and 877 MB for differential. Docker sampling observed a peak of
 7.099 GiB out of 7.748 GiB; the run completed without an OOM event. The full
-report, run log, and resource samples are in [`100k-768.json`](100k-768.json),
-[`100k-768-run.log`](100k-768-run.log), and
-[`100k-768-docker-stats.csv`](100k-768-docker-stats.csv).
+report, run log, and resource samples are in [`100k-768.json`](../../../EVIDENCE_ARCHIVE.md),
+[`100k-768-run.log`](../../../EVIDENCE_ARCHIVE.md), and
+[`100k-768-docker-stats.csv`](../../../EVIDENCE_ARCHIVE.md).
 
 Exact-package 100k/1536, package-bound concurrent-write and recovery
 measurements remain outstanding. A 1m/384 RAG run is outside the v0.109.0

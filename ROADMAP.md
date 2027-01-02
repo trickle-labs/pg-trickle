@@ -6,27 +6,59 @@ for details.
 
 ## Current work
 
-pg_trickle keeps PostgreSQL query results fresh through incremental view
-maintenance. The v0.109.0 release candidate consolidates CDC and differential
-refresh correctness fixes, pgvector corpus maintenance, and opt-in partition
-retention, and qualifies recovery against the published v0.108.3 package. See
-the [release notes](CHANGELOG.md#01090--more-dependable-live-data).
+[v0.111.0](https://github.com/trickle-labs/pg-trickle/releases/tag/v0.111.0)
+was published on 2026-12-25. See the [release plan](plans/PLAN_0_111_0.md)
+and [qualification record](https://github.com/trickle-labs/pg-trickle/issues/1805#issuecomment-8049315715)
+for the distinct runtime and tag revisions.
+
+Near-term priorities are production correctness and reliability, release
+recovery and reproducibility, first-class TimescaleDB compatibility, production
+longevity testing toward v1.0, and adoption through operational documentation
+and ecosystem integration.
+
+[v0.110.0](https://github.com/trickle-labs/pg-trickle/releases/tag/v0.110.0)
+was published on 2026-12-21. Its release reconciliation, artifact checksums,
+provenance and qualification record are in [tracker #1755](https://github.com/trickle-labs/pg-trickle/issues/1755#issuecomment-7929699025).
+
+<details>
+<summary>Completed releases through v0.110.0</summary>
 
 | Version | Focus | Status |
 |---------|-------|--------|
 | [v0.106.0](roadmap/v0.106.0.md) | Verify package support, pending-data upgrades, platform tiers, and database resource budgets with executed evidence. | Released |
 | [v0.107.0](roadmap/v0.107.0.md) | Back support claims and operator procedures with runtime tests. | Released |
 | [v0.108.0](roadmap/v0.108.0.md) | Qualify incremental graph and consumer recovery. | Released |
-| [v0.109.0](CHANGELOG.md#01090--more-dependable-live-data) | Harden CDC and differential refresh correctness; qualify pgvector corpus maintenance, opt-in partition retention, and the published-package upgrade path. | Preparing release |
+| [v0.109.0](CHANGELOG.md#01090--more-dependable-live-data) | Improve CDC and differential refresh correctness. Qualify pgvector corpus maintenance, opt-in partition retention and published-package upgrades. | Released |
+| [v0.110.0](CHANGELOG.md#01100--lower-cost-refreshes-and-stronger-release-assurance) | Reduce polling snapshot writes and window partition matching work; strengthen release evidence; repair reported upgrade and refresh regressions. | Released |
+
+</details>
+
+## Next planned release
+
+[v0.112.0](plans/PLAN_0_112_0.md) targets first-class TimescaleDB hypertable
+**source** compatibility ([#1659](https://github.com/trickle-labs/pg-trickle/issues/1659)):
+real-extension multi-version qualification, chunk lifecycle and capture reconciliation,
+time-series functions, protected TRIM/RETAIN, and the operational contract.
+[Test infrastructure](https://github.com/trickle-labs/pg-trickle/pull/1849) has merged.
+[Broader qualification](https://github.com/trickle-labs/pg-trickle/issues/1664) remains open.
+Current support stays limited to the qualified configuration.
 
 ## Release constraints
 
 - Preserve committed changes and transaction durability.
 - Use differential refresh wherever supported. Keep whole-query `FULL` as a visible fallback of last resort.
-- The release includes the scoped pgvector work in #1394 and opt-in partition
-  retention from #1416. Add no other SQL families, public contract versions,
-  capture backends, integrations, or autonomous controller actions in this
-  phase.
+- Keep `pg_trickle.full_refresh_strategy = 'locked'` and Shadow FULL execution
+  contained. Preserve the SQL surface and v0.106.1 upgrade floor.
+
+## Indefinitely deferred
+
+[Availability-preserving FULL](https://github.com/trickle-labs/pg-trickle/issues/1519),
+compatible semantic deployments and dependent dbt capabilities have no
+release date or target version. Neither ordinary releases nor v1.0 require
+them. Locked FULL remains the supported fallback. Family A2, rolling ranges
+on a logged heap with independently advancing generations, remains the
+preferred unqualified research direction. The [research handoff](plans/performance/REPORT_FULL_REFRESH_PROGRAMME_SUSPENSION.md)
+preserves all safety and qualification gates and the conditions for resumption.
 
 ## v1.0 status
 

@@ -17,7 +17,6 @@ use pgrx::prelude::*;
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::collections::HashSet;
-use std::num::NonZeroUsize;
 use std::sync::Arc;
 
 // ── MERGE SQL template cache ────────────────────────────────────────
@@ -81,30 +80,19 @@ pub(crate) struct CachedMergeTemplate {
     pub(crate) is_deduplicated: bool,
 }
 
-/// P-8: Default capacity for the MERGE template `LruCache`.
-///
-/// When `pg_trickle.template_cache_max_entries == 0` (the default, meaning
-/// "unbounded"), the LruCache is initialised with this large capacity so that
-/// no entry is ever evicted in practice. When the GUC is set to a positive
-/// value, `lru_cache_resize_if_needed()` adjusts the capacity before the next
-/// insertion, enabling O(1) eviction via the `lru` crate's built-in LRU logic.
-// 65536 is a positive non-zero compile-time constant. This `expect()` evaluates
-// at compile time and can never be reached from a SQL-callable function at runtime.
-const LRU_DEFAULT_UNBOUNDED_CAP: NonZeroUsize =
-    NonZeroUsize::new(65536).expect("LRU_DEFAULT_UNBOUNDED_CAP must be non-zero"); // nosemgrep: semgrep.rust.panic-in-sql-path
+/// Keep the per-backend estimate with its entries. The shared gauge is
+/// diagnostic only and may have been published by a different backend.
+pub(super) struct MergeTemplateCache {
+    entries: LruCache<i64, CachedMergeTemplate>,
+    bytes: usize,
+}
 
 thread_local! {
-    /// Per-session cache of MERGE SQL templates, keyed by `pgt_id`.
-    ///
-    /// Cross-session invalidation (G8.1): flushed when the shared
-    /// `CACHE_GENERATION` counter advances.
-    ///
-    /// P-8 / CACHE-2: Replaced `HashMap` + O(N) manual LRU scan with
-    /// `lru::LruCache` which provides O(1) put/get/eviction.
-    /// `LruCache::put()` automatically evicts the least-recently-used entry
-    /// when the cache is at capacity.
-    pub(crate) static MERGE_TEMPLATE_CACHE: RefCell<LruCache<i64, CachedMergeTemplate>> =
-        RefCell::new(LruCache::new(LRU_DEFAULT_UNBOUNDED_CAP));
+    pub(super) static MERGE_TEMPLATE_CACHE: RefCell<MergeTemplateCache> =
+        RefCell::new(MergeTemplateCache {
+            entries: LruCache::unbounded(),
+            bytes: 0,
+        });
 
     /// Local snapshot of the shared `CACHE_GENERATION` counter.
     pub(crate) static LOCAL_MERGE_CACHE_GEN: Cell<u64> = const { Cell::new(0) };
@@ -232,69 +220,63 @@ pub fn clear_fallback_leaf_oids() {
     FALLBACK_LEAF_OIDS.with(|m| m.borrow_mut().clear());
 }
 
-/// Execute any pending cleanups from previous refresh cycles.
-///
-/// Called at the start of `execute_differential_refresh` to drain the
-/// deferred cleanup queue.  Errors are logged but not propagated since
-/// stale change-buffer rows are harmless due to LSN range predicates.
-///
-/// **Multi-ST safety:** When multiple stream tables depend on the same
-/// source table, each ST may have a different frontier.  We compute the
-/// minimum frontier LSN across all dependent STs for each source OID.
-/// Only change buffer entries at or below this minimum are safe to delete,
-/// because all consumers have already advanced past them.
-///
-/// **Robustness:** Each change buffer table is checked for existence via
-/// `pg_class` before any DML is attempted.  When a stream table is dropped
-/// and its change buffer tables are removed, stale pending-cleanup entries
-/// referencing those tables are silently skipped.
-pub(crate) fn drain_pending_cleanups() {
-    let pending: Vec<PendingCleanup> =
-        PENDING_CLEANUP.with(|q| std::mem::take(&mut *q.borrow_mut()));
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CleanupScope {
+    Deferred,
+    Frontier,
+    Both,
+}
 
-    if pending.is_empty() {
-        return;
-    }
-
-    // Deduplicate source OIDs and collect a consistent change schema.
-    let mut all_oids = std::collections::HashSet::new();
-    let mut change_schema = String::new();
-    for job in &pending {
-        if change_schema.is_empty() {
-            change_schema.clone_from(&job.change_schema);
+impl CleanupScope {
+    fn source_types(self) -> &'static [&'static str] {
+        match self {
+            Self::Deferred => &["TABLE"],
+            Self::Frontier | Self::Both => &["TABLE", "FOREIGN_TABLE", "MATVIEW"],
         }
+    }
+}
+
+/// Order by retention lock key first. A catalog request covers the queued
+/// TABLE consumers too, but only for the same physical buffer.
+fn cleanup_work<'a>(
+    pending: &'a [PendingCleanup],
+    change_schema: &'a str,
+    source_oids: &[u32],
+) -> std::collections::BTreeMap<(u32, &'a str), CleanupScope> {
+    let mut work = std::collections::BTreeMap::new();
+    for job in pending {
         for &oid in &job.source_oids {
-            all_oids.insert(oid);
+            work.insert((oid, job.change_schema.as_str()), CleanupScope::Deferred);
         }
     }
+    for &oid in source_oids {
+        work.entry((oid, change_schema))
+            .and_modify(|scope| {
+                if *scope == CleanupScope::Deferred {
+                    *scope = CleanupScope::Both;
+                }
+            })
+            .or_insert(CleanupScope::Frontier);
+    }
+    work
+}
 
-    for oid in all_oids {
-        // CITUS-4: Compute stable buffer name for this source OID.
-        let buf_name = crate::cdc::buffer_base_name_for_oid(pg_sys::Oid::from(oid));
-        // Check that the change buffer table still exists before
-        // attempting any DML.
-        // PERF-2: Accept both 'r' (regular) and 'p' (partitioned) relkinds.
-        let table_exists = Spi::get_one::<bool>(&format!(
-            "SELECT EXISTS(\
-               SELECT 1 FROM pg_class c \
-               JOIN pg_namespace n ON n.oid = c.relnamespace \
-               WHERE n.nspname = '{schema}' \
-                 AND c.relname = '{buf_name}' \
-                 AND c.relkind IN ('r', 'p')\
-             )",
-            schema = change_schema,
-        ))
-        .unwrap_or(Some(false))
-        .unwrap_or(false);
+/// Drain the backend queue and include catalog sources even on a fresh backend.
+pub(crate) fn drain_pending_cleanups(change_schema: &str, source_oids: &[u32]) {
+    let pending = PENDING_CLEANUP.with(|q| std::mem::take(&mut *q.borrow_mut()));
+    run_buffer_cleanup(&pending, change_schema, source_oids);
+}
 
-        if !table_exists {
-            pgrx::debug1!(
-                "[pg_trickle] Deferred cleanup: skipping {} (table dropped)",
-                buf_name,
-            );
-            continue;
-        }
+/// Standalone frontier checks must not drain another refresh's queue.
+pub(crate) fn cleanup_change_buffers_by_frontier(change_schema: &str, source_oids: &[u32]) {
+    run_buffer_cleanup(&[], change_schema, source_oids);
+}
 
+/// Use a bounded DELETE even when all visible rows are consumed. An uncommitted
+/// writer can be invisible to an emptiness check and commit while TRUNCATE waits
+/// for its lock, losing an unconsumed change. DELETE also preserves the sentinel.
+fn run_buffer_cleanup(pending: &[PendingCleanup], change_schema: &str, source_oids: &[u32]) {
+    for ((oid, change_schema), scope) in cleanup_work(pending, change_schema, source_oids) {
         // D-1 / #1519 I-4: Unified per-source retention lock around min-frontier + shadow-pin computation + DML.
         let lock_acquired = crate::refresh::shadow_lifecycle::acquire_retention_xact_lock(
             pg_sys::Oid::from(oid),
@@ -310,46 +292,57 @@ pub(crate) fn drain_pending_cleanups() {
             continue;
         }
 
-        let oid_key = oid.to_string();
+        // CITUS-4: Compute stable buffer name.
+        let buf_name = crate::cdc::buffer_base_name_for_oid(pg_sys::Oid::from(oid));
+
+        let table_exists = Spi::get_one_with_args::<bool>(
+            "SELECT EXISTS(
+                 SELECT 1
+                   FROM pg_class c
+                   JOIN pg_namespace n ON n.oid = c.relnamespace
+                  WHERE n.nspname = $1
+                    AND c.relname = $2
+                    AND c.relkind IN ('r', 'p')
+             )",
+            &[change_schema.into(), buf_name.as_str().into()],
+        )
+        .unwrap_or(Some(false))
+        .unwrap_or(false);
+
+        if !table_exists {
+            continue;
+        }
+
         let safe_lsn = match crate::refresh::shadow_lifecycle::compute_locked_source_safe_gc_lsn(
             oid,
-            &oid_key,
-            &["TABLE"],
+            crate::version::FrontierSourceKey::BaseRelation(oid),
+            scope.source_types(),
             false,
         )
         .ok()
         .flatten()
         {
             Some(lsn) if lsn != "0/0" => lsn,
-            _ => {
-                pgrx::debug1!(
-                    "[pg_trickle] Deferred cleanup: no safe threshold for {}, skipping",
-                    buf_name,
-                );
-                continue;
-            }
+            _ => continue,
         };
 
-        // Task 3.3: Partitioned buffer cleanup via DETACH + DROP.
-        if crate::cdc::is_buffer_partitioned(&change_schema, oid) {
-            match crate::cdc::detach_consumed_partitions(&change_schema, oid, &safe_lsn) {
-                Ok(n) if n > 0 => {
-                    pgrx::debug1!(
-                        "[pg_trickle] Deferred cleanup: detached {} partition(s) from {}",
-                        n,
-                        buf_name,
-                    );
-                }
-                Err(e) => {
-                    pgrx::debug1!(
-                        "[pg_trickle] Deferred cleanup partition detach failed: {}",
-                        e,
-                    );
-                }
-                _ => {}
+        // Deferred jobs must still attempt partition detach and settle prior
+        // failures even if there are no visible rows left to delete.
+        if scope == CleanupScope::Frontier {
+            let has_stale = Spi::get_one::<bool>(&format!(
+                "SELECT EXISTS(\
+                   SELECT 1 FROM \"{schema}\".{buf_name} \
+                   WHERE action IN ('I', 'D', 'T') AND lsn <= '{safe_lsn}'::pg_lsn \
+                   LIMIT 1\
+                 )",
+                schema = change_schema,
+            ))
+            .unwrap_or(Some(false))
+            .unwrap_or(false);
+
+            if !has_stale {
+                continue;
             }
-            // DEFAULT and partially consumed partitions still contain rows
-            // eligible for bounded cleanup. Preserve the sentinel below.
         }
 
         // NS-3: record a failed cleanup attempt; warn after 3 consecutive failures.
@@ -360,7 +353,7 @@ pub(crate) fn drain_pending_cleanups() {
                 *count += 1;
                 if *count >= 3 {
                     pgrx::warning!(
-                        "[pg_trickle] Deferred cleanup {} failed {} consecutive times for \
+                        "[pg_trickle] Buffer cleanup {} failed {} consecutive times for \
                          {}: {}",
                         operation,
                         count,
@@ -384,7 +377,7 @@ pub(crate) fn drain_pending_cleanups() {
                     }
                 } else {
                     pgrx::debug1!(
-                        "[pg_trickle] Deferred cleanup {} failed (attempt {}): {}",
+                        "[pg_trickle] Buffer cleanup {} failed (attempt {}): {}",
                         operation,
                         count,
                         msg
@@ -401,145 +394,20 @@ pub(crate) fn drain_pending_cleanups() {
             upsert_cleanup_status(oid, &buf_name, operation, msg, backlog_rows);
         };
 
-        let delete_sql = format!(
-            "DELETE FROM \"{schema}\".{buf_name} \
-             WHERE action IN ('I', 'D', 'T') \
-               AND lsn <= '{safe_lsn}'::pg_lsn",
-            schema = change_schema,
-        );
-        match Spi::run(&delete_sql) {
-            Ok(()) => {
-                CLEANUP_FAILURE_COUNTS.with(|m| {
-                    m.borrow_mut().remove(&oid);
-                });
-                clear_cleanup_status(oid);
-            }
-            Err(e) => record_cleanup_failure(oid, "DELETE", &e.to_string()),
-        }
-    }
-}
-
-/// Frontier-based cleanup: delete stale change buffer rows using the persisted
-/// frontier in `pgt_stream_tables` rather than thread-local state.
-///
-/// Use a bounded DELETE even when all visible rows are consumed. An uncommitted
-/// writer can be invisible to an emptiness check and commit while TRUNCATE waits
-/// for its lock, losing an unconsumed change. DELETE also preserves the sentinel.
-///
-/// This complements `drain_pending_cleanups` by handling the case where the
-/// deferred cleanup was queued on a different PostgreSQL backend process
-/// (e.g., when a connection pool dispatches successive refresh calls to
-/// different backends).
-///
-/// For each source OID, computes the minimum frontier LSN across ALL stream
-/// tables that depend on it, then deletes change buffer entries at or below
-/// that threshold.  This is safe because all consumers have already advanced
-/// past those entries.
-pub(crate) fn cleanup_change_buffers_by_frontier(change_schema: &str, source_oids: &[u32]) {
-    if source_oids.is_empty() {
-        return;
-    }
-
-    let mut sorted_oids: Vec<u32> = source_oids.to_vec();
-    sorted_oids.sort_unstable();
-    sorted_oids.dedup();
-
-    let locked_oids: Vec<u32> = sorted_oids
-        .into_iter()
-        .filter(|&oid| {
-            crate::refresh::shadow_lifecycle::acquire_retention_xact_lock(
-                pg_sys::Oid::from(oid),
-                false,
-            )
-            .unwrap_or(false)
-        })
-        .collect();
-
-    if locked_oids.is_empty() {
-        return;
-    }
-
-    for oid in locked_oids {
-        // CITUS-4: Compute stable buffer name.
-        let buf_name = crate::cdc::buffer_base_name_for_oid(pg_sys::Oid::from(oid));
-
-        let table_exists = Spi::get_one_with_args::<bool>(
-            "SELECT EXISTS(
-                 SELECT 1
-                   FROM pg_class c
-                   JOIN pg_namespace n ON n.oid = c.relnamespace
-                  WHERE n.nspname = $1
-                    AND c.relname = $2
-                    AND c.relkind IN ('r', 'p')
-             )",
-            &[change_schema.into(), buf_name.as_str().into()],
-        )
-        .unwrap_or(Some(false))
-        .unwrap_or(false);
-
-        if !table_exists {
-            continue;
-        }
-
-        let oid_key = oid.to_string();
-        let safe_lsn = match crate::refresh::shadow_lifecycle::compute_locked_source_safe_gc_lsn(
-            oid,
-            &oid_key,
-            &["TABLE", "FOREIGN_TABLE", "MATVIEW"],
-            false,
-        )
-        .ok()
-        .flatten()
-        {
-            Some(lsn) if lsn != "0/0" => lsn,
-            _ => continue,
-        };
-
-        // Quick check: are there any entries to clean up?
-        let has_stale = Spi::get_one::<bool>(&format!(
-            "SELECT EXISTS(\
-               SELECT 1 FROM \"{schema}\".{buf_name} \
-               WHERE action IN ('I', 'D', 'T') AND lsn <= '{safe_lsn}'::pg_lsn \
-               LIMIT 1\
-             )",
-            schema = change_schema,
-        ))
-        .unwrap_or(Some(false))
-        .unwrap_or(false);
-
-        if !has_stale {
-            continue;
-        }
-
+        let mut detach_failed = false;
         // Task 3.3: Partitioned buffer cleanup via DETACH + DROP.
         if crate::cdc::is_buffer_partitioned(change_schema, oid) {
             match crate::cdc::detach_consumed_partitions(change_schema, oid, &safe_lsn) {
                 Ok(n) if n > 0 => {
                     pgrx::debug1!(
-                        "[pg_trickle] Frontier cleanup: detached {} partition(s) from {}",
+                        "[pg_trickle] Buffer cleanup: detached {} partition(s) from {}",
                         n,
                         buf_name,
                     );
-                    clear_cleanup_status(oid);
                 }
                 Err(e) => {
-                    pgrx::debug1!(
-                        "[pg_trickle] Frontier cleanup partition detach failed: {}",
-                        e,
-                    );
-                    let backlog_rows = Spi::get_one::<i64>(&format!(
-                        "SELECT count(*)::bigint FROM \"{schema}\".{buf_name}",
-                        schema = change_schema,
-                    ))
-                    .unwrap_or(Some(0))
-                    .unwrap_or(0);
-                    upsert_cleanup_status(
-                        oid,
-                        &buf_name,
-                        "DETACH_PARTITIONS",
-                        &e.to_string(),
-                        backlog_rows,
-                    );
+                    detach_failed = true;
+                    record_cleanup_failure(oid, "DETACH_PARTITIONS", &e.to_string());
                 }
                 _ => {}
             }
@@ -553,17 +421,18 @@ pub(crate) fn cleanup_change_buffers_by_frontier(change_schema: &str, source_oid
                AND lsn <= '{safe_lsn}'::pg_lsn",
             schema = change_schema,
         );
-        if let Err(e) = Spi::run(&delete_sql) {
-            pgrx::debug1!("[pg_trickle] Frontier-based cleanup DELETE failed: {}", e);
-            let backlog_rows = Spi::get_one::<i64>(&format!(
-                "SELECT count(*)::bigint FROM \"{schema}\".{buf_name}",
-                schema = change_schema,
-            ))
-            .unwrap_or(Some(0))
-            .unwrap_or(0);
-            upsert_cleanup_status(oid, &buf_name, "DELETE", &e.to_string(), backlog_rows);
-        } else {
-            clear_cleanup_status(oid);
+        match Spi::run(&delete_sql) {
+            Ok(()) if !detach_failed => {
+                CLEANUP_FAILURE_COUNTS.with(|m| {
+                    m.borrow_mut().remove(&oid);
+                });
+                clear_cleanup_status(oid);
+            }
+            Ok(()) => {}
+            Err(e) if !detach_failed => record_cleanup_failure(oid, "DELETE", &e.to_string()),
+            Err(e) => {
+                pgrx::debug1!("[pg_trickle] DELETE after failed detach: {}", e);
+            }
         }
     }
 }
@@ -581,8 +450,6 @@ pub(crate) fn cleanup_st_change_buffers_by_frontier(
     }
 
     for &upstream_pgt_id in st_source_pgt_ids {
-        let key = format!("pgt_{upstream_pgt_id}");
-
         let Some(upstream_relid) = Spi::get_one_with_args::<pg_sys::Oid>(
             "SELECT pgt_relid FROM pgtrickle.pgt_stream_tables WHERE pgt_id = $1",
             &[upstream_pgt_id.into()],
@@ -616,7 +483,7 @@ pub(crate) fn cleanup_st_change_buffers_by_frontier(
 
         let safe_lsn = match crate::refresh::shadow_lifecycle::compute_locked_source_safe_gc_lsn(
             upstream_relid.to_u32(),
-            &key,
+            crate::version::FrontierSourceKey::StreamTable(upstream_pgt_id),
             &["STREAM_TABLE"],
             true,
         )
@@ -674,7 +541,106 @@ pub(crate) const PLANNER_HINT_WORKMEM_THRESHOLD: i64 = 10_000;
 /// At 5+ tables the delta SQL generates cascading L₀ snapshot CTEs
 /// whose intermediate hash joins can spill multi-GB temp files under
 /// PostgreSQL's default planner choices (nested loops, low work_mem).
-const DEEP_JOIN_SCAN_THRESHOLD: usize = 5;
+pub(crate) const DEEP_JOIN_SCAN_THRESHOLD: usize = 5;
+
+/// Whether nested loops may stay available to a medium-sized delta.
+///
+/// The nested-loop hint guards against joining delta CTEs to each other
+/// quadratically when their cardinality is misestimated. Disabling nested loops
+/// also hides source indexes, so every affected-key join scans whole sources.
+/// Keep them while the quadratic worst case is no larger than those scans;
+/// [`delta_plan_repeats_source_scans`] then checks the plan for repeated scans.
+/// `source_rows` is zero when the change count or source sizes are not known.
+pub(crate) fn nested_loops_bounded_by_source_scan(delta_rows: i64, source_rows: i64) -> bool {
+    delta_rows
+        .checked_mul(delta_rows)
+        .is_some_and(|worst_case| worst_case <= source_rows)
+}
+
+/// Tuple visits above which repeating one relation scan is too expensive.
+const RESCAN_LIMIT_ROWS: i64 = 1_000_000;
+
+/// Whether a plan repeats a full relation scan for each nested-loop outer row.
+///
+/// Delta CTEs are often estimated at one row, so the planner can rate repeated
+/// scans of a large source as cheap. `loops` is the real changed-row count.
+fn plan_rescans_relation(plan: &serde_json::Value, loops: i64) -> bool {
+    // PostgreSQL charges at least cpu_tuple_cost (0.01) per scanned row.
+    repeated_scan_cost(plan, false) * loops as f64 >= RESCAN_LIMIT_ROWS as f64 * 0.01
+}
+
+/// Planned cost of one pass over every relation scan, including each partition,
+/// that a nested loop repeats without an index condition.
+fn repeated_scan_cost(plan: &serde_json::Value, repeated: bool) -> f64 {
+    let text = |key: &str| plan.get(key).and_then(serde_json::Value::as_str);
+    let cost = |key: &str| {
+        plan.get(key)
+            .and_then(serde_json::Value::as_f64)
+            .unwrap_or(0.0)
+    };
+    let own = if repeated
+        && plan.get("Relation Name").is_some()
+        && plan.get("Index Cond").is_none()
+        && plan.get("Recheck Cond").is_none()
+    {
+        cost("Total Cost") - cost("Startup Cost")
+    } else {
+        0.0
+    };
+    let nested_loop = text("Node Type") == Some("Nested Loop");
+    let children = plan
+        .get("Plans")
+        .and_then(serde_json::Value::as_array)
+        .map_or(0.0, |children| {
+            children
+                .iter()
+                .map(|child| {
+                    let relationship = child
+                        .get("Parent Relationship")
+                        .and_then(serde_json::Value::as_str);
+                    let repeated = match relationship {
+                        // Uncorrelated subplans and hash tables are built once.
+                        Some("InitPlan" | "SubPlan") => false,
+                        _ if text("Node Type") == Some("Hash") => false,
+                        Some("Inner") if nested_loop => true,
+                        _ => repeated,
+                    };
+                    repeated_scan_cost(child, repeated)
+                })
+                .sum()
+        });
+    own + children
+}
+
+/// Whether nested loops that [`nested_loops_bounded_by_source_scan`] kept for a
+/// medium delta must be disabled after all, because the delta plan would rescan
+/// a large source for every changed row. Runs as the stream owner after all other
+/// hints. The caller applies the setting: leaving the owner context reverts it.
+pub(crate) fn delta_plan_repeats_source_scans(
+    delta_sql: &str,
+    delta_rows: i64,
+    source_rows: i64,
+) -> Result<bool, PgTrickleError> {
+    if crate::refresh::is_retention_catchup()
+        || delta_rows < PLANNER_HINT_NESTLOOP_THRESHOLD
+        || !nested_loops_bounded_by_source_scan(delta_rows, source_rows)
+        || !crate::config::pg_trickle_merge_planner_hints()
+        || crate::config::pg_trickle_merge_join_strategy() != crate::config::MergeJoinStrategy::Auto
+        || Spi::get_one::<bool>("SELECT current_setting('enable_nestloop')::bool")
+            .map_err(|e| PgTrickleError::SpiError(e.to_string()))?
+            != Some(true)
+    {
+        return Ok(false);
+    }
+    // nosemgrep: rust.spi.query.dynamic-format -- extension-generated delta SQL, planned but not executed.
+    let plan = Spi::get_one::<pgrx::Json>(&format!("EXPLAIN (FORMAT JSON) {delta_sql}"))
+        .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
+    Ok(plan
+        .as_ref()
+        .and_then(|json| json.0.get(0))
+        .and_then(|entry| entry.get("Plan"))
+        .is_some_and(|plan| plan_rescans_relation(plan, delta_rows)))
+}
 
 fn planner_work_mem(
     requested_mb: i32,
@@ -692,7 +658,8 @@ fn planner_work_mem(
 ///
 /// - Small delta (ratio < merge_seqscan_threshold): `SET LOCAL enable_seqscan = off`
 ///   to force index lookups on the stream table.
-/// - delta 100–9 999: `SET LOCAL enable_nestloop = off`
+/// - delta 100–9 999: `SET LOCAL enable_nestloop = off`, unless
+///   [`nested_loops_bounded_by_source_scan`]
 /// - delta >= 10 000: also `SET LOCAL work_mem = '<N>MB'`
 /// - scan_count >= 5 (deep join): disable nest loops, raise work_mem,
 ///   raise join_collapse_limit, and remove temp_file_limit only when the hint is not clamped. The delta
@@ -706,6 +673,7 @@ fn planner_work_mem(
 /// fallback. Deep joins continue at the cap under either full policy.
 pub(crate) fn apply_planner_hints(
     estimated_delta: i64,
+    source_rows: i64,
     st_relid: pg_sys::Oid,
     scan_count: usize,
     tuning: &crate::catalog::RefreshRuntimeTuning,
@@ -867,7 +835,9 @@ pub(crate) fn apply_planner_hints(
         if let Err(e) = Spi::run(&format!("SET LOCAL work_mem = '{mb}MB'")) {
             pgrx::debug1!("[pg_trickle] D-1: failed to SET LOCAL work_mem: {}", e);
         }
-    } else if estimated_delta >= PLANNER_HINT_NESTLOOP_THRESHOLD {
+    } else if estimated_delta >= PLANNER_HINT_NESTLOOP_THRESHOLD
+        && !nested_loops_bounded_by_source_scan(estimated_delta, source_rows)
+    {
         // Medium delta: just disable nested loops
         if let Err(e) = Spi::run("SET LOCAL enable_nestloop = off") {
             pgrx::debug1!(
@@ -982,15 +952,20 @@ pub(crate) fn capture_delta_to_st_buffer(
     st: &StreamTableMeta,
     user_cols: &[String],
 ) -> Result<i64, PgTrickleError> {
-    let change_schema = crate::config::pg_trickle_change_buffer_schema().replace('"', "\"\"");
+    let raw_change_schema = crate::config::pg_trickle_change_buffer_schema();
     let pgt_id = st.pgt_id;
     let graph_lsn = graph_change_capture_lsn();
     let lsn_expr = change_capture_lsn_expr(graph_lsn.as_deref());
 
-    crate::cdc::set_sync_commit_for_buffer(&format!("changes_pgt_{pgt_id}"))?;
-
-    crate::cdc::validate_st_change_buffer(pgt_id, &change_schema)?;
+    let target_table = crate::cdc::lock_and_validate_st_change_buffer(pgt_id, &raw_change_schema)?;
     let source_commit_at = crate::catalog::RefreshRecord::source_commit_at_sql_for_refresh(pgt_id)?;
+
+    // nosemgrep: rust.spi.query.dynamic-format — __pgt_delta_{pgt_id} is an internal temp table keyed by i64 pgt_id.
+    let expected = Spi::get_one::<i64>(&format!(
+        "SELECT count(*)::bigint FROM __pgt_delta_{pgt_id} WHERE __pgt_action IN ('I', 'D')"
+    ))
+    .map_err(|e| PgTrickleError::SpiError(e.to_string()))?
+    .unwrap_or(0);
 
     // A44-10: ST change buffers use flat D+I schema (no new_/old_ prefix).
     let flat_col_list: String = user_cols
@@ -1008,7 +983,7 @@ pub(crate) fn capture_delta_to_st_buffer(
     // Internal CDC is always a signed D/I history, regardless of legacy
     // display-format settings. A merged U event cannot carry the old image.
     let sql = format!(
-        "INSERT INTO \"{change_schema}\".changes_pgt_{pgt_id} \
+        "INSERT INTO {target_table} \
          (lsn, action, __pgt_row_id, source_xid, source_commit_at, {flat_col_list}) \
          SELECT {lsn_expr}, d.__pgt_action, d.__pgt_row_id, \
                 NULL::xid, {source_commit_at}, {d_col_list} \
@@ -1022,6 +997,11 @@ pub(crate) fn capture_delta_to_st_buffer(
             .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
         Ok::<i64, PgTrickleError>(result.len() as i64)
     })?;
+    if count != expected {
+        return Err(PgTrickleError::InternalError(format!(
+            "downstream change buffer {target_table} published {count} of {expected} expected delta rows"
+        )));
+    }
 
     if count > 0 {
         pgrx::debug1!(
@@ -1117,15 +1097,12 @@ pub(crate) fn capture_diff_to_table(
         .collect::<Vec<_>>()
         .join(", ");
 
-    let pre_col_refs: String = user_cols
+    let image_cols = user_cols
         .iter()
-        .map(|c| format!("pre.\"{}\"", c.replace('"', "\"\"")))
-        .collect::<Vec<_>>()
-        .join(", ");
-
-    let post_col_refs: String = user_cols
-        .iter()
-        .map(|c| format!("post.\"{}\"", c.replace('"', "\"\"")))
+        .map(|c| {
+            let qc = format!("\"{}\"", c.replace('"', "\"\""));
+            format!("CASE WHEN phase.is_new THEN post.{qc} ELSE pre.{qc} END")
+        })
         .collect::<Vec<_>>()
         .join(", ");
 
@@ -1260,46 +1237,29 @@ pub(crate) fn capture_diff_to_table(
         });
     }
 
-    let mut total: i64 = 0;
-
-    // Pair duplicate identities by occurrence so count changes produce one
-    // buffer event per added or removed row instead of disappearing in an
-    // existence check on __pgt_row_id.
-    let del_sql = format!(
+    // Pair physical occurrences once. A changed pair produces both phases,
+    // an unmatched occurrence only its own. Order explicitly so change_id
+    // allocation sees every delete before any insert, even for replacements.
+    let sql = format!(
         "INSERT INTO {target_table} (lsn, action, __pgt_row_id, source_xid, source_commit_at, {flat_col_list}) \
-         SELECT {lsn_expr}, 'D', pre.__pgt_row_id, NULL::xid, {source_commit_at}, {pre_col_refs} \
+         SELECT {lsn_expr}, CASE WHEN phase.is_new THEN 'I' ELSE 'D' END, \
+                CASE WHEN phase.is_new THEN post.__pgt_row_id ELSE pre.__pgt_row_id END, \
+                NULL::xid, {source_commit_at}, {image_cols} \
          FROM (SELECT pre.*, row_number() OVER (PARTITION BY pre.__pgt_row_id ORDER BY pre.tableoid, pre.ctid) AS __pgt_occurrence \
                FROM __pgt_pre_{pgt_id} pre {pre_delta_filter}) pre \
-         LEFT JOIN {post_numbered} ON {pre_post_match} \
-         WHERE post.__pgt_occurrence IS NULL OR ({is_distinct_pairs})"
+         FULL JOIN {post_numbered} ON {pre_post_match} \
+         CROSS JOIN (VALUES (false), (true)) AS phase(is_new) \
+         WHERE (pre.__pgt_occurrence IS NULL OR post.__pgt_occurrence IS NULL OR ({is_distinct_pairs})) \
+           AND CASE WHEN phase.is_new THEN post.__pgt_occurrence ELSE pre.__pgt_occurrence END IS NOT NULL \
+         ORDER BY phase.is_new"
     );
-    total += Spi::connect_mut(|c| {
+    Spi::connect_mut(|c| {
         Ok::<i64, PgTrickleError>(
-            c.update(&del_sql, None, &[])
+            c.update(&sql, None, &[])
                 .map_err(|e| PgTrickleError::SpiError(e.to_string()))?
                 .len() as i64,
         )
-    })?;
-
-    // Also preserve value changes as D+I pairs while emitting one event for
-    // every unmatched duplicate occurrence.
-    let ins_sql = format!(
-        "INSERT INTO {target_table} (lsn, action, __pgt_row_id, source_xid, source_commit_at, {flat_col_list}) \
-         SELECT {lsn_expr}, 'I', post.__pgt_row_id, NULL::xid, {source_commit_at}, {post_col_refs} \
-         FROM {post_numbered} \
-         LEFT JOIN (SELECT pre.*, row_number() OVER (PARTITION BY pre.__pgt_row_id ORDER BY pre.tableoid, pre.ctid) AS __pgt_occurrence \
-                    FROM __pgt_pre_{pgt_id} pre {pre_delta_filter}) pre ON {pre_post_match} \
-         WHERE pre.__pgt_occurrence IS NULL OR ({is_distinct_pairs})"
-    );
-    total += Spi::connect_mut(|c| {
-        Ok::<i64, PgTrickleError>(
-            c.update(&ins_sql, None, &[])
-                .map_err(|e| PgTrickleError::SpiError(e.to_string()))?
-                .len() as i64,
-        )
-    })?;
-
-    Ok(total)
+    })
 }
 
 /// Capture the effective delta from a DIFFERENTIAL refresh into the ST's
@@ -1312,14 +1272,11 @@ pub(crate) fn capture_incremental_diff_to_st_buffer(
     st: &StreamTableMeta,
     user_cols: &[String],
 ) -> Result<i64, PgTrickleError> {
-    let change_schema = crate::config::pg_trickle_change_buffer_schema().replace('"', "\"\"");
+    let raw_change_schema = crate::config::pg_trickle_change_buffer_schema();
     let pgt_id = st.pgt_id;
     let graph_lsn = graph_change_capture_lsn();
 
-    crate::cdc::set_sync_commit_for_buffer(&format!("changes_pgt_{pgt_id}"))?;
-    crate::cdc::validate_st_change_buffer(pgt_id, &change_schema)?;
-
-    let target_table = format!("\"{change_schema}\".changes_pgt_{pgt_id}");
+    let target_table = crate::cdc::lock_and_validate_st_change_buffer(pgt_id, &raw_change_schema)?;
     let total = capture_diff_to_table(
         st,
         user_cols,
@@ -1368,13 +1325,11 @@ pub(crate) fn capture_full_refresh_diff_to_st_buffer(
     st: &StreamTableMeta,
     user_cols: &[String],
 ) -> Result<i64, PgTrickleError> {
-    let change_schema = crate::config::pg_trickle_change_buffer_schema().replace('"', "\"\"");
+    let raw_change_schema = crate::config::pg_trickle_change_buffer_schema();
     let pgt_id = st.pgt_id;
     let graph_lsn = graph_change_capture_lsn();
 
-    crate::cdc::set_sync_commit_for_buffer(&format!("changes_pgt_{pgt_id}"))?;
-    crate::cdc::validate_st_change_buffer(pgt_id, &change_schema)?;
-    let target_table = format!("\"{change_schema}\".changes_pgt_{pgt_id}");
+    let target_table = crate::cdc::lock_and_validate_st_change_buffer(pgt_id, &raw_change_schema)?;
     capture_diff_to_table(
         st,
         user_cols,
@@ -1423,9 +1378,8 @@ pub(crate) fn has_downstream_st_consumers_checked(pgt_id: i64) -> Result<bool, P
 /// planner to recognise the scan CTE as empty at plan time and skip
 /// downstream join branches.
 ///
-/// Returns `Err(PgTrickleError::UnresolvedPlaceholder)` if any
-/// `__PGS_[A-Z0-9_]+__` or `__PGT_[A-Z0-9_]+__` token remains after
-/// all substitution passes (A41-2).
+/// Reject incomplete windows and remaining __PGS_ tokens. Partition
+/// placeholders belong to a later stage.
 pub(crate) fn resolve_lsn_placeholders(
     template: &str,
     source_oids: &[u32],
@@ -1433,126 +1387,107 @@ pub(crate) fn resolve_lsn_placeholders(
     new_frontier: &Frontier,
     zero_change_oids: &std::collections::HashSet<u32>,
 ) -> Result<String, PgTrickleError> {
-    // C-2: For every source OID whose LSN placeholders appear in the template,
-    // assert that BOTH halves (PREV and NEW) are present before substituting.
-    // If a template contains one half but not the other, the codegen produced
-    // an asymmetric LSN window that would miss changes or double-count them.
-    //
-    // We intentionally do NOT require that every OID in source_oids has tokens
-    // in the template — valid delta SQL may omit a source table entirely (e.g.
-    // delete-rederivation paths that reference only some sources).
-    //
-    // Exception: ST-to-ST sources use a "pgt_" key prefix and are handled
-    // by the separate pgt_prefix block below — skip the check for those.
-    for &oid in source_oids {
-        let prev_tok = format!("__PGS_PREV_LSN_{oid}__");
-        let new_tok = format!("__PGS_NEW_LSN_{oid}__");
-        let has_prev = template.contains(&prev_tok);
-        let has_new = template.contains(&new_tok);
-        if has_prev && !has_new {
-            return Err(PgTrickleError::UnresolvedPlaceholder {
-                token: new_tok.clone(),
-                context: format!(
-                    "C-2: source OID {oid} has PREV LSN placeholder but NEW LSN \
-                     placeholder ({new_tok}) is absent — asymmetric LSN window in \
-                     the delta template"
-                ),
-            });
-        }
-        if has_new && !has_prev {
-            return Err(PgTrickleError::UnresolvedPlaceholder {
-                token: prev_tok.clone(),
-                context: format!(
-                    "C-2: source OID {oid} has NEW LSN placeholder but PREV LSN \
-                     placeholder ({prev_tok}) is absent — asymmetric LSN window in \
-                     the delta template"
-                ),
-            });
-        }
+    use crate::version::FrontierSourceKey;
+
+    if !template.contains("__PGS_") {
+        return Ok(template.to_owned());
     }
 
-    let mut sql = template.to_string();
-    for &oid in source_oids {
-        if zero_change_oids.contains(&oid) {
-            // B3-1: Replace the full LSN range predicate with FALSE so
-            // PG can prune the change-buffer scan CTE at plan time.
-            let lsn_pred = format!(
-                "'__PGS_PREV_LSN_{oid}__'::pg_lsn AND c.lsn <= '__PGS_NEW_LSN_{oid}__'::pg_lsn"
-            );
-            if sql.contains(&lsn_pred) {
-                sql = sql.replace(
-                    &format!("c.lsn > {lsn_pred}"),
-                    "FALSE /* B3-1: zero-change source pruned */",
-                );
-            } else {
-                // Cleanup SQL or other patterns that don't use `c.lsn` alias.
-                sql = sql.replace(
-                    &format!("__PGS_PREV_LSN_{oid}__"),
-                    &prev_frontier.get_lsn(oid),
-                );
-                sql = sql.replace(
-                    &format!("__PGS_NEW_LSN_{oid}__"),
-                    &new_frontier.get_lsn(oid),
-                );
-            }
+    // Keep observations local to this execution. An omitted source is legal,
+    // but a referenced source needs both ends of its window (C-2).
+    #[derive(Default)]
+    struct Window {
+        prev: Option<String>,
+        new: Option<String>,
+        pruned: bool,
+    }
+
+    let allowed: HashSet<_> = source_oids.iter().copied().collect();
+    let mut windows = HashMap::<FrontierSourceKey, Window>::new();
+    let mut sql = String::with_capacity(template.len());
+    let mut rest = template;
+    while let Some((literal, tail)) = rest.split_once("__PGS_") {
+        sql.push_str(literal);
+        let (prev, body) = if let Some(body) = tail.strip_prefix("PREV_LSN_") {
+            (true, body)
+        } else if let Some(body) = tail.strip_prefix("NEW_LSN_") {
+            (false, body)
         } else {
-            sql = sql.replace(
-                &format!("__PGS_PREV_LSN_{oid}__"),
-                &prev_frontier.get_lsn(oid),
-            );
-            sql = sql.replace(
-                &format!("__PGS_NEW_LSN_{oid}__"),
-                &new_frontier.get_lsn(oid),
-            );
+            // Leave unrelated tokens for the shared validation below.
+            sql.push_str("__PGS_");
+            rest = tail;
+            continue;
+        };
+        let invalid = || PgTrickleError::UnresolvedPlaceholder {
+            token: format!("__PGS_{}", tail.split("__").next().unwrap_or_default()),
+            context: "invalid LSN placeholder in refresh template".into(),
+        };
+        let (id, after) = body.split_once("__").ok_or_else(invalid)?;
+        let key = FrontierSourceKey::parse(id).ok_or_else(invalid)?;
+        if key.encoded() != id
+            || matches!(key, FrontierSourceKey::BaseRelation(oid) if !allowed.contains(&oid))
+        {
+            return Err(invalid());
+        }
+        let window = windows.entry(key).or_default();
+        rest = after;
+
+        // Prune only an exact range. Other references to this same source
+        // (e.g. cleanup predicates) still need their individual bounds.
+        const START: &str = "c.lsn > '";
+        if prev
+            && sql.ends_with(START)
+            && matches!(key, FrontierSourceKey::BaseRelation(oid) if zero_change_oids.contains(&oid))
+            && let Some(suffix) = after
+                .strip_prefix("'::pg_lsn AND c.lsn <= '__PGS_NEW_LSN_")
+                .and_then(|s| s.strip_prefix(id))
+                .and_then(|s| s.strip_prefix("__'::pg_lsn"))
+        {
+            sql.truncate(sql.len() - START.len());
+            sql.push_str("FALSE /* B3-1: zero-change source pruned */");
+            window.pruned = true;
+            rest = suffix;
+            continue;
+        }
+
+        let (slot, frontier) = if prev {
+            (&mut window.prev, prev_frontier)
+        } else {
+            (&mut window.new, new_frontier)
+        };
+        sql.push_str(slot.get_or_insert_with(|| frontier.get_lsn(key)));
+    }
+    sql.push_str(rest);
+
+    for (key, window) in windows {
+        if !window.pruned && window.prev.is_some() != window.new.is_some() {
+            let missing = if window.prev.is_none() { "PREV" } else { "NEW" };
+            return Err(PgTrickleError::UnresolvedPlaceholder {
+                token: format!("__PGS_{missing}_LSN_{}__", key.encoded()),
+                context: "C-2: asymmetric LSN window in the delta template".into(),
+            });
         }
     }
-
-    // ST-ST-4: Resolve pgt_-prefixed placeholders for ST source frontiers.
-    // These use the format `__PGS_PREV_LSN_pgt_{id}__` / `__PGS_NEW_LSN_pgt_{id}__`.
-    // The frontier stores ST sources under the key "pgt_{id}".
-    let pgt_prefix = "__PGS_PREV_LSN_pgt_";
-    if sql.contains(pgt_prefix) {
-        // Extract all pgt_ IDs from the template
-        let mut search_from = 0usize;
-        let mut pgt_ids: Vec<i64> = Vec::new();
-        while let Some(pos) = sql[search_from..].find(pgt_prefix) {
-            let start = search_from + pos + pgt_prefix.len();
-            let end = sql[start..]
-                .find("__")
-                .map(|p| start + p)
-                .unwrap_or(sql.len());
-            if let Ok(id) = sql[start..end].parse::<i64>()
-                && !pgt_ids.contains(&id)
-            {
-                pgt_ids.push(id);
-            }
-            search_from = end;
-        }
-
-        for pgt_id in &pgt_ids {
-            let key = format!("pgt_{pgt_id}");
-            let prev_lsn = prev_frontier
-                .sources
-                .get(&key)
-                .map(|sv| sv.lsn.clone())
-                .unwrap_or_else(|| "0/0".to_string());
-            let new_lsn = new_frontier
-                .sources
-                .get(&key)
-                .map(|sv| sv.lsn.clone())
-                .unwrap_or_else(|| "0/0".to_string());
-
-            sql = sql.replace(&format!("__PGS_PREV_LSN_pgt_{pgt_id}__"), &prev_lsn);
-            sql = sql.replace(&format!("__PGS_NEW_LSN_pgt_{pgt_id}__"), &new_lsn);
-        }
-    }
-
-    // A41-2: Assert no LSN placeholders remain.  __PGT_*__ tokens (e.g.
-    // __PGT_PART_PRED__) are resolved in a later stage and must not be
-    // flagged here.
     crate::dvm::check_no_remaining_placeholders_for(&sql, "resolve_lsn_placeholders", &["__PGS_"])?;
-
     Ok(sql)
+}
+
+/// MERGE and USING each embed the unmodified delta exactly once. Only the
+/// surrounding literal spans need validation after binding the shared delta.
+pub(crate) fn wrap_bound_delta(
+    wrapper: &str,
+    template: &str,
+    bound: &str,
+) -> Result<String, PgTrickleError> {
+    let Some((before, after)) = wrapper.split_once(template) else {
+        return Err(PgTrickleError::InternalError(
+            "missing delta in refresh SQL wrapper".into(),
+        ));
+    };
+    for span in [before, after] {
+        crate::dvm::check_no_remaining_placeholders_for(span, "wrap_bound_delta", &["__PGS_"])?;
+    }
+    Ok([before, bound, after].concat())
 }
 
 // ── D-2: Prepared statement helpers ─────────────────────────────────
@@ -1590,8 +1525,8 @@ pub(crate) fn build_execute_params(
     source_oids
         .iter()
         .flat_map(|&oid| {
-            let prev = prev_frontier.get_lsn(oid);
-            let new = new_frontier.get_lsn(oid);
+            let prev = prev_frontier.get_base_lsn(oid);
+            let new = new_frontier.get_base_lsn(oid);
             [format!("'{prev}'::pg_lsn"), format!("'{new}'::pg_lsn")]
         })
         .collect::<Vec<_>>()
@@ -1626,34 +1561,7 @@ pub(crate) fn clear_prepared_merge_statements() {
     PREPARED_MERGE_STMTS.with(|stmts| stmts.borrow_mut().clear());
 }
 
-/// P-8: Resize the `MERGE_TEMPLATE_CACHE` LruCache to match the current
-/// `pg_trickle.template_cache_max_entries` GUC value.
-///
-/// Called before inserting a new cache entry.  When the GUC is 0 (default,
-/// meaning "unbounded"), the cache capacity is set to
-/// `LRU_DEFAULT_UNBOUNDED_CAP`.  The `lru::LruCache` handles eviction
-/// automatically on `put()` — no manual O(N) scan required.
-pub(crate) fn maybe_evict_lru_cache_entry() {
-    let max_entries = crate::config::pg_trickle_template_cache_max_entries();
-    let desired_cap = if max_entries <= 0 {
-        LRU_DEFAULT_UNBOUNDED_CAP
-    } else {
-        // max_entries is > 0 by the branch condition; fall back to the default if
-        // the conversion somehow produces zero (should never happen).
-        NonZeroUsize::new(max_entries as usize).unwrap_or(LRU_DEFAULT_UNBOUNDED_CAP)
-    };
-    MERGE_TEMPLATE_CACHE.with(|cache| {
-        let mut c = cache.borrow_mut();
-        if c.cap() != desired_cap {
-            c.resize(desired_cap);
-            crate::shmem::set_template_cache_bytes(current_merge_cache_bytes(&c) as u64);
-        }
-        // LruCache::put() will automatically evict the LRU entry when at
-        // capacity — no additional action needed here.
-    });
-}
-
-fn estimate_cached_merge_template_bytes(entry: &CachedMergeTemplate) -> usize {
+pub(super) fn estimate_cached_merge_template_bytes(entry: &CachedMergeTemplate) -> usize {
     entry.merge_sql_template.len()
         + entry.parameterized_merge_sql.len()
         + entry.cleanup_sql_template.len()
@@ -1669,41 +1577,115 @@ fn estimate_cached_merge_template_bytes(entry: &CachedMergeTemplate) -> usize {
             .saturating_mul(std::mem::size_of::<u32>())
 }
 
-fn current_merge_cache_bytes(cache: &LruCache<i64, CachedMergeTemplate>) -> usize {
-    cache
-        .iter()
-        .map(|(_, entry)| estimate_cached_merge_template_bytes(entry))
-        .sum()
+impl MergeTemplateCache {
+    pub(super) fn peek(&self, id: &i64) -> Option<&CachedMergeTemplate> {
+        self.entries.peek(id)
+    }
+
+    fn remove(&mut self, id: i64) {
+        if let Some(old) = self.entries.pop(&id) {
+            self.bytes -= estimate_cached_merge_template_bytes(&old);
+        }
+    }
+
+    pub(super) fn insert(
+        &mut self,
+        id: i64,
+        entry: CachedMergeTemplate,
+        max_entries: usize,
+        max_bytes: usize,
+    ) -> bool {
+        // Retire a stale version even if its replacement cannot be admitted.
+        self.remove(id);
+        let incoming = estimate_cached_merge_template_bytes(&entry);
+        let admit = max_bytes == 0 || incoming <= max_bytes;
+        // A rejected entry reserves no space. Only a reduction of the limits
+        // themselves can then evict an unrelated template.
+        let reserved = if admit { incoming } else { 0 };
+        // Preserve the legacy ceiling when no explicit entry limit is set.
+        let capacity = if max_entries == 0 { 65536 } else { max_entries };
+        while self.entries.len() + usize::from(admit) > capacity
+            || (max_bytes > 0 && self.bytes > max_bytes - reserved)
+        {
+            let Some((_, old)) = self.entries.pop_lru() else {
+                break;
+            };
+            self.bytes -= estimate_cached_merge_template_bytes(&old);
+            crate::shmem::increment_template_cache_evictions();
+        }
+        if admit {
+            self.entries.put(id, entry);
+            self.bytes += incoming;
+        }
+        crate::shmem::set_template_cache_bytes(self.bytes as u64);
+        admit
+    }
+
+    #[cfg(test)]
+    pub(super) fn assert_bytes(&self) {
+        let sum: usize = self
+            .entries
+            .iter()
+            .map(|(_, entry)| estimate_cached_merge_template_bytes(entry))
+            .sum();
+        assert_eq!(self.bytes, sum);
+    }
 }
 
-fn enforce_template_cache_byte_cap(
-    cache: &mut LruCache<i64, CachedMergeTemplate>,
-    incoming_bytes: usize,
-) {
-    let max_bytes = crate::config::pg_trickle_template_cache_max_bytes();
-    if max_bytes == 0 {
-        return;
-    }
+pub(super) fn cache_merge_template(id: i64, entry: CachedMergeTemplate) -> bool {
+    MERGE_TEMPLATE_CACHE.with(|cache| {
+        cache.borrow_mut().insert(
+            id,
+            entry,
+            crate::config::pg_trickle_template_cache_max_entries() as usize,
+            crate::config::pg_trickle_template_cache_max_bytes(),
+        )
+    })
+}
 
-    loop {
-        let current = current_merge_cache_bytes(cache);
-        if current.saturating_add(incoming_bytes) <= max_bytes {
-            break;
+pub(super) fn lookup_merge_template(
+    id: i64,
+    query_hash: u64,
+    epoch: impl FnOnce(&[u32]) -> String,
+) -> Option<CachedMergeTemplate> {
+    // Statistics validation can invoke SPI. Never hold a RefCell borrow
+    // across it or promote an entry replaced during validation.
+    MERGE_TEMPLATE_CACHE.with(|cache| {
+        let entry = cache
+            .borrow()
+            .peek(&id)
+            .filter(|entry| {
+                entry.defining_query_hash == query_hash
+                    && entry.planning_version == crate::dvm::planner::TEMPLATE_FORMAT_VERSION
+            })?
+            .clone();
+        if entry.statistics_epoch != epoch(&entry.source_oids) {
+            return None;
         }
+        let mut cache = cache.borrow_mut();
+        let current = cache.peek(&id)?;
+        if !Arc::ptr_eq(&current.merge_sql_template, &entry.merge_sql_template) {
+            return None;
+        }
+        cache.entries.promote(&id);
+        Some(entry)
+    })
+}
 
-        if cache.pop_lru().is_some() {
-            crate::shmem::increment_template_cache_evictions();
-        } else {
-            break;
-        }
-    }
+pub(super) fn clear_merge_templates() {
+    MERGE_TEMPLATE_CACHE.with(|cache| {
+        let mut cache = cache.borrow_mut();
+        cache.entries.clear();
+        cache.bytes = 0;
+        crate::shmem::set_template_cache_bytes(0);
+    });
 }
 
 pub fn invalidate_merge_cache(pgt_id: i64) {
     MERGE_TEMPLATE_CACHE.with(|cache| {
-        let mut c = cache.borrow_mut();
-        c.pop(&pgt_id);
-        crate::shmem::set_template_cache_bytes(current_merge_cache_bytes(&c) as u64);
+        let mut cache = cache.borrow_mut();
+        cache.remove(pgt_id);
+        crate::shmem::set_template_cache_bytes(cache.bytes as u64);
     });
     // D-2: Also deallocate any prepared statement for this ST.
     if PREPARED_MERGE_STMTS.with(|s| s.borrow_mut().remove(&pgt_id)) {
@@ -1723,11 +1705,7 @@ pub fn invalidate_merge_cache(pgt_id: i64) {
 /// The caller is responsible for advancing `CACHE_GENERATION` so other
 /// backends also invalidate their L1 caches on the next refresh.
 pub fn flush_local_template_cache() {
-    // Flush L1: MERGE template cache.
-    MERGE_TEMPLATE_CACHE.with(|cache| {
-        cache.borrow_mut().clear();
-        crate::shmem::set_template_cache_bytes(0);
-    });
+    clear_merge_templates();
     // Flush all prepared statements.
     PREPARED_MERGE_STMTS.with(|s| {
         for pgt_id in s.borrow().iter().copied() {
@@ -1753,17 +1731,44 @@ pub(crate) fn observable_change_sql(old: &str, new: &str) -> String {
     )
 }
 
-/// Never use lossy hash equality to suppress a storage update, irrespective
-/// of output width.
+/// Keep the first comparison cheap, then amortize record construction on wide
+/// projections. Each CASE checks every field type before comparing images, so
+/// a widened delta still forces an update. Never use a lossy hash here.
 pub(crate) fn build_is_distinct_clause(user_cols: &[String]) -> String {
-    user_cols
+    const BLOCK: usize = 8;
+    let prefix = if user_cols.len() <= BLOCK {
+        user_cols.len()
+    } else {
+        1
+    };
+    let (single, rest) = user_cols.split_at(prefix);
+    let mut clauses = single
         .iter()
         .map(|c| {
             let qc = crate::sql_builder::ident(c);
             observable_change_sql(&format!("st.{qc}"), &format!("d.{qc}"))
         })
-        .collect::<Vec<_>>()
-        .join(" OR ")
+        .collect::<Vec<_>>();
+    for group in rest.chunks(BLOCK) {
+        let mut types = Vec::new();
+        let mut old = Vec::new();
+        let mut new = Vec::new();
+        for col in group {
+            let qc = crate::sql_builder::ident(col);
+            types.push(format!(
+                "pg_catalog.pg_typeof(st.{qc}) = pg_catalog.pg_typeof(d.{qc})"
+            ));
+            old.push(format!("st.{qc}"));
+            new.push(format!("d.{qc}"));
+        }
+        clauses.push(format!(
+            "(CASE WHEN {} THEN pg_catalog.record_image_ne(ROW({}), ROW({})) ELSE TRUE END)",
+            types.join(" AND "),
+            old.join(", "),
+            new.join(", "),
+        ));
+    }
+    clauses.join(" OR ")
 }
 
 /// B3-2: Build a USING clause with weight aggregation for cross-source
@@ -1955,7 +1960,16 @@ pub(crate) fn has_non_monotonic_cte(sql: &str) -> bool {
 ///
 /// This is significantly faster than MERGE for append-only workloads
 /// because it skips the DELETE, UPDATE, and IS DISTINCT FROM checks.
-pub(crate) fn build_append_only_insert_sql(schema: &str, name: &str, merge_sql: &str) -> String {
+/// When the target lacks a direct unique index on `__pgt_row_id` (e.g.
+/// unbounded primary keys using the `row_probe_v1` expression index),
+/// deduplicate within the batch and guard against existing rows via
+/// `NOT EXISTS` instead of `ON CONFLICT (__pgt_row_id)`.
+pub(crate) fn build_append_only_insert_sql(
+    schema: &str,
+    name: &str,
+    merge_sql: &str,
+    has_unique_row_id_index: bool,
+) -> String {
     let quoted_table = format!(
         "\"{}\".\"{}\"",
         schema.replace('"', "\"\""),
@@ -2000,13 +2014,28 @@ pub(crate) fn build_append_only_insert_sql(schema: &str, name: &str, merge_sql: 
         .unwrap_or(merge_sql.len());
     let d_col_list = &merge_sql[values_start..values_end];
 
-    format!(
-        "INSERT INTO {quoted_table} ({col_list}) \
-         SELECT {d_col_list} \
-         FROM {using_clause} AS d \
-         WHERE d.__pgt_action = 'I' \
-         ON CONFLICT (__pgt_row_id) DO NOTHING"
-    )
+    if has_unique_row_id_index {
+        format!(
+            "INSERT INTO {quoted_table} ({col_list}) \
+             SELECT {d_col_list} \
+             FROM {using_clause} AS d \
+             WHERE d.__pgt_action = 'I' \
+             ON CONFLICT (__pgt_row_id) DO NOTHING"
+        )
+    } else {
+        let row_id_match = build_row_id_match("st.__pgt_row_id", "d.__pgt_row_id");
+        format!(
+            "INSERT INTO {quoted_table} ({col_list}) \
+             SELECT DISTINCT ON (d.__pgt_row_id) {d_col_list} \
+             FROM {using_clause} AS d \
+             WHERE d.__pgt_action = 'I' \
+               AND NOT EXISTS (\
+                 SELECT 1 FROM {quoted_table} AS st \
+                 WHERE {row_id_match}\
+               ) \
+             ORDER BY d.__pgt_row_id"
+        )
+    }
 }
 
 // ── TG2-MERGE: Extracted pure template builders ─────────────────────
@@ -2406,9 +2435,16 @@ pub fn prewarm_merge_cache(st: &StreamTableMeta) {
     let schema = &st.pgt_schema;
     let name = &st.pgt_name;
 
-    if matches!(dvm::query_has_recursive_cte(&st.defining_query), Ok(true)) {
+    if matches!(dvm::query_has_recursive_cte(&st.defining_query), Ok(true))
+        || matches!(
+            crate::refresh::with_stream_owner(st, || {
+                dvm::query_requires_concrete_join_plan(&st.defining_query)
+            }),
+            Ok(true)
+        )
+    {
         pgrx::debug1!(
-            "[pg_trickle] cache pre-warm skipped for {}.{}: recursive CTEs choose refresh strategy at runtime",
+            "[pg_trickle] cache pre-warm skipped for {}.{}: query requires runtime strategy or join safety resolution",
             schema,
             name,
         );
@@ -2517,7 +2553,7 @@ pub fn prewarm_merge_cache(st: &StreamTableMeta) {
     // that existed before the v0.59.0 upgrade and haven't been ALTERed yet).
     let query_hash = {
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
-        "v0.108.3-deferred-history:nonfinite-state:raw-aggregate-columns-v1:join-endpoints-v1:partitioned-insert-v2"
+        "v0.108.3-deferred-history:nonfinite-state:raw-aggregate-columns-v1:join-endpoints-v2:partitioned-insert-v2:storage-type-align-v1"
             .hash(&mut hasher);
         if st.defining_query_hash != 0 {
             st.defining_query_hash.hash(&mut hasher);
@@ -2568,8 +2604,6 @@ pub fn prewarm_merge_cache(st: &StreamTableMeta) {
     // Cache the MERGE template with LSN placeholder tokens.
     // Each refresh resolves the tokens to concrete LSN values
     // via string substitution, then executes the resolved SQL.
-    // P-8: Resize LRU cache if needed, then put() (automatically evicts LRU at capacity).
-    maybe_evict_lru_cache_entry();
     let new_entry = CachedMergeTemplate {
         defining_query_hash: query_hash,
         statistics_epoch: crate::dvm::planner::statistics_epoch_for_sources(source_oids),
@@ -2588,20 +2622,13 @@ pub fn prewarm_merge_cache(st: &StreamTableMeta) {
         is_all_algebraic: delta_result.is_all_algebraic,
         is_deduplicated: delta_result.is_deduplicated,
     };
-    let incoming_bytes = estimate_cached_merge_template_bytes(&new_entry);
-
-    MERGE_TEMPLATE_CACHE.with(|cache| {
-        let mut c = cache.borrow_mut();
-        enforce_template_cache_byte_cap(&mut c, incoming_bytes);
-        c.put(st.pgt_id, new_entry);
-        crate::shmem::set_template_cache_bytes(current_merge_cache_bytes(&c) as u64);
-    });
-
-    pgrx::log!(
-        "pg_trickle: pre-warmed delta+MERGE cache for {}.{}",
-        schema,
-        name
-    );
+    if cache_merge_template(st.pgt_id, new_entry) {
+        pgrx::log!(
+            "pg_trickle: pre-warmed delta+MERGE cache for {}.{}",
+            schema,
+            name
+        );
+    }
 }
 
 // CODE-002: Unit tests for pure SQL-generation helpers.
@@ -2609,7 +2636,103 @@ pub fn prewarm_merge_cache(st: &StreamTableMeta) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::version::{Frontier, SourceVersion};
+    use crate::version::Frontier;
+
+    #[test]
+    fn cleanup_combines_only_matching_buffers_in_lock_order() {
+        use CleanupScope::{Both, Deferred, Frontier};
+
+        let pending = [
+            PendingCleanup {
+                change_schema: "a".into(),
+                source_oids: vec![9, 3, 3],
+            },
+            PendingCleanup {
+                change_schema: "b".into(),
+                source_oids: vec![3],
+            },
+        ];
+        let work = cleanup_work(&pending, "a", &[7, 3, 7, 3]);
+        assert_eq!(
+            work.into_iter().collect::<Vec<_>>(),
+            vec![
+                ((3, "a"), Both),
+                ((3, "b"), Deferred),
+                ((7, "a"), Frontier),
+                ((9, "a"), Deferred),
+            ]
+        );
+        assert_eq!(Both.source_types(), Frontier.source_types());
+        assert_eq!(Deferred.source_types(), &["TABLE"]);
+        assert_eq!(cleanup_work(&[], "a", &[3])[&(3, "a")], Frontier);
+        assert_eq!(cleanup_work(&pending, "a", &[]).len(), 3);
+    }
+
+    #[test]
+    fn test_plan_rescans_relation_flags_only_repeated_full_scans() {
+        let scan = |cond: Option<&str>, relationship: &str| {
+            let mut node = serde_json::json!({
+                "Node Type": "Seq Scan", "Relation Name": "docs",
+                "Parent Relationship": relationship,
+                "Startup Cost": 0.0, "Total Cost": 2_000.0,
+            });
+            if let Some(cond) = cond {
+                node[cond] = "(id = d.id)".into();
+            }
+            node
+        };
+        let join = |kind: &str, inner: serde_json::Value| {
+            serde_json::json!({
+                "Node Type": kind,
+                "Plans": [{"Node Type": "CTE Scan", "Parent Relationship": "Outer"}, inner],
+            })
+        };
+        let nested = |inner| join("Nested Loop", inner);
+        assert!(plan_rescans_relation(&nested(scan(None, "Inner")), 20));
+        // One pass is no worse than a hash join, and an index probe is cheap.
+        assert!(!plan_rescans_relation(&nested(scan(None, "Inner")), 1));
+        assert!(!plan_rescans_relation(
+            &nested(scan(Some("Index Cond"), "Inner")),
+            20
+        ));
+        assert!(!plan_rescans_relation(
+            &join("Hash Join", scan(None, "Inner")),
+            20
+        ));
+        assert!(!plan_rescans_relation(&nested(scan(None, "SubPlan")), 20));
+        // A repeated subtree repeats its outer scans but keeps its hash table.
+        let mut hashed = join(
+            "Hash Join",
+            serde_json::json!({
+                "Node Type": "Hash", "Parent Relationship": "Inner",
+                "Plans": [scan(None, "Outer")],
+            }),
+        );
+        hashed["Parent Relationship"] = "Inner".into();
+        assert!(!plan_rescans_relation(&nested(hashed.clone()), 20));
+        hashed["Plans"][0] = scan(None, "Outer");
+        assert!(plan_rescans_relation(&nested(hashed), 20));
+        // Partitions that are each cheap to scan still add up.
+        let mut partition = scan(None, "Member");
+        partition["Total Cost"] = 20.0.into();
+        let append = |count| {
+            serde_json::json!({
+                "Node Type": "Append", "Parent Relationship": "Inner",
+                "Plans": vec![partition.clone(); count],
+            })
+        };
+        assert!(!plan_rescans_relation(&nested(append(1)), 100));
+        assert!(plan_rescans_relation(&nested(append(1_000)), 100));
+    }
+
+    #[test]
+    fn test_nested_loops_bounded_by_source_scan_requires_known_larger_source() {
+        assert!(nested_loops_bounded_by_source_scan(100, 10_000));
+        assert!(!nested_loops_bounded_by_source_scan(101, 10_000));
+        // Zero marks an incomplete change count or unknown source size.
+        assert!(!nested_loops_bounded_by_source_scan(100, 0));
+        assert!(!nested_loops_bounded_by_source_scan(i64::MAX, i64::MAX));
+    }
 
     #[test]
     fn test_planner_work_mem_cap_respects_full_policy() {
@@ -2731,13 +2854,7 @@ mod tests {
     fn make_frontier(entries: &[(u32, &str)]) -> Frontier {
         let mut f = Frontier::new();
         for &(oid, lsn) in entries {
-            f.sources.insert(
-                oid.to_string(),
-                SourceVersion {
-                    lsn: lsn.to_string(),
-                    snapshot_ts: "2026-01-01T00:00:00Z".to_string(),
-                },
-            );
+            f.set_base_source(oid, lsn.to_string(), "2026-01-01T00:00:00Z".to_string());
         }
         f
     }

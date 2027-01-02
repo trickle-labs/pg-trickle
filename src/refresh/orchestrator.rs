@@ -301,9 +301,12 @@ fn update_cost_model_summary(pgt_ids: &[i64], backfill: bool) -> Result<(), PgTr
             ) recent_diff
         ) diff_samples ON true
         WHERE s.pgt_id = ANY($1::bigint[])
-           OR ($2::boolean AND NOT EXISTS (
-               SELECT 1 FROM pgtrickle.pgt_cost_model_summary c WHERE c.pgt_id = s.pgt_id
-           ))
+          AND (
+              NOT $2::boolean
+              OR NOT EXISTS (
+                  SELECT 1 FROM pgtrickle.pgt_cost_model_summary c WHERE c.pgt_id = s.pgt_id
+              )
+          )
         ON CONFLICT (pgt_id) DO UPDATE
             SET avg_full_ms   = EXCLUDED.avg_full_ms,
                 avg_diff_ms   = EXCLUDED.avg_diff_ms,
@@ -315,11 +318,84 @@ fn update_cost_model_summary(pgt_ids: &[i64], backfill: bool) -> Result<(), PgTr
         .map_err(|e| PgTrickleError::SpiError(e.to_string()))
 }
 
-/// Backfill missing monitoring rows and refresh historical percentiles.
-pub(crate) fn batch_update_cost_model_summary() {
-    if let Err(e) = update_cost_model_summary(&[], true) {
-        pgrx::warning!("[pg_trickle] P-3: failed to backfill pgt_cost_model_summary: {e}");
+/// Non-blocking backfill of missing `pgt_cost_model_summary` rows.
+///
+/// Acquires `FOR KEY SHARE OF st SKIP LOCKED` on candidate rows in
+/// `pgtrickle.pgt_stream_tables` before inserting, so an active refresh holding
+/// `FOR UPDATE` on a stream-table row never blocks scheduler maintenance via
+/// the foreign key check. Returns `Ok(true)` when at least one missing row was
+/// skipped due to a lock and should be retried on a later tick.
+pub(crate) fn backfill_cost_model_summary_nonblocking() -> Result<bool, PgTrickleError> {
+    let missing_ids: Vec<i64> = Spi::connect(|client| {
+        let rows = client
+            .select(
+                "SELECT s.pgt_id
+                   FROM pgtrickle.pgt_refresh_summary s
+                   JOIN pgtrickle.pgt_stream_tables st USING (pgt_id)
+                  WHERE NOT EXISTS (
+                      SELECT 1
+                        FROM pgtrickle.pgt_cost_model_summary c
+                       WHERE c.pgt_id = s.pgt_id
+                  )
+                  ORDER BY s.pgt_id",
+                None,
+                &[],
+            )
+            .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
+        let mut out = Vec::new();
+        for row in rows {
+            if let Some(val) = row
+                .get::<i64>(1)
+                .map_err(|e| PgTrickleError::SpiError(e.to_string()))?
+            {
+                out.push(val);
+            }
+        }
+        Ok::<Vec<i64>, PgTrickleError>(out)
+    })?;
+    if missing_ids.is_empty() {
+        return Ok(false);
     }
+
+    // Acquire the exact FK parent lock (`FOR KEY SHARE`) non-blockingly so
+    // the subsequent INSERT cannot wait on a locked `pgt_stream_tables` row.
+    let unlocked_ids = Spi::connect_mut(|client| {
+        let rows = client
+            .update(
+                "SELECT st.pgt_id
+                   FROM pgtrickle.pgt_stream_tables st
+                  WHERE st.pgt_id = ANY($1::bigint[])
+                  ORDER BY st.pgt_id
+                    FOR KEY SHARE OF st SKIP LOCKED",
+                None,
+                &[missing_ids.clone().into()],
+            )
+            .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
+        let mut out = Vec::with_capacity(missing_ids.len());
+        for row in rows {
+            if let Some(id) = row
+                .get::<i64>(1)
+                .map_err(|e| PgTrickleError::SpiError(e.to_string()))?
+            {
+                out.push(id);
+            }
+        }
+        Ok::<Vec<i64>, PgTrickleError>(out)
+    })?;
+
+    let skipped_locked = unlocked_ids.len() < missing_ids.len();
+    if !unlocked_ids.is_empty() {
+        update_cost_model_summary(&unlocked_ids, true)?;
+    }
+    Ok(skipped_locked)
+}
+
+/// Refresh historical duration percentiles in `pgt_cost_model_summary`.
+///
+/// Runs in its own scheduler transaction after backfill so each summary row is
+/// modified at most once per transaction, avoiding PostgreSQL's same-tx FK
+/// recheck on `pgt_stream_tables`.
+pub(crate) fn update_cost_model_percentiles() {
     let percentile_sql = "
         UPDATE pgtrickle.pgt_cost_model_summary c
            SET p95_ms = stats.p95_ms,
@@ -344,40 +420,30 @@ pub(crate) fn batch_update_cost_model_summary() {
     }
 }
 
+/// Backfill missing monitoring rows and refresh historical percentiles.
+#[cfg_attr(not(feature = "pg_test"), allow(dead_code))]
+pub(crate) fn batch_update_cost_model_summary() {
+    if let Err(e) = backfill_cost_model_summary_nonblocking() {
+        pgrx::warning!("[pg_trickle] P-3: failed to backfill pgt_cost_model_summary: {e}");
+    }
+    update_cost_model_percentiles();
+}
+
 /// Execute a reinitialize refresh: full recompute after schema change.
 ///
 /// If the ST has an `original_query`, uses it for the FULL refresh
 /// (so current view definitions are resolved at execution time), then
 /// re-runs the rewrite pipeline to store the updated inlined query.
 pub fn execute_reinitialize_refresh(st: &StreamTableMeta) -> Result<(i64, i64), PgTrickleError> {
-    // Materialize the stored user query first so PostgreSQL resolves its
-    // current dependencies under the captured search path.
-    let refresh_st = if let Some(original_query) = &st.original_query {
-        let mut refresh_st = st.clone();
-        refresh_st.defining_query = original_query.clone();
-        refresh_st
-    } else {
-        st.clone()
-    };
-    let result = crate::refresh::merge::execute_full_refresh_target(&refresh_st)?;
-
-    // Replace the inlined query and all query-derived state in this same
-    // transaction after the target reflects the current source definitions.
+    // Validate the rewritten source and capture inventory before touching the
+    // target; the scheduler may commit a handled failure after a subtransaction.
     let updated = crate::api::reinit_rewrite_if_needed(st)?;
+    let result = crate::refresh::merge::execute_full_refresh_target(&updated)?;
     // A missed partition DDL notification is recovered through this protected
     // FULL rebuild. Only after the new output is materialized may its durable
     // source ancestry be promoted to the observed committed partition tree.
     // Otherwise every subsequent refresh would repeat the reinitialization.
-    for dep in crate::catalog::StDependency::get_for_st(st.pgt_id)? {
-        if dep.source_type == "TABLE"
-            && dep
-                .column_snapshot
-                .as_ref()
-                .is_some_and(|snapshot| snapshot.get("partition_descendant_oids").is_some())
-        {
-            crate::catalog::store_column_snapshot_for_pgt_id(st.pgt_id, dep.source_relid)?;
-        }
-    }
+    crate::catalog::promote_descendant_snapshots_after_reinit(st.pgt_id)?;
     let _window_plan = crate::window_state::prepare_for_protected_refresh(&updated)?;
     // REL-101-1: rebuild private set-operation state against the reinitialized
     // (possibly rewritten) query in the same transaction. Gated on the cheap
@@ -460,7 +526,7 @@ mod tests {
              SELECT $1, now(), now() - interval '1 minute',
                     now() - interval '1 minute' + interval '20 milliseconds',
                     'DIFFERENTIAL', 'COMPLETED', 1, 10, 'delete_insert', false
-               FROM generate_series(1, 10)",
+               FROM generate_series(1, 5000)",
             "INSERT INTO pgtrickle.pgt_refresh_history
                 (pgt_id, data_timestamp, start_time, end_time, action, status,
                  rows_inserted, delta_row_count, merge_strategy_used, was_full_fallback)
@@ -482,6 +548,21 @@ mod tests {
             (avg_full_ms - 180.0).abs() < 0.01,
             "expected recent effective FULL average, got {avg_full_ms}"
         );
+        assert!((avg_diff_ms - 2.0).abs() < 0.01, "{avg_diff_ms}");
+        assert_eq!(sample_count, 10);
+
+        // The newest effective FULL by refresh_id started before the reset.
+        // Five older IDs still qualify beyond the long differential run.
+        Spi::run_with_args(
+            "UPDATE pgtrickle.pgt_refresh_summary
+                SET stats_reset_at = now() - interval '10 minutes'
+              WHERE pgt_id = $1",
+            &[pgt_id.into()],
+        )
+        .expect("reset statistics window");
+        update_cost_model_summary_for_st(pgt_id).expect("refresh summary after reset");
+        let (avg_full_ms, avg_diff_ms, sample_count) = read_cost_summary(pgt_id);
+        assert!((avg_full_ms - 100.0).abs() < 0.01, "{avg_full_ms}");
         assert!((avg_diff_ms - 2.0).abs() < 0.01, "{avg_diff_ms}");
         assert_eq!(sample_count, 10);
 

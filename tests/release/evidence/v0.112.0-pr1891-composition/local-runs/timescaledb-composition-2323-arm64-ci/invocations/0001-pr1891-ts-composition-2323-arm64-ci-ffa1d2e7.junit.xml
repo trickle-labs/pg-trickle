@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuites name="nextest-run" tests="9" skipped="0" failures="0" errors="0" uuid="2b7b83c6-6b21-4188-8e67-48efa47124fb" timestamp="2026-12-29T06:16:01.437+01:00" time="25.675">
+    <testsuite name="pg_trickle::e2e_timescaledb_composition_tests" tests="9" skipped="0" errors="0" failures="0">
+        <testcase name="e2e::oracle::tests::admission_classification_requires_structured_unsupported_reason" classname="pg_trickle::e2e_timescaledb_composition_tests" timestamp="2026-12-29T06:16:01.438+01:00" time="0.011"/>
+        <testcase name="e2e::oracle::tests::schema_oracle_checks_names_typmods_and_collations" classname="pg_trickle::e2e_timescaledb_composition_tests" timestamp="2026-12-29T06:16:01.449+01:00" time="0.012"/>
+        <testcase name="e2e::oracle::tests::schema_oracle_rejects_type_differences_by_default" classname="pg_trickle::e2e_timescaledb_composition_tests" timestamp="2026-12-29T06:16:01.461+01:00" time="0.010"/>
+        <testcase name="test_timescaledb_composition_autonomous_retention_recovers_rollups" classname="pg_trickle::e2e_timescaledb_composition_tests" timestamp="2026-12-29T06:16:01.472+01:00" time="4.366"/>
+        <testcase name="test_timescaledb_composition_full_gapfill_tracks_late_data_and_removal" classname="pg_trickle::e2e_timescaledb_composition_tests" timestamp="2026-12-29T06:16:05.838+01:00" time="4.010"/>
+        <testcase name="test_timescaledb_composition_non_aligned_removal_recovers_then_diffs" classname="pg_trickle::e2e_timescaledb_composition_tests" timestamp="2026-12-29T06:16:09.848+01:00" time="2.510"/>
+        <testcase name="test_timescaledb_composition_rollups_survive_lifecycle_and_restart" classname="pg_trickle::e2e_timescaledb_composition_tests" timestamp="2026-12-29T06:16:12.358+01:00" time="6.203"/>
+        <testcase name="test_timescaledb_composition_storage_and_attachment_recover_aggregates" classname="pg_trickle::e2e_timescaledb_composition_tests" timestamp="2026-12-29T06:16:18.561+01:00" time="5.859"/>
+        <testcase name="test_timescaledb_composition_typed_bucket_boundaries_remain_differential" classname="pg_trickle::e2e_timescaledb_composition_tests" timestamp="2026-12-29T06:16:24.421+01:00" time="2.691"/>
+    </testsuite>
+</testsuites>

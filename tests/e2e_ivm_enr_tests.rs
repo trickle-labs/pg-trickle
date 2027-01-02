@@ -172,6 +172,21 @@ async fn test_legacy_enr_entry_point_falls_back_to_full_refresh() {
 
     db.assert_st_matches_query("enr_legacy_st", "SELECT id, val FROM enr_legacy_src")
         .await;
+    db.execute(&format!(
+        "CREATE FUNCTION old_enr() RETURNS trigger LANGUAGE plpgsql AS $$
+         BEGIN PERFORM pgtrickle.pgt_ivm_apply_delta_enr({pgt_id}, {source_oid}, true, true);
+         RETURN NULL; END $$"
+    ))
+    .await;
+    db.execute(
+        "CREATE TRIGGER legacy_enr AFTER UPDATE ON enr_legacy_src
+                REFERENCING OLD TABLE AS old_rows NEW TABLE AS new_rows
+                FOR EACH STATEMENT EXECUTE FUNCTION old_enr()",
+    )
+    .await;
+    db.execute("UPDATE enr_legacy_src SET val=30").await;
+    db.assert_st_matches_query("enr_legacy_st", "SELECT id, val FROM enr_legacy_src")
+        .await;
 }
 
 // ── Aggregate parity ──────────────────────────────────────────────────────────

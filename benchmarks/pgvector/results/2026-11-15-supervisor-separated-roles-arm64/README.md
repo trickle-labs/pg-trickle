@@ -13,8 +13,8 @@ payload digests at container initialization.
 
 | pgvector | Short test | Sustained test | Installation records |
 | --- | --- | --- | --- |
-| 0.8.1 | [log](short-081.log.gz) | [log](sustained-081.log.gz) | [short](attest-short-081.json.gz), [sustained](attest-sustained-081.json.gz) |
-| 0.8.7 | [log](short-087.log.gz) | [log](sustained-087.log.gz) | [short](attest-short-087.json.gz), [sustained](attest-sustained-087.json.gz) |
+| 0.8.1 | [log](../../../EVIDENCE_ARCHIVE.md) | [log](../../../EVIDENCE_ARCHIVE.md) | [short](../../../EVIDENCE_ARCHIVE.md), [sustained](../../../EVIDENCE_ARCHIVE.md) |
+| 0.8.7 | [log](../../../EVIDENCE_ARCHIVE.md) | [log](../../../EVIDENCE_ARCHIVE.md) | [short](../../../EVIDENCE_ARCHIVE.md), [sustained](../../../EVIDENCE_ARCHIVE.md) |
 
 For HNSW and IVFFlat separately, the supervisor used a non-superuser role with
 `SELECT`, `MAINTAIN` and the required API grants, but no direct queue access.

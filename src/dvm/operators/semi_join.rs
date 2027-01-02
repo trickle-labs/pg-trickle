@@ -28,7 +28,7 @@
 
 use crate::dvm::diff::{DiffContext, DiffResult, quote_ident};
 use crate::dvm::operators::join_common::{
-    build_snapshot_sql, extract_equijoin_keys_aliased, rewrite_join_condition,
+    build_snapshot_sql, membership_key_filters, rewrite_join_condition,
 };
 use crate::dvm::parser::OpTree;
 use crate::error::PgTrickleError;
@@ -126,34 +126,13 @@ pub fn diff_semi_join(ctx: &mut DiffContext, op: &OpTree) -> Result<DiffResult, 
     // delta_right-correlated left keys. The key filter restricts R_old to
     // only rows whose join key appears in either delta source, reducing
     // materialization volume for high-cardinality right tables (Q20/Q21).
-    let r_old_equi_keys = extract_equijoin_keys_aliased(condition, left, "dl", right, right_alias);
-    let r_old_key_filter = {
-        let valid_keys: Vec<_> = r_old_equi_keys
-            .iter()
-            .filter(|(lk, rk)| {
-                lk.starts_with("dl.") && rk.starts_with(&format!("\"{}\".", right_alias))
-            })
-            .collect();
-        if valid_keys.is_empty() {
-            String::new()
-        } else {
-            // Filter: right_key IN (keys from delta_left UNION ALL keys from delta_right)
-            let filters: Vec<String> = valid_keys
-                .iter()
-                .map(|(left_key, right_key)| {
-                    format!(
-                        "{right_key} IN (\
-                         SELECT {left_key} FROM {delta_left} dl \
-                         UNION ALL \
-                         SELECT {right_key} FROM {delta_right} dr)",
-                        delta_left = left_result.cte_name,
-                        delta_right = right_result.cte_name,
-                    )
-                })
-                .collect();
-            format!(" WHERE {}", filters.join(" AND "))
-        }
-    };
+    let (r_old_key_filter, left_key_filter) = membership_key_filters(
+        condition,
+        left,
+        right,
+        &left_result.cte_name,
+        &right_result.cte_name,
+    );
 
     let r_old_cte_name = ctx.next_cte_name("r_old");
     let r_old_sql = format!(
@@ -167,27 +146,6 @@ pub fn diff_semi_join(ctx: &mut DiffContext, op: &OpTree) -> Result<DiffResult, 
     );
     ctx.add_materialized_cte(r_old_cte_name.clone(), r_old_sql);
 
-    // ── Delta-key pre-filtering for Part 2 ──────────────────────────
-    //
-    // Part 2 scans the full left snapshot looking for rows correlated
-    // with delta_right. For large left tables (e.g. lineitem in Q18/Q21)
-    // this sequential scan dominates refresh time even though only a few
-    // rows are actually affected.
-    //
-    // Extract equi-join keys from the condition and use them to build a
-    // semi-join filter that limits the left snapshot to rows whose join
-    // keys appear in delta_right. This converts O(|L|) into O(|ΔR|)
-    // when the join key is indexed.
-    //
-    // The keys are rewritten using the same alias logic as the condition
-    // rewriting. We filter to only "clean" key pairs where the left side
-    // references the pre-filter alias and the right side references the
-    // delta alias — this avoids incorrect filters when rewriting fails.
-    let equi_keys_raw = extract_equijoin_keys_aliased(condition, left, "__pgt_pre", right, "dr");
-    let equi_keys: Vec<_> = equi_keys_raw
-        .into_iter()
-        .filter(|(lk, rk)| lk.contains("__pgt_pre") && rk.starts_with("dr."))
-        .collect();
     let left_snapshot_raw = build_snapshot_sql(left);
     let left_user_cols: Vec<&String> = left_cols.iter().filter(|c| *c != "__pgt_count").collect();
     let left_col_list: String = left_user_cols
@@ -197,29 +155,14 @@ pub fn diff_semi_join(ctx: &mut DiffContext, op: &OpTree) -> Result<DiffResult, 
         .join(", ");
     // Part 2 handles only left rows unchanged in this cycle. Remove INSERTs
     // from the live snapshot; deleted rows are absent and Part 1 handles them.
-    let left_unchanged_snapshot = format!(
-        "(SELECT {left_col_list} FROM {left_snapshot_raw} __left_current \
+    // Prune before EXCEPT ALL. Subtracting unrelated inserts from a
+    // restricted snapshot cannot introduce rows into the difference.
+    let left_snapshot_filtered = format!(
+        "(SELECT {left_col_list} FROM {left_snapshot_raw} __left_current{left_key_filter} \
          EXCEPT ALL \
          SELECT {left_col_list} FROM {delta_left} WHERE __pgt_action = 'I')",
         delta_left = left_result.cte_name,
     );
-    let left_snapshot_filtered = if equi_keys.is_empty() {
-        left_unchanged_snapshot
-    } else {
-        let filters: Vec<String> = equi_keys
-            .iter()
-            .map(|(left_key, right_key)| {
-                format!(
-                    "{left_key} IN (SELECT DISTINCT {right_key} FROM {} dr)",
-                    right_result.cte_name
-                )
-            })
-            .collect();
-        format!(
-            "(SELECT * FROM {left_unchanged_snapshot} \"__pgt_pre\" WHERE {filters})",
-            filters = filters.join(" AND "),
-        )
-    };
 
     let cte_name = ctx.next_cte_name("semi_join");
 
@@ -671,10 +614,33 @@ mod tests {
         let result = diff_semi_join(&mut ctx, &tree).unwrap();
         let sql = ctx.build_with_query(&result.cte_name);
 
-        // DI-6: R_old should have a WHERE key IN (...) filter
-        assert!(
-            sql.contains("WHERE") && sql.contains("EXCEPT ALL"),
-            "R_old CTE should have a WHERE key filter before EXCEPT ALL\nSQL: {sql}"
+        assert!(sql.contains(r#"WHERE ("c"."id") IN (SELECT "dl"."cust_id" FROM"#));
+        assert!(sql.contains(r#"UNION ALL SELECT "dr"."id" FROM"#));
+        assert!(sql.contains(
+            r#"__left_current WHERE ("__left_current"."cust_id") IN (SELECT "dr"."id" FROM"#
+        ));
+    }
+
+    #[test]
+    fn test_membership_filters_orient_quoted_composite_keys() {
+        let left = scan(1, "orders", "public", "o", &["ID", "store"]);
+        let right = scan(2, "items", "public", "i", &["order ID", "shop"]);
+        let first = eq_cond("i", "order ID", "o", "ID");
+        let second = eq_cond("o", "store", "i", "shop");
+        let cond = binop("AND", first.clone(), second.clone());
+        let (old, unchanged) = membership_key_filters(&cond, &left, &right, "d1", "d2");
+        assert_eq!(
+            old,
+            r#" WHERE ("i"."order ID", "i"."shop") IN (SELECT "dl"."ID", "dl"."store" FROM d1 dl UNION ALL SELECT "dr"."order ID", "dr"."shop" FROM d2 dr)"#
+        );
+        assert_eq!(
+            unchanged,
+            r#" WHERE ("__left_current"."ID", "__left_current"."store") IN (SELECT "dr"."order ID", "dr"."shop" FROM d2 dr)"#
+        );
+        let either = binop("OR", first, second);
+        assert_eq!(
+            membership_key_filters(&either, &left, &right, "d1", "d2"),
+            Default::default()
         );
     }
 }

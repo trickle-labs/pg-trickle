@@ -539,9 +539,11 @@ pub fn exact_window_identity_columns(tree: &OpTree) -> Option<Vec<String>> {
                 .collect::<Option<Vec<_>>>()?;
             exact_identity_names(mapped)
         }
-        OpTree::Aggregate { group_by, .. } => {
-            exact_identity_names(group_by.iter().map(Expr::output_name).collect())
-        }
+        OpTree::Aggregate {
+            group_by,
+            aggregates,
+            ..
+        } => exact_identity_names(super::aggregate_group_names(group_by, aggregates)),
         OpTree::Distinct { child } => exact_identity_names(child.output_columns()),
         OpTree::Intersect {
             left, all: false, ..

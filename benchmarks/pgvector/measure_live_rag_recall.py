@@ -8,6 +8,8 @@ import re
 import subprocess
 from pathlib import Path
 
+from live_rag_attestation import PACKAGE_VERSION
+
 
 SQL = Path(__file__).with_name("live_rag_recall.sql")
 HYBRID_SQL = Path(__file__).with_name("live_rag_hybrid_query.sql")
@@ -93,7 +95,7 @@ def main() -> None:
     parser.add_argument("--iterative-scan", choices=("off", "strict_order", "relaxed_order"), default="strict_order")
     parser.add_argument("--candidate-commit", required=True)
     parser.add_argument("--package-sha256", required=True)
-    parser.add_argument("--expected-pgvector", choices=("0.8.1", "0.8.7"), required=True)
+    parser.add_argument("--expected-pgvector", choices=("0.8.7", "1.0.0"), required=True)
     args = parser.parse_args()
     if not 1 <= args.dimensions <= 1536 or not 1 <= args.k <= 1000 or args.tenant < 0:
         parser.error("dimensions, k or tenant is outside the supported range")
@@ -110,7 +112,7 @@ def main() -> None:
         output = subprocess.run(command, input=sql, text=True, stdout=subprocess.PIPE, check=True).stdout
         report = parse_output(output, args.corpus)
         metrics = report["metrics"]
-        if metrics["pg_trickle"] != "0.109.0" or metrics["pgvector"] != args.expected_pgvector or not re.match(r"^18(?:\.|$)", metrics["postgres"]):
+        if metrics["pg_trickle"] != PACKAGE_VERSION or metrics["pgvector"] != args.expected_pgvector or not re.match(r"^18(?:\.|$)", metrics["postgres"]):
             raise ValueError("installed extension or PostgreSQL version differs from the requested candidate")
         report.update({"corpus": args.corpus, "dimensions": args.dimensions,
                        "candidate_commit": args.candidate_commit, "package_sha256": args.package_sha256,

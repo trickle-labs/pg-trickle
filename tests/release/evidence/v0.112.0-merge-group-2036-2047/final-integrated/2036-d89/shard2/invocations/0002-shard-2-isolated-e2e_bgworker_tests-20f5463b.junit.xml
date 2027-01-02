@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuites name="nextest-run" tests="19" skipped="0" failures="0" errors="0" uuid="7a1c7303-fbb2-4ace-bb72-2cb5f2be91ad" timestamp="2027-01-02T12:45:31.475+00:00" time="111.679">
+    <testsuite name="pg_trickle::e2e_bgworker_tests" tests="19" skipped="0" errors="0" failures="0">
+        <testcase name="test_auto_refresh_differential_mode" classname="pg_trickle::e2e_bgworker_tests" timestamp="2027-01-02T12:45:31.475+00:00" time="5.357"/>
+        <testcase name="test_auto_refresh_differential_with_cdc" classname="pg_trickle::e2e_bgworker_tests" timestamp="2027-01-02T12:45:36.833+00:00" time="4.650"/>
+        <testcase name="test_auto_refresh_updates_catalog_metadata" classname="pg_trickle::e2e_bgworker_tests" timestamp="2027-01-02T12:45:41.482+00:00" time="5.012"/>
+        <testcase name="test_auto_refresh_within_schedule" classname="pg_trickle::e2e_bgworker_tests" timestamp="2027-01-02T12:45:46.494+00:00" time="4.728"/>
+        <testcase name="test_backpressure_alert_preserves_consecutive_cycle_contract" classname="pg_trickle::e2e_bgworker_tests" timestamp="2027-01-02T12:45:51.222+00:00" time="7.595"/>
+        <testcase name="test_extension_loads_with_shared_preload" classname="pg_trickle::e2e_bgworker_tests" timestamp="2027-01-02T12:45:58.817+00:00" time="2.942"/>
+        <testcase name="test_gucs_can_be_altered" classname="pg_trickle::e2e_bgworker_tests" timestamp="2027-01-02T12:46:01.759+00:00" time="4.165"/>
+        <testcase name="test_gucs_registered" classname="pg_trickle::e2e_bgworker_tests" timestamp="2027-01-02T12:46:05.924+00:00" time="2.934"/>
+        <testcase name="test_pool_worker_does_not_run_while_disabled" classname="pg_trickle::e2e_bgworker_tests" timestamp="2027-01-02T12:46:08.858+00:00" time="6.776"/>
+        <testcase name="test_refresh_worker_sigterm_interrupts_spi_and_recovers" classname="pg_trickle::e2e_bgworker_tests" timestamp="2027-01-02T12:46:15.634+00:00" time="5.493"/>
+        <testcase name="test_scheduler_backfills_cost_model_and_scans_buffer_guard_while_locked_full_active" classname="pg_trickle::e2e_bgworker_tests" timestamp="2027-01-02T12:46:21.128+00:00" time="8.038"/>
+        <testcase name="test_scheduler_defers_pending_slot_retirement_and_progresses_while_locked_full_active" classname="pg_trickle::e2e_bgworker_tests" timestamp="2027-01-02T12:46:29.166+00:00" time="6.787"/>
+        <testcase name="test_scheduler_eligibility_state_change_and_groups" classname="pg_trickle::e2e_bgworker_tests" timestamp="2027-01-02T12:46:35.954+00:00" time="8.660"/>
+        <testcase name="test_scheduler_grouped_join_window_refreshes_differential" classname="pg_trickle::e2e_bgworker_tests" timestamp="2027-01-02T12:46:44.614+00:00" time="5.799"/>
+        <testcase name="test_scheduler_idle_catalog_scaling_and_fresh_state" classname="pg_trickle::e2e_bgworker_tests" timestamp="2027-01-02T12:46:50.413+00:00" time="12.030"/>
+        <testcase name="test_scheduler_progresses_and_settles_visibility_while_locked_full_active" classname="pg_trickle::e2e_bgworker_tests" timestamp="2027-01-02T12:47:02.443+00:00" time="5.109"/>
+        <testcase name="test_scheduler_refreshes_multiple_healthy_sts" classname="pg_trickle::e2e_bgworker_tests" timestamp="2027-01-02T12:47:07.552+00:00" time="4.670"/>
+        <testcase name="test_scheduler_sla_counts_each_settlement_once" classname="pg_trickle::e2e_bgworker_tests" timestamp="2027-01-02T12:47:12.222+00:00" time="6.252"/>
+        <testcase name="test_scheduler_writes_refresh_history" classname="pg_trickle::e2e_bgworker_tests" timestamp="2027-01-02T12:47:18.474+00:00" time="4.680"/>
+    </testsuite>
+</testsuites>

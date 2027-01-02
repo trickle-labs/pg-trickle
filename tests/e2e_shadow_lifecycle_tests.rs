@@ -435,15 +435,19 @@ async fn test_shadow_lifecycle_pin_blocks_skip_changes_and_upstream_st_buffer() 
         .await as u32;
 
     // 1. Upstream ST change buffer (changes_pgt_<up_pgt_id>) pin protection.
-    let up_lsn1: String = db
-        .query_scalar(&format!(
-            "SELECT frontier->'sources'->'pgt_{up_pgt_id}'->>'lsn'
-               FROM pgtrickle.pgt_stream_tables
-              WHERE pgt_id = {down_pgt_id}"
-        ))
-        .await;
+    let up_frontier_key = pg_trickle::version::FrontierSourceKey::StreamTable(up_pgt_id).encoded();
+    let up_lsn1: String = sqlx::query_scalar(
+        "SELECT frontier->'sources'->$1::text->>'lsn'
+           FROM pgtrickle.pgt_stream_tables
+          WHERE pgt_id = $2",
+    )
+    .bind(&up_frontier_key)
+    .bind(down_pgt_id)
+    .fetch_one(&db.pool)
+    .await
+    .expect("lookup upstream stream frontier with typed key");
     let st_frozen = format!(r#"[{{"source_oid": {up_relid}, "relkind": "r"}}]"#);
-    let st_pin = format!(r#"{{"sources": {{"pgt_{up_pgt_id}": {{"lsn": "{up_lsn1}"}}}}}}"#);
+    let st_pin = format!(r#"{{"sources": {{"{up_frontier_key}": {{"lsn": "{up_lsn1}"}}}}}}"#);
     let down_shadow_name = format!("__pgt_shadow_{down_pgt_id}_1");
     let st_build_id = insert_shadow_build_row(
         &db,

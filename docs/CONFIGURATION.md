@@ -184,6 +184,7 @@ fixed scenarios. It does not accept SQL, relation names, or catalog values.
     - [pg\_trickle.spill\_threshold\_blocks](#pg_tricklespill_threshold_blocks)
     - [pg\_trickle.spill\_consecutive\_limit](#pg_tricklespill_consecutive_limit)
     - [pg\_trickle.log\_merge\_sql](#pg_tricklelog_merge_sql)
+    - [pg\_trickle.log\_refresh\_profile](#pg_tricklelog_refresh_profile)
   - [Guardrails & Diagnostics](#guardrails--diagnostics)
     - [pg\_trickle.fuse\_default\_ceiling](#pg_tricklefuse_default_ceiling)
     - [pg\_trickle.delta\_amplification\_threshold](#pg_trickledelta_amplification_threshold)
@@ -645,15 +646,23 @@ SET pg_trickle.refresh_strategy = 'auto';
 
 ### Concurrent shadow FULL refresh
 
-Operators can start an asynchronous build with
-`SELECT pgtrickle.start_shadow_full_refresh('my_st')`, inspect its lifecycle
-with `SELECT * FROM pgtrickle.shadow_build_status()`, and cancel a pre-cutover
-build with `SELECT pgtrickle.cancel_shadow_refresh('my_st')`. To wait for a
-terminal result, use the top-level procedure
-`CALL pgtrickle.refresh_stream_table_concurrent('my_st')`. It requires
-`READ COMMITTED` isolation and cannot start inside an explicit transaction
-block. The existing synchronous `refresh_stream_table()` API remains usable
-inside explicit transactions.
+> [!NOTE]
+> **v0.110.0 / v0.111.0 containment (#1519):** Unqualified Shadow FULL execution
+> (manual, scheduled, automatic strategy selection, and concurrent refresh
+> entrypoints) is explicitly disabled in v0.110.0 and v0.111.0 shipping packages even when
+> `pg_trickle.full_refresh_strategy` is set to `'shadow_preferred'`,
+> `'shadow_required'`, or `'auto'`. Ordinary `locked` FULL refresh and
+> DIFFERENTIAL refresh remain unaffected, and `pgtrickle.shadow_build_status()`,
+> `pgtrickle.cancel_shadow_refresh()`, and orphan/reaper cleanup remain active
+> for inspecting or recovering any persisted build state.
+
+Operators can inspect any persisted builds with
+`SELECT * FROM pgtrickle.shadow_build_status()`, and cancel a pre-cutover
+build with `SELECT pgtrickle.cancel_shadow_refresh('my_st')`. Explicit
+requests via `SELECT pgtrickle.start_shadow_full_refresh('my_st')` and
+`CALL pgtrickle.refresh_stream_table_concurrent('my_st')` fail explicitly
+(`SHADOW_FULL_CONTAINED`) in v0.110.0 shipping packages; use the synchronous
+`pgtrickle.refresh_stream_table()` API with `pg_trickle.full_refresh_strategy = 'locked'`.
 
 During Phase 3.5, pg_trickle records the direct deferred stream-table consumers
 and stages signed row images for the difference between live and shadow
@@ -769,7 +778,7 @@ Consolidated switch for all MERGE planner hints. Replaces the deprecated `merge_
 
 When enabled, the refresh executor estimates the delta size and applies optimizer hints within the transaction:
 - **Graph delta < 100 source changes**: disable JIT within the owner-executed apply, then restore the caller's setting. Generated delta plans can otherwise compile thousands of functions to apply just a few rows.
-- **Delta ≥ 100 rows**: `SET LOCAL enable_nestloop = off` — forces hash joins instead of nested-loop joins.
+- **Delta ≥ 100 rows**: `SET LOCAL enable_nestloop = off` — forces hash joins instead of nested-loop joins. Nested loops stay available while the square of the changed-row count does not exceed the estimated source rows, so a small change to a large source can use its indexes instead of scanning it. They are still disabled when the planned query would scan a large relation once per changed row.
 - **Delta ≥ 10,000 rows**: additionally `SET LOCAL work_mem = '<N>MB'` (see [pg_trickle.merge_work_mem_mb](#pg_tricklemerge_work_mem_mb)).
 
 **Tuning Guidance:**
@@ -902,7 +911,7 @@ Inject `SET LOCAL` planner hints before MERGE execution during differential refr
 | Restart Required | No |
 
 When enabled, the refresh executor estimates the delta size and applies optimizer hints within the transaction:
-- **Delta ≥ 100 rows**: `SET LOCAL enable_nestloop = off` — forces hash joins instead of nested-loop joins.
+- **Delta ≥ 100 rows**: `SET LOCAL enable_nestloop = off` — forces hash joins instead of nested-loop joins. Nested loops stay available while the square of the changed-row count does not exceed the estimated source rows, so a small change to a large source can use its indexes instead of scanning it. They are still disabled when the planned query would scan a large relation once per changed row.
 - **Delta ≥ 10,000 rows**: additionally `SET LOCAL work_mem = '<N>MB'` (see [pg_trickle.merge_work_mem_mb](#pg_tricklemerge_work_mem_mb)).
 
 This reduces P95 latency spikes caused by PostgreSQL choosing nested-loop plans for medium/large delta sizes.
@@ -1378,7 +1387,22 @@ When enabled, stream tables whose aggregates are all algebraically invertible
 MERGE statement. This avoids the MERGE hash-join cost, which dominates for
 aggregate queries with high group cardinality.
 
-**Not eligible:**
+For the separate `vector_agg` strategy, the `vector_agg` object in refresh
+history's `refresh_reason_detail` reports whether the MIN/MAX repair SQL
+ran (`rescan_selected`). Its `rescan_groups_requested` field, logged as
+`rescans` in `PGS_VECTOR_AGG`, counts distinct affected groups after
+consolidation. A group that disappears still counts. A scalar repair counts
+once. These counts do not measure physical reads.
+
+The repair shares the finalization statement. Its isolated `rescan_ms` and
+`rescan_rows_read` are unknown (JSON null) when selected and zero otherwise.
+The log uses `rescan_ms=unavailable` for unknown time. `finalize_ms` includes
+the repair, one count over the shared group input and a count of constant
+markers returned by the delta insert. Only one summary row crosses SPI.
+`apply_ms` covers target DML, excluding planner preparation and cleanup.
+Insert-only windows keep the ordinary insert without the counts.
+
+**Not eligible for the algebraic explicit DML path:**
 - Queries with SEMI_ALGEBRAIC aggregates (MIN, MAX) — these may require
   group-rescan on extremum deletion
 - Queries with GROUP_RESCAN aggregates (STRING_AGG, ARRAY_AGG, JSON_AGG, etc.)
@@ -1982,6 +2006,15 @@ write-side overhead for bulk `UPDATE`/`DELETE`. Single-row DML is unaffected.
 
 Changing this setting takes effect for newly installed CDC triggers. Call
 `pgtrickle.rebuild_cdc_triggers()` to migrate existing stream tables.
+Partition-retention sources and authenticated TimescaleDB hypertables
+automatically retain row-level triggers even when this GUC is `'statement'`
+(per-row trigger overhead applies to bulk DML on those sources). See
+[CDC Modes](CDC_MODES.md#automatic-per-source-row-trigger-selection) for
+how effective trigger mode is resolved, the PostgreSQL 18.7 / TimescaleDB
+2.32.3 evidence boundary, and the remaining hypertable restrictions (`#1663`).
+Since `pg_trickle.cdc_trigger_mode` is `SUSET`, a non-superuser role needs
+`GRANT SET ON PARAMETER pg_trickle.cdc_trigger_mode TO <role>` for explicit
+per-session overrides.
 
 | Property | Value |
 |---|---|
@@ -2066,17 +2099,22 @@ SELECT pg_reload_conf();
 
 ### pg_trickle.spill_threshold_blocks
 
-Temp blocks written threshold for spill detection. After each differential
-MERGE, pg\_trickle queries `pg_stat_statements` for the `temp_blks_written`
-metric. If the value exceeds this threshold, the refresh is considered a
-**spill**.
+The scheduler counts a spill when the executing backend writes more than
+this many temporary blocks during a differential MERGE. The measurement
+includes work inside the MERGE, such as triggers. For a pipeline it covers
+the whole pipeline call, including staging and all batches. For a separately
+materialized delta it covers only the target MERGE.
 
-After `spill_consecutive_limit` consecutive spills, the scheduler forces a
-FULL refresh for that stream table to prevent repeated expensive
-differential merges.
+The inline, single-stream scheduler requests a FULL refresh after
+`spill_consecutive_limit` consecutive measured spills on one stream.
+Parallel dispatch and atomic groups do not maintain this streak. A measured
+value at or below the threshold clears that stream's streak. Disabled detection,
+paths without a MERGE and invalid counter samples report `-1` in `temp_blocks_written`
+when that field is present. They leave the streak unchanged.
 
-Requires the `pg_stat_statements` extension to be installed. Set to `0` to
-disable spill detection (default).
+Set to `0` to disable detection (default). Scheduling is independent of
+`pg_stat_statements`. The optional `spill_info` diagnostics still show
+cumulative statement statistics and can differ from a single refresh.
 
 | Property | Value |
 |---|---|
@@ -2098,7 +2136,8 @@ SELECT pg_reload_conf();
 ### pg_trickle.spill_consecutive_limit
 
 Number of consecutive spilling differential refreshes before the scheduler
-automatically forces a FULL refresh. Resets after any non-spilling refresh.
+automatically forces a FULL refresh. A measured MERGE at or below the
+threshold resets the counter.
 
 Only effective when `spill_threshold_blocks > 0`.
 
@@ -2139,6 +2178,36 @@ refresh.
 ```sql
 SET pg_trickle.log_merge_sql = true;
 ```
+
+---
+
+### pg_trickle.log_refresh_profile
+
+Enable detailed `INFO` timings for differential refreshes. Clients that parse
+`[PGS_PROFILE]` or `[PGS_VECTOR_AGG]` messages must opt in. Manual completion
+messages, warnings, refresh history and cost estimates remain available
+with profiling off.
+
+| Property | Value |
+|---|---|
+| Type | `boolean` |
+| Default | `false` |
+| Context | `SUSET` (superuser) |
+| Restart required | No |
+
+To profile one manual refresh, run these statements in the same session.
+
+```sql
+BEGIN;
+SET LOCAL pg_trickle.log_refresh_profile = on;
+SELECT pgtrickle.refresh_stream_table('public.order_totals');
+COMMIT;
+```
+
+A session setting does not affect scheduler workers. For scheduled refreshes,
+enable the setting in the server configuration and reload it. To capture the
+messages in server logs, also set `log_min_messages` to `info` or a more
+verbose level. Restore both settings after collecting the timings.
 
 ---
 
@@ -3134,7 +3203,7 @@ pg_trickle.prediction_min_samples = 5           # minimum samples before model a
 pg_trickle.log_delta_sql = false                # log delta SQL at DEBUG1 (diagnostic only)
 pg_trickle.delta_work_mem = 0                   # work_mem MB for delta execution (0 = inherit)
 pg_trickle.delta_enable_nestloop = true         # allow nested-loop joins in delta SQL
-pg_trickle.analyze_before_delta = true          # ANALYZE staged CDC, ordinary buffers and materialized deltas
+pg_trickle.analyze_before_delta = true          # ANALYZE staged CDC, stale ordinary buffers and materialized deltas
 pg_trickle.max_change_buffer_alert_rows = 0     # change buffer overflow alert threshold (0 = off)
 pg_trickle.diff_output_format = 'split'         # 'split' (DI-2 pairs) | 'merged' (compat)
 

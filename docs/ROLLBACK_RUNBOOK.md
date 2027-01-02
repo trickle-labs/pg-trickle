@@ -188,16 +188,7 @@ After restoring from a pre-upgrade snapshot:
 
 ## Upgrade E2E cutoff policy
 
-See [CHANGELOG.md](../CHANGELOG.md) and the individual version release notes
-in [roadmap/](../roadmap/) for the Upgrade E2E test cutoff policy.
-
-**Summary**: The upgrade E2E test suite validates migrations from the **last
-two released versions** to the current version.  Upgrades from older versions
-are not regression-tested but may work — always follow this runbook and take a
-backup before attempting them.
-
-Example: v0.80.0 ships upgrade E2E tests for:
-- v0.78.0 → v0.80.0
-- v0.79.0 → v0.80.0
-
-Upgrades from v0.77.0 and earlier are not covered by automated testing.
+For v0.109.0, v0.106.1 is the minimum supported direct upgrade source.
+See the [upgrade guide](UPGRADING.md) for supported paths and migration
+alternatives, and the [support manifest](upgrade-support-manifest.json) for
+the active boundary. Back up and test recovery before upgrading.

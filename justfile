@@ -26,7 +26,7 @@ build-release:
 # Build the Docker Hub image (PostgreSQL 18 with pg_trickle pre-installed)
 [group: "build"]
 build-hub:
-    docker build -t pgtrickle/pg_trickle:0.109.0-pg18 -f Dockerfile.ghcr .
+    docker build -t pgtrickle/pg_trickle:0.111.0-pg18 -f Dockerfile.ghcr .
 
 # Build the Docker Hub image with 'latest' tag
 [group: "build"]
@@ -427,7 +427,7 @@ bench-tpch-sf1: build-e2e-image
 
 # ── Correctness Gate (Phase 9) ────────────────────────────────────────────
 
-# G17-SOAK: Long-running stability soak test (default 10 min, rebuilds Docker image)
+# G17-SOAK: Long-running stability soak test (default 1 hour, rebuilds Docker image)
 [group: "test"]
 test-soak duration_hours="1": build-e2e-image
     SOAK_DURATION_SECS=$(({{ duration_hours }} * 3600)) ./scripts/run_e2e_tests.sh --test e2e_soak_tests --run-ignored all --no-capture
@@ -497,6 +497,11 @@ dvm-corpus: build-e2e-image
 dvm-corpus-fast:
     python3 scripts/dvm_replay.py --validate-only tests/corpus/dvm_regressions/*.json
     ./scripts/run_e2e_tests.sh --test e2e_dvm_corpus_tests --no-capture
+
+# Seeded installed-extension replay for independently paced consumers.
+[group: "dvm"]
+dvm-reliability-replay: build-e2e-image
+    DOCKER_HOST="${DOCKER_HOST:-$(docker context inspect --format=\{\{.Endpoints.docker.Host\}\} "$(docker context show)")}" PGS_E2E_PLATFORM="${PGS_E2E_PLATFORM:-${DOCKER_DEFAULT_PLATFORM:-linux/$(uname -m | sed -e 's/x86_64/amd64/' -e 's/aarch64/arm64/')}}" PGT_RELEASE_CANDIDATE_COMMIT="${PGT_RELEASE_CANDIDATE_COMMIT:-$(git rev-parse HEAD)}" ./scripts/run_e2e_tests.sh --test e2e_dvm_corpus_tests test_dvm_seeded_multi_consumer_savepoint_and_concurrent_writer --retries 0 --test-threads 1 --no-fail-fast
 
 # v0.87.2: replay one stored scenario without regenerating it.
 [group: "dvm"]
@@ -682,15 +687,13 @@ check-upgrade from to:
     scripts/check_upgrade_completeness.sh {{from}} {{to}}
 
 # Validate all upgrade scripts cover their new SQL objects (no Docker needed)
-# Only validates scripts from v0.40.0 onward (the supported upgrade window).
-# Pre-v0.40.0 scripts remain in sql/ for PostgreSQL chain compatibility but
-# are not actively re-validated (they are stable historical scripts).
+# Validate the supported window declared by the upgrade support manifest.
 # Migrations targeting versions newer than Cargo.toml remain for later releases.
 [group: "upgrade"]
 check-upgrade-all:
     #!/usr/bin/env bash
     set -euo pipefail
-    SUPPORT_CUTOFF="0.40.0"
+    SUPPORT_CUTOFF=$(python3 -c 'import json; print(json.load(open("docs/upgrade-support-manifest.json"))["source_version_lower_bound"])')
     version_ge() { printf '%s\n%s' "$2" "$1" | sort -V -C; }
     version_le() { printf '%s\n%s' "$1" "$2" | sort -V -C; }
     current_version=$(grep '^version' Cargo.toml | head -1 | sed 's/.*"\(.*\)"/\1/')
@@ -735,12 +738,12 @@ check-upgrade-all:
 
 # Build the upgrade Docker image for testing FROM→TO migrations
 [group: "upgrade"]
-build-upgrade-image from="0.40.0" to="0.109.0": build-e2e-image
+build-upgrade-image from="0.106.1" to="0.111.0": build-e2e-image
     ./tests/build_e2e_upgrade_image.sh {{from}} {{to}}
 
 # Run upgrade E2E tests (builds base + upgrade Docker images first)
 [group: "upgrade"]
-test-upgrade from="0.7.0" to="0.109.0": (build-upgrade-image from to)
+test-upgrade from="0.106.1" to="0.111.0": (build-upgrade-image from to)
     PGS_E2E_IMAGE=pg_trickle_upgrade_e2e:latest \
     PGS_UPGRADE_FROM={{from}} PGS_UPGRADE_TO={{to}} \
         ./scripts/run_e2e_tests.sh --test e2e_upgrade_tests --run-ignored all --no-capture
@@ -753,6 +756,8 @@ test-upgrade-all: build-e2e-image
     set -euo pipefail
     current_version=$(grep '^version' Cargo.toml | head -1 | sed 's/.*"\(.*\)"/\1/')
     version_le() { printf '%s\n%s' "$1" "$2" | sort -V -C; }
+    SUPPORT_CUTOFF=$(python3 -c 'import json; print(json.load(open("docs/upgrade-support-manifest.json"))["source_version_lower_bound"])')
+    version_ge() { printf '%s\n%s' "$2" "$1" | sort -V -C; }
     pairs=()
     for f in sql/pg_trickle--*--*.sql; do
         base=$(basename "$f" .sql)
@@ -762,7 +767,7 @@ test-upgrade-all: build-e2e-image
         if ! version_le "$to" "$current_version"; then
             continue
         fi
-        pairs+=("$from $to")
+        if version_ge "$from" "$SUPPORT_CUTOFF"; then pairs+=("$from $to"); fi
     done
     # Verify the chain reaches the current Cargo.toml version
     last_to=$(printf '%s\n' "${pairs[@]}" | awk '{print $2}' | sort -V | tail -1)
@@ -771,8 +776,8 @@ test-upgrade-all: build-e2e-image
         echo "       Did you forget to create sql/pg_trickle--${last_to}--${current_version}.sql?"
         exit 1
     fi
-    # Also test the full chain from oldest archive to current version
-    oldest=$(ls sql/archive/pg_trickle--*.sql | sed 's/.*--\(.*\)\.sql/\1/' | sort -V | head -1)
+    # Exercise the oldest supported source to current.
+    oldest=$(python3 -c 'import json; print(json.load(open("docs/upgrade-support-manifest.json"))["source_version_lower_bound"])')
     if [[ "$oldest" != "$current_version" ]]; then
         pairs+=("$oldest $current_version")
     fi
@@ -932,6 +937,8 @@ run:
 package:
     rm -rf target/release/pg_trickle-pg{{pg}}
     cargo pgrx package --features pg{{pg}}
+    python3 scripts/stage_package_sql.py target/release/pg_trickle-pg{{pg}}
+    ./scripts/check_version_sync.sh --package-dir target/release/pg_trickle-pg{{pg}}
 
 # ── Release ───────────────────────────────────────────────────────────────
 
@@ -987,57 +994,24 @@ check-meta-version:
     fi
     exit $FAILED
 
-# Package the extension into a zip archive and upload it to PGXN
+# Manual PGXN publication from a clean, qualified release checkout
 [group: "release"]
 pgxn-publish:
     #!/usr/bin/env bash
     set -euo pipefail
-    
-    VERSION=$(jq -r '.version' META.json)
-    if [ -z "$VERSION" ] || [ "$VERSION" = "null" ]; then
-        echo "Error: Could not read version from META.json"
-        exit 1
-    fi
-    
-    ARCHIVE="pg_trickle-${VERSION}.zip"
-    echo "Creating PGXN archive: $ARCHIVE"
-    git archive --format zip --prefix="pg_trickle-${VERSION}/" -o "$ARCHIVE" HEAD
-    
-    echo "Verifying archive contents..."
-    python3 scripts/verify_pgxn_archive.py "$ARCHIVE"
-    
-    if [ -z "${PGXN_USERNAME:-}" ] || [ -z "${PGXN_PASSWORD:-}" ]; then
-        echo "Error: missing PGXN credentials."
-        echo "Set PGXN_USERNAME and PGXN_PASSWORD environment variables."
-        exit 1
-    fi
-    
-    echo "Uploading to PGXN as '${PGXN_USERNAME}'..."
-    HTTP_STATUS=$(curl --silent --show-error \
-        --output /tmp/pgxn_response.txt --write-out "%{http_code}" \
-        -F "archive=@${ARCHIVE};type=application/zip" \
-        -u "${PGXN_USERNAME}:${PGXN_PASSWORD}" \
-        "https://manager.pgxn.org/upload")
-    
-    echo "PGXN responded with HTTP $HTTP_STATUS"
-    
-    # PGXN Manager returns 200 on success or 3xx redirect-after-POST.
-    if [ "$HTTP_STATUS" -ge 200 ] && [ "$HTTP_STATUS" -lt 400 ]; then
-        echo "Successfully uploaded pg_trickle-$VERSION to PGXN!"
-    elif [ "$HTTP_STATUS" = "409" ] && grep -q "already exists" /tmp/pgxn_response.txt; then
-        echo "pg_trickle-$VERSION already exists on PGXN — nothing to do."
-    else
-        echo "Error: PGXN upload failed with HTTP $HTTP_STATUS"
-        echo "Response body:"
-        cat /tmp/pgxn_response.txt
-        echo ""
-        if [ "$HTTP_STATUS" = "401" ]; then
-            echo "Hint: HTTP 401 means authentication failed."
-            echo "Verify PGXN_USERNAME and PGXN_PASSWORD secrets are correct."
-            echo "Register at https://manager.pgxn.org/account/register if needed."
-        fi
-        exit 1
-    fi
+    repo=trickle-labs/pg-trickle
+    git diff --quiet HEAD
+    tag="v$(jq -er '.version' META.json)"
+    sha=$(git rev-parse HEAD)
+    test "$(gh api "repos/$repo/commits/$tag" --jq .sha)" = "$sha"
+    gh run list --repo "$repo" --workflow release.yml --event push --commit "$sha" \
+        --status success --json headBranch,headSha | \
+        jq -e --arg tag "$tag" --arg sha "$sha" 'any(.[]; .headBranch == $tag and .headSha == $sha)'
+    archive=$(python3 scripts/package_pgxn.py "$tag" "$sha")
+    python3 scripts/verify_pgxn_archive.py "$archive"
+    ./scripts/check_version_sync.sh --expected-tag "$tag" --archive "$archive"
+    python3 scripts/check_upgrade_boundary.py
+    bash scripts/publish_pgxn.sh "$tag" "$(shasum -a 256 "$archive" | cut -d' ' -f1)"
 
 # ── Docker ────────────────────────────────────────────────────────────────
 

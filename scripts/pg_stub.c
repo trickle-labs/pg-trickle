@@ -45,6 +45,36 @@ void BeginInternalSubTransaction(const char *name) { (void)name; }
 void ReleaseCurrentSubTransaction(void) {}
 void RollbackAndReleaseCurrentSubTransaction(void) {}
 
+/* Guard registration is backend-only. Resolve eager unit-test relocations
+ * but never let a database call pass as successful in a pure Rust test. */
+void CreateComments(uint32_t oid, uint32_t classid, int32_t subid, const char *text) {
+    (void)oid; (void)classid; (void)subid; (void)text;
+    __builtin_trap();
+}
+void CommandCounterIncrement(void) { __builtin_trap(); }
+
+/* Eager Linux relocations for scratch-table cleanup and pgrx relation
+ * guards. Only an installed backend can exercise these operations. */
+uintptr_t to_regclass(void *fcinfo) { (void)fcinfo; __builtin_trap(); }
+void *relation_open(uint32_t oid, int lockmode) {
+    (void)oid; (void)lockmode; __builtin_trap();
+}
+void relation_close(void *rel, int lockmode) {
+    (void)rel; (void)lockmode; __builtin_trap();
+}
+void RelationClose(void *rel) { (void)rel; __builtin_trap(); }
+void DecrTupleDescRefCount(void *desc) { (void)desc; __builtin_trap(); }
+char *get_rel_name(uint32_t oid) { (void)oid; __builtin_trap(); }
+uint32_t get_rel_namespace(uint32_t oid) { (void)oid; __builtin_trap(); }
+_Bool isTempToastNamespace(uint32_t oid) { (void)oid; __builtin_trap(); }
+uint32_t GetSysCacheHashValue(int cache_id, uintptr_t k1, uintptr_t k2,
+                              uintptr_t k3, uintptr_t k4) {
+    (void)cache_id; (void)k1; (void)k2; (void)k3; (void)k4; __builtin_trap();
+}
+void SysCacheInvalidate(int cache_id, uint32_t hash) {
+    (void)cache_id; (void)hash; __builtin_trap();
+}
+
 /* ── Error handling globals ───────────────────────────────────────────── */
 void *error_context_stack       = NULL;
 void *PG_exception_stack        = NULL;
@@ -79,6 +109,16 @@ void  list_free_deep(void *list)                { (void)list; }
 void *CopyErrorData(void)                       { return NULL; }
 void  FreeErrorData(void *edata)                { (void)edata; }
 
+/* The pgrx error-preservation backport uses these only inside PostgreSQL. */
+void ReThrowError(void *edata) { (void)edata; __builtin_trap(); }
+void pg_re_throw(void) { __builtin_trap(); }
+void *MemoryContextAllocExtended(void *ctx, size_t size, int flags) {
+    (void)ctx; (void)size; (void)flags; __builtin_trap();
+}
+void MemoryContextRegisterResetCallback(void *ctx, void *callback) {
+    (void)ctx; (void)callback; __builtin_trap();
+}
+
 /* ── Error reporting functions ───────────────────────────────────────── */
 int   errcode(int sqlerrcode)                   { (void)sqlerrcode; return 0; }
 int   errmsg(const char *fmt, ...)              { (void)fmt; return 0; }
@@ -91,6 +131,9 @@ void  errfinish(const char *filename, int lineno, const char *funcname) {
 }
 
 /* ── Transaction / type helpers ───────────────────────────────────────── */
+/* The capture admission guard needs this symbol at load time only. */
+typedef struct { uint64_t value; } FullTransactionId;
+FullTransactionId GetTopFullTransactionIdIfAny(void) { __builtin_trap(); }
 uint32_t MyDatabaseId                     = 0;
 int      GetDatabaseEncoding(void)             { return 0; }
 uint32_t GetOuterUserId(void)                  { return 0; }

@@ -16,10 +16,10 @@ already acknowledged hidden documents and foreign-tenant rows did not appear.
 
 | pgvector / run | Write statements overlapping refresh | Vector reads overlapping refresh | Refresh calls | Wall seconds |
 | --- | ---: | ---: | ---: | ---: |
-| [0.8.1 / 1](pgvector-081-1.log) | 83 / 100 | 177 / 208 | 38 | 5.496 |
-| [0.8.1 / 2](pgvector-081-2.log) | 82 / 100 | 183 / 210 | 40 | 5.558 |
-| [0.8.7 / 1](pgvector-087-1.log) | 84 / 100 | 177 / 213 | 43 | 5.615 |
-| [0.8.7 / 2](pgvector-087-2.log) | 82 / 100 | 179 / 210 | 41 | 5.556 |
+| [0.8.1 / 1](../../../EVIDENCE_ARCHIVE.md) | 83 / 100 | 177 / 208 | 38 | 5.496 |
+| [0.8.1 / 2](../../../EVIDENCE_ARCHIVE.md) | 82 / 100 | 183 / 210 | 40 | 5.558 |
+| [0.8.7 / 1](../../../EVIDENCE_ARCHIVE.md) | 84 / 100 | 177 / 213 | 43 | 5.615 |
+| [0.8.7 / 2](../../../EVIDENCE_ARCHIVE.md) | 82 / 100 | 179 / 210 | 41 | 5.556 |
 
 Each log includes individual PostgreSQL timestamp intervals and p50/p95/p99
 summaries. Overlap means the write statement or vector-read interval intersects

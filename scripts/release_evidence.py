@@ -15,12 +15,130 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 if __package__:
-    from .run_release_suite import machine_case_attempts
+    from .run_release_suite import executed_test_count, machine_case_attempts, measurement_case_attempts
+    from .release_install_attestation import source_build_payload_manifest
 else:
-    from run_release_suite import machine_case_attempts
+    from run_release_suite import executed_test_count, machine_case_attempts, measurement_case_attempts
+    from release_install_attestation import source_build_payload_manifest
 
 
 RESULT_STATES = {"passed", "failed", "skipped", "unavailable", "stale", "historical"}
+V0110_EVIDENCE_ONLY_MEASUREMENTS = {
+    "polling-snapshot-witness", "window-partition-matching", "pgxn-source-preflight",
+}
+
+
+def _expected_pgxn_upgrade_version(contract: dict) -> str:
+    source_versions = contract.get("source_versions")
+    if isinstance(source_versions, list) and source_versions:
+        return max(source_versions, key=lambda item: tuple(map(int, str(item).split("."))))
+    if contract.get("release_version") == "0.110.0":
+        return "0.109.0"
+    raise ValueError("contract source_versions is required to determine published PGXN upgrade baseline")
+
+
+def validate_v0110_measurement(
+    suite_id: str, measurement: dict, suite_results: list[dict], contract: dict, spec: dict
+) -> None:
+    release_version = contract.get("release_version")
+    try:
+        version_tuple = tuple(map(int, str(release_version).split(".")))
+    except ValueError:
+        version_tuple = (0, 0, 0)
+    if version_tuple < (0, 110, 0) or suite_id not in V0110_EVIDENCE_ONLY_MEASUREMENTS:
+        raise ValueError(f"{suite_id} is not a v0.110.0+ structured measurement")
+    matching = [item for item in suite_results if item.get("suite_id") == suite_id]
+    if len(matching) != 1 or matching[0].get("status") != "passed":
+        raise ValueError(f"{suite_id} measurement has no unique passing suite result")
+    if (suite_id == "pgxn-source-preflight" and measurement.get("schema_version") != 1) \
+            or (suite_id != "pgxn-source-preflight" and measurement.get("extension_version") != release_version) \
+            or (suite_id == "polling-snapshot-witness" and measurement.get("schema_version") != 1):
+        raise ValueError(f"{suite_id} measurement schema or extension version is invalid")
+
+    if suite_id == "polling-snapshot-witness":
+        cases = measurement.get("cases")
+        expected = {"wide-unchanged", "small-unchanged", "one-row-changed", "all-rows-changed"}
+        if not isinstance(cases, list) or {item.get("id") for item in cases if isinstance(item, dict)} != expected \
+                or len(cases) != len(expected):
+            raise ValueError("polling snapshot measurement cases are missing, duplicated, or unexpected")
+        for case in cases:
+            refresh = case.get("refresh_ms")
+            refreshes = refresh if isinstance(refresh, list) else [refresh]
+            snapshots = (case.get("snapshot_before"), case.get("snapshot_after"))
+            if not isinstance(case.get("source_rows"), int) or isinstance(case["source_rows"], bool) \
+                    or case["source_rows"] <= 0 \
+                    or not isinstance(case.get("source_capture_ms"), (int, float)) \
+                    or isinstance(case["source_capture_ms"], bool) \
+                    or not math.isfinite(case["source_capture_ms"]) or case["source_capture_ms"] < 0 \
+                    or not refreshes or any(not isinstance(value, (int, float)) or isinstance(value, bool)
+                                            or not math.isfinite(value)
+                                            or value < 0 for value in refreshes) \
+                    or any(not isinstance(snapshot, list) or len(snapshot) != 2
+                           or any(not isinstance(value, int) or isinstance(value, bool) or value < 0
+                                  for value in snapshot) for snapshot in snapshots):
+                raise ValueError(f"polling snapshot case {case.get('id')!r} has incomplete metrics")
+        return
+
+    if suite_id == "window-partition-matching":
+        matrix = measurement.get("matrix")
+        expected = {(partitions, indexed) for partitions in (1, 16, 128, 512) for indexed in (False, True)}
+        if not isinstance(matrix, list) or len(matrix) != len(expected):
+            raise ValueError("window partition matrix is missing or duplicated")
+        observed = set()
+        for cell in matrix:
+            if not isinstance(cell, dict):
+                raise ValueError("window partition matrix contains a malformed cell")
+            partitions, indexed = cell.get("changed_partitions"), cell.get("partition_index")
+            identity = (partitions, indexed)
+            if not isinstance(partitions, int) or isinstance(partitions, bool) or not isinstance(indexed, bool) \
+                    or identity not in expected or identity in observed \
+                    or cell.get("correctness") != "two-way EXCEPT ALL passed":
+                raise ValueError("window partition matrix has an invalid cell or correctness result")
+            observed.add(identity)
+            samples = cell.get("samples")
+            repetitions = set()
+            if not isinstance(samples, list) or len(samples) != 3:
+                raise ValueError("window partition cell must retain all three benchmark samples")
+            for sample in samples:
+                if not isinstance(sample, dict):
+                    raise ValueError("window partition sample is malformed")
+                elapsed = sample.get("elapsed_ms")
+                repetition = sample.get("repetition")
+                sample_partitions = sample.get("changed_partitions")
+                if not isinstance(sample_partitions, int) or isinstance(sample_partitions, bool) \
+                        or sample_partitions != partitions or sample.get("partition_index") is not indexed \
+                        or sample.get("action") != "DIFFERENTIAL" or sample.get("was_full_fallback") is not False \
+                        or not isinstance(elapsed, (int, float)) or isinstance(elapsed, bool) \
+                        or not math.isfinite(elapsed) or elapsed < 0 \
+                        or not isinstance(repetition, int) or isinstance(repetition, bool) \
+                        or repetition not in (1, 2, 3) or repetition in repetitions:
+                    raise ValueError("window partition sample is malformed or not differential")
+                repetitions.add(repetition)
+        if observed != expected:
+            raise ValueError("window partition matrix is incomplete")
+        return
+
+    previous_version = _expected_pgxn_upgrade_version(contract)
+    previous_key = f"published_v{previous_version.replace('.', '_')}_upgrade"
+    statuses = ("source_build", "fresh_install_smoke", previous_key,
+                "supported_upgrade_matrix", "unsupported_source_and_overlay_containment")
+    if any(measurement.get(key) != "passed" for key in statuses):
+        raise ValueError("PGXN source preflight contains a missing or failed qualification stage")
+    cases = measurement.get("cases")
+    expected_cases = set(spec.get("required_cases", []))
+    observed_cases = {
+        item.get("id"): item.get("status") for item in cases if isinstance(item, dict)
+    } if isinstance(cases, list) else {}
+    archive = measurement.get("pgxn_archive")
+    payload = measurement.get("source_install_payload")
+    files = payload.get("files") if isinstance(payload, dict) else None
+    if observed_cases != dict.fromkeys(expected_cases, "passed") or not isinstance(cases, list) \
+            or len(cases) != len(expected_cases) \
+            or not isinstance(archive, dict) or not isinstance(archive.get("path"), str) or not archive["path"] \
+            or not isinstance(archive.get("bytes"), int) or isinstance(archive["bytes"], bool) or archive["bytes"] <= 0 \
+            or not isinstance(archive.get("sha256"), str) or not re.fullmatch(r"[0-9a-f]{64}", archive["sha256"]) \
+            or not isinstance(files, list) or not files or payload.get("sha256") != canonical_digest(files):
+        raise ValueError("PGXN source preflight archive, payload, or required cases are incomplete")
 
 
 def validate_pgvector_measurement(suite_id: str, measurement: dict, suite_results: list[dict], contract: dict) -> None:
@@ -84,17 +202,17 @@ def canonical_digest(value: object) -> str:
     return hashlib.sha256(encoded).hexdigest()
 
 
-def archive_identity(path: Path) -> dict[str, object] | None:
+def archive_identity(path: Path, *, expected_root: str | None = None) -> dict[str, object] | None:
     try:
         if zipfile.is_zipfile(path):
             with zipfile.ZipFile(path) as archive:
                 names = [name for name in archive.namelist() if name.endswith("/release-candidate.json")]
-                if len(names) != 1:
+                if len(names) != 1 or (expected_root and names[0] != f"{expected_root}/release-candidate.json"):
                     return None
                 return json.loads(archive.read(names[0]))
         with tarfile.open(path, "r:gz") as archive:
             members = [member for member in archive.getmembers() if member.name.endswith("/release-candidate.json")]
-            if len(members) != 1:
+            if len(members) != 1 or (expected_root and members[0].name != f"{expected_root}/release-candidate.json"):
                 return None
             stream = archive.extractfile(members[0])
             if stream is None:
@@ -104,6 +222,23 @@ def archive_identity(path: Path) -> dict[str, object] | None:
         return None
     except (OSError, KeyError, json.JSONDecodeError) as error:
         raise ValueError(f"could not read candidate identity from {path}: {error}") from error
+
+
+def package_identity(path: Path, contract: dict, candidate: str, *, expected_root: str | None = None):
+    identity = archive_identity(path, expected_root=expected_root)
+    if contract.get("candidate_identity", {}).get("required"):
+        if not isinstance(identity, dict):
+            raise ValueError(f"release artifact {path.name!r} has no candidate identity")
+        for key, expected in (
+            ("candidate_commit", candidate),
+            ("build_kind", contract.get("build_kind", "exact-release")),
+            ("feature_scope", contract.get("feature_scope", "default-release")),
+        ):
+            if identity.get(key) != expected:
+                raise ValueError(f"release artifact {path.name!r} has the wrong candidate {key}")
+        if identity.get("build_provenance") != contract.get("build_provenance"):
+            raise ValueError(f"release artifact {path.name!r} has untrusted build provenance")
+    return identity
 
 
 def archive_payload_manifest(path: Path) -> dict[str, object]:
@@ -173,7 +308,7 @@ def validate_case_evidence(result: dict[str, object], spec: dict[str, object]) -
     for case in observed:
         if not isinstance(case, dict) or not isinstance(case.get("id"), str):
             raise ValueError(f"suite {result.get('suite_id')!r} has an invalid observed case")
-        if case.get("status") not in {"passed", "failed", "skipped", "missing"}:
+        if case.get("status") not in {"passed", "failed", "skipped", "ignored", "missing"}:
             raise ValueError(f"suite {result.get('suite_id')!r} has an invalid observed case status")
         observed_ids.append(case["id"])
         if case.get("status") != "passed" and result.get("status") == "passed":
@@ -190,11 +325,31 @@ def validate_case_log(result: dict[str, object], spec: dict[str, object], output
     required = spec.get("required_cases", [])
     if not required:
         return
-    observed_attempts = machine_case_attempts(output, required)
+    case_source = spec.get("required_case_source", "machine")
+    if case_source == "measurement":
+        observed_attempts = measurement_case_attempts(result.get("measurement"), required)
+    elif case_source == "machine":
+        observed_attempts = machine_case_attempts(output, required)
+    else:
+        raise ValueError(f"suite {result.get('suite_id')!r} has an unsupported required case source")
     if not observed_attempts or [item.get("cases") for item in result["attempts"]] != observed_attempts:
         raise ValueError(f"suite {result.get('suite_id')!r} case attempts differ from machine events in its log")
     if result["observed_cases"] != observed_attempts[-1]:
         raise ValueError(f"suite {result.get('suite_id')!r} observed cases differ from machine events in its log")
+
+
+def validate_executed_test_count(result: dict[str, object], spec: dict[str, object], output: str) -> None:
+    expected = executed_test_count(
+        output,
+        spec.get("kind", ""),
+        result.get("measurement"),
+        bool(spec.get("required_cases")),
+        spec.get("required_case_source", "machine"),
+    )
+    if result.get("executed_tests") != expected:
+        raise ValueError(
+            f"suite {result.get('suite_id')!r} executed_tests does not match its retained runner evidence"
+        )
 
 
 def validate_attempts(result: dict[str, object], spec: dict[str, object]) -> None:
@@ -220,7 +375,7 @@ def validate_attempts(result: dict[str, object], spec: dict[str, object]) -> Non
             raise ValueError(f"suite {result.get('suite_id')!r} retained a failed or missing case attempt")
         if any(
             not isinstance(case, dict)
-            or case.get("status") not in {"passed", "failed", "skipped", "missing"}
+            or case.get("status") not in {"passed", "failed", "skipped", "ignored", "missing"}
             for case in cases
         ):
             raise ValueError(f"suite {result.get('suite_id')!r} retained an invalid case attempt")
@@ -250,6 +405,8 @@ def validate_installation(
     spec: dict[str, object],
     artifact: dict[str, object],
     database_settings: dict[str, str],
+    *,
+    expected_upgrade_case: str = "published-v0.109.0-upgrade",
 ) -> None:
     if not spec.get("runtime"):
         return
@@ -264,6 +421,17 @@ def validate_installation(
         raise ValueError(f"runtime suite {result.get('suite_id')!r} candidate payload digest is invalid")
     if artifact.get("payload_manifest") is not None and candidate_payload != artifact["payload_manifest"]:
         raise ValueError(f"runtime suite {result.get('suite_id')!r} payload is not the declared archive payload")
+    runtime_payload = candidate_payload
+    payload_source = spec.get("runtime_payload_source", "release-artifact")
+    if payload_source == "pgxn-source-build":
+        runtime_payload = source_build_payload_manifest(
+            candidate_payload,
+            result.get("measurement"),
+            str(result.get("candidate_commit", "")),
+            expected_upgrade_case=expected_upgrade_case,
+        )
+    elif payload_source != "release-artifact":
+        raise ValueError(f"runtime suite {result.get('suite_id')!r} has an unsupported payload source")
     server_configuration = result.get("server_configuration")
     expected_server_configuration = [
         observation.get("server", {}).get("settings", {})
@@ -287,11 +455,14 @@ def validate_installation(
                 raise ValueError(f"runtime suite {result.get('suite_id')!r} installed payload has the wrong {key}")
         if observation.get("artifact_digest") != artifact.get("sha256"):
             raise ValueError(f"runtime suite {result.get('suite_id')!r} installed payload is not the published artifact")
-        if observation.get("payload_digest") != candidate_payload["sha256"]:
+        if observation.get("payload_digest") != runtime_payload["sha256"]:
             raise ValueError(f"runtime suite {result.get('suite_id')!r} candidate payload digest differs from installation")
-        if observation.get("installed_payload_digest") != candidate_payload["sha256"]:
+        if observation.get("installed_payload_digest") != runtime_payload["sha256"]:
             raise ValueError(f"runtime suite {result.get('suite_id')!r} installed payload digest differs from candidate")
-        if observation.get("candidate_files") != files or observation.get("installed_files") != files:
+        if (
+            observation.get("candidate_files") != runtime_payload["files"]
+            or observation.get("installed_files") != runtime_payload["files"]
+        ):
             raise ValueError(f"runtime suite {result.get('suite_id')!r} installed files differ from candidate")
         server = observation.get("server")
         if not isinstance(server, dict):
@@ -410,19 +581,7 @@ def structured_evidence(args: argparse.Namespace, parser: argparse.ArgumentParse
         if artifact_id in artifacts:
             raise ValueError(f"duplicate package artifact for {artifact_id!r}")
         digest = hashlib.sha256(path.read_bytes()).hexdigest()
-        identity = archive_identity(path)
-        if contract.get("candidate_identity", {}).get("required"):
-            if not isinstance(identity, dict):
-                raise ValueError(f"release artifact {path.name!r} has no candidate identity")
-            for key, expected in (
-                ("candidate_commit", args.candidate_commit),
-                ("build_kind", contract.get("build_kind", "exact-release")),
-                ("feature_scope", contract.get("feature_scope", "default-release")),
-            ):
-                if identity.get(key) != expected:
-                    raise ValueError(f"release artifact {path.name!r} has the wrong candidate {key}")
-            if identity.get("build_provenance") != contract.get("build_provenance"):
-                raise ValueError(f"release artifact {path.name!r} has untrusted build provenance")
+        identity = package_identity(path, contract, args.candidate_commit)
         record = {
             "artifact_id": artifact_id,
             "path": path.as_posix(),
@@ -513,8 +672,6 @@ def structured_evidence(args: argparse.Namespace, parser: argparse.ArgumentParse
             raise ValueError(f"suite {suite_id!r} reported unexpected skipped tests")
         if result.get("status") not in RESULT_STATES:
             raise ValueError(f"suite {suite_id!r} has an invalid result state")
-        if spec.get("kind") in {"test", "measurement"} and result["executed_tests"] == 0:
-            raise ValueError(f"required suite {suite_id!r} executed zero tests")
         if spec.get("requires_postgresql"):
             version = result.get("postgresql_version")
             if not isinstance(version, str) or not version.startswith(f"{contract['postgresql_major']}."):
@@ -525,7 +682,16 @@ def structured_evidence(args: argparse.Namespace, parser: argparse.ArgumentParse
                 raise ValueError(f"suite {suite_id!r} has an empty case selection")
             validate_case_evidence(result, spec)
         if "installation_observations" in required_fields:
-            validate_installation(result, spec, artifact, contract.get("database_settings", {}))
+            expected_upgrade_case = "published-v0.109.0-upgrade"
+            if spec.get("runtime_payload_source") == "pgxn-source-build":
+                expected_upgrade_case = f"published-v{_expected_pgxn_upgrade_version(contract)}-upgrade"
+            validate_installation(
+                result,
+                spec,
+                artifact,
+                contract.get("database_settings", {}),
+                expected_upgrade_case=expected_upgrade_case,
+            )
         if "attempts" in required_fields:
             validate_attempts(result, spec)
 
@@ -539,7 +705,11 @@ def structured_evidence(args: argparse.Namespace, parser: argparse.ArgumentParse
         log_digest = hashlib.sha256(log_path.read_bytes()).hexdigest()
         if log_bytes == 0 or log.get("bytes") != log_bytes or log.get("sha256") != log_digest:
             raise ValueError(f"suite {suite_id!r} retained log is empty or has a mismatched digest")
-        validate_case_log(result, spec, log_path.read_text(encoding="utf-8", errors="replace"))
+        log_text = log_path.read_text(encoding="utf-8", errors="replace")
+        validate_case_log(result, spec, log_text)
+        if spec.get("kind") in {"test", "measurement"} and result["executed_tests"] == 0:
+            raise ValueError(f"required suite {suite_id!r} executed zero tests")
+        validate_executed_test_count(result, spec, log_text)
         retained_logs[log["path"]] = {
             "name": suite_id,
             "path": log["path"],
@@ -739,6 +909,9 @@ def structured_evidence(args: argparse.Namespace, parser: argparse.ArgumentParse
             continue
         if suite_id == "field-regressions" and measurement.get("kind") == "field-regressions":
             validate_field_regressions_measurement(suite_id, measurement, suite_results, contract, specs[suite_id])
+            continue
+        if suite_id in V0110_EVIDENCE_ONLY_MEASUREMENTS:
+            validate_v0110_measurement(suite_id, measurement, suite_results, contract, specs[suite_id])
             continue
         if measurement.get("kind") != "database-workloads":
             raise ValueError("measurement suite has an unknown measurement kind")

@@ -301,7 +301,8 @@ reviewers know what has and has not been validated.
 Local development requires PostgreSQL 18, Rust 1.85+ (edition 2024),
 `cargo-pgrx` `0.18.0`, [`just`](https://github.com/casey/just),
 [`cargo-nextest`](https://nexte.st/) (used by `just test-integration` and E2E
-runners), `python3`, and Docker (for Testcontainers and E2E tests).
+runners), Python 3.11+ as `python3`, and Docker (for Testcontainers and E2E
+tests). Check the interpreter selected by your `PATH` with `python3 --version`.
 
 ```bash
 # Install pgrx and nextest
@@ -334,6 +335,12 @@ For differential correctness, prefer multi-cycle mutation tests that compare
 the stream table with a fresh query result. Concurrency tests need a barrier or
 an observed database state to prove operations overlapped. Poll for completion
 instead of relying on fixed sleeps.
+
+For offline comparison of two compatible binary COPY exports, see the
+[bounded multiset verifier](scripts/binary-multiset/README.md). Run
+`make -C scripts/binary-multiset test` for tiny synthetic checks without
+PostgreSQL or Docker. The CI script suite also runs these checks and needs
+a C11 compiler, Make, shasum, pkg-config and OpenSSL development files.
 
 Full setup instructions (including macOS troubleshooting) are in
 [INSTALL.md](INSTALL.md).

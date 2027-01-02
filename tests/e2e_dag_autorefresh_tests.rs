@@ -178,74 +178,77 @@ async fn test_autorefresh_3_layer_cascade() {
 /// Insert into base, wait for L2 to auto-refresh, verify convergence.
 #[tokio::test]
 async fn test_autorefresh_diamond_cascade() {
-    let db = E2eDb::new_on_postgres_db().await.with_extension().await;
-    configure_fast_scheduler(&db).await;
+    for mode in ["off", "on"] {
+        let db = E2eDb::new_on_postgres_db().await.with_extension().await;
+        configure_fast_scheduler(&db).await;
+        db.alter_system_set_and_wait("pg_trickle.parallel_refresh_mode", mode, mode)
+            .await;
 
-    db.execute(
-        "CREATE TABLE ard_src (
+        db.execute(
+            "CREATE TABLE ard_src (
             id  SERIAL PRIMARY KEY,
             grp TEXT NOT NULL,
             val INT NOT NULL
         )",
-    )
-    .await;
-    db.execute("INSERT INTO ard_src (grp, val) VALUES ('a', 10), ('b', 20)")
+        )
+        .await;
+        db.execute("INSERT INTO ard_src (grp, val) VALUES ('a', 10), ('b', 20)")
+            .await;
+
+        // L1a: SUM
+        db.create_st(
+            "ard_l1a",
+            "SELECT grp, SUM(val) AS total FROM ard_src GROUP BY grp",
+            "1s",
+            "DIFFERENTIAL",
+        )
         .await;
 
-    // L1a: SUM
-    db.create_st(
-        "ard_l1a",
-        "SELECT grp, SUM(val) AS total FROM ard_src GROUP BY grp",
-        "1s",
-        "DIFFERENTIAL",
-    )
-    .await;
+        // L1b: COUNT
+        db.create_st(
+            "ard_l1b",
+            "SELECT grp, COUNT(*) AS cnt FROM ard_src GROUP BY grp",
+            "1s",
+            "DIFFERENTIAL",
+        )
+        .await;
 
-    // L1b: COUNT
-    db.create_st(
-        "ard_l1b",
-        "SELECT grp, COUNT(*) AS cnt FROM ard_src GROUP BY grp",
-        "1s",
-        "DIFFERENTIAL",
-    )
-    .await;
-
-    // L2: JOIN both branches
-    db.execute(
-        "SELECT pgtrickle.create_stream_table(
+        // L2: JOIN both branches
+        db.execute(
+            "SELECT pgtrickle.create_stream_table(
             'ard_l2',
             $$SELECT a.grp, a.total, b.cnt
               FROM ard_l1a a JOIN ard_l1b b ON a.grp = b.grp$$,
             '1s',
             'DIFFERENTIAL'
         )",
-    )
-    .await;
-
-    let l2_q = "SELECT grp, SUM(val) AS total, COUNT(*) AS cnt FROM ard_src GROUP BY grp";
-
-    // Stream-table creation performs the initial refresh. Check that baseline
-    // directly; with no upstream data change, the scheduler has no reason to
-    // refresh this leaf and advance last_refresh_at again.
-    db.assert_st_matches_query("ard_l2", l2_q).await;
-    let before_insert: Option<String> = db
-        .query_scalar_opt(
-            "SELECT data_timestamp::text FROM pgtrickle.pgt_stream_tables \
-             WHERE pgt_schema = 'public' AND pgt_name = 'ard_l2'",
         )
         .await;
 
-    // Mutate
-    db.execute("INSERT INTO ard_src (grp, val) VALUES ('a', 5), ('c', 30)")
-        .await;
+        let l2_q = "SELECT grp, SUM(val) AS total, COUNT(*) AS cnt FROM ard_src GROUP BY grp";
 
-    let refreshed = db
-        .wait_for_auto_refresh_since("ard_l2", before_insert, Duration::from_secs(90))
-        .await;
-    if !refreshed {
-        let scheduler_state: String = db
-            .query_scalar(
-                "SELECT jsonb_build_object( \
+        // Stream-table creation performs the initial refresh. Check that baseline
+        // directly; with no upstream data change, the scheduler has no reason to
+        // refresh this leaf and advance last_refresh_at again.
+        db.assert_st_matches_query("ard_l2", l2_q).await;
+        let before_insert: Option<String> = db
+            .query_scalar_opt(
+                "SELECT data_timestamp::text FROM pgtrickle.pgt_stream_tables \
+             WHERE pgt_schema = 'public' AND pgt_name = 'ard_l2'",
+            )
+            .await;
+
+        // Mutate
+        db.execute("INSERT INTO ard_src (grp, val) VALUES ('a', 5), ('c', 30)")
+            .await;
+
+        let refreshed = db
+            .wait_for_auto_refresh_since("ard_l2", before_insert, Duration::from_secs(90))
+            .await;
+        if !refreshed {
+            let scheduler_state: String = db
+                .query_scalar(
+                    "SELECT jsonb_build_object( \
                     'stream_tables', COALESCE(( \
                         SELECT jsonb_agg(jsonb_build_object( \
                             'name', st.pgt_name, \
@@ -273,12 +276,13 @@ async fn test_autorefresh_diamond_cascade() {
                            OR application_name = 'pg_trickle_scheduler' \
                     ), '[]'::jsonb) \
                 )::text",
-            )
-            .await;
-        panic!("ard_l2 should auto-refresh after base mutation; state: {scheduler_state}");
-    }
+                )
+                .await;
+            panic!("ard_l2 should auto-refresh after base mutation; state: {scheduler_state}");
+        }
 
-    db.assert_st_matches_query("ard_l2", l2_q).await;
+        db.assert_st_matches_query("ard_l2", l2_q).await;
+    }
 }
 
 // ═══════════════════════════════════════════════════════════════════════════

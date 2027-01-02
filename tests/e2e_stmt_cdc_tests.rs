@@ -81,13 +81,17 @@ async fn refresh_differential_and_assert(db: &E2eDb, name: &str, query: &str) {
     )
     .await
     .unwrap_or_else(|error| panic!("{name}: differential refresh failed: {error}"));
+    let (schema_filter, pgt_name) = match name.split_once('.') {
+        Some((s, n)) => (format!("st.pgt_schema = '{s}' AND "), n),
+        None => (String::new(), name),
+    };
     let differential_completed: bool = db
         .query_scalar(&format!(
             "SELECT COALESCE((SELECT h.action = 'DIFFERENTIAL' AND h.status = 'COMPLETED' \
              AND NOT COALESCE(h.was_full_fallback, FALSE) \
              FROM pgtrickle.pgt_refresh_history h \
              JOIN pgtrickle.pgt_stream_tables st USING (pgt_id) \
-             WHERE st.pgt_name = '{name}' ORDER BY h.refresh_id DESC LIMIT 1), FALSE)"
+             WHERE {schema_filter}st.pgt_name = '{pgt_name}' ORDER BY h.refresh_id DESC LIMIT 1), FALSE)"
         ))
         .await;
     assert!(
@@ -930,4 +934,331 @@ async fn test_stmt_cdc_numeric_scale_changes_survive_trigger_rebuild() {
             .await;
         assert_eq!(actual_scale, expected_scale);
     }
+}
+
+/// Issue #1656: Without an installed `timescaledb` extension in `pg_extension`,
+/// spoofed `_timescaledb_catalog.hypertable` tables and spoofed
+/// `timescaledb_information.hypertables` views must be ignored (never queried
+/// or trusted) and ordinary tables must retain statement-level CDC triggers.
+#[tokio::test]
+async fn test_stmt_cdc_ignores_spoofed_timescaledb_metadata() {
+    let db = E2eDb::new().await.with_extension().await;
+    disable_scheduler(&db).await;
+
+    db.execute_seq(&[
+        "CREATE SCHEMA _timescaledb_catalog",
+        "CREATE TABLE _timescaledb_catalog.hypertable ( \
+            id INT PRIMARY KEY, \
+            schema_name NAME NOT NULL, \
+            table_name NAME NOT NULL \
+        )",
+        "CREATE TABLE public.spoof_catalog_src (id INT PRIMARY KEY, val INT)",
+        "INSERT INTO _timescaledb_catalog.hypertable VALUES (1, 'public', 'spoof_catalog_src')",
+        "INSERT INTO public.spoof_catalog_src VALUES (1, 10)",
+        "CREATE SCHEMA timescaledb_information",
+        "CREATE FUNCTION public.fail_if_spoofed_view_executed() RETURNS boolean \
+         LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'spoofed metadata view executed!'; END $$",
+        "CREATE TABLE public.spoof_view_src (id INT PRIMARY KEY, val INT)",
+        "INSERT INTO public.spoof_view_src VALUES (1, 20)",
+        "CREATE VIEW timescaledb_information.hypertables AS \
+         SELECT 'public'::name AS hypertable_schema, \
+                'spoof_view_src'::name AS hypertable_name \
+         WHERE public.fail_if_spoofed_view_executed()",
+        "SET pg_trickle.cdc_trigger_mode = 'statement'",
+        "SELECT pgtrickle.create_stream_table( \
+            'spoof_catalog_st', \
+            $$SELECT id, val FROM public.spoof_catalog_src$$, \
+            '1h', \
+            'DIFFERENTIAL' \
+        )",
+        "SELECT pgtrickle.create_stream_table( \
+            'spoof_view_st', \
+            $$SELECT id, val FROM public.spoof_view_src$$, \
+            '1h', \
+            'DIFFERENTIAL' \
+        )",
+        "SELECT pgtrickle.rebuild_cdc_triggers()",
+    ])
+    .await;
+
+    for (tbl, st) in [
+        ("public.spoof_catalog_src", "spoof_catalog_st"),
+        ("public.spoof_view_src", "spoof_view_st"),
+    ] {
+        let oid = db.table_oid(tbl).await;
+        let stable: String = db
+            .query_scalar(&format!(
+                "SELECT source_stable_name FROM pgtrickle.pgt_change_tracking WHERE source_relid = {oid}"
+            ))
+            .await;
+        assert_eq!(
+            trigger_row_bit(&db, &format!("pg_trickle_cdc_ins_{stable}")).await,
+            0,
+            "{tbl} must stay on statement-level triggers when timescaledb extension is absent"
+        );
+        let row_trig_count: i64 = db
+            .query_scalar(&format!(
+                "SELECT COUNT(*) FROM pg_trigger \
+                 WHERE tgrelid = {oid} AND tgname = 'pg_trickle_cdc_{stable}'"
+            ))
+            .await;
+        assert_eq!(row_trig_count, 0, "{tbl} must not receive a row trigger");
+
+        db.execute(&format!("INSERT INTO {tbl} VALUES (2, 30)"))
+            .await;
+        refresh_differential_and_assert(&db, st, &format!("SELECT id, val FROM {tbl}")).await;
+    }
+}
+
+/// Issue #1656: Unrelated `feature_not_supported` (`0A000`) errors during
+/// statement-trigger or row-trigger creation/rebuild must NOT be swallowed;
+/// failed rebuilds must abort and preserve the previously committed triggers
+/// and pending CDC buffer rows.
+#[tokio::test]
+async fn test_stmt_cdc_unrelated_feature_not_supported_propagates_and_preserves_prior_state() {
+    let db = E2eDb::new().await.with_extension().await;
+    disable_scheduler(&db).await;
+
+    db.execute_seq(&[
+        "CREATE TABLE public.reject_create_src (id INT PRIMARY KEY, v INT)",
+        "INSERT INTO public.reject_create_src VALUES (1, 10)",
+        "CREATE TABLE public.reject_rebuild_src (id INT PRIMARY KEY, v INT)",
+        "INSERT INTO public.reject_rebuild_src VALUES (1, 100)",
+        "CREATE TABLE public.reject_row_rebuild_src (id INT PRIMARY KEY, v INT)",
+        "INSERT INTO public.reject_row_rebuild_src VALUES (1, 1000)",
+        "SET pg_trickle.cdc_trigger_mode = 'row'",
+        "SELECT pgtrickle.create_stream_table( \
+            'reject_rebuild_st', \
+            $$SELECT id, v FROM public.reject_rebuild_src$$, \
+            '1h', \
+            'DIFFERENTIAL' \
+        )",
+        "SET pg_trickle.cdc_trigger_mode = 'statement'",
+        "SELECT pgtrickle.create_stream_table( \
+            'reject_row_rebuild_st', \
+            $$SELECT id, v FROM public.reject_row_rebuild_src$$, \
+            '1h', \
+            'DIFFERENTIAL' \
+        )",
+        // Write pending CDC changes before the failing rebuilds.
+        "INSERT INTO public.reject_rebuild_src VALUES (2, 200)",
+        "INSERT INTO public.reject_row_rebuild_src VALUES (2, 2000)",
+        "CREATE OR REPLACE FUNCTION public.reject_cdc_trigger_ddl() \
+         RETURNS event_trigger LANGUAGE plpgsql AS $$ \
+         DECLARE cmd record; \
+         BEGIN \
+             FOR cmd IN SELECT objid FROM pg_event_trigger_ddl_commands() WHERE object_type = 'trigger' \
+             LOOP \
+                 IF EXISTS ( \
+                     SELECT 1 FROM pg_trigger t \
+                     JOIN pg_class c ON c.oid = t.tgrelid \
+                     WHERE t.oid = cmd.objid \
+                       AND c.relname IN ('reject_create_src', 'reject_rebuild_src') \
+                       AND (t.tgnewtable IS NOT NULL OR t.tgoldtable IS NOT NULL) \
+                 ) THEN \
+                     RAISE EXCEPTION 'simulated transition-table restriction' USING ERRCODE = '0A000'; \
+                 END IF; \
+                 IF EXISTS ( \
+                     SELECT 1 FROM pg_trigger t \
+                     JOIN pg_class c ON c.oid = t.tgrelid \
+                     WHERE t.oid = cmd.objid \
+                       AND c.relname = 'reject_row_rebuild_src' \
+                       AND (t.tgtype & 1) = 1 \
+                 ) THEN \
+                     RAISE EXCEPTION 'simulated row-trigger restriction' USING ERRCODE = '0A000'; \
+                 END IF; \
+             END LOOP; \
+         END $$",
+        "CREATE EVENT TRIGGER test_reject_cdc_ddl \
+         ON ddl_command_end WHEN TAG IN ('CREATE TRIGGER') \
+         EXECUTE FUNCTION public.reject_cdc_trigger_ddl()",
+    ])
+    .await;
+
+    // 1. Creation on reject_create_src must fail cleanly without falling back to row triggers.
+    let create_err = db
+        .try_execute_with_config(
+            &["SET pg_trickle.cdc_trigger_mode = 'statement'"],
+            "SELECT pgtrickle.create_stream_table( \
+                'reject_create_st', \
+                $$SELECT id, v FROM public.reject_create_src$$, \
+                '1h', \
+                'DIFFERENTIAL' \
+            )",
+        )
+        .await
+        .expect_err("unrelated 0A000 must propagate instead of falling back");
+    assert!(
+        create_err
+            .to_string()
+            .contains("simulated transition-table restriction"),
+        "unexpected error: {create_err}"
+    );
+    let create_oid = db.table_oid("public.reject_create_src").await;
+    let partial_triggers: i64 = db
+        .query_scalar(&format!(
+            "SELECT COUNT(*) FROM pg_trigger WHERE tgrelid = {create_oid} AND tgname LIKE 'pg_trickle_%'"
+        ))
+        .await;
+    assert_eq!(partial_triggers, 0, "failed create must leave no triggers");
+
+    // 2. rebuild_cdc_triggers() under statement mode must fail and preserve prior row trigger + pending changes.
+    let rebuild_err = db
+        .try_execute_with_config(
+            &["SET pg_trickle.cdc_trigger_mode = 'statement'"],
+            "SELECT pgtrickle.rebuild_cdc_triggers()",
+        )
+        .await
+        .expect_err("rebuild_cdc_triggers() must fail when statement trigger creation errors");
+    assert!(
+        rebuild_err
+            .to_string()
+            .contains("simulated transition-table restriction"),
+        "unexpected rebuild error: {rebuild_err}"
+    );
+
+    let rebuild_oid = db.table_oid("public.reject_rebuild_src").await;
+    let rebuild_stable: String = db
+        .query_scalar(&format!(
+            "SELECT source_stable_name FROM pgtrickle.pgt_change_tracking WHERE source_relid = {rebuild_oid}"
+        ))
+        .await;
+    assert_eq!(
+        trigger_row_bit(&db, &format!("pg_trickle_cdc_{rebuild_stable}")).await,
+        1,
+        "failed statement rebuild must preserve the previous committed row trigger"
+    );
+
+    // 3. rebuild_cdc_triggers() under row mode must fail when row-trigger creation errors
+    //    and preserve the previous committed statement triggers + pending changes.
+    let row_rebuild_err = db
+        .try_execute_with_config(
+            &["SET pg_trickle.cdc_trigger_mode = 'row'"],
+            "SELECT pgtrickle.rebuild_cdc_triggers()",
+        )
+        .await
+        .expect_err("rebuild_cdc_triggers() must fail when row trigger creation errors");
+    assert!(
+        row_rebuild_err
+            .to_string()
+            .contains("simulated row-trigger restriction"),
+        "unexpected row rebuild error: {row_rebuild_err}"
+    );
+
+    let row_rebuild_oid = db.table_oid("public.reject_row_rebuild_src").await;
+    let row_rebuild_stable: String = db
+        .query_scalar(&format!(
+            "SELECT source_stable_name FROM pgtrickle.pgt_change_tracking WHERE source_relid = {row_rebuild_oid}"
+        ))
+        .await;
+    assert_eq!(
+        trigger_row_bit(&db, &format!("pg_trickle_cdc_ins_{row_rebuild_stable}")).await,
+        0,
+        "failed row rebuild must preserve the previous committed statement triggers"
+    );
+
+    db.execute("DROP EVENT TRIGGER test_reject_cdc_ddl").await;
+    db.execute("INSERT INTO public.reject_rebuild_src VALUES (3, 300)")
+        .await;
+    db.execute("INSERT INTO public.reject_row_rebuild_src VALUES (3, 3000)")
+        .await;
+    refresh_differential_and_assert(
+        &db,
+        "reject_rebuild_st",
+        "SELECT id, v FROM public.reject_rebuild_src",
+    )
+    .await;
+    refresh_differential_and_assert(
+        &db,
+        "reject_row_rebuild_st",
+        "SELECT id, v FROM public.reject_row_rebuild_src",
+    )
+    .await;
+}
+
+/// Issue #1656: Pending committed CDC changes, concurrent-transaction writes,
+/// and rolled-back DML remain intact across `rebuild_cdc_triggers()`, while
+/// partition-retention sources stay in row mode and ordinary heap sources
+/// migrate to statement mode.
+#[tokio::test]
+async fn test_stmt_cdc_pending_changes_and_retention_survive_rebuild() {
+    let db = E2eDb::new().await.with_extension().await;
+    disable_scheduler(&db).await;
+
+    let ret_query =
+        "SELECT part_key, SUM(val) AS total, COUNT(*) AS n FROM public.ret_src GROUP BY part_key";
+    db.execute_seq(&[
+        "CREATE TABLE public.pending_heap_src (id INT PRIMARY KEY, val TEXT)",
+        "INSERT INTO public.pending_heap_src VALUES (1, 'init')",
+        "CREATE TABLE public.ret_src (id INT NOT NULL, part_key DATE NOT NULL, val INT NOT NULL, PRIMARY KEY (id, part_key)) PARTITION BY RANGE (part_key)",
+        "CREATE TABLE public.ret_src_2025_12 PARTITION OF public.ret_src FOR VALUES FROM ('2025-12-01') TO ('2026-01-01')",
+        "CREATE TABLE public.ret_src_2026_01 PARTITION OF public.ret_src FOR VALUES FROM ('2026-01-01') TO ('2026-02-01')",
+        "INSERT INTO public.ret_src VALUES (1, '2026-01-15', 10), (3, '2026-01-15', 5)",
+        "SET pg_trickle.cdc_trigger_mode = 'row'",
+        "SELECT pgtrickle.create_stream_table('pending_heap_st', $$SELECT id, val FROM public.pending_heap_src$$, '1h', 'DIFFERENTIAL')",
+        "SET pg_trickle.cdc_trigger_mode = 'statement'",
+        &format!(
+            "SELECT pgtrickle.create_stream_table('ret_st', $${ret_query}$$, '1h', 'DIFFERENTIAL')"
+        ),
+        "SELECT pgtrickle.set_stream_table_partition_retention('ret_st', 'RETAIN', 'part_key', '2026-01-01')",
+    ])
+    .await;
+
+    // Commit pending changes BEFORE rebuild_cdc_triggers(), plus a rolled-back write.
+    db.execute("INSERT INTO public.pending_heap_src VALUES (2, 'before_rebuild')")
+        .await;
+    db.execute("INSERT INTO public.ret_src VALUES (2, '2026-01-16', 20)")
+        .await;
+    {
+        let mut conn = db.pool.acquire().await.expect("acquire connection");
+        sqlx::query("BEGIN").execute(&mut *conn).await.unwrap();
+        sqlx::query("INSERT INTO public.pending_heap_src VALUES (99, 'rolled_back')")
+            .execute(&mut *conn)
+            .await
+            .unwrap();
+        sqlx::query("ROLLBACK").execute(&mut *conn).await.unwrap();
+    }
+
+    db.execute_seq(&[
+        "SET pg_trickle.cdc_trigger_mode = 'statement'",
+        "SELECT pgtrickle.rebuild_cdc_triggers()",
+    ])
+    .await;
+
+    let heap_oid = db.table_oid("public.pending_heap_src").await;
+    let heap_stable: String = db
+        .query_scalar(&format!(
+            "SELECT source_stable_name FROM pgtrickle.pgt_change_tracking WHERE source_relid = {heap_oid}"
+        ))
+        .await;
+    assert_eq!(
+        trigger_row_bit(&db, &format!("pg_trickle_cdc_ins_{heap_stable}")).await,
+        0,
+        "ordinary heap source must migrate to statement-level triggers on rebuild"
+    );
+
+    let ret_oid = db.table_oid("public.ret_src").await;
+    let ret_stable: String = db
+        .query_scalar(&format!(
+            "SELECT source_stable_name FROM pgtrickle.pgt_change_tracking WHERE source_relid = {ret_oid}"
+        ))
+        .await;
+    assert_eq!(
+        trigger_row_bit(&db, &format!("pg_trickle_cdc_{ret_stable}")).await,
+        1,
+        "partition-retention source must stay in row mode on rebuild"
+    );
+
+    // Additional DML after rebuild.
+    db.execute("UPDATE public.pending_heap_src SET val = 'updated' WHERE id = 1")
+        .await;
+    db.execute("DELETE FROM public.ret_src WHERE id = 1").await;
+
+    refresh_differential_and_assert(
+        &db,
+        "pending_heap_st",
+        "SELECT id, val FROM public.pending_heap_src",
+    )
+    .await;
+    refresh_differential_and_assert(&db, "ret_st", ret_query).await;
 }

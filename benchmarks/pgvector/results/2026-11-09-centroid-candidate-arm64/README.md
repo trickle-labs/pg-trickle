@@ -15,20 +15,20 @@ for pgvector 0.8.1 and
 for 0.8.7. The images' `vector.control` defaults identified those versions;
 the drift logs also report the installed versions.
 
-Six recovery cases passed separately on [0.8.1](recovery-081.log) and
-[0.8.7](recovery-087.log): committed source and rolled-back refresh across
+Six recovery cases passed separately on [0.8.1](../../../EVIDENCE_ARCHIVE.md) and
+[0.8.7](../../../EVIDENCE_ARCHIVE.md): committed source and rolled-back refresh across
 container kill/restart; missing state; corrupt state; concurrent source
 writer serialization; repeated large rewrite/rebase suppression across
 restart; and numerically unsafe state remaining unbound. The six individual
-installation observations are preserved for [0.8.1](recovery-081-attestations.json.gz)
-and [0.8.7](recovery-087-attestations.json.gz).
+installation observations are preserved for [0.8.1](../../../EVIDENCE_ARCHIVE.md)
+and [0.8.7](../../../EVIDENCE_ARCHIVE.md).
 
-The 160-call randomized regression passed on [0.8.1](short-081.log) and
-[0.8.7](short-087.log), with separate installation observations
-([0.8.1](short-081-attestation.json.gz), [0.8.7](short-087-attestation.json.gz)).
-The opt-in 2,000-call drift test also passed on [0.8.1](drift-081.log) and
-[0.8.7](drift-087.log), with separate observations
-([0.8.1](drift-081-attestation.json.gz), [0.8.7](drift-087-attestation.json.gz)).
+The 160-call randomized regression passed on [0.8.1](../../../EVIDENCE_ARCHIVE.md) and
+[0.8.7](../../../EVIDENCE_ARCHIVE.md), with separate installation observations
+([0.8.1](../../../EVIDENCE_ARCHIVE.md), [0.8.7](../../../EVIDENCE_ARCHIVE.md)).
+The opt-in 2,000-call drift test also passed on [0.8.1](../../../EVIDENCE_ARCHIVE.md) and
+[0.8.7](../../../EVIDENCE_ARCHIVE.md), with separate observations
+([0.8.1](../../../EVIDENCE_ARCHIVE.md), [0.8.7](../../../EVIDENCE_ARCHIVE.md)).
 Both long runs reported zero maximum component error at float32 output
 precision under the test's absolute-plus-relative bound. They used one seed,
 three dimensions and a small dataset; 1,962 algebraic history observations

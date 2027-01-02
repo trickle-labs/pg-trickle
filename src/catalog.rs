@@ -13,20 +13,25 @@ use crate::dvm::parser::WindowStrategyPlan;
 use crate::error::PgTrickleError;
 use crate::version::Frontier;
 
-/// Keep the new library usable with an old catalog until ALTER EXTENSION commits.
-fn ann_epoch_assignment() -> Result<&'static str, PgTrickleError> {
-    let exists = Spi::connect(|client| {
-        let rows = client.select(
-            "SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_attribute \
-             WHERE attrelid = 'pgtrickle.pgt_stream_tables'::regclass \
-               AND attname = 'ann_refresh_epoch' AND attnum > 0 AND NOT attisdropped)",
-            None,
-            &[],
-        )?;
-        rows.first().get::<bool>(1)
-    })
+/// Probe the live catalog because an ALTER EXTENSION in this transaction can roll back.
+fn catalog_column_exists(table: &str, column: &str) -> Result<bool, PgTrickleError> {
+    Spi::get_one_with_args::<bool>(
+        "SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_attribute \
+         WHERE attrelid = $1::regclass AND attname = $2::name AND attnum > 0 AND NOT attisdropped)",
+        &[table.into(), column.into()],
+    )
     .map_err(|e| PgTrickleError::SpiError(e.to_string()))?
-    .ok_or_else(|| PgTrickleError::InternalError("epoch column lookup returned NULL".into()))?;
+    .ok_or_else(|| {
+        PgTrickleError::InternalError(format!("column lookup for {table}.{column} returned NULL"))
+    })
+}
+
+pub(crate) fn history_has_contract_generation() -> Result<bool, PgTrickleError> {
+    catalog_column_exists("pgtrickle.pgt_refresh_history", "contract_generation")
+}
+
+fn ann_epoch_assignment() -> Result<&'static str, PgTrickleError> {
+    let exists = catalog_column_exists("pgtrickle.pgt_stream_tables", "ann_refresh_epoch")?;
     Ok(if exists {
         "ann_refresh_epoch = CASE WHEN ann_refresh_epoch < 9223372036854775807 \
          THEN ann_refresh_epoch + 1 ELSE NULL END, "
@@ -497,6 +502,160 @@ pub struct RefreshRecord {
     pub plan_identity: Option<i64>,
 }
 
+/// Narrow catalog projection containing only the columns required for
+/// scheduler eligibility, tiering, load-shedding, group policy, and backoff
+/// checks (#1681). Avoids loading/decoding `defining_query`, `frontier`,
+/// `window_strategy`, and avoids per-row `to_jsonb(st)` serialization.
+#[derive(Debug, Clone)]
+pub struct StreamTableEligibility {
+    pub pgt_id: i64,
+    pub status: StStatus,
+    pub schedule: Option<String>,
+    pub refresh_mode: RefreshMode,
+    pub is_populated: bool,
+    pub needs_reinit: bool,
+    pub orchestration_mode: String,
+    pub refresh_tier: String,
+    pub target_freshness_mode: Option<String>,
+    pub last_refresh_epoch_secs: Option<f64>,
+    pub last_refresh_age_secs: Option<f64>,
+    pub since_last_or_created_secs: Option<f64>,
+    pub diamond_consistency: DiamondConsistency,
+    pub diamond_schedule_policy: DiamondSchedulePolicy,
+    pub freshness_deadline_ms: Option<i64>,
+    pub in_shadow_build: bool,
+    pub pooler_compatibility_mode: bool,
+}
+
+const STREAM_TABLE_ELIGIBILITY_SELECT: &str = "SELECT pgt_id, status, schedule, refresh_mode, \
+                     is_populated, needs_reinit, \
+                     COALESCE(orchestration_mode, 'MANAGED') AS orchestration_mode, \
+                     COALESCE(refresh_tier, 'hot') AS refresh_tier, \
+                     target_freshness_mode, \
+                     EXTRACT(EPOCH FROM last_refresh_at)::double precision AS last_refresh_epoch_secs, \
+                     EXTRACT(EPOCH FROM (now() - last_refresh_at))::double precision AS last_refresh_age_secs, \
+                     EXTRACT(EPOCH FROM (now() - COALESCE(last_refresh_at, created_at)))::double precision AS since_last_or_created_secs, \
+                     COALESCE(diamond_consistency, 'atomic') AS diamond_consistency, \
+                     COALESCE(diamond_schedule_policy, 'fastest') AS diamond_schedule_policy, \
+                     freshness_deadline_ms, \
+                     COALESCE(in_shadow_build, FALSE) AS in_shadow_build, \
+                     COALESCE(pooler_compatibility_mode, FALSE) AS pooler_compatibility_mode \
+                     FROM pgtrickle.pgt_stream_tables";
+
+impl StreamTableEligibility {
+    /// Load lightweight eligibility projections for active stream tables among `pgt_ids`.
+    ///
+    /// Uses a single `WHERE pgt_id = ANY($1) AND status = 'ACTIVE'` query so each
+    /// scheduler sweep performs O(1) SPI round-trips and O(N) narrow row fetches
+    /// instead of per-ID full `StreamTableMeta` loads and decodes.
+    ///
+    /// Never cached persistently across ticks; callers discard the returned map
+    /// at the end of the scheduler tick and always reload authoritative
+    /// `StreamTableMeta` before execution and after acquiring locks.
+    pub fn get_active_by_ids(
+        pgt_ids: &[i64],
+    ) -> Result<std::collections::HashMap<i64, Self>, PgTrickleError> {
+        let mut results = std::collections::HashMap::with_capacity(pgt_ids.len());
+        if pgt_ids.is_empty() {
+            return Ok(results);
+        }
+
+        Spi::connect(|client| {
+            // nosemgrep: rust.spi.connect_mut.dynamic-format — fixed SQL and bound array parameter; no identifier interpolation.
+            let table = client
+                .select(
+                    &format!("{STREAM_TABLE_ELIGIBILITY_SELECT} WHERE pgt_id = ANY($1) AND status = 'ACTIVE'"),
+                    None,
+                    &[pgt_ids.to_vec().into()],
+                )
+                .map_err(|e: pgrx::spi::SpiError| PgTrickleError::SpiError(e.to_string()))?;
+
+            for row in table {
+                match Self::from_spi_heap_tuple(&row) {
+                    Ok(meta) => {
+                        results.insert(meta.pgt_id, meta);
+                    }
+                    Err(e) => {
+                        pgrx::warning!(
+                            "Skipping corrupted ST eligibility row in get_active_by_ids: {}",
+                            e
+                        );
+                    }
+                }
+            }
+            Ok(results)
+        })
+    }
+
+    fn from_spi_heap_tuple(row: &SpiHeapTupleData<'_>) -> Result<Self, PgTrickleError> {
+        let map_spi = |e: pgrx::spi::SpiError| PgTrickleError::SpiError(e.to_string());
+
+        let pgt_id = row
+            .get::<i64>(1)
+            .map_err(map_spi)?
+            .ok_or_else(|| PgTrickleError::InternalError("pgt_id is NULL".into()))?;
+        let status_str = row
+            .get::<String>(2)
+            .map_err(map_spi)?
+            .unwrap_or_else(|| "INITIALIZING".into());
+        let status = StStatus::from_str(&status_str)?;
+        let schedule = row.get::<String>(3).map_err(map_spi)?;
+        let refresh_mode_str = row
+            .get::<String>(4)
+            .map_err(map_spi)?
+            .unwrap_or_else(|| "DIFFERENTIAL".into());
+        let refresh_mode = RefreshMode::from_str(&refresh_mode_str)?;
+        let is_populated = row.get::<bool>(5).map_err(map_spi)?.unwrap_or(false);
+        let needs_reinit = row.get::<bool>(6).map_err(map_spi)?.unwrap_or(false);
+        let orchestration_mode = row
+            .get::<String>(7)
+            .map_err(map_spi)?
+            .unwrap_or_else(|| "MANAGED".into());
+        let refresh_tier = row
+            .get::<String>(8)
+            .map_err(map_spi)?
+            .unwrap_or_else(|| "hot".into());
+        let target_freshness_mode = row.get::<String>(9).map_err(map_spi)?;
+        let last_refresh_epoch_secs = row.get::<f64>(10).map_err(map_spi)?;
+        let last_refresh_age_secs = row.get::<f64>(11).map_err(map_spi)?;
+        let since_last_or_created_secs = row.get::<f64>(12).map_err(map_spi)?;
+        let diamond_consistency_str = row
+            .get::<String>(13)
+            .map_err(map_spi)?
+            .unwrap_or_else(|| "atomic".into());
+        let diamond_consistency = DiamondConsistency::from_sql_str(&diamond_consistency_str);
+        let diamond_schedule_policy_str = row
+            .get::<String>(14)
+            .map_err(map_spi)?
+            .unwrap_or_else(|| "fastest".into());
+        let diamond_schedule_policy =
+            DiamondSchedulePolicy::from_sql_str(&diamond_schedule_policy_str).unwrap_or_default();
+        let freshness_deadline_ms = row.get::<i64>(15).map_err(map_spi)?;
+        let in_shadow_build = row.get::<bool>(16).map_err(map_spi)?.unwrap_or(false);
+        let pooler_compatibility_mode = row.get::<bool>(17).map_err(map_spi)?.unwrap_or(false);
+
+        Ok(Self {
+            pgt_id,
+            status,
+            schedule,
+            refresh_mode,
+            is_populated,
+            needs_reinit,
+            orchestration_mode,
+            refresh_tier,
+            target_freshness_mode,
+            last_refresh_epoch_secs,
+            last_refresh_age_secs,
+            since_last_or_created_secs,
+            diamond_consistency,
+            diamond_schedule_policy,
+            freshness_deadline_ms,
+            in_shadow_build,
+            pooler_compatibility_mode,
+        })
+    }
+}
+
 const STREAM_TABLE_SELECT: &str = "SELECT pgt_id, pgt_relid, pgt_name, pgt_schema, defining_query, \
                      original_query, schedule, refresh_mode, status, is_populated, \
                      data_timestamp, consecutive_errors, needs_reinit, frontier, \
@@ -669,6 +828,29 @@ impl StreamTableMeta {
         })
     }
 
+    /// Load one graph traversal frontier without filtering by status or mode.
+    pub(crate) fn get_by_relids(
+        relids: &[u32],
+    ) -> Result<std::collections::BTreeMap<u32, Self>, PgTrickleError> {
+        let ids = relids.iter().copied().map(i64::from).collect::<Vec<_>>();
+        Spi::connect(|client| {
+            // nosemgrep: rust.spi.connect_mut.dynamic-format — fixed projection and bound array.
+            let table = client
+                .select(
+                    &format!("{STREAM_TABLE_SELECT} WHERE pgt_relid = ANY($1::oid[])"),
+                    None,
+                    &[ids.into()],
+                )
+                .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
+            let mut members = std::collections::BTreeMap::new();
+            for row in table {
+                let meta = Self::from_spi_heap_tuple(&row)?;
+                members.insert(meta.pgt_relid.to_u32(), meta);
+            }
+            Ok(members)
+        })
+    }
+
     /// Look up a stream table by its catalog `pgt_id`.
     ///
     /// Returns `Ok(Some(meta))` if found, `Ok(None)` if the row doesn't exist.
@@ -745,6 +927,64 @@ impl StreamTableMeta {
             &[relid.into()],
         )
         .unwrap_or(None)
+    }
+
+    /// Classify a complete set of storage OIDs in one snapshot. An absent row
+    /// can mean a base relation, but a failed lookup must never mean that.
+    pub(crate) fn pgt_ids_for_relids(
+        relids: &[u32],
+    ) -> Result<std::collections::HashMap<u32, i64>, PgTrickleError> {
+        let mut result = std::collections::HashMap::new();
+        if relids.is_empty() {
+            return Ok(result);
+        }
+        let ids = relids.iter().copied().map(i64::from).collect::<Vec<_>>();
+        Spi::connect(|client| {
+            let table = client
+                .select(
+                    "SELECT pgt_relid, pgt_id FROM pgtrickle.pgt_stream_tables \
+                     WHERE pgt_relid = ANY($1::oid[])",
+                    None,
+                    &[ids.into()],
+                )
+                .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
+            for row in table {
+                let map_spi = |e: pgrx::spi::SpiError| PgTrickleError::SpiError(e.to_string());
+                let oid = row.get::<pg_sys::Oid>(1).map_err(map_spi)?;
+                let id = row.get::<i64>(2).map_err(map_spi)?;
+                let (Some(oid), Some(id)) = (oid, id) else {
+                    return Err(PgTrickleError::InternalError(
+                        "NULL stream identity in pgt_stream_tables".into(),
+                    ));
+                };
+                result.insert(oid.to_u32(), id);
+            }
+            Ok(result)
+        })
+    }
+
+    /// A registered stream edge must resolve even on a no-change refresh.
+    pub(crate) fn upstream_ids(
+        &self,
+        dependencies: &[StDependency],
+    ) -> Result<std::collections::HashMap<u32, i64>, PgTrickleError> {
+        let oids = dependencies
+            .iter()
+            .filter(|dep| dep.source_type == "STREAM_TABLE")
+            .map(|dep| dep.source_relid.to_u32())
+            .collect::<Vec<_>>();
+        let ids = Self::pgt_ids_for_relids(&oids)?;
+        for oid in oids {
+            if !ids.contains_key(&oid) {
+                return Err(PgTrickleError::CdcStateInvalid {
+                    pgt_id: self.pgt_id,
+                    source_name: format!("OID {oid}"),
+                    buffer: "stream-table dependency".to_string(),
+                    reason: "upstream stream table metadata is missing".to_string(),
+                });
+            }
+        }
+        Ok(ids)
     }
 
     /// Find pgt_ids of stream tables whose `functions_used` array contains
@@ -1007,6 +1247,7 @@ impl StreamTableMeta {
     pub fn record_scheduled_failure(
         pgt_id: i64,
         error_code: &str,
+        error_message: &str,
         retryable: bool,
         reduce_memory: bool,
         increase_lock_backoff: bool,
@@ -1023,6 +1264,8 @@ impl StreamTableMeta {
                  self_heal_success_streak = 0,
                  last_error_code = $4,
                  last_error_retryable = $5,
+                 last_error_message = $6,
+                 last_error_at = now(),
                  updated_at = now()
              WHERE pgt_id = $1
              RETURNING self_heal_work_mem_percent",
@@ -1032,6 +1275,7 @@ impl StreamTableMeta {
                 increase_lock_backoff.into(),
                 error_code.into(),
                 retryable.into(),
+                error_message.into(),
             ],
         )
         .map_err(|e: pgrx::spi::SpiError| PgTrickleError::SpiError(e.to_string()))?
@@ -1056,6 +1300,8 @@ impl StreamTableMeta {
                      ELSE self_heal_lock_backoff_exponent END,
                  last_error_code = NULL,
                  last_error_retryable = NULL,
+                 last_error_message = NULL,
+                 last_error_at = NULL,
                  updated_at = now()
              WHERE pgt_id = $1",
             &[pgt_id.into()],
@@ -1083,20 +1329,23 @@ impl StreamTableMeta {
         error_message: &str,
         recovery_generation: i64,
     ) -> Result<bool, PgTrickleError> {
-        Spi::get_one_with_args::<i64>(
-            "UPDATE pgtrickle.pgt_stream_tables \
-             SET status = 'ERROR', last_error_message = $1, last_error_at = now(), \
-                 updated_at = now() \
-             WHERE pgt_id = $2 AND recovery_generation = $3 \
-               AND status IN ('ACTIVE', 'INITIALIZING') \
-             RETURNING pgt_id",
+        Spi::get_one_with_args::<bool>(
+            r#"WITH updated AS (
+                 UPDATE pgtrickle.pgt_stream_tables
+                 SET status = 'ERROR', last_error_message = $1, last_error_at = now(),
+                     updated_at = now()
+                 WHERE pgt_id = $2 AND recovery_generation = $3
+                   AND status IN ('ACTIVE', 'INITIALIZING')
+                 RETURNING pgt_id
+             )
+             SELECT EXISTS (SELECT 1 FROM updated)"#,
             &[
                 error_message.into(),
                 pgt_id.into(),
                 recovery_generation.into(),
             ],
         )
-        .map(|updated| updated.is_some())
+        .map(|updated| updated.unwrap_or(false))
         .map_err(|e: pgrx::spi::SpiError| PgTrickleError::SpiError(e.to_string()))
     }
 
@@ -1106,13 +1355,16 @@ impl StreamTableMeta {
         pgt_id: i64,
         recovery_generation: i64,
     ) -> Result<bool, PgTrickleError> {
-        Spi::get_one_with_args::<i64>(
-            "SELECT pgt_id FROM pgtrickle.pgt_stream_tables \
-             WHERE pgt_id = $1 AND recovery_generation = $2 \
-               AND status IN ('ACTIVE', 'INITIALIZING') FOR UPDATE",
+        Spi::get_one_with_args::<bool>(
+            r#"SELECT EXISTS (
+                 SELECT 1 FROM pgtrickle.pgt_stream_tables
+                 WHERE pgt_id = $1 AND recovery_generation = $2
+                   AND status IN ('ACTIVE', 'INITIALIZING')
+                 FOR UPDATE
+             )"#,
             &[pgt_id.into(), recovery_generation.into()],
         )
-        .map(|row| row.is_some())
+        .map(|locked| locked.unwrap_or(false))
         .map_err(|e: pgrx::spi::SpiError| PgTrickleError::SpiError(e.to_string()))
     }
 
@@ -2401,9 +2653,25 @@ pub fn build_column_snapshot(
     // PostgreSQL has already deleted pg_inherits rows by sql_drop. Preserve
     // the bound node as well as ancestry before that DDL, without deparsing
     // timestamp bounds using the session's time zone or DateStyle.
-    let (oids, descendants) = query_partition_snapshot(source_oid)?;
+    let is_hypertable = crate::cdc::is_timescaledb_hypertable(source_oid)?;
+    let source_kind = source_kind_from_relkind(
+        Spi::get_one_with_args::<String>(
+            "SELECT relkind::text FROM pg_catalog.pg_class WHERE oid = $1",
+            &[source_oid.into()],
+        )
+        .map_err(|e| PgTrickleError::SpiError(e.to_string()))?
+        .as_deref(),
+        is_hypertable,
+    );
+    let (oids, descendants) =
+        query_partition_snapshot(source_oid, source_kind == SourceKind::TimescaleHypertable)?;
     snapshot_obj["partition_descendant_oids"] = oids;
     snapshot_obj["partition_descendants"] = descendants;
+    snapshot_obj["is_hypertable"] = serde_json::json!(is_hypertable);
+    snapshot_obj["source_kind"] = serde_json::json!(source_kind.as_str());
+    if source_kind == SourceKind::TimescaleHypertable {
+        snapshot_obj["hypertable_capture_version"] = serde_json::json!(2);
+    }
     let snapshot = pgrx::JsonB(snapshot_obj);
     Ok((snapshot, fingerprint))
 }
@@ -2411,6 +2679,7 @@ pub fn build_column_snapshot(
 #[cfg(not(test))]
 fn query_partition_snapshot(
     source_oid: pg_sys::Oid,
+    is_hypertable: bool,
 ) -> Result<(serde_json::Value, serde_json::Value), PgTrickleError> {
     Spi::connect(|client| {
         let mut rows = client
@@ -2453,7 +2722,155 @@ fn query_partition_snapshot(
                 .unwrap_or(serde_json::Value::Null);
             entry["range"] = range;
         }
-        Ok((oids.0, descendants.0))
+        let mut descendants = descendants.0;
+        if is_hypertable {
+            let logical_chunks = query_timescaledb_logical_chunks(source_oid)?;
+            let entries = descendants.as_array_mut().ok_or_else(|| {
+                PgTrickleError::InternalError("invalid partition snapshot array".into())
+            })?;
+            let mut by_oid = std::collections::BTreeMap::new();
+            for chunk in logical_chunks {
+                let oid = chunk
+                    .get("oid")
+                    .and_then(serde_json::Value::as_u64)
+                    .ok_or_else(|| {
+                        PgTrickleError::InternalError(
+                            "TimescaleDB chunk metadata has an invalid relation OID".into(),
+                        )
+                    })?;
+                if chunk
+                    .get("chunk_creation_time")
+                    .is_none_or(serde_json::Value::is_null)
+                    || chunk
+                        .get("is_compressed")
+                        .and_then(serde_json::Value::as_bool)
+                        .is_none()
+                {
+                    return Err(PgTrickleError::InternalError(format!(
+                        "TimescaleDB chunk {oid} has incomplete logical metadata"
+                    )));
+                }
+                if by_oid.insert(oid, chunk).is_some() {
+                    return Err(PgTrickleError::InternalError(format!(
+                        "TimescaleDB reports duplicate logical chunk {oid}"
+                    )));
+                }
+            }
+            if by_oid.len() != entries.len() {
+                return Err(PgTrickleError::InternalError(format!(
+                    "TimescaleDB logical chunk metadata disagrees with inheritance topology for source {}",
+                    source_oid.to_u32()
+                )));
+            }
+            for entry in entries {
+                let oid = entry
+                    .get("oid")
+                    .and_then(serde_json::Value::as_u64)
+                    .ok_or_else(|| {
+                        PgTrickleError::InternalError(
+                            "partition snapshot has an invalid relation OID".into(),
+                        )
+                    })?;
+                let chunk = by_oid.remove(&oid).ok_or_else(|| {
+                    PgTrickleError::InternalError(format!(
+                        "inheritance descendant {oid} is absent from TimescaleDB logical chunk metadata"
+                    ))
+                })?;
+                if entry.get("parent_oid") != chunk.get("parent_oid") {
+                    return Err(PgTrickleError::InternalError(format!(
+                        "TimescaleDB chunk {oid} has contradictory parent metadata"
+                    )));
+                }
+                for key in [
+                    "chunk_creation_time",
+                    "is_compressed",
+                    "storage_identity",
+                    "range_start",
+                    "range_end",
+                    "primary_dimension",
+                ] {
+                    entry[key] = chunk.get(key).cloned().unwrap_or(serde_json::Value::Null);
+                }
+            }
+        }
+        Ok((oids.0, descendants))
+    })
+}
+
+/// Return the current logical hypertable members from the topology provider
+/// used by CDC reconciliation. This is an observation, not a protected cut.
+#[cfg(not(test))]
+pub(crate) fn current_hypertable_chunk_oids(
+    source_oid: pg_sys::Oid,
+) -> Result<Vec<u32>, PgTrickleError> {
+    if !crate::cdc::is_timescaledb_hypertable(source_oid)? {
+        return Err(PgTrickleError::InvalidArgument(
+            "retention source is not an authentic TimescaleDB hypertable".into(),
+        ));
+    }
+    let (oids, _) = query_partition_snapshot(source_oid, true)?;
+    let values = oids.as_array().ok_or_else(|| {
+        PgTrickleError::InternalError("invalid logical hypertable member list".into())
+    })?;
+    let mut seen = std::collections::HashSet::with_capacity(values.len());
+    values
+        .iter()
+        .map(|value| {
+            let oid = value
+                .as_u64()
+                .and_then(|value| u32::try_from(value).ok())
+                .filter(|oid| *oid != 0)
+                .ok_or_else(|| {
+                    PgTrickleError::InternalError("invalid logical hypertable member OID".into())
+                })?;
+            if !seen.insert(oid) {
+                return Err(PgTrickleError::InternalError(format!(
+                    "duplicate logical hypertable member OID {oid}"
+                )));
+            }
+            Ok(oid)
+        })
+        .collect()
+}
+
+#[cfg(not(test))]
+fn query_timescaledb_logical_chunks(
+    source_oid: pg_sys::Oid,
+) -> Result<Vec<serde_json::Value>, PgTrickleError> {
+    if !crate::cdc::trusted_timescaledb_chunks_available()? {
+        return Err(PgTrickleError::InternalError(
+            "trusted TimescaleDB logical chunk metadata is unavailable".into(),
+        ));
+    }
+    let rows = Spi::get_one_with_args::<pgrx::JsonB>(
+        "SELECT COALESCE(jsonb_agg(jsonb_build_object( \
+             'oid', c.oid::bigint, 'parent_oid', i.inhparent::bigint, \
+             'chunk_creation_time', extract(epoch FROM ch.chunk_creation_time)::text, \
+             'is_compressed', ch.is_compressed, \
+             'storage_identity', pg_catalog.pg_relation_filenode(c.oid)::bigint, \
+             'range_start', ch.range_start, 'range_end', ch.range_end, \
+             'primary_dimension', ch.primary_dimension::text \
+         ) ORDER BY c.oid), '[]'::jsonb) \
+         FROM timescaledb_information.chunks ch \
+         JOIN pg_catalog.pg_class ht ON ht.oid = $1 \
+         JOIN pg_catalog.pg_namespace hn ON hn.oid = ht.relnamespace \
+         JOIN pg_catalog.pg_class c ON c.relname::text = ch.chunk_name::text \
+         JOIN pg_catalog.pg_namespace cn ON cn.oid = c.relnamespace \
+                                          AND cn.nspname::text = ch.chunk_schema::text \
+         JOIN pg_catalog.pg_inherits i ON i.inhrelid = c.oid \
+         WHERE ch.hypertable_schema::text = hn.nspname::text \
+           AND ch.hypertable_name::text = ht.relname::text",
+        &[source_oid.into()],
+    )
+    .map_err(|e| {
+        PgTrickleError::SpiError(format!(
+            "TimescaleDB logical chunk metadata for source {}: {e}",
+            source_oid.to_u32()
+        ))
+    })?
+    .ok_or_else(|| PgTrickleError::InternalError("missing TimescaleDB chunk metadata".into()))?;
+    rows.0.as_array().cloned().ok_or_else(|| {
+        PgTrickleError::InternalError("TimescaleDB chunk metadata is not an array".into())
     })
 }
 
@@ -2578,71 +2995,784 @@ pub fn query_partition_descendant_oids(
     Ok(Vec::new())
 }
 
-/// Level-triggered partition-DDL recovery compares durable membership and
-/// bounds to the current recursive tree before processing a differential delta.
-/// Only actual partitioned roots participate: plain TABLE dependencies are
-/// common in scheduled refreshes and have no partition ancestry to reconcile.
-/// The saved catalog tracks range metadata as well as child OIDs. A missed
-/// hook must force a protected rebuild (or fail closed with sealed RETAIN).
+/// The source representation relevant to topology and CDC reconciliation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SourceKind {
+    Heap,
+    NativePartitioned,
+    TimescaleHypertable,
+    Unknown,
+}
+
+impl SourceKind {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Heap => "heap",
+            Self::NativePartitioned => "native_partitioned",
+            Self::TimescaleHypertable => "timescale_hypertable",
+            Self::Unknown => "unknown",
+        }
+    }
+
+    fn parse(value: &str) -> Option<Self> {
+        match value {
+            "heap" => Some(Self::Heap),
+            "native_partitioned" => Some(Self::NativePartitioned),
+            "timescale_hypertable" => Some(Self::TimescaleHypertable),
+            "unknown" => Some(Self::Unknown),
+            _ => None,
+        }
+    }
+}
+
+fn source_kind_from_relkind(relkind: Option<&str>, is_hypertable: bool) -> SourceKind {
+    match (relkind, is_hypertable) {
+        (Some("r"), true) => SourceKind::TimescaleHypertable,
+        (Some("r"), false) => SourceKind::Heap,
+        (Some("p"), false) => SourceKind::NativePartitioned,
+        _ => SourceKind::Unknown,
+    }
+}
+
+fn descendant_metadata_changed(
+    saved_metadata: &serde_json::Value,
+    live_metadata: &serde_json::Value,
+    source_kind: SourceKind,
+    removed_oids: &[u32],
+    added_oids: &[u32],
+) -> Result<bool, PgTrickleError> {
+    let normalize = |value: &serde_json::Value| -> Result<
+        std::collections::BTreeMap<String, serde_json::Value>,
+        PgTrickleError,
+    > {
+        let entries = value.as_array().ok_or_else(|| {
+            PgTrickleError::InternalError("malformed partition_descendants array".into())
+        })?;
+        let mut map = std::collections::BTreeMap::new();
+        for entry in entries {
+            let object = entry.as_object().ok_or_else(|| {
+                PgTrickleError::InternalError("malformed partition_descendants object".into())
+            })?;
+            let oid_key = object
+                .get("oid")
+                .and_then(serde_json::Value::as_i64)
+                .map(|n| n.to_string())
+                .ok_or_else(|| {
+                    PgTrickleError::InternalError("missing oid in partition_descendants".into())
+                })?;
+            let mut metadata = object.clone();
+            metadata.remove("oid");
+            metadata.remove("range");
+            if map
+                .insert(oid_key.clone(), serde_json::Value::Object(metadata))
+                .is_some()
+            {
+                return Err(PgTrickleError::InternalError(format!(
+                    "duplicate descendant metadata for relation {oid_key}"
+                )));
+            }
+        }
+        Ok(map)
+    };
+
+    let mut saved = normalize(saved_metadata)?;
+    let mut live = normalize(live_metadata)?;
+    if source_kind == SourceKind::TimescaleHypertable {
+        // Compression status is physical; a changed storage identity stays unproven.
+        for metadata in saved.values_mut().chain(live.values_mut()) {
+            if let Some(object) = metadata.as_object_mut() {
+                object.remove("is_compressed");
+            }
+        }
+    }
+    for oid in removed_oids.iter().chain(added_oids) {
+        saved.remove(&oid.to_string());
+        live.remove(&oid.to_string());
+    }
+    Ok(saved != live)
+}
+
+#[derive(Debug, Clone)]
+struct SourceTopologyObservation {
+    saved_kind: SourceKind,
+    current_kind: SourceKind,
+    removed_oids: Vec<u32>,
+    added_oids: Vec<u32>,
+    metadata_changed: bool,
+}
+
+/// Outcome of classifying a single tracked `TABLE` dependency's descendant topology.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum DescendantTopologyStatus {
+    Unchanged,
+    ChunkAdditionsOnly {
+        added_oids: Vec<u32>,
+    },
+    Invalidated {
+        removed_oids: Vec<u32>,
+        needs_cdc_rebuild: bool,
+    },
+}
+
+/// Outcome of reconciling source descendant topology for a stream table.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum DescendantReconcileOutcome {
+    NoActionNeeded,
+    RequiresReinitialize,
+    Suspended(String),
+}
+
+/// Compute `(removed_oids, added_oids)` between saved and live sorted descendant OID lists.
+pub(crate) fn diff_descendant_oids(saved: &[u32], live: &[u32]) -> (Vec<u32>, Vec<u32>) {
+    use std::collections::BTreeSet;
+    let saved_set: BTreeSet<u32> = saved.iter().copied().collect();
+    let live_set: BTreeSet<u32> = live.iter().copied().collect();
+    let removed = saved_set.difference(&live_set).copied().collect();
+    let added = live_set.difference(&saved_set).copied().collect();
+    (removed, added)
+}
+
+/// Pure decision for a topology observation plus independent CDC continuity evidence.
+pub(crate) fn classify_descendant_topology(
+    saved_kind: SourceKind,
+    current_kind: SourceKind,
+    removed_oids: Vec<u32>,
+    added_oids: &[u32],
+    metadata_changed: bool,
+    continuity_proven: bool,
+    rebuild_capture: bool,
+) -> DescendantTopologyStatus {
+    if saved_kind == SourceKind::Unknown || current_kind == SourceKind::Unknown {
+        return DescendantTopologyStatus::Invalidated {
+            removed_oids,
+            needs_cdc_rebuild: true,
+        };
+    }
+    if saved_kind != current_kind {
+        return DescendantTopologyStatus::Invalidated {
+            removed_oids,
+            needs_cdc_rebuild: rebuild_capture,
+        };
+    }
+    if !removed_oids.is_empty() || metadata_changed {
+        return DescendantTopologyStatus::Invalidated {
+            removed_oids,
+            needs_cdc_rebuild: rebuild_capture,
+        };
+    }
+    if (current_kind == SourceKind::TimescaleHypertable || rebuild_capture) && !continuity_proven {
+        return DescendantTopologyStatus::Invalidated {
+            removed_oids: Vec::new(),
+            needs_cdc_rebuild: rebuild_capture,
+        };
+    }
+    if !added_oids.is_empty() {
+        if current_kind == SourceKind::TimescaleHypertable && continuity_proven {
+            return DescendantTopologyStatus::ChunkAdditionsOnly {
+                added_oids: added_oids.to_vec(),
+            };
+        }
+        return DescendantTopologyStatus::Invalidated {
+            removed_oids: Vec::new(),
+            needs_cdc_rebuild: rebuild_capture,
+        };
+    }
+    DescendantTopologyStatus::Unchanged
+}
+
 #[cfg(not(test))]
-pub(crate) fn partition_snapshot_changed(pgt_id: i64) -> Result<bool, PgTrickleError> {
-    let changed = Spi::get_one_with_args::<bool>(
-        r#"WITH RECURSIVE descendants(root_oid, relid, parent_oid) AS (
-             SELECT dep.source_relid, inh.inhrelid, inh.inhparent
-               FROM pgtrickle.pgt_dependencies dep
-               JOIN pg_catalog.pg_partitioned_table p ON p.partrelid = dep.source_relid
-               JOIN pg_catalog.pg_inherits inh ON inh.inhparent = dep.source_relid
-              WHERE dep.pgt_id = $1 AND dep.source_type = 'TABLE'
-             UNION ALL
-             SELECT d.root_oid, inh.inhrelid, inh.inhparent
-               FROM descendants d
-               JOIN pg_catalog.pg_inherits inh ON inh.inhparent = d.relid
-           ), current_children AS (
-             SELECT d.root_oid,
-                    pg_catalog.jsonb_agg(DISTINCT d.relid::bigint
-                                         ORDER BY d.relid::bigint) AS oids,
-                    pg_catalog.jsonb_object_agg(d.relid::text,
-                      pg_catalog.jsonb_build_object(
-                        'parent_oid', d.parent_oid::bigint,
-                        'bound_node', c.relpartbound::text,
-                        'relkind', c.relkind::text)) AS metadata
-               FROM descendants d
-               JOIN pg_catalog.pg_class c ON c.oid = d.relid
-              GROUP BY d.root_oid
-           )
-           SELECT EXISTS (
-             SELECT 1 FROM pgtrickle.pgt_dependencies dep
-             LEFT JOIN current_children children ON children.root_oid = dep.source_relid
-             WHERE dep.pgt_id = $1 AND dep.source_type = 'TABLE'
-               AND EXISTS (
-                 SELECT 1 FROM pg_catalog.pg_partitioned_table p
-                  WHERE p.partrelid = dep.source_relid
-               )
-               AND (
-                 (dep.column_snapshot ? 'partition_descendant_oids'
-                  AND dep.column_snapshot->'partition_descendant_oids'
-                      IS DISTINCT FROM COALESCE(children.oids, '[]'::jsonb))
-                 OR
-                 (dep.column_snapshot ? 'partition_descendants'
-                  AND COALESCE(
-                    (SELECT pg_catalog.jsonb_object_agg(
-                              entry->>'oid', entry - 'oid' - 'range')
-                       FROM pg_catalog.jsonb_array_elements(
-                         dep.column_snapshot->'partition_descendants') entry),
-                     '{}'::jsonb)
-                      IS DISTINCT FROM COALESCE(children.metadata, '{}'::jsonb))
-               )
-           )"#,
-        &[pgt_id.into()],
+fn inspect_source_dependency_topology(
+    source_relid: pg_sys::Oid,
+    saved_snapshot: Option<&serde_json::Value>,
+) -> Result<SourceTopologyObservation, PgTrickleError> {
+    let relkind = Spi::get_one_with_args::<String>(
+        "SELECT c.relkind::text FROM pg_catalog.pg_class c WHERE c.oid = $1",
+        &[source_relid.into()],
     )
     .map_err(|e| PgTrickleError::SpiError(e.to_string()))?
-    .ok_or_else(|| PgTrickleError::InternalError("cannot inspect partition ancestry".into()))?;
-    Ok(changed)
+    .ok_or_else(|| {
+        PgTrickleError::NotFound(format!(
+            "source relation OID {} missing from pg_class",
+            source_relid.to_u32()
+        ))
+    })?;
+    let is_hypertable = crate::cdc::is_timescaledb_hypertable(source_relid)?;
+    let current_kind = source_kind_from_relkind(Some(&relkind), is_hypertable);
+
+    let saved_oids: Vec<u32> =
+        match saved_snapshot.and_then(|snap| snap.get("partition_descendant_oids")) {
+            None => Vec::new(),
+            Some(val) => {
+                let arr = val.as_array().ok_or_else(|| {
+                    PgTrickleError::InternalError(format!(
+                        "malformed partition_descendant_oids snapshot for source {}",
+                        source_relid.to_u32()
+                    ))
+                })?;
+                let mut parsed = Vec::with_capacity(arr.len());
+                for elem in arr {
+                    let raw = elem.as_u64().ok_or_else(|| {
+                        PgTrickleError::InternalError(format!(
+                            "non-OID element in partition_descendant_oids for source {}",
+                            source_relid.to_u32()
+                        ))
+                    })?;
+                    let oid_u32 = u32::try_from(raw).map_err(|_| {
+                        PgTrickleError::InternalError(format!(
+                            "out-of-range OID in partition_descendant_oids for source {}",
+                            source_relid.to_u32()
+                        ))
+                    })?;
+                    parsed.push(oid_u32);
+                }
+                parsed
+            }
+        };
+
+    let explicit_saved_kind = saved_snapshot.and_then(|snap| snap.get("source_kind"));
+    let saved_kind = if let Some(value) = explicit_saved_kind {
+        value
+            .as_str()
+            .and_then(SourceKind::parse)
+            .filter(|kind| {
+                saved_snapshot
+                    .and_then(|snapshot| snapshot.get("is_hypertable"))
+                    .and_then(serde_json::Value::as_bool)
+                    .is_none_or(|was_hypertable| {
+                        was_hypertable == (*kind == SourceKind::TimescaleHypertable)
+                    })
+            })
+            .unwrap_or(SourceKind::Unknown)
+    } else {
+        saved_snapshot
+            .and_then(|snap| snap.get("is_hypertable"))
+            .and_then(serde_json::Value::as_bool)
+            .map(|was_hypertable| {
+                if was_hypertable {
+                    SourceKind::TimescaleHypertable
+                } else if !saved_oids.is_empty() {
+                    SourceKind::NativePartitioned
+                } else if current_kind == SourceKind::Heap {
+                    SourceKind::Heap
+                } else {
+                    SourceKind::Unknown
+                }
+            })
+            .unwrap_or(SourceKind::Unknown)
+    };
+
+    let (live_oids, live_descendants) = query_partition_snapshot(
+        source_relid,
+        current_kind == SourceKind::TimescaleHypertable,
+    )?;
+    let live_oid_vec: Vec<u32> = live_oids
+        .as_array()
+        .ok_or_else(|| PgTrickleError::InternalError("invalid live descendant OIDs".into()))?
+        .iter()
+        .map(|v| {
+            v.as_u64()
+                .and_then(|n| u32::try_from(n).ok())
+                .ok_or_else(|| PgTrickleError::InternalError("invalid live descendant OID".into()))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+
+    let (removed_oids, added_oids) = diff_descendant_oids(&saved_oids, &live_oid_vec);
+
+    let metadata_changed = if current_kind == SourceKind::NativePartitioned
+        || current_kind == SourceKind::TimescaleHypertable
+    {
+        let Some(saved_meta_val) = saved_snapshot.and_then(|s| s.get("partition_descendants"))
+        else {
+            return Ok(SourceTopologyObservation {
+                saved_kind,
+                current_kind,
+                removed_oids,
+                added_oids,
+                metadata_changed: true,
+            });
+        };
+        descendant_metadata_changed(
+            saved_meta_val,
+            &live_descendants,
+            current_kind,
+            &removed_oids,
+            &added_oids,
+        )?
+    } else {
+        false
+    };
+    let capture_version_missing = current_kind == SourceKind::TimescaleHypertable
+        && saved_snapshot
+            .and_then(|snapshot| snapshot.get("hypertable_capture_version"))
+            .and_then(serde_json::Value::as_u64)
+            != Some(2);
+
+    Ok(SourceTopologyObservation {
+        saved_kind,
+        current_kind,
+        removed_oids,
+        added_oids,
+        metadata_changed: metadata_changed || capture_version_missing,
+    })
+}
+
+#[cfg(not(test))]
+fn has_pending_hypertable_discontinuity(
+    source_relid: pg_sys::Oid,
+    base_lsn: &str,
+) -> Result<bool, PgTrickleError> {
+    let change_schema = crate::config::pg_trickle_change_buffer_schema();
+    let buffer = crate::cdc::buffer_qualified_name_for_oid(&change_schema, source_relid);
+    // nosemgrep: rust.spi.get_one_with_args.dynamic-format — the qualified buffer name is built from the configured schema and source OID; values stay bound.
+    Spi::get_one_with_args::<bool>(
+        &format!(
+            "SELECT EXISTS (SELECT 1 FROM {buffer} \
+             WHERE action = 'T' AND capture_relid = $1 AND lsn > $2::pg_catalog.pg_lsn)"
+        ),
+        &[source_relid.into(), base_lsn.into()],
+    )
+    .map_err(|e| PgTrickleError::SpiError(e.to_string()))
+    .map(|pending| pending.unwrap_or(false))
+}
+
+#[cfg(not(test))]
+fn added_hypertable_chunks_match_capture(
+    source_relid: pg_sys::Oid,
+    added_oids: &[u32],
+    base_lsn: &str,
+) -> Result<bool, PgTrickleError> {
+    if added_oids.is_empty() {
+        return Ok(true);
+    }
+    let change_schema = crate::config::pg_trickle_change_buffer_schema();
+    let buffer = crate::cdc::buffer_qualified_name_for_oid(&change_schema, source_relid);
+    let row_id = crate::cdc::source_row_id_expr(source_relid, "s")?;
+    for child_oid in added_oids {
+        let child = crate::cdc::format_relation_name(pg_sys::Oid::from(*child_oid));
+        // nosemgrep: rust.spi.get_one_with_args.dynamic-format — buffer/child names are quoted from catalog relation identities and row_id uses quoted catalog columns; values stay bound.
+        let matches = Spi::get_one_with_args::<bool>(
+            &format!(
+                "WITH expected AS ( \
+                     SELECT {row_id} AS row_id, count(*)::bigint AS n \
+                     FROM {child} s GROUP BY 1 \
+                 ), captured AS ( \
+                     SELECT __pgt_row_id AS row_id, \
+                            sum(CASE action WHEN 'I' THEN 1 ELSE -1 END)::bigint AS n \
+                     FROM {buffer} \
+                     WHERE capture_relid = $1 AND lsn > $2::pg_catalog.pg_lsn \
+                       AND action IN ('I','D') \
+                     GROUP BY __pgt_row_id \
+                 ) \
+                 SELECT NOT EXISTS ( \
+                     SELECT 1 FROM expected e FULL JOIN captured c USING (row_id) \
+                     WHERE COALESCE(e.n, 0) <> COALESCE(c.n, 0) \
+                 )"
+            ),
+            &[pg_sys::Oid::from(*child_oid).into(), base_lsn.into()],
+        )
+        .map_err(|e| {
+            PgTrickleError::SpiError(format!(
+                "CDC continuity check for TimescaleDB chunk {child_oid}: {e}"
+            ))
+        })?
+        .unwrap_or(false);
+        if !matches {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+/// Level-triggered partition and hypertable chunk topology check.
+///
+/// Inspects every `TABLE` dependency with declarative partitions, TimescaleDB
+/// hypertable status, or inherited descendants. Never swallows inspection errors.
+#[cfg(not(test))]
+pub(crate) fn partition_snapshot_changed(pgt_id: i64) -> Result<bool, PgTrickleError> {
+    let deps = StDependency::get_for_st(pgt_id)?;
+    let st = StreamTableMeta::get_by_id(pgt_id)?;
+    let frontier = st.as_ref().and_then(|st| st.frontier.clone());
+    let immediate = st.as_ref().is_some_and(|st| st.refresh_mode.is_immediate());
+    for dep in deps.iter().filter(|d| d.source_type == "TABLE") {
+        let observation =
+            inspect_source_dependency_topology(dep.source_relid, dep.column_snapshot.as_ref())?;
+        if observation.saved_kind != observation.current_kind
+            || observation.saved_kind == SourceKind::Unknown
+            || observation.current_kind == SourceKind::Unknown
+            || !observation.removed_oids.is_empty()
+            || !observation.added_oids.is_empty()
+            || observation.metadata_changed
+        {
+            return Ok(true);
+        }
+        if observation.current_kind == SourceKind::TimescaleHypertable {
+            let base_lsn = frontier
+                .as_ref()
+                .map(|f| f.get_base_lsn(dep.source_relid.to_u32()))
+                .unwrap_or_else(|| "0/0".into());
+            if !crate::cdc::hypertable_capture_triggers_healthy(dep.source_relid)?
+                || has_pending_hypertable_discontinuity(dep.source_relid, &base_lsn)?
+            {
+                return Ok(true);
+            }
+        } else if !immediate
+            && dep.cdc_mode == CdcMode::Trigger
+            && !crate::cdc::source_capture_triggers_healthy(dep.source_relid)?
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 #[cfg(test)]
 pub(crate) fn partition_snapshot_changed(_pgt_id: i64) -> Result<bool, PgTrickleError> {
     Ok(false)
+}
+
+/// Reconcile source topology and CDC continuity before any refresh certification.
+#[cfg(not(test))]
+pub(crate) fn reconcile_source_descendants(
+    pgt_id: i64,
+) -> Result<DescendantReconcileOutcome, PgTrickleError> {
+    let deps = StDependency::get_for_st(pgt_id)?;
+    let st = StreamTableMeta::get_by_id(pgt_id)?
+        .ok_or_else(|| PgTrickleError::NotFound(format!("stream table {pgt_id}")))?;
+
+    // Pin only the source root before classification. LOCK TABLE without ONLY
+    // also locks inherited children, which can deadlock against TimescaleDB's
+    // root-first detach when the later topology fence waits on the root.
+    let mut table_sources: Vec<pg_sys::Oid> = deps
+        .iter()
+        .filter(|dep| dep.source_type == "TABLE")
+        .map(|dep| dep.source_relid)
+        .collect();
+    table_sources.sort_by_key(|oid| oid.to_u32());
+    table_sources.dedup();
+    // A competing recovery must fail before taking even a compatible root
+    // lock: the active rebuild may need ACCESS EXCLUSIVE for trigger DDL.
+    if !st.refresh_mode.is_immediate() {
+        for source_relid in &table_sources {
+            let uses_trigger_capture = deps.iter().any(|dep| {
+                dep.source_type == "TABLE"
+                    && dep.source_relid == *source_relid
+                    && dep.cdc_mode == CdcMode::Trigger
+            });
+            let uses_nontrigger_capture = deps.iter().any(|dep| {
+                dep.source_type == "TABLE"
+                    && dep.source_relid == *source_relid
+                    && dep.cdc_mode != CdcMode::Trigger
+            });
+            let trigger_capture_unhealthy = uses_trigger_capture
+                && !crate::cdc::source_capture_triggers_healthy(*source_relid)?;
+            if trigger_capture_unhealthy
+                || (uses_nontrigger_capture
+                    && crate::cdc::is_timescaledb_hypertable(*source_relid)?)
+            {
+                crate::cdc::rebuild::try_lock_cdc_trigger_rebuild(*source_relid)?;
+            }
+        }
+    }
+    let mut topology_sources = Vec::new();
+    for source_relid in &table_sources {
+        let table = crate::cdc::format_relation_name(*source_relid);
+        if table.starts_with("OID ") {
+            return Err(PgTrickleError::NotFound(format!(
+                "source relation {} disappeared before topology reconciliation",
+                source_relid.to_u32()
+            )));
+        }
+        // nosemgrep: rust.spi.run.dynamic-format — table is the quoted name resolved from this source relation OID.
+        Spi::run(&format!("LOCK TABLE ONLY {table} IN ACCESS SHARE MODE")).map_err(|e| {
+            PgTrickleError::LockTimeout(format!("could not pin source relation {table}: {e}"))
+        })?;
+        // Native partition DDL serializes through its transactional event hook;
+        // a second SHARE UPDATE EXCLUSIVE lock would conflict with ordinary VACUUM.
+        let is_hypertable = crate::cdc::is_timescaledb_hypertable(*source_relid)?;
+        if is_hypertable {
+            topology_sources.push(*source_relid);
+            let uses_trigger_capture = deps.iter().any(|dep| {
+                dep.source_type == "TABLE"
+                    && dep.source_relid == *source_relid
+                    && dep.cdc_mode == CdcMode::Trigger
+            });
+            if !st.refresh_mode.is_immediate()
+                && uses_trigger_capture
+                && !crate::cdc::hypertable_capture_triggers_healthy(*source_relid)?
+            {
+                // Capture may have changed while this root lock waited behind
+                // DDL; reserve recovery before waiting on topology locks.
+                crate::cdc::rebuild::try_lock_cdc_trigger_rebuild(*source_relid)?;
+            }
+        }
+    }
+    crate::cdc::lock_source_topology(&topology_sources)?;
+    // The first pass may have waited behind ATTACH/DETACH. With each root now
+    // locked, this pass includes any descendants committed while it waited.
+    crate::cdc::lock_source_topology(&topology_sources)?;
+    if !st.refresh_mode.is_immediate() {
+        for source_relid in table_sources.iter().filter(|source_relid| {
+            deps.iter().any(|dep| {
+                dep.source_type == "TABLE"
+                    && dep.source_relid == **source_relid
+                    && dep.cdc_mode == CdcMode::Trigger
+            })
+        }) {
+            // Keep function replacement behind this refresh's authoritative
+            // capture check; relation and topology locks are acquired first.
+            crate::cdc::lock_capture_trigger_functions(*source_relid)?;
+        }
+    }
+
+    let mut invalidated: Vec<(pg_sys::Oid, Vec<u32>, bool, bool)> = Vec::new();
+    let mut chunk_additions_only: Vec<pg_sys::Oid> = Vec::new();
+
+    for dep in deps.iter().filter(|d| d.source_type == "TABLE") {
+        let snap_val = dep.column_snapshot.as_ref();
+        let observation = inspect_source_dependency_topology(dep.source_relid, snap_val)?;
+        let wal_on_hypertable = matches!(dep.cdc_mode, CdcMode::Wal | CdcMode::Transitioning)
+            && observation.current_kind == SourceKind::TimescaleHypertable;
+        let mut continuity_proven = !(observation.current_kind == SourceKind::TimescaleHypertable
+            && st.refresh_mode.is_immediate());
+        let mut rebuild_capture = false;
+        if observation.current_kind == SourceKind::TimescaleHypertable
+            && !st.refresh_mode.is_immediate()
+        {
+            let base_lsn = st
+                .frontier
+                .as_ref()
+                .map(|f| f.get_base_lsn(dep.source_relid.to_u32()))
+                .unwrap_or_else(|| "0/0".into());
+            let capture_version_ready = snap_val
+                .and_then(|snapshot| snapshot.get("hypertable_capture_version"))
+                .and_then(serde_json::Value::as_u64)
+                == Some(2);
+            let triggers_healthy =
+                crate::cdc::hypertable_capture_triggers_healthy(dep.source_relid)?;
+            rebuild_capture = !triggers_healthy;
+            // Only probe `capture_relid` once buffer schema & capture triggers
+            // are verified healthy; legacy buffers (e.g. v0.110.0) lack that
+            // column until `rebuild_cdc_trigger()` runs below.
+            let pending_marker = triggers_healthy
+                && has_pending_hypertable_discontinuity(dep.source_relid, &base_lsn)?;
+            continuity_proven = capture_version_ready
+                && triggers_healthy
+                && !pending_marker
+                && (!st.is_populated || st.frontier.is_some());
+            if continuity_proven && !observation.added_oids.is_empty() {
+                continuity_proven = added_hypertable_chunks_match_capture(
+                    dep.source_relid,
+                    &observation.added_oids,
+                    &base_lsn,
+                )?;
+            }
+        } else if !st.refresh_mode.is_immediate() && dep.cdc_mode == CdcMode::Trigger {
+            continuity_proven = crate::cdc::source_capture_triggers_healthy(dep.source_relid)?;
+            rebuild_capture = !continuity_proven;
+        }
+        let status = classify_descendant_topology(
+            observation.saved_kind,
+            observation.current_kind,
+            observation.removed_oids,
+            &observation.added_oids,
+            observation.metadata_changed,
+            continuity_proven && !wal_on_hypertable,
+            rebuild_capture || wal_on_hypertable,
+        );
+        match status {
+            DescendantTopologyStatus::Unchanged => {}
+            DescendantTopologyStatus::ChunkAdditionsOnly { .. } => {
+                chunk_additions_only.push(dep.source_relid);
+            }
+            DescendantTopologyStatus::Invalidated {
+                removed_oids,
+                needs_cdc_rebuild,
+            } => invalidated.push((
+                dep.source_relid,
+                removed_oids,
+                needs_cdc_rebuild,
+                wal_on_hypertable,
+            )),
+        }
+    }
+
+    if invalidated.is_empty() {
+        if !chunk_additions_only.is_empty() && st.status == StStatus::Active && !st.needs_reinit {
+            for source_relid in chunk_additions_only {
+                store_column_snapshot_for_pgt_id(pgt_id, source_relid)?;
+            }
+        }
+        return Ok(DescendantReconcileOutcome::NoActionNeeded);
+    }
+
+    for (source_relid, removed_oids, needs_cdc_rebuild, wal_on_hypertable) in &invalidated {
+        if !removed_oids.is_empty() {
+            let oids: Vec<pg_sys::Oid> = removed_oids
+                .iter()
+                .map(|&raw| pg_sys::Oid::from(raw))
+                .collect();
+            crate::cdc::cleanup_detached_child_triggers(*source_relid, &oids)?;
+        }
+        if !st.refresh_mode.is_immediate() && (*needs_cdc_rebuild || *wal_on_hypertable) {
+            let change_schema = crate::config::pg_trickle_change_buffer_schema();
+            let effective_mode = StDependency::effective_cdc_mode_for_source(*source_relid)?;
+            let non_trigger_cdc = *wal_on_hypertable
+                || effective_mode
+                    .as_deref()
+                    .is_some_and(|mode| mode != "trigger");
+            if non_trigger_cdc {
+                crate::wal_decoder::force_source_to_trigger(*source_relid, &change_schema)?;
+            } else if effective_mode.is_some() {
+                crate::cdc::rebuild::rebuild_cdc_trigger(*source_relid, &change_schema)?;
+            }
+            if crate::cdc::is_timescaledb_hypertable(*source_relid)? {
+                if !crate::cdc::hypertable_capture_triggers_healthy(*source_relid)? {
+                    return Err(PgTrickleError::InternalError(format!(
+                        "CDC capture remains incomplete after rebuild for TimescaleDB source {}",
+                        source_relid.to_u32()
+                    )));
+                }
+                crate::cdc::mark_hypertable_capture_discontinuity(*source_relid)?;
+            } else if effective_mode.as_deref() == Some("trigger") {
+                if !crate::cdc::source_capture_triggers_healthy(*source_relid)? {
+                    return Err(PgTrickleError::InternalError(format!(
+                        "CDC capture remains incomplete after rebuild for source {}",
+                        source_relid.to_u32()
+                    )));
+                }
+                crate::cdc::mark_source_capture_discontinuity(*source_relid)?;
+            }
+        }
+    }
+
+    if st.refresh_mode.is_immediate() {
+        let ht_source = crate::cdc::first_timescaledb_hypertable_for_st(pgt_id)?;
+        let detail = if let Some(ref source_name) = ht_source {
+            format!(
+                "source \"{}\" on {}.{} became a TimescaleDB hypertable; IMMEDIATE mode is not supported — \
+                 switch refresh_mode to 'DIFFERENTIAL', 'FULL', or 'AUTO' before resuming",
+                source_name, st.pgt_schema, st.pgt_name
+            )
+        } else {
+            format!(
+                "source chunk topology changed on {}.{}; IMMEDIATE stream suspended for protected recovery via resume_stream_table",
+                st.pgt_schema, st.pgt_name
+            )
+        };
+        if st.status == StStatus::Active {
+            Spi::run_with_args(
+                "UPDATE pgtrickle.pgt_stream_tables \
+                    SET status = 'SUSPENDED', \
+                        needs_reinit = TRUE, \
+                        refresh_reason = 'PARTITION_TOPOLOGY_CHANGE', \
+                        refresh_reason_detail = $1, \
+                        last_error_message = $1, \
+                        last_error_at = now(), \
+                        updated_at = now() \
+                  WHERE pgt_id = $2",
+                &[detail.as_str().into(), pgt_id.into()],
+            )
+            .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
+
+            let downstream_detail = format!(
+                "upstream IMMEDIATE stream table {}.{} suspended ({})",
+                st.pgt_schema, st.pgt_name, detail
+            );
+            let cascaded_ids: Vec<i64> = Spi::connect(|client| {
+                let rows = client
+                    .select(
+                        "WITH RECURSIVE downstream(pgt_id) AS ( \
+                             SELECT d.pgt_id \
+                             FROM pgtrickle.pgt_dependencies d \
+                             JOIN pgtrickle.pgt_stream_tables up ON up.pgt_relid = d.source_relid \
+                             WHERE up.pgt_id = $1 AND d.source_type = 'STREAM_TABLE' \
+                             UNION \
+                             SELECT d.pgt_id \
+                             FROM downstream ds \
+                             JOIN pgtrickle.pgt_stream_tables mid ON mid.pgt_id = ds.pgt_id \
+                             JOIN pgtrickle.pgt_dependencies d ON d.source_relid = mid.pgt_relid \
+                             WHERE d.source_type = 'STREAM_TABLE' \
+                         ) \
+                         UPDATE pgtrickle.pgt_stream_tables st \
+                            SET status = 'SUSPENDED', \
+                                needs_reinit = TRUE, \
+                                refresh_reason = 'PARTITION_TOPOLOGY_CHANGE', \
+                                refresh_reason_detail = $2, \
+                                last_error_message = $2, \
+                                last_error_at = now(), \
+                                updated_at = now() \
+                           FROM downstream d \
+                          WHERE st.pgt_id = d.pgt_id \
+                            AND st.status IN ('ACTIVE', 'INITIALIZING') \
+                         RETURNING st.pgt_id",
+                        None,
+                        &[pgt_id.into(), downstream_detail.as_str().into()],
+                    )
+                    .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
+                let mut ids = Vec::new();
+                for row in rows {
+                    if let Some(id) = row
+                        .get::<i64>(1)
+                        .map_err(|e| PgTrickleError::SpiError(e.to_string()))?
+                    {
+                        ids.push(id);
+                    }
+                }
+                Ok::<_, PgTrickleError>(ids)
+            })?;
+            crate::shmem::signal_dag_invalidation(pgt_id);
+            for ds_id in cascaded_ids {
+                crate::shmem::signal_dag_invalidation(ds_id);
+            }
+            crate::shmem::bump_cache_generation();
+        }
+        return Ok(DescendantReconcileOutcome::Suspended(detail));
+    }
+
+    Ok(DescendantReconcileOutcome::RequiresReinitialize)
+}
+
+#[cfg(test)]
+pub(crate) fn reconcile_source_descendants(
+    _pgt_id: i64,
+) -> Result<DescendantReconcileOutcome, PgTrickleError> {
+    Ok(DescendantReconcileOutcome::NoActionNeeded)
+}
+
+/// Promote durable `column_snapshot` baselines after a protected FULL
+/// reinitialization so recovered descendant/hypertable topology (including
+/// legacy snapshots lacking `partition_descendant_oids` or `is_hypertable`)
+/// does not trigger repeated reinitializations on subsequent refreshes.
+#[cfg(not(test))]
+pub(crate) fn promote_descendant_snapshots_after_reinit(pgt_id: i64) -> Result<(), PgTrickleError> {
+    for dep in StDependency::get_for_st(pgt_id)? {
+        if dep.source_type != "TABLE" {
+            continue;
+        }
+        let has_partition_oids = dep
+            .column_snapshot
+            .as_ref()
+            .is_some_and(|snapshot| snapshot.get("partition_descendant_oids").is_some());
+        let observation =
+            inspect_source_dependency_topology(dep.source_relid, dep.column_snapshot.as_ref())?;
+        if has_partition_oids
+            || observation.saved_kind != observation.current_kind
+            || observation.current_kind == SourceKind::Unknown
+            || !observation.removed_oids.is_empty()
+            || !observation.added_oids.is_empty()
+            || observation.metadata_changed
+        {
+            store_column_snapshot_for_pgt_id(pgt_id, dep.source_relid)?;
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+pub(crate) fn promote_descendant_snapshots_after_reinit(
+    _pgt_id: i64,
+) -> Result<(), PgTrickleError> {
+    Ok(())
 }
 
 /// Get the stored column snapshot for a dependency pair.
@@ -2716,9 +3846,59 @@ pub fn store_column_snapshot_for_pgt_id(
 
 // ── Refresh history CRUD ───────────────────────────────────────────────────
 
+/// Build the grouped change-buffer commit-timestamp query for a stream table's
+/// `(qualified_buffer, frontier_key)` pairs bounded by its stored frontier and an
+/// optional inclusive `tick_watermark_lsn`.
+pub fn build_source_commit_at_sql(
+    sources: &[(String, crate::version::FrontierSourceKey)],
+    pgt_id: i64,
+    tick_watermark_lsn: Option<&str>,
+) -> Option<String> {
+    if sources.is_empty() {
+        return None;
+    }
+    let upper_lsn_filter = tick_watermark_lsn
+        .map(|lsn| format!(" AND lsn <= '{}'::pg_lsn", lsn.replace('\'', "''")))
+        .unwrap_or_default();
+    let selects = sources
+        .iter()
+        .map(|(qualified, frontier_key)| {
+            let encoded_frontier_key = frontier_key.encoded();
+            format!(
+                r#"SELECT LEAST(
+                           min(min_ts),
+                           CASE WHEN current_setting('track_commit_timestamp', true) = 'on'
+                                THEN min(pg_xact_commit_timestamp(xid)) END
+                       ) AS source_commit_at
+                   FROM (
+                       SELECT min(source_commit_at) AS min_ts,
+                              CASE WHEN source_commit_at IS NULL THEN source_xid END AS xid
+                         FROM {qualified} WHERE lsn > COALESCE(
+                           (SELECT (frontier->'sources'->'{encoded_frontier_key}'->>'lsn')::pg_lsn
+                              FROM pgtrickle.pgt_stream_tables WHERE pgt_id = {pgt_id}),
+                           '0/0'::pg_lsn)
+                         AND (source_commit_at IS NOT NULL
+                          OR (source_xid IS NOT NULL
+                              AND current_setting('track_commit_timestamp', true) = 'on'))
+                         {upper_lsn_filter}
+                        GROUP BY 2
+                   ) grouped"#,
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(" UNION ALL ");
+    Some(format!(
+        "SELECT min(source_commit_at) FROM ({selects}) samples"
+    ))
+}
+
 impl RefreshRecord {
     /// Settle committed refreshes using PostgreSQL's authoritative commit
     /// timestamp. Rows without both provenance values remain unmeasured.
+    ///
+    /// Runs in the periodic scheduler maintenance transaction rather than
+    /// inside refresh transactions, and skips any rows locked by concurrent
+    /// transactions so visibility settlement never stalls refresh progress.
     pub fn settle_visibility_timestamps() -> Result<(), PgTrickleError> {
         let limit = crate::config::pg_trickle_scheduler_maintenance_batch_size();
         Spi::run_with_args(
@@ -2734,6 +3914,7 @@ impl RefreshRecord {
                              THEN pg_xact_commit_timestamp(visibility_xid) END IS NOT NULL
                   ORDER BY refresh_id
                   LIMIT $1
+                  FOR UPDATE SKIP LOCKED
              )
              UPDATE pgtrickle.pgt_refresh_history h
                 SET visible_at = pg_xact_commit_timestamp(h.visibility_xid),
@@ -2749,12 +3930,41 @@ impl RefreshRecord {
         .map_err(|e| PgTrickleError::SpiError(e.to_string()))
     }
 
+    /// Refresh bounded SLA controller summaries for active interval targets.
+    pub fn refresh_freshness_states() -> Result<(), PgTrickleError> {
+        let ids = Self::interval_target_pgt_ids()?;
+        for id in ids {
+            Self::update_freshness_state_row(id)?;
+        }
+        Ok(())
+    }
+
+    /// Refresh bounded advisory controller snapshots for active interval targets.
+    ///
+    /// Runs in a separate scheduler maintenance transaction from
+    /// [`Self::refresh_freshness_states`] so each transaction updates a given
+    /// `pgt_freshness_controller_state` row at most once, avoiding PostgreSQL's
+    /// same-transaction foreign-key recheck (`FOR KEY SHARE` on
+    /// `pgt_stream_tables`) when a refresh holds `FOR UPDATE` on that row.
+    pub fn refresh_controller_advisories() -> Result<(), PgTrickleError> {
+        let ids = Self::interval_target_pgt_ids()?;
+        for id in ids {
+            Self::update_controller_advisory(id)?;
+        }
+        Ok(())
+    }
+
     /// Settle committed history and refresh the bounded summaries for active
     /// interval targets. This is intentionally scheduler-maintenance work;
     /// refresh execution never waits for an external metrics consumer.
     pub fn settle_and_refresh_freshness() -> Result<(), PgTrickleError> {
         Self::settle_visibility_timestamps()?;
-        let ids = Spi::connect(|client| {
+        Self::refresh_freshness_states()?;
+        Self::refresh_controller_advisories()
+    }
+
+    fn interval_target_pgt_ids() -> Result<Vec<i64>, PgTrickleError> {
+        Spi::connect(|client| {
             let rows = client
                 .select(
                     "SELECT pgt_id FROM pgtrickle.pgt_stream_tables
@@ -2774,27 +3984,40 @@ impl RefreshRecord {
                 }
             }
             Ok::<_, PgTrickleError>(ids)
-        })?;
-        for id in ids {
-            Self::update_freshness_state(id)?;
-        }
-        Ok(())
+        })
     }
 
     fn source_commit_at(
         pgt_id: i64,
         tick_watermark_lsn: Option<&str>,
     ) -> Result<Option<TimestampWithTimeZone>, PgTrickleError> {
-        let keys: Vec<(String, i64)> = Spi::connect(|client| {
+        Ok(Self::source_commit_at_inner(pgt_id, tick_watermark_lsn, false)?.flatten())
+    }
+
+    /// Non-blocking variant for periodic advisory maintenance: returns `Ok(None)`
+    /// when a source buffer currently holds an `AccessExclusiveLock` so the
+    /// scheduler never stalls behind buffer DDL/maintenance.
+    fn source_commit_at_if_unlocked(
+        pgt_id: i64,
+    ) -> Result<Option<Option<TimestampWithTimeZone>>, PgTrickleError> {
+        Self::source_commit_at_inner(pgt_id, None, true)
+    }
+
+    fn source_commit_at_inner(
+        pgt_id: i64,
+        tick_watermark_lsn: Option<&str>,
+        nonblocking: bool,
+    ) -> Result<Option<Option<TimestampWithTimeZone>>, PgTrickleError> {
+        let keys: Vec<(String, crate::version::FrontierSourceKey)> = Spi::connect(|client| {
             let rows = client
                 .select(
-                    "SELECT cb.buffer_key::text, cb.source_id
+                    "SELECT cb.buffer_key::text, cb.source_kind::text, cb.source_id
                        FROM pgtrickle.pgt_dependencies d
                        JOIN pgtrickle.pgt_change_buffers cb
                          ON cb.source_kind = 'BASE' AND cb.source_id = d.source_relid::bigint
                       WHERE d.pgt_id = $1 AND d.source_type <> 'STREAM_TABLE'
                       UNION
-                     SELECT cb.buffer_key::text, cb.source_id
+                     SELECT cb.buffer_key::text, cb.source_kind::text, cb.source_id
                        FROM pgtrickle.pgt_dependencies d
                        JOIN pgtrickle.pgt_stream_tables st ON st.pgt_relid = d.source_relid
                        JOIN pgtrickle.pgt_change_buffers cb
@@ -2806,51 +4029,88 @@ impl RefreshRecord {
                 .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
             let mut keys = Vec::new();
             for row in rows {
-                if let (Some(key), Some(source_id)) = (
+                if let (Some(buffer_key), Some(source_kind), Some(source_id)) = (
                     row.get::<String>(1)
                         .map_err(|e| PgTrickleError::SpiError(e.to_string()))?,
-                    row.get::<i64>(2)
+                    row.get::<String>(2)
+                        .map_err(|e| PgTrickleError::SpiError(e.to_string()))?,
+                    row.get::<i64>(3)
                         .map_err(|e| PgTrickleError::SpiError(e.to_string()))?,
                 ) {
-                    keys.push((key, source_id));
+                    let frontier_key = match source_kind.as_str() {
+                        "BASE" => crate::version::FrontierSourceKey::BaseRelation(
+                            u32::try_from(source_id).map_err(|_| {
+                                PgTrickleError::InternalError(format!(
+                                    "base relation frontier OID is out of range: {source_id}"
+                                ))
+                            })?,
+                        ),
+                        "STREAM_TABLE" => crate::version::FrontierSourceKey::StreamTable(source_id),
+                        _ => {
+                            return Err(PgTrickleError::InternalError(format!(
+                                "unsupported change-buffer source kind: {source_kind}"
+                            )));
+                        }
+                    };
+                    keys.push((buffer_key, frontier_key));
                 }
             }
             Ok(keys)
         })?;
         if keys.is_empty() {
-            return Ok(None);
+            return Ok(Some(None));
         }
 
         let schema = crate::config::pg_trickle_change_buffer_schema();
-        let upper_lsn_filter = tick_watermark_lsn
-            .map(|lsn| format!(" AND lsn <= '{}'::pg_lsn", lsn.replace('\'', "''")))
-            .unwrap_or_default();
-        let selects = keys
-            .iter()
-            .map(|(key, source_id)| {
-                format!(
-                    r#"SELECT min(COALESCE(source_commit_at, CASE
-                               WHEN current_setting('track_commit_timestamp', true) = 'on'
-                               THEN pg_xact_commit_timestamp(source_xid) END)) AS source_commit_at
-                       FROM {qualified} WHERE lsn > COALESCE(
-                           (SELECT (frontier->'sources'->'{source_id}'->>'lsn')::pg_lsn
-                              FROM pgtrickle.pgt_stream_tables WHERE pgt_id = {pgt_id}),
-                           '0/0'::pg_lsn)
-                         AND (source_commit_at IS NOT NULL
-                          OR (source_xid IS NOT NULL
-                              AND current_setting('track_commit_timestamp', true) = 'on')){upper_lsn_filter}"#,
-                    qualified = crate::sql_builder::qualified(&schema, key),
-                    pgt_id = pgt_id,
-                    upper_lsn_filter = upper_lsn_filter
+        let sources: Vec<(String, crate::version::FrontierSourceKey)> = keys
+            .into_iter()
+            .map(|(buffer_key, frontier_key)| {
+                (
+                    crate::sql_builder::qualified(&schema, &buffer_key),
+                    frontier_key,
                 )
             })
-            .collect::<Vec<_>>()
-            .join(" UNION ALL ");
-        // nosemgrep: rust.spi.query.dynamic-format — buffer identifiers are catalog-derived and quote_identifier-escaped; numeric values are internal OIDs.
-        Spi::get_one::<TimestampWithTimeZone>(&format!(
-            "SELECT min(source_commit_at) FROM ({selects}) samples"
-        ))
-        .map_err(|e| PgTrickleError::SpiError(e.to_string()))
+            .collect();
+        let qualified_buffers: Vec<String> = sources
+            .iter()
+            .map(|(qualified, _)| qualified.clone())
+            .collect();
+        let Some(query_sql) = build_source_commit_at_sql(&sources, pgt_id, tick_watermark_lsn)
+        else {
+            return Ok(Some(None));
+        };
+
+        if !nonblocking {
+            // nosemgrep: rust.spi.query.dynamic-format — buffer identifiers are catalog-derived and quote_identifier-escaped; numeric values are internal OIDs.
+            return Spi::get_one::<TimestampWithTimeZone>(&query_sql)
+                .map(Some)
+                .map_err(|e| PgTrickleError::SpiError(e.to_string()));
+        }
+
+        let lock_list = qualified_buffers.join(", ");
+        let subtxn = crate::scheduler::SubTransaction::begin();
+        let probe_result = pgrx::PgTryBuilder::new(std::panic::AssertUnwindSafe(|| {
+            // nosemgrep: rust.spi.run.dynamic-format -- buffer identifiers are catalog-derived and quote_identifier-escaped.
+            Spi::run(&format!(
+                "LOCK TABLE {lock_list} IN ACCESS SHARE MODE NOWAIT"
+            ))
+            .map_err(|_| ())?;
+            // nosemgrep: rust.spi.query.dynamic-format -- buffer identifiers are catalog-derived and quote_identifier-escaped; numeric values are internal OIDs.
+            Spi::get_one::<TimestampWithTimeZone>(&query_sql).map_err(|_| ())
+        }))
+        .catch_others(|_| Err(()))
+        .execute();
+
+        match probe_result {
+            Ok(ts) => {
+                subtxn.commit();
+                Ok(Some(ts))
+            }
+            Err(()) => {
+                subtxn.rollback();
+                Ok(None)
+            }
+        }
     }
 
     /// Return a safely quoted exact source timestamp for generated downstream
@@ -3050,7 +4310,9 @@ impl RefreshRecord {
                 compatible: true,
             })
         };
-        let source_commit = Self::source_commit_at(pgt_id, None)?;
+        let Some(source_commit) = Self::source_commit_at_if_unlocked(pgt_id)? else {
+            return Ok(());
+        };
         let pending_age_ms = source_commit.and_then(|timestamp| {
             Spi::get_one_with_args::<f64>(
                 "SELECT EXTRACT(EPOCH FROM (clock_timestamp() - $1::timestamptz)) * 1000",
@@ -3191,142 +4453,246 @@ impl RefreshRecord {
     }
 
     fn update_freshness_state(pgt_id: i64) -> Result<(), PgTrickleError> {
-        let window_hours = crate::config::pg_trickle_sla_window_hours().max(1);
-        Spi::run_with_args(
-            "WITH samples AS (
-                     SELECT h.refresh_id, h.commit_to_visible_ms
-                       FROM pgtrickle.pgt_refresh_history h
-                      WHERE h.pgt_id = $1
-                        AND h.status = 'COMPLETED'
-                        AND h.commit_to_visible_ms IS NOT NULL
-                        AND h.start_time >= clock_timestamp() - $2::double precision * interval '1 hour'
-                      ORDER BY h.refresh_id DESC
-                      LIMIT 128
-                 ), stats AS (
-                     SELECT count(*)::integer AS sample_count,
-                            max(refresh_id) AS last_refresh_id,
-                            (array_agg(commit_to_visible_ms ORDER BY refresh_id DESC))[1] AS last_sample,
-                            percentile_cont(0.50) WITHIN GROUP (ORDER BY commit_to_visible_ms) AS p50,
-                            percentile_cont(0.95) WITHIN GROUP (ORDER BY commit_to_visible_ms) AS p95,
-                            percentile_cont(0.99) WITHIN GROUP (ORDER BY commit_to_visible_ms) AS p99
-                       FROM samples
-                 ), costs AS (
-                     SELECT min(h.duration_ms) AS minimum_cost_ms,
-                            count(h.duration_ms)::integer AS cost_samples
-                       FROM pgtrickle.pgt_refresh_history h
-                      WHERE h.pgt_id = $1
-                        AND h.status = 'COMPLETED'
-                        AND h.plan_identity = (SELECT defining_query_hash
-                                                 FROM pgtrickle.pgt_stream_tables
-                                                WHERE pgt_id = $1)
-                        AND h.duration_ms IS NOT NULL
-                        AND h.start_time >= clock_timestamp() - $2::double precision * interval '1 hour'
-                 ), previous AS (
-                     SELECT * FROM pgtrickle.pgt_freshness_controller_state WHERE pgt_id = $1
-                 ), decision AS (
-                     SELECT st.pgt_id, st.defining_query_hash, st.freshness_deadline_ms,
-                            stats.sample_count, stats.last_refresh_id, stats.last_sample,
-                            stats.p50, stats.p95, stats.p99,
-                            costs.minimum_cost_ms, costs.cost_samples,
-                            COALESCE(previous.breach_streak, 0) AS old_breach_streak,
-                            COALESCE(previous.recovery_streak, 0) AS old_recovery_streak,
-                            COALESCE(previous.infeasibility_streak, 0) AS old_infeasibility_streak,
-                            COALESCE(previous.last_settled_refresh_id, 0) AS old_last_refresh_id,
-                            COALESCE(previous.sla_status, '') AS old_status,
-                            previous.next_due_at
-                       FROM pgtrickle.pgt_stream_tables st
-                      CROSS JOIN stats CROSS JOIN costs
-                      LEFT JOIN previous ON true
-                      WHERE st.pgt_id = $1
-                        AND st.target_freshness_mode = 'INTERVAL'
-                 )
-                 INSERT INTO pgtrickle.pgt_freshness_controller_state
-                 (pgt_id, controller_version, plan_identity, target_ms,
-                  sample_count, last_settled_refresh_id, last_sample_ms,
-                  p50_freshness_ms, p95_freshness_ms, p99_freshness_ms,
-                  sla_status, evidence_state, breach_streak, recovery_streak,
-                  breach_started_at, infeasibility_streak, minimum_cost_ms,
-                  infeasibility_reason, next_due_at, last_decision_at,
-                  last_input_snapshot)
-             SELECT pgt_id, 1, defining_query_hash, freshness_deadline_ms,
-                    sample_count, last_refresh_id, last_sample,
-                    p50, p95, p99,
-                    CASE
-                      WHEN current_setting('track_commit_timestamp', true) <> 'on'
-                        OR EXISTS (SELECT 1 FROM pgtrickle.pgt_dependencies d
-                                    WHERE d.pgt_id = decision.pgt_id
-                                      AND d.source_type NOT IN ('TABLE', 'STREAM_TABLE'))
-                        THEN 'EVIDENCE_UNAVAILABLE'
-                      WHEN sample_count < 20 THEN 'INSUFFICIENT_DATA'
-                      WHEN cost_samples >= 5 AND minimum_cost_ms > freshness_deadline_ms
-                           AND old_infeasibility_streak >= 2 THEN 'INFEASIBLE'
-                      WHEN old_status = 'BREACHING' AND p95 <= freshness_deadline_ms
-                           AND old_recovery_streak < 2 THEN 'BREACHING'
-                      WHEN old_breach_streak >= 2 AND p95 > freshness_deadline_ms THEN 'BREACHING'
-                      WHEN p95 <= freshness_deadline_ms THEN 'MEETING'
-                      ELSE 'AT_RISK'
-                    END,
-                    CASE
-                      WHEN current_setting('track_commit_timestamp', true) = 'on'
-                       AND NOT EXISTS (SELECT 1 FROM pgtrickle.pgt_dependencies d
-                                        WHERE d.pgt_id = decision.pgt_id
-                                          AND d.source_type NOT IN ('TABLE', 'STREAM_TABLE'))
-                        THEN 'EXACT' ELSE 'UNAVAILABLE'
-                    END,
-                    CASE WHEN last_refresh_id > old_last_refresh_id AND p95 > freshness_deadline_ms
-                         THEN LEAST(old_breach_streak + 1, 3) ELSE 0 END,
-                    CASE WHEN last_refresh_id > old_last_refresh_id AND p95 <= freshness_deadline_ms
-                         THEN LEAST(old_recovery_streak + 1, 3) ELSE 0 END,
-                    CASE WHEN last_refresh_id > old_last_refresh_id AND p95 > freshness_deadline_ms
-                              AND old_breach_streak = 0
-                         THEN clock_timestamp() ELSE NULL END,
-                    CASE WHEN last_refresh_id > old_last_refresh_id
-                               AND cost_samples >= 5 AND minimum_cost_ms > freshness_deadline_ms
-                         THEN LEAST(old_infeasibility_streak + 1, 3) ELSE 0 END,
-                    minimum_cost_ms,
-                    CASE WHEN cost_samples >= 5 AND minimum_cost_ms > freshness_deadline_ms
-                         THEN 'FASTEST_COMPATIBLE_REFRESH_EXCEEDS_TARGET' ELSE NULL END,
-                    COALESCE(next_due_at,
-                             clock_timestamp() + freshness_deadline_ms * interval '1 millisecond'),
-                    clock_timestamp(),
-                    jsonb_build_object(
-                        'controller_version', 1,
-                        'sample_count', sample_count,
-                        'last_settled_refresh_id', last_refresh_id,
-                        'minimum_cost_ms', minimum_cost_ms,
-                        'cost_samples', cost_samples)
-               FROM decision
-             ON CONFLICT (pgt_id) DO UPDATE SET
-                 controller_version = EXCLUDED.controller_version,
-                 plan_identity = EXCLUDED.plan_identity,
-                 target_ms = EXCLUDED.target_ms,
-                 last_settled_refresh_id = EXCLUDED.last_settled_refresh_id,
-                 last_sample_ms = EXCLUDED.last_sample_ms,
-                 sample_count = EXCLUDED.sample_count,
-                 p50_freshness_ms = EXCLUDED.p50_freshness_ms,
-                 p95_freshness_ms = EXCLUDED.p95_freshness_ms,
-                 p99_freshness_ms = EXCLUDED.p99_freshness_ms,
-                 sla_status = EXCLUDED.sla_status,
-                 evidence_state = EXCLUDED.evidence_state,
-                 breach_streak = EXCLUDED.breach_streak,
-                 recovery_streak = EXCLUDED.recovery_streak,
-                 breach_started_at = CASE
-                     WHEN EXCLUDED.sla_status = 'MEETING' THEN NULL
-                     WHEN pgtrickle.pgt_freshness_controller_state.breach_started_at IS NOT NULL
-                         THEN pgtrickle.pgt_freshness_controller_state.breach_started_at
-                     ELSE EXCLUDED.breach_started_at END,
-                 infeasibility_streak = EXCLUDED.infeasibility_streak,
-                 minimum_cost_ms = EXCLUDED.minimum_cost_ms,
-                 infeasibility_reason = EXCLUDED.infeasibility_reason,
-                 next_due_at = COALESCE(pgtrickle.pgt_freshness_controller_state.next_due_at,
-                                        EXCLUDED.next_due_at),
-                 last_input_snapshot = EXCLUDED.last_input_snapshot,
-                 last_decision_at = EXCLUDED.last_decision_at,
-                 updated_at = now()",
-            &[pgt_id.into(), window_hours.into()],
-        )
-        .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
+        Self::update_freshness_state_row(pgt_id)?;
         Self::update_controller_advisory(pgt_id)
+    }
+
+    fn update_freshness_state_row(pgt_id: i64) -> Result<(), PgTrickleError> {
+        let window_hours = crate::config::pg_trickle_sla_window_hours().max(1);
+        // The greatest settled ID is the observation token. A late settlement
+        // can refine the percentiles without supplying another vote. Keep the
+        // high-water mark across expiry and target changes to avoid replay.
+        // Only compatible, exact windows carry hysteresis between decisions.
+        macro_rules! freshness_state_sql {
+            ($stmt:literal) => {
+                concat!(
+                    "WITH samples AS (
+                         SELECT h.refresh_id, h.commit_to_visible_ms
+                           FROM pgtrickle.pgt_refresh_history h
+                          WHERE h.pgt_id = $1
+                            AND h.status = 'COMPLETED'
+                            AND h.plan_identity = (SELECT defining_query_hash
+                                                     FROM pgtrickle.pgt_stream_tables
+                                                    WHERE pgt_id = $1)
+                            AND h.commit_to_visible_ms IS NOT NULL
+                            AND h.start_time >= clock_timestamp() - $2::double precision * interval '1 hour'
+                          ORDER BY h.refresh_id DESC
+                          LIMIT 128
+                     ), stats AS (
+                         SELECT count(*)::integer AS sample_count,
+                                max(refresh_id) AS last_refresh_id,
+                                (array_agg(commit_to_visible_ms ORDER BY refresh_id DESC))[1] AS last_sample,
+                                percentile_cont(0.50) WITHIN GROUP (ORDER BY commit_to_visible_ms) AS p50,
+                                percentile_cont(0.95) WITHIN GROUP (ORDER BY commit_to_visible_ms) AS p95,
+                                percentile_cont(0.99) WITHIN GROUP (ORDER BY commit_to_visible_ms) AS p99
+                           FROM samples
+                     ), costs AS (
+                         SELECT min(h.duration_ms) AS minimum_cost_ms,
+                                count(h.duration_ms)::integer AS cost_samples
+                           FROM pgtrickle.pgt_refresh_history h
+                          WHERE h.pgt_id = $1
+                            AND h.status = 'COMPLETED'
+                            AND h.plan_identity = (SELECT defining_query_hash
+                                                     FROM pgtrickle.pgt_stream_tables
+                                                    WHERE pgt_id = $1)
+                            AND h.duration_ms IS NOT NULL
+                            AND h.start_time >= clock_timestamp() - $2::double precision * interval '1 hour'
+                     ), previous AS (
+                         SELECT * FROM pgtrickle.pgt_freshness_controller_state WHERE pgt_id = $1
+                     ), decision AS (
+                         SELECT st.pgt_id, st.defining_query_hash, st.freshness_deadline_ms,
+                                stats.sample_count, stats.last_refresh_id, stats.last_sample,
+                                stats.p50, stats.p95, stats.p99,
+                                costs.minimum_cost_ms, costs.cost_samples,
+                                COALESCE(previous.breach_streak, 0) AS old_breach_streak,
+                                COALESCE(previous.recovery_streak, 0) AS old_recovery_streak,
+                                COALESCE(previous.infeasibility_streak, 0) AS old_infeasibility_streak,
+                                previous.sla_status AS old_status,
+                                previous.breach_started_at AS old_breach_started_at,
+                                (SELECT last_settled_refresh_id FROM previous) AS old_last_refresh_id,
+                                (SELECT next_due_at FROM previous) AS next_due_at,
+                                current_setting('track_commit_timestamp', true) = 'on'
+                                  AND NOT EXISTS (SELECT 1 FROM pgtrickle.pgt_dependencies d
+                                                   WHERE d.pgt_id = st.pgt_id
+                                                     AND d.source_type NOT IN ('TABLE', 'STREAM_TABLE'))
+                                  AS exact_evidence
+                           FROM pgtrickle.pgt_stream_tables st
+                          CROSS JOIN stats CROSS JOIN costs
+                          LEFT JOIN previous ON previous.plan_identity = st.defining_query_hash
+                                            AND previous.target_ms = st.freshness_deadline_ms
+                                            AND previous.evidence_state = 'EXACT'
+                                            AND previous.sample_count >= 20
+                          WHERE st.pgt_id = $1
+                            AND st.target_freshness_mode = 'INTERVAL'
+                     ), observation AS (
+                         SELECT decision.*,
+                                exact_evidence AND sample_count >= 20 AS eligible,
+                                COALESCE(last_refresh_id > COALESCE(old_last_refresh_id, 0), false) AS fresh,
+                                p95 > freshness_deadline_ms AS exceeds,
+                                cost_samples >= 5 AND minimum_cost_ms > freshness_deadline_ms AS infeasible
+                           FROM decision
+                     ), streaks AS (
+                         SELECT observation.*,
+                                CASE WHEN NOT eligible THEN 0
+                                     WHEN NOT fresh THEN old_breach_streak
+                                     WHEN exceeds THEN LEAST(old_breach_streak + 1, 3)
+                                     ELSE 0 END AS breach_streak,
+                                CASE WHEN NOT eligible THEN 0
+                                     WHEN NOT fresh THEN old_recovery_streak
+                                     WHEN NOT exceeds THEN LEAST(old_recovery_streak + 1, 3)
+                                     ELSE 0 END AS recovery_streak,
+                                CASE WHEN NOT eligible THEN 0
+                                     WHEN NOT fresh THEN old_infeasibility_streak
+                                     WHEN infeasible THEN LEAST(old_infeasibility_streak + 1, 3)
+                                     ELSE 0 END AS infeasibility_streak
+                           FROM observation
+                     ), verdict AS (
+                         SELECT streaks.*,
+                                CASE
+                                  WHEN NOT exact_evidence THEN 'EVIDENCE_UNAVAILABLE'
+                                  WHEN NOT eligible THEN 'INSUFFICIENT_DATA'
+                                  WHEN NOT fresh AND old_status IS NOT NULL THEN old_status
+                                  WHEN infeasibility_streak >= 3 THEN 'INFEASIBLE'
+                                  WHEN breach_streak >= 3 THEN 'BREACHING'
+                                  WHEN old_status = 'BREACHING' AND recovery_streak < 3 THEN 'BREACHING'
+                                  WHEN exceeds THEN 'AT_RISK'
+                                  ELSE 'MEETING'
+                                END AS sla_status
+                           FROM streaks
+                     ), computed AS (
+                         SELECT pgt_id, defining_query_hash, freshness_deadline_ms, sample_count,
+                                GREATEST(last_refresh_id, old_last_refresh_id) AS last_refresh_id,
+                                last_sample, p50, p95, p99, sla_status,
+                                CASE WHEN exact_evidence THEN 'EXACT' ELSE 'UNAVAILABLE' END AS evidence_state,
+                                breach_streak, recovery_streak, infeasibility_streak,
+                                CASE WHEN NOT eligible OR sla_status = 'MEETING' THEN NULL
+                                     WHEN NOT fresh THEN old_breach_started_at
+                                     WHEN exceeds THEN COALESCE(old_breach_started_at, clock_timestamp())
+                                     ELSE old_breach_started_at END AS breach_started_at,
+                                minimum_cost_ms,
+                                CASE WHEN infeasibility_streak > 0
+                                     THEN 'FASTEST_COMPATIBLE_REFRESH_EXCEEDS_TARGET' ELSE NULL END AS infeasibility_reason,
+                                COALESCE(next_due_at,
+                                         clock_timestamp() + freshness_deadline_ms * interval '1 millisecond') AS next_due_at,
+                                jsonb_build_object(
+                                    'controller_version', 1,
+                                    'sample_count', sample_count,
+                                    'last_settled_refresh_id', GREATEST(last_refresh_id, old_last_refresh_id),
+                                    'minimum_cost_ms', minimum_cost_ms,
+                                    'cost_samples', cost_samples) AS last_input_snapshot
+                           FROM verdict
+                     ) ",
+                    $stmt
+                )
+            };
+        }
+
+        // Update existing controller rows in place without acquiring a parent
+        // FK FOR KEY SHARE lock on pgt_stream_tables, so an active refresh
+        // holding FOR UPDATE on pgt_stream_tables never blocks maintenance.
+        let updated = Spi::connect_mut(|client| {
+            let table = client.update(
+                freshness_state_sql!(
+                    "UPDATE pgtrickle.pgt_freshness_controller_state f
+                        SET controller_version = 1,
+                            plan_identity = computed.defining_query_hash,
+                            target_ms = computed.freshness_deadline_ms,
+                            last_settled_refresh_id = computed.last_refresh_id,
+                            last_sample_ms = computed.last_sample,
+                            sample_count = computed.sample_count,
+                            p50_freshness_ms = computed.p50,
+                            p95_freshness_ms = computed.p95,
+                            p99_freshness_ms = computed.p99,
+                            sla_status = computed.sla_status,
+                            evidence_state = computed.evidence_state,
+                            breach_streak = computed.breach_streak,
+                            recovery_streak = computed.recovery_streak,
+                            breach_started_at = computed.breach_started_at,
+                            infeasibility_streak = computed.infeasibility_streak,
+                            minimum_cost_ms = computed.minimum_cost_ms,
+                            infeasibility_reason = computed.infeasibility_reason,
+                            next_due_at = COALESCE(f.next_due_at, computed.next_due_at),
+                            last_input_snapshot = computed.last_input_snapshot,
+                            last_decision_at = clock_timestamp(),
+                            updated_at = now()
+                       FROM computed
+                      WHERE f.pgt_id = computed.pgt_id
+                      RETURNING f.pgt_id"
+                ),
+                None,
+                &[pgt_id.into(), window_hours.into()],
+            )?;
+            Ok::<bool, pgrx::spi::SpiError>(!table.is_empty())
+        })
+        .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
+
+        if !updated {
+            // Only insert a missing controller state row if the parent row in
+            // pgt_stream_tables is not currently locked by another transaction.
+            let can_insert = Spi::connect_mut(|client| {
+                let table = client.update(
+                    "SELECT 1
+                       FROM pgtrickle.pgt_stream_tables
+                      WHERE pgt_id = $1
+                        AND target_freshness_mode = 'INTERVAL'
+                        FOR KEY SHARE SKIP LOCKED",
+                    None,
+                    &[pgt_id.into()],
+                )?;
+                Ok::<bool, pgrx::spi::SpiError>(!table.is_empty())
+            })
+            .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
+            if !can_insert {
+                return Ok(());
+            }
+
+            Spi::run_with_args(
+                freshness_state_sql!(
+                    "INSERT INTO pgtrickle.pgt_freshness_controller_state
+                     (pgt_id, controller_version, plan_identity, target_ms,
+                      sample_count, last_settled_refresh_id, last_sample_ms,
+                      p50_freshness_ms, p95_freshness_ms, p99_freshness_ms,
+                      sla_status, evidence_state, breach_streak, recovery_streak,
+                      breach_started_at, infeasibility_streak, minimum_cost_ms,
+                      infeasibility_reason, next_due_at, last_decision_at,
+                      last_input_snapshot)
+                     SELECT pgt_id, 1, defining_query_hash, freshness_deadline_ms,
+                            sample_count, last_refresh_id, last_sample,
+                            p50, p95, p99,
+                            sla_status, evidence_state, breach_streak, recovery_streak,
+                            breach_started_at, infeasibility_streak, minimum_cost_ms,
+                            infeasibility_reason, next_due_at, clock_timestamp(),
+                            last_input_snapshot
+                       FROM computed
+                     ON CONFLICT (pgt_id) DO UPDATE SET
+                         controller_version = EXCLUDED.controller_version,
+                         plan_identity = EXCLUDED.plan_identity,
+                         target_ms = EXCLUDED.target_ms,
+                         last_settled_refresh_id = EXCLUDED.last_settled_refresh_id,
+                         last_sample_ms = EXCLUDED.last_sample_ms,
+                         sample_count = EXCLUDED.sample_count,
+                         p50_freshness_ms = EXCLUDED.p50_freshness_ms,
+                         p95_freshness_ms = EXCLUDED.p95_freshness_ms,
+                         p99_freshness_ms = EXCLUDED.p99_freshness_ms,
+                         sla_status = EXCLUDED.sla_status,
+                         evidence_state = EXCLUDED.evidence_state,
+                         breach_streak = EXCLUDED.breach_streak,
+                         recovery_streak = EXCLUDED.recovery_streak,
+                         breach_started_at = EXCLUDED.breach_started_at,
+                         infeasibility_streak = EXCLUDED.infeasibility_streak,
+                         minimum_cost_ms = EXCLUDED.minimum_cost_ms,
+                         infeasibility_reason = EXCLUDED.infeasibility_reason,
+                         next_due_at = COALESCE(pgtrickle.pgt_freshness_controller_state.next_due_at,
+                                                EXCLUDED.next_due_at),
+                         last_input_snapshot = EXCLUDED.last_input_snapshot,
+                         last_decision_at = EXCLUDED.last_decision_at,
+                         updated_at = now()"
+                ),
+                &[pgt_id.into(), window_hours.into()],
+            )
+            .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
+        }
+        Ok(())
     }
 
     fn upsert_refresh_summary_for_refresh(refresh_id: i64) -> Result<(), PgTrickleError> {
@@ -3436,23 +4802,38 @@ impl RefreshRecord {
         was_full_fallback: bool,
         tick_watermark_lsn: Option<&str>,
     ) -> Result<i64, PgTrickleError> {
-        Self::settle_visibility_timestamps()?;
-        // Settlement runs before the new row is inserted, so refresh the
-        // bounded summary now to include any rows that became visible since
-        // the last refresh.
-        let _ = Self::update_freshness_state(pgt_id);
+        // Visibility settlement and bounded freshness-summary refreshes run in
+        // the periodic scheduler maintenance transaction so a long refresh
+        // never holds tuple locks on prior history or controller state rows.
         let source_commit_at = Self::source_commit_at(pgt_id, tick_watermark_lsn)?;
+        // Keep both catalog layouts static and all refresh values parameterized.
+        macro_rules! history_insert {
+            ($column:literal, $value:literal) => {
+                concat!(
+                    "INSERT INTO pgtrickle.pgt_refresh_history \
+                     (pgt_id, data_timestamp, start_time, action, status, \
+                      rows_inserted, rows_deleted, error_message, initiated_by, freshness_deadline, \
+                      delta_row_count, merge_strategy_used, was_full_fallback, tick_watermark_lsn, \
+                      source_commit_at, plan_identity",
+                    $column,
+                    ") VALUES ($1, $2, clock_timestamp(), $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13::pg_lsn, $14, \
+                       (SELECT defining_query_hash FROM pgtrickle.pgt_stream_tables WHERE pgt_id = $1)",
+                    $value,
+                    ") RETURNING refresh_id"
+                )
+            };
+        }
+        let sql = if history_has_contract_generation()? {
+            history_insert!(
+                ", contract_generation",
+                ", (SELECT contract_generation FROM pgtrickle.pgt_stream_tables WHERE pgt_id = $1)"
+            )
+        } else {
+            // 0.108.3 has no provenance column. Leave legacy rows unbound.
+            history_insert!("", "")
+        };
         let refresh_id = Spi::get_one_with_args::<i64>(
-            "INSERT INTO pgtrickle.pgt_refresh_history \
-             (pgt_id, data_timestamp, start_time, action, status, \
-              rows_inserted, rows_deleted, error_message, \
-              initiated_by, freshness_deadline, \
-              delta_row_count, merge_strategy_used, was_full_fallback, tick_watermark_lsn,
-              source_commit_at, plan_identity, contract_generation) \
-             VALUES ($1, $2, clock_timestamp(), $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13::pg_lsn, $14, \
-                     (SELECT defining_query_hash FROM pgtrickle.pgt_stream_tables WHERE pgt_id = $1), \
-                     (SELECT contract_generation FROM pgtrickle.pgt_stream_tables WHERE pgt_id = $1)) \
-             RETURNING refresh_id",
+            sql,
             &[
                 pgt_id.into(),
                 data_timestamp.into(),
@@ -3573,6 +4954,23 @@ impl RefreshRecord {
             ],
         )
         .map_err(|e: pgrx::spi::SpiError| PgTrickleError::SpiError(e.to_string()))?;
+
+        // Protected reinitialization may rebase the query or promote source snapshots.
+        if status == "COMPLETED"
+            && final_action == Some("REINITIALIZE")
+            && history_has_contract_generation()?
+        {
+            Spi::run_with_args(
+                "UPDATE pgtrickle.pgt_refresh_history h \
+                 SET contract_generation = st.contract_generation, \
+                     plan_identity = st.defining_query_hash \
+                 FROM pgtrickle.pgt_stream_tables st \
+                 WHERE h.refresh_id = $1 AND h.pgt_id = st.pgt_id \
+                   AND h.action = 'REINITIALIZE' AND h.status = 'COMPLETED'",
+                &[refresh_id.into()],
+            )
+            .map_err(|e: pgrx::spi::SpiError| PgTrickleError::SpiError(e.to_string()))?;
+        }
 
         Self::upsert_refresh_summary_for_refresh(refresh_id)?;
         let pgt_id = Spi::get_one_with_args::<i64>(
@@ -4313,6 +5711,70 @@ fn matching_job_generation(member_ids: &[i64], generations: &[i64], id: i64) -> 
         .filter(|generation| *generation >= 0)
 }
 
+/// Coordinator-only projection. Active jobs and already handled failures
+/// do not carry member arrays or outcome text across the SPI boundary.
+pub(crate) struct PolledJob {
+    pub status: JobStatus,
+    pub failure: Option<Box<PendingMemberFailure>>,
+}
+
+pub(crate) struct PendingMemberFailure {
+    pub outcome_detail: Option<String>,
+    member_pgt_ids: Vec<i64>,
+    member_recovery_generations: Vec<i64>,
+}
+
+impl PendingMemberFailure {
+    pub fn generation_for_member(&self, pgt_id: i64) -> Option<i64> {
+        matching_job_generation(
+            &self.member_pgt_ids,
+            &self.member_recovery_generations,
+            pgt_id,
+        )
+    }
+}
+
+impl PolledJob {
+    fn decode(row: &SpiHeapTupleData<'_>) -> Result<(i64, Self), PgTrickleError> {
+        let map_spi = |e: pgrx::spi::SpiError| PgTrickleError::SpiError(e.to_string());
+        let missing = |field| PgTrickleError::InternalError(format!("NULL job poll {field}"));
+        let id = row
+            .get::<i64>(1)
+            .map_err(map_spi)?
+            .ok_or_else(|| missing("id"))?;
+        let raw = row
+            .get::<String>(2)
+            .map_err(map_spi)?
+            .ok_or_else(|| missing("status"))?;
+        let status = JobStatus::from_str(&raw);
+        if status.as_str() != raw {
+            return Err(PgTrickleError::InternalError(format!(
+                "unknown status {raw} for job {id}"
+            )));
+        }
+        let needs_fence = row
+            .get::<bool>(3)
+            .map_err(map_spi)?
+            .ok_or_else(|| missing("failure flag"))?;
+        let failure = if needs_fence {
+            Some(Box::new(PendingMemberFailure {
+                outcome_detail: row.get::<String>(4).map_err(map_spi)?,
+                member_pgt_ids: row
+                    .get::<Vec<i64>>(5)
+                    .map_err(map_spi)?
+                    .ok_or_else(|| missing("members"))?,
+                member_recovery_generations: row
+                    .get::<Vec<i64>>(6)
+                    .map_err(map_spi)?
+                    .ok_or_else(|| missing("generations"))?,
+            }))
+        } else {
+            None
+        };
+        Ok((id, Self { status, failure }))
+    }
+}
+
 impl SchedulerJob {
     pub fn generation_for_member(&self, pgt_id: i64) -> Option<i64> {
         matching_job_generation(
@@ -4320,6 +5782,27 @@ impl SchedulerJob {
             &self.member_recovery_generations,
             pgt_id,
         )
+    }
+
+    /// Read a whole dispatch tick before exposing any outcomes. Missing IDs
+    /// are absent only on a successful read. A decode error drops the batch.
+    pub(crate) fn poll_by_ids(
+        ids: Vec<i64>,
+    ) -> Result<std::collections::HashMap<i64, PolledJob>, PgTrickleError> {
+        let mut jobs = std::collections::HashMap::with_capacity(ids.len());
+        if ids.is_empty() {
+            return Ok(jobs);
+        }
+        Spi::connect(|client| {
+            let rows = client
+                .select(include_str!("scheduler/poll_jobs.sql"), None, &[ids.into()])
+                .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
+            for row in rows {
+                let (id, job) = PolledJob::decode(&row)?;
+                jobs.insert(id, job);
+            }
+            Ok(jobs)
+        })
     }
 
     /// Enqueue a new job in QUEUED status. Returns the assigned `job_id`.
@@ -4783,7 +6266,7 @@ pub fn find_group_containing_member(
 }
 
 #[cfg(test)]
-mod tests {
+mod unit_tests {
     use super::*;
 
     // ── CdcMode tests ──────────────────────────────────────────────────
@@ -4924,7 +6407,7 @@ mod tests {
     fn test_frontier_serialization_roundtrip() {
         let mut frontier = crate::version::Frontier::default();
         // Ensure a non-empty frontier survives a JSON roundtrip.
-        frontier.set_source(
+        frontier.set_base_source(
             12345u32,
             "A/1".to_string(),
             "2024-01-01T00:00:00Z".to_string(),
@@ -4936,8 +6419,8 @@ mod tests {
             serde_json::from_value(json).expect("frontier deserialization must not fail");
 
         assert_eq!(
-            frontier.get_lsn(12345u32),
-            round.get_lsn(12345u32),
+            frontier.get_base_lsn(12345u32),
+            round.get_base_lsn(12345u32),
             "LSN must survive JSON roundtrip"
         );
     }
@@ -4953,7 +6436,7 @@ mod tests {
     #[test]
     fn test_frontier_with_entry_is_not_empty() {
         let mut f = crate::version::Frontier::default();
-        f.set_source(99u32, "0/1".to_string(), "2024-01-01T00:00:00Z".to_string());
+        f.set_base_source(99u32, "0/1".to_string(), "2024-01-01T00:00:00Z".to_string());
         assert!(
             !f.is_empty(),
             "Frontier with source entry must not be empty"
@@ -5009,7 +6492,7 @@ mod recovery_generation_unit_tests {
 
 #[cfg(feature = "pg_test")]
 #[pgrx::pg_schema]
-mod pg_tests {
+mod tests {
     use super::*;
 
     #[pg_test]
@@ -5087,9 +6570,247 @@ mod pg_tests {
             job.generation_for_member(pgt_id),
             Some(resumed_generation + 1)
         );
+        let queued = SchedulerJob::poll_by_ids(vec![job_id, -1]).expect("poll queued job");
+        assert_eq!(queued.len(), 1);
+        assert_eq!(queued[&job_id].status, JobStatus::Queued);
+        assert!(queued[&job_id].failure.is_none());
+        SchedulerJob::complete_typed(
+            job_id,
+            JobStatus::PermanentFailed,
+            Some("failed"),
+            Some(false),
+            None,
+            None,
+        )
+        .expect("fail job");
+        let failed = SchedulerJob::poll_by_ids(vec![job_id]).expect("poll failed job");
+        let failure = failed[&job_id].failure.as_ref().expect("recovery fence");
+        assert_eq!(failure.outcome_detail.as_deref(), Some("failed"));
+        assert_eq!(
+            failure.generation_for_member(pgt_id),
+            job.generation_for_member(pgt_id)
+        );
         assert!(
             !StreamTableMeta::set_error_state_if_generation(pgt_id, "stale", resumed_generation)
                 .expect("previous generation still fenced")
+        );
+    }
+}
+
+#[cfg(test)]
+mod descendant_topology_unit_tests {
+    use super::*;
+
+    #[test]
+    fn test_diff_descendant_oids_detects_removals_and_additions() {
+        assert_eq!(
+            diff_descendant_oids(&[10, 20], &[20, 30]),
+            (vec![10], vec![30])
+        );
+        assert_eq!(diff_descendant_oids(&[10, 20], &[10, 20]), (vec![], vec![]));
+        assert_eq!(diff_descendant_oids(&[], &[100]), (vec![], vec![100]));
+    }
+
+    #[test]
+    fn test_source_kind_requires_consistent_relation_and_timescale_identity() {
+        assert_eq!(source_kind_from_relkind(Some("r"), false), SourceKind::Heap);
+        assert_eq!(
+            source_kind_from_relkind(Some("r"), true),
+            SourceKind::TimescaleHypertable
+        );
+        assert_eq!(
+            source_kind_from_relkind(Some("p"), false),
+            SourceKind::NativePartitioned
+        );
+        assert_eq!(
+            source_kind_from_relkind(Some("p"), true),
+            SourceKind::Unknown
+        );
+        assert_eq!(source_kind_from_relkind(None, false), SourceKind::Unknown);
+    }
+
+    #[test]
+    fn test_classify_descendant_topology_policy() {
+        let heap = SourceKind::Heap;
+        let native = SourceKind::NativePartitioned;
+        let hypertable = SourceKind::TimescaleHypertable;
+
+        assert_eq!(
+            classify_descendant_topology(heap, heap, vec![], &[], false, true, false),
+            DescendantTopologyStatus::Unchanged
+        );
+        assert_eq!(
+            classify_descendant_topology(heap, heap, vec![], &[], false, false, true),
+            DescendantTopologyStatus::Invalidated {
+                removed_oids: vec![],
+                needs_cdc_rebuild: true,
+            }
+        );
+
+        // An addition is safe only when row-level CDC accounts for its complete contents.
+        assert_eq!(
+            classify_descendant_topology(hypertable, hypertable, vec![], &[2], false, true, false),
+            DescendantTopologyStatus::ChunkAdditionsOnly {
+                added_oids: vec![2]
+            }
+        );
+        assert_eq!(
+            classify_descendant_topology(hypertable, hypertable, vec![], &[2], false, false, false),
+            DescendantTopologyStatus::Invalidated {
+                removed_oids: vec![],
+                needs_cdc_rebuild: false,
+            }
+        );
+        assert_eq!(
+            classify_descendant_topology(heap, heap, vec![], &[2], false, true, false),
+            DescendantTopologyStatus::Invalidated {
+                removed_oids: vec![],
+                needs_cdc_rebuild: false,
+            }
+        );
+
+        // Removal invalidates the consumer, but does not require rebuilding healthy capture.
+        assert_eq!(
+            classify_descendant_topology(hypertable, hypertable, vec![1], &[], false, true, false),
+            DescendantTopologyStatus::Invalidated {
+                removed_oids: vec![1],
+                needs_cdc_rebuild: false,
+            }
+        );
+
+        // Concurrent creation + removal between refreshes invalidates
+        assert_eq!(
+            classify_descendant_topology(hypertable, hypertable, vec![1], &[3], false, true, false),
+            DescendantTopologyStatus::Invalidated {
+                removed_oids: vec![1],
+                needs_cdc_rebuild: false,
+            }
+        );
+
+        assert_eq!(
+            classify_descendant_topology(hypertable, hypertable, vec![1], &[], false, true, true),
+            DescendantTopologyStatus::Invalidated {
+                removed_oids: vec![1],
+                needs_cdc_rebuild: true,
+            }
+        );
+        assert_eq!(
+            classify_descendant_topology(hypertable, hypertable, vec![], &[], true, true, false),
+            DescendantTopologyStatus::Invalidated {
+                removed_oids: vec![],
+                needs_cdc_rebuild: false,
+            }
+        );
+
+        // Heap-to-hypertable conversion invalidates, but only unhealthy capture
+        // requires a rebuild; healthy capture must not append another shared
+        // discontinuity barrier for each consumer.
+        assert_eq!(
+            classify_descendant_topology(heap, hypertable, vec![], &[1], false, true, false),
+            DescendantTopologyStatus::Invalidated {
+                removed_oids: vec![],
+                needs_cdc_rebuild: false,
+            }
+        );
+        assert_eq!(
+            classify_descendant_topology(heap, hypertable, vec![], &[1], false, true, true),
+            DescendantTopologyStatus::Invalidated {
+                removed_oids: vec![],
+                needs_cdc_rebuild: true,
+            }
+        );
+
+        // Declarative partition attachment still invalidates identically
+        assert_eq!(
+            classify_descendant_topology(native, native, vec![], &[2], true, true, false),
+            DescendantTopologyStatus::Invalidated {
+                removed_oids: vec![],
+                needs_cdc_rebuild: false,
+            }
+        );
+
+        // Compression is stripped from logical metadata before this decision.
+        assert_eq!(
+            classify_descendant_topology(hypertable, hypertable, vec![], &[], false, true, false),
+            DescendantTopologyStatus::Unchanged
+        );
+        assert_eq!(
+            classify_descendant_topology(
+                SourceKind::Unknown,
+                hypertable,
+                vec![],
+                &[],
+                false,
+                true,
+                false
+            ),
+            DescendantTopologyStatus::Invalidated {
+                removed_oids: vec![],
+                needs_cdc_rebuild: true,
+            }
+        );
+        assert_eq!(
+            classify_descendant_topology(
+                hypertable,
+                SourceKind::Unknown,
+                vec![],
+                &[],
+                false,
+                true,
+                false
+            ),
+            DescendantTopologyStatus::Invalidated {
+                removed_oids: vec![],
+                needs_cdc_rebuild: true,
+            }
+        );
+    }
+
+    #[test]
+    fn test_descendant_storage_identity_distinguishes_truncate_from_compression() {
+        let saved = serde_json::json!([
+            {"oid": 42, "is_compressed": false, "storage_identity": 100}
+        ]);
+        let truncated = serde_json::json!([
+            {"oid": 42, "is_compressed": false, "storage_identity": 101}
+        ]);
+        assert!(
+            descendant_metadata_changed(
+                &saved,
+                &truncated,
+                SourceKind::TimescaleHypertable,
+                &[],
+                &[],
+            )
+            .unwrap()
+        );
+
+        let compressed = serde_json::json!([
+            {"oid": 42, "is_compressed": true, "storage_identity": 100}
+        ]);
+        assert!(
+            !descendant_metadata_changed(
+                &saved,
+                &compressed,
+                SourceKind::TimescaleHypertable,
+                &[],
+                &[],
+            )
+            .unwrap()
+        );
+
+        let truncated_then_compressed = serde_json::json!([
+            {"oid": 42, "is_compressed": true, "storage_identity": 102}
+        ]);
+        assert!(
+            descendant_metadata_changed(
+                &saved,
+                &truncated_then_compressed,
+                SourceKind::TimescaleHypertable,
+                &[],
+                &[],
+            )
+            .unwrap()
         );
     }
 }

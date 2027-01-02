@@ -1136,25 +1136,18 @@ pub fn maybe_adjust_tier_for_sla(meta: &StreamTableMeta) {
                     2 => RefreshTier::Cold,
                     _ => RefreshTier::Frozen,
                 };
-                Spi::connect_mut(|client| {
-                    let _ = client.update(
-                        "UPDATE pgtrickle.pgt_stream_tables \
-                         SET refresh_tier = $1, updated_at = now() \
-                         WHERE pgt_id = $2",
-                        None,
-                        &[new_tier.as_str().into(), meta.pgt_id.into()],
+                if try_update_stream_table_tier(meta.pgt_id, new_tier.as_str()) {
+                    #[cfg(not(test))]
+                    pgrx::info!(
+                        "pg_trickle: SLA-2 tier upgrade for '{}': {} → {} \
+                         (after {} consecutive pressure signals)",
+                        meta.pgt_name,
+                        current_tier.as_str(),
+                        new_tier.as_str(),
+                        state.upgrade_pressure,
                     );
-                });
-                #[cfg(not(test))]
-                pgrx::info!(
-                    "pg_trickle: SLA-2 tier upgrade for '{}': {} → {} \
-                     (after {} consecutive pressure signals)",
-                    meta.pgt_name,
-                    current_tier.as_str(),
-                    new_tier.as_str(),
-                    state.upgrade_pressure,
-                );
-                state.upgrade_pressure = 0;
+                    state.upgrade_pressure = 0;
+                }
             }
         } else {
             // Downgrade pressure: ideal tier is colder than current.
@@ -1170,28 +1163,42 @@ pub fn maybe_adjust_tier_for_sla(meta: &StreamTableMeta) {
                     2 => RefreshTier::Cold,
                     _ => RefreshTier::Frozen,
                 };
-                Spi::connect_mut(|client| {
-                    let _ = client.update(
-                        "UPDATE pgtrickle.pgt_stream_tables \
-                         SET refresh_tier = $1, updated_at = now() \
-                         WHERE pgt_id = $2",
-                        None,
-                        &[new_tier.as_str().into(), meta.pgt_id.into()],
+                if try_update_stream_table_tier(meta.pgt_id, new_tier.as_str()) {
+                    #[cfg(not(test))]
+                    pgrx::info!(
+                        "pg_trickle: SLA-2 tier downgrade for '{}': {} → {} \
+                         (after {} consecutive pressure signals)",
+                        meta.pgt_name,
+                        current_tier.as_str(),
+                        new_tier.as_str(),
+                        state.downgrade_pressure,
                     );
-                });
-                #[cfg(not(test))]
-                pgrx::info!(
-                    "pg_trickle: SLA-2 tier downgrade for '{}': {} → {} \
-                     (after {} consecutive pressure signals)",
-                    meta.pgt_name,
-                    current_tier.as_str(),
-                    new_tier.as_str(),
-                    state.downgrade_pressure,
-                );
-                state.downgrade_pressure = 0;
+                    state.downgrade_pressure = 0;
+                }
             }
         }
     });
+}
+
+/// Update `refresh_tier` only when the catalog row is not locked by an active refresh.
+fn try_update_stream_table_tier(pgt_id: i64, new_tier: &str) -> bool {
+    Spi::connect_mut(|client| {
+        client
+            .update(
+                "UPDATE pgtrickle.pgt_stream_tables \
+                 SET refresh_tier = $1, updated_at = now() \
+                 WHERE pgt_id = ( \
+                     SELECT pgt_id \
+                     FROM pgtrickle.pgt_stream_tables \
+                     WHERE pgt_id = $2 \
+                     FOR UPDATE SKIP LOCKED \
+                 )",
+                None,
+                &[new_tier.into(), pgt_id.into()],
+            )
+            .map(|tuptable| !tuptable.is_empty())
+            .unwrap_or(false)
+    })
 }
 
 // ── Helpers ──────────────────────────────────────────────────────────────

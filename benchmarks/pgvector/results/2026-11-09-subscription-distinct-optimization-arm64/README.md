@@ -36,23 +36,23 @@ Mean refresh milliseconds over two calls:
 
 For 1,000 subscriptions, each unanalyzed refresh returned 10,020,000 stream
 sequential tuples before and 30,000 after. The analyzed after case returned
-20,000; sequential counters alone omit other access paths. The [after plans](final-plans.json)
+20,000; sequential counters alone omit other access paths. The [after plans](../../../EVIDENCE_ARCHIVE.md)
 include one shared binary comparison and a predicate reading compacted rows.
-The [full measurements](final.json) and [test log](final-test.log) retain
+The [full measurements](../../../EVIDENCE_ARCHIVE.md) and [test log](../../../EVIDENCE_ARCHIVE.md) retain
 per-call refresh, commit and listener-drain observations. The full nested log
 remains local with SHA-256
 `5839887b6d42de5e73234c6996ecaae7c3bcb343389666b3cd7466a47d090c7f`;
 [extract_final_plans.py](extract_final_plans.py) extracts the representative
 plans.
 
-An additional [100,000-row run](final2-100k.json) used 384 dimensions and up
+An additional [100,000-row run](../../../EVIDENCE_ARCHIVE.md) used 384 dimensions and up
 to 100 distinct pivots with the same forced-trigger and instrumentation
 settings. At 100 subscriptions, the earlier
-[mixed-pivot run](../2026-11-09-candidate-subscription-arm64/mixed-pivots.json)
+[mixed-pivot run](../../../EVIDENCE_ARCHIVE.md)
 averaged 24.65 s unanalyzed and 32.33 s analyzed; the new run averaged 2.70 s
 and 2.57 s respectively. Unanalyzed sequential stream tuple returns fell from
 10,200,000 to 300,000 per refresh. The earlier run overlapped an image build,
-so this is not a controlled speedup estimate. The new [test log](final2-100k-test.log)
+so this is not a controlled speedup estimate. The new [test log](../../../EVIDENCE_ARCHIVE.md)
 contains all samples and listener checks; its full nested log remains local
 with SHA-256 `7373266df8260d1bb840455a7c1e83d8b16949702bd867bc546db557a3e494f4`.
 
@@ -63,8 +63,8 @@ nearby pivots and one-row changes; broad rewrites, other dimensions and final
 candidate qualification remain necessary.
 
 The complete distance-subscription E2E selection passed 21 tests with one
-larger test ignored on both [pgvector 0.8.1](final-suite-081.log) and
-[0.8.7](final-suite-087.log). Coverage includes an unrelated row modified by
+larger test ignored on both [pgvector 0.8.1](../../../EVIDENCE_ARCHIVE.md) and
+[0.8.7](../../../EVIDENCE_ARCHIVE.md). Coverage includes an unrelated row modified by
 a user trigger, duplicate and distinct predicates, NULL and row-identity
 transitions, FULL refresh, typed vectors, a non-superuser stream owner, and
 fallback when scratch-table preparation is blocked. A new concurrent-writer

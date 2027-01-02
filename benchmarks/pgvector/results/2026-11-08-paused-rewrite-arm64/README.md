@@ -14,7 +14,7 @@ groups. For each round, it refreshed a group-rescan, an algebraic, and a FULL
 stream for each group shape, checked the actual strategy, and compared all
 affected groups with native AVG using `1e-5 + 1e-6 * |AVG|` tolerance. The
 scheduler was paused for each benchmark stream. All 120 refresh observations
-and assertions passed. The [raw report](384.json) includes the measurements,
+and assertions passed. The [raw report](../../../EVIDENCE_ARCHIVE.md) includes the measurements,
 plans and version information.
 
 This was one run without controlled host load or explicit warmup. The timings

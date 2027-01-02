@@ -507,7 +507,8 @@ fn replacement_query_changed(
 ///
 /// Missing stream tables are created, not replaced. A true result predicts the
 /// shadow-rebuild path, not that all lifecycle constraints will permit the ALTER.
-#[pg_extern(schema = "pgtrickle", security_definer)]
+// Keep the wrapper for the deferred migration without exporting a SQL API.
+#[pg_extern(schema = "pgtrickle", security_definer, sql = false)]
 #[search_path(pgtrickle, pg_catalog, pg_temp)]
 fn would_replace_stream_table_storage(name: &str, query: &str) -> bool {
     match would_replace_stream_table_storage_impl(name, query) {

@@ -22,6 +22,7 @@ pub mod columns;
 pub mod conflict;
 pub mod delete;
 pub mod insert;
+mod saturation;
 pub mod update;
 
 // Re-export sub-module items into merge namespace so callers don't need
@@ -69,7 +70,8 @@ fn is_independent_union_all(tree: &dvm::parser::OpTree) -> bool {
 }
 
 pub fn execute_full_refresh(st: &StreamTableMeta) -> Result<(i64, i64), PgTrickleError> {
-    if crate::refresh::should_defer_full_fallback_to_shadow()
+    if !crate::config::shadow_full_execution_contained()
+        && crate::refresh::should_defer_full_fallback_to_shadow()
         && crate::refresh::current_graph_refresh_id().is_none()
         && !st.needs_reinit
     {
@@ -111,7 +113,14 @@ pub fn execute_full_refresh(st: &StreamTableMeta) -> Result<(i64, i64), PgTrickl
 pub(crate) fn execute_full_refresh_target(
     st: &StreamTableMeta,
 ) -> Result<(i64, i64), PgTrickleError> {
-    if crate::config::pg_trickle_full_refresh_strategy()
+    if crate::config::shadow_full_execution_contained() {
+        crate::refresh::shadow_eligibility::check_shadow_containment_for_full_refresh(
+            st,
+            &st.pgt_schema,
+            &st.pgt_name,
+            false,
+        )?;
+    } else if crate::config::pg_trickle_full_refresh_strategy()
         == crate::config::FullRefreshStrategy::ShadowRequired
         && st.is_populated
         && !st.needs_reinit
@@ -196,6 +205,8 @@ pub(crate) fn execute_full_refresh_target(
         let schema = &st.pgt_schema;
         let name = &st.pgt_name;
         let query = &st.defining_query;
+
+        crate::api::helpers::validate_stored_aggregate_admission(st)?;
 
         // The scheduler and graph paths must repair the same legacy storage
         // contract as manual reinitialization before any FULL materialization.
@@ -594,22 +605,26 @@ fn live_sources_at_refresh_cut(
         .collect::<Vec<_>>();
     crate::cdc::lock_source_relations(&oids)?;
     let schema = crate::config::pg_trickle_change_buffer_schema();
+    let upstream_ids = st.upstream_ids(dependencies)?;
     for dep in producers {
         let (buffer, key) = if dep.source_type == "STREAM_TABLE" {
-            let id = StreamTableMeta::pgt_id_for_relid(dep.source_relid).ok_or_else(|| {
-                PgTrickleError::InternalError("missing upstream stream table".into())
-            })?;
+            let id = upstream_ids
+                .get(&dep.source_relid.to_u32())
+                .copied()
+                .ok_or_else(|| {
+                    PgTrickleError::InternalError("missing upstream stream table".into())
+                })?;
             (
                 crate::sql_builder::qualified(&schema, &format!("changes_pgt_{id}")),
-                format!("pgt_{id}"),
+                crate::version::FrontierSourceKey::StreamTable(id),
             )
         } else {
             (
                 crate::cdc::buffer_qualified_name_for_oid(&schema, dep.source_relid),
-                dep.source_relid.to_u32().to_string(),
+                crate::version::FrontierSourceKey::BaseRelation(dep.source_relid.to_u32()),
             )
         };
-        let Some(position) = frontier.sources.get(&key) else {
+        let Some(position) = frontier.source(key) else {
             return Ok(false);
         };
         // nosemgrep: rust.spi.get_one_with_args.dynamic-format -- quoted catalog-controlled CDC buffer.
@@ -651,6 +666,56 @@ fn source_boundary_fallback(
         ),
     )?;
     execute_full_refresh(st)
+}
+
+// A pre-v5 template could use a projected count as GROUP_KEY if its alias
+// matched a source key. Upgrading the binary leaves those physical IDs intact.
+fn has_legacy_group_identity(
+    st: &StreamTableMeta,
+    query: &str,
+    tree: &dvm::parser::OpTree,
+) -> Result<bool, PgTrickleError> {
+    use dvm::parser::OpTree;
+    let mut node = tree;
+    while let OpTree::Project { child, .. }
+    | OpTree::Filter { child, .. }
+    | OpTree::Subquery { child, .. } = node
+    {
+        node = child;
+    }
+    let OpTree::Aggregate {
+        group_by,
+        aggregates,
+        ..
+    } = node
+    else {
+        return Ok(false);
+    };
+    if !group_by.iter().any(|key| {
+        let name = key.output_name();
+        aggregates.iter().any(|agg| agg.alias == name)
+    }) {
+        return Ok(false);
+    }
+    with_stream_owner(st, || {
+        let identity = dvm::row_id_expr_for_tree(query, Some(tree));
+        if !identity.starts_with("pgtrickle.encode_row_id_v3('GROUP_KEY',") {
+            return Ok(false);
+        }
+        let sql = format!(
+            "SELECT EXISTS (SELECT FROM {}.{} sub WHERE sub.__pgt_row_id IS DISTINCT FROM {identity})",
+            dvm::diff::quote_ident(&st.pgt_schema),
+            dvm::diff::quote_ident(&st.pgt_name),
+        );
+        Spi::get_one::<bool>(&sql)
+            .map(|mismatch| mismatch.unwrap_or(true))
+            .map_err(|e| {
+                PgTrickleError::SpiError(format!(
+                    "checking group identities for {}.{}: {e}",
+                    st.pgt_schema, st.pgt_name
+                ))
+            })
+    })
 }
 
 fn validate_differential_refresh_inputs(
@@ -830,6 +895,7 @@ fn parse_and_enforce_distinct_aggregate_bounds(
     prev_frontier: &Frontier,
     new_frontier: &Frontier,
     dependencies: &[StDependency],
+    upstream_ids: &std::collections::HashMap<u32, i64>,
 ) -> Result<
     (
         dvm::ParseResult,
@@ -848,11 +914,12 @@ fn parse_and_enforce_distinct_aggregate_bounds(
         return Ok((result, None));
     }
 
-    let mut stage = crate::refresh::delta_stage::DeltaStage::prepare(
+    let mut stage = crate::refresh::delta_stage::DeltaStage::prepare_with_ids(
         st,
         dependencies,
         prev_frontier,
         new_frontier,
+        upstream_ids,
     )?;
     let required_oids: std::collections::HashSet<u32> =
         checks.iter().map(|check| check.source_oid).collect();
@@ -1172,16 +1239,37 @@ pub fn execute_differential_refresh_with_tuning(
     })
 }
 
+/// Whether a change buffer changed enough since its last ANALYZE to repeat it.
+/// Sampling a buffer that retains many wide rows, or the pages of consumed ones,
+/// can otherwise cost more than a small refresh. Ten percent matches PostgreSQL's
+/// autoanalyze scale factor. A column-list ANALYZE does not reset the modification
+/// counter, so compare the row estimates, which it does reset.
+fn buffer_statistics_are_stale(table: &str) -> Result<bool, PgTrickleError> {
+    Spi::get_one_with_args::<bool>(
+        "SELECT (SELECT c.reltuples <= 0 \
+                     OR abs(pg_catalog.pg_stat_get_live_tuples(c.oid) - c.reltuples) \
+                        > 0.1 * GREATEST(c.reltuples, c.relpages) \
+                 FROM pg_catalog.pg_class c WHERE c.oid = pg_catalog.to_regclass($1))",
+        &[table.into()],
+    )
+    .map(|stale| stale.unwrap_or(true))
+    .map_err(|e| PgTrickleError::SpiError(e.to_string()))
+}
+
 fn execute_differential_refresh_inner(
     st: &StreamTableMeta,
     prev_frontier: &Frontier,
     new_frontier: &Frontier,
     tuning: &crate::catalog::RefreshRuntimeTuning,
 ) -> Result<(i64, i64), PgTrickleError> {
+    set_last_temp_blks_written(-1);
     crate::dvm::retention::ensure_retention_capture(st.pgt_id)?;
     crate::refresh::clear_last_cost_evidence();
     crate::refresh::set_last_ann_churn_operations(None);
     set_effective_mode("DIFFERENTIAL");
+    // Decide once per refresh, before entering the stream owner's context.
+    // Keep timing evidence for strategy selection even with INFO output off.
+    let log_profile = crate::config::pg_trickle_log_refresh_profile();
     validate_differential_refresh_inputs(st, prev_frontier)?;
     crate::api::clear_distance_snapshot();
 
@@ -1477,28 +1565,18 @@ fn execute_differential_refresh_inner(
     // compare the physical shared buffer (including another consumer's
     // retained history) to this stream's storage cardinality.
 
-    // C-1: Drain any deferred cleanups from the previous refresh cycle.
-    // This runs before the decision query so stale rows are removed
-    // before we check for new changes.
-    drain_pending_cleanups();
-
-    // C-1b: Frontier-based cleanup — always runs regardless of thread-local
-    // state.  The deferred cleanup (above) relies on PENDING_CLEANUP in
-    // thread-local storage, which is lost when a connection pool dispatches
-    // successive refresh calls to different PostgreSQL backend processes.
-    // This additional pass uses the catalog frontier (persisted in
-    // pgt_stream_tables.frontier) to compute the safe cleanup threshold,
-    // ensuring stale change buffer rows are removed even when the
-    // thread-local queue is empty.
-    cleanup_change_buffers_by_frontier(&change_schema, &catalog_source_oids);
+    // Combine queued work with the unconditional catalog fallback before
+    // the decision query. Pooled backends may have no local queue.
+    drain_pending_cleanups(&change_schema, &catalog_source_oids);
 
     // C-1c: ST buffer cleanup — delete consumed rows from upstream ST
     // change buffers (changes_pgt_{id}) using frontier thresholds.
-    let st_source_pgt_ids: Vec<i64> = StDependency::get_for_st(st.pgt_id)
-        .unwrap_or_default()
+    let upstream_ids = st.upstream_ids(&dependencies)?;
+    // Retain catalog order for cleanup and frontier checks, independent of hash order.
+    let st_source_pgt_ids: Vec<i64> = dependencies
         .iter()
         .filter(|dep| dep.source_type == "STREAM_TABLE")
-        .filter_map(|dep| crate::catalog::StreamTableMeta::pgt_id_for_relid(dep.source_relid))
+        .filter_map(|dep| upstream_ids.get(&dep.source_relid.to_u32()).copied())
         .collect();
     // Graph V1 members publish at one shared bound.  A downstream member may
     // still carry a frontier from the previous pass while an upstream member
@@ -1513,8 +1591,8 @@ fn execute_differential_refresh_inner(
     // This reduces delta scan overhead by eliminating net-zero changes
     // (INSERT→DELETE pairs) and collapsing multi-change groups.
     for &oid in &catalog_source_oids {
-        let prev_lsn = prev_frontier.get_lsn(oid);
-        let new_lsn = new_frontier.get_lsn(oid);
+        let prev_lsn = prev_frontier.get_base_lsn(oid);
+        let new_lsn = new_frontier.get_base_lsn(oid);
         match crate::cdc::compact_change_buffer(&change_schema, oid, &prev_lsn, &new_lsn) {
             Ok(crate::cdc::CompactionResult::Contended) => {
                 // COR-4: Lock was held by concurrent refresh — already counted in shmem.
@@ -1545,17 +1623,9 @@ fn execute_differential_refresh_inner(
         if !crate::cdc::has_st_change_buffer(upstream_pgt_id, &change_schema) {
             continue;
         }
-        let key = format!("pgt_{upstream_pgt_id}");
-        let prev_lsn = prev_frontier
-            .sources
-            .get(&key)
-            .map(|sv| sv.lsn.clone())
-            .unwrap_or_else(|| "0/0".to_string());
-        let new_lsn = new_frontier
-            .sources
-            .get(&key)
-            .map(|sv| sv.lsn.clone())
-            .unwrap_or_else(|| "0/0".to_string());
+        let frontier_key = crate::version::FrontierSourceKey::StreamTable(upstream_pgt_id);
+        let prev_lsn = prev_frontier.get_lsn(frontier_key);
+        let new_lsn = new_frontier.get_lsn(frontier_key);
         if let Err(e) = crate::cdc::compact_st_change_buffer(
             &change_schema,
             upstream_pgt_id,
@@ -1583,8 +1653,8 @@ fn execute_differential_refresh_inner(
     } else if catalog_source_oids.len() == 1 {
         // Single source — simple EXISTS, no UNION ALL overhead
         let oid = catalog_source_oids[0];
-        let prev_lsn = prev_frontier.get_lsn(oid);
-        let new_lsn = new_frontier.get_lsn(oid);
+        let prev_lsn = prev_frontier.get_base_lsn(oid);
+        let new_lsn = new_frontier.get_base_lsn(oid);
         let buf_name = crate::cdc::buffer_base_name_for_oid(pg_sys::Oid::from(oid));
         Spi::get_one::<bool>(&format!(
             "SELECT EXISTS(\
@@ -1601,8 +1671,8 @@ fn execute_differential_refresh_inner(
         let union_parts: Vec<String> = catalog_source_oids
             .iter()
             .map(|oid| {
-                let prev_lsn = prev_frontier.get_lsn(*oid);
-                let new_lsn = new_frontier.get_lsn(*oid);
+                let prev_lsn = prev_frontier.get_base_lsn(*oid);
+                let new_lsn = new_frontier.get_base_lsn(*oid);
                 let buf_name = crate::cdc::buffer_base_name_for_oid(pg_sys::Oid::from(*oid));
                 format!(
                     "SELECT 1 FROM \"{change_schema}\".{buf_name} \
@@ -1625,17 +1695,9 @@ fn execute_differential_refresh_inner(
             if !crate::cdc::has_st_change_buffer(pgt_id, &change_schema) {
                 return false;
             }
-            let key = format!("pgt_{pgt_id}");
-            let prev_lsn = prev_frontier
-                .sources
-                .get(&key)
-                .map(|sv| sv.lsn.clone())
-                .unwrap_or_else(|| "0/0".to_string());
-            let new_lsn = new_frontier
-                .sources
-                .get(&key)
-                .map(|sv| sv.lsn.clone())
-                .unwrap_or_else(|| "0/0".to_string());
+            let frontier_key = crate::version::FrontierSourceKey::StreamTable(pgt_id);
+            let prev_lsn = prev_frontier.get_lsn(frontier_key);
+            let new_lsn = new_frontier.get_lsn(frontier_key);
             Spi::get_one::<bool>(&format!(
                 "SELECT EXISTS(\
                    SELECT 1 FROM \"{change_schema}\".changes_pgt_{pgt_id} \
@@ -1657,8 +1719,13 @@ fn execute_differential_refresh_inner(
     if !any_changes && !any_st_changes {
         if crate::refresh::current_graph_sources_locked()
             && st.st_partition_key.is_none()
-            && dvm::query_has_join(&effective_defining_query).unwrap_or(true)
-            && !dvm::query_has_recursive_cte(&effective_defining_query).unwrap_or(false)
+            && with_stream_owner(st, || {
+                Ok(
+                    dvm::query_has_join(&effective_defining_query).unwrap_or(true)
+                        && !dvm::query_has_recursive_cte(&effective_defining_query)
+                            .unwrap_or(false),
+                )
+            })?
             && !has_user_triggers
         {
             crate::api::prepare_distance_snapshot(st);
@@ -1668,13 +1735,15 @@ fn execute_differential_refresh_inner(
                 name.replace('"', "\"\""),
             );
             let reconciled = with_stream_owner(st, || {
-                super::phd1::cleanup_cross_cycle_phantoms(
-                    st,
-                    &quoted_table,
-                    &effective_defining_query,
-                )
+                super::phd1::reconcile_join(st, &quoted_table, &effective_defining_query)
             })?;
             crate::refresh::drop_owner_temp_table(st, &format!("__pgt_recon_{}", st.pgt_id));
+            // Preserve the graph action and record what the owner actually verified.
+            // Both baseline readers still require matching plan identity and generation.
+            if matches!(reconciled, super::phd1::JoinReconciliation::Verified) {
+                crate::refresh::set_merge_strategy("graph_join_verified");
+            }
+            let reconciled = reconciled.affected_rows();
             if reconciled > 0 {
                 crate::refresh::set_last_ann_churn_operations(Some(reconciled));
                 pgrx::debug1!(
@@ -1715,7 +1784,7 @@ fn execute_differential_refresh_inner(
     }
 
     let needs_nested_projection_fallback = with_stream_owner(st, || {
-        dvm::query_needs_nested_projection_full_fallback(&st.defining_query)
+        dvm::query_needs_nested_projection_full_fallback(&effective_defining_query)
     })?;
     if needs_nested_projection_fallback {
         crate::refresh::ensure_full_policy(st, "nested computed projection safety fallback")?;
@@ -1759,7 +1828,15 @@ fn execute_differential_refresh_inner(
         prev_frontier,
         new_frontier,
         &dependencies,
+        &upstream_ids,
     )?;
+    if has_legacy_group_identity(st, &effective_defining_query, &parsed_query.tree)? {
+        return source_boundary_fallback(
+            st,
+            &dependencies,
+            "stored row identity does not match the grouping key after an aggregate alias collision",
+        );
+    }
     // Reuse the owner-resolved shape within this refresh; never cache it across DDL.
     let query_has_join = crate::dvm::operators::join_common::tree_contains_join(&parsed_query.tree);
     let has_distance_subscriptions = crate::api::has_distance_subscriptions(st);
@@ -1781,8 +1858,8 @@ fn execute_differential_refresh_inner(
     let mut is_append_only = st.is_append_only;
     if is_append_only {
         let has_non_insert = catalog_source_oids.iter().any(|oid| {
-            let prev_lsn = prev_frontier.get_lsn(*oid);
-            let new_lsn = new_frontier.get_lsn(*oid);
+            let prev_lsn = prev_frontier.get_base_lsn(*oid);
+            let new_lsn = new_frontier.get_base_lsn(*oid);
             let buf_name = crate::cdc::buffer_base_name_for_oid(pg_sys::Oid::from(*oid));
             match Spi::get_one::<bool>(&format!(
                 "SELECT EXISTS(\
@@ -1814,17 +1891,9 @@ fn execute_differential_refresh_inner(
             if !crate::cdc::has_st_change_buffer(pgt_id, &change_schema) {
                 return false;
             }
-            let key = format!("pgt_{pgt_id}");
-            let prev_lsn = prev_frontier
-                .sources
-                .get(&key)
-                .map(|sv| sv.lsn.clone())
-                .unwrap_or_else(|| "0/0".to_string());
-            let new_lsn = new_frontier
-                .sources
-                .get(&key)
-                .map(|sv| sv.lsn.clone())
-                .unwrap_or_else(|| "0/0".to_string());
+            let frontier_key = crate::version::FrontierSourceKey::StreamTable(pgt_id);
+            let prev_lsn = prev_frontier.get_lsn(frontier_key);
+            let new_lsn = new_frontier.get_lsn(frontier_key);
             match Spi::get_one::<bool>(&format!(
                 "SELECT EXISTS(\
                    SELECT 1 FROM \"{change_schema}\".changes_pgt_{pgt_id} \
@@ -1900,8 +1969,8 @@ fn execute_differential_refresh_inner(
         && !has_downstream_st_consumers_checked(st.pgt_id)?
     {
         let has_non_insert = catalog_source_oids.iter().any(|oid| {
-            let prev_lsn = prev_frontier.get_lsn(*oid);
-            let new_lsn = new_frontier.get_lsn(*oid);
+            let prev_lsn = prev_frontier.get_base_lsn(*oid);
+            let new_lsn = new_frontier.get_base_lsn(*oid);
             let buf_name = crate::cdc::buffer_base_name_for_oid(pg_sys::Oid::from(*oid));
             match Spi::get_one::<bool>(&format!(
                 "SELECT EXISTS(\
@@ -1925,17 +1994,9 @@ fn execute_differential_refresh_inner(
             if !crate::cdc::has_st_change_buffer(pgt_id, &change_schema) {
                 return false;
             }
-            let key = format!("pgt_{pgt_id}");
-            let prev_lsn = prev_frontier
-                .sources
-                .get(&key)
-                .map(|sv| sv.lsn.clone())
-                .unwrap_or_else(|| "0/0".to_string());
-            let new_lsn = new_frontier
-                .sources
-                .get(&key)
-                .map(|sv| sv.lsn.clone())
-                .unwrap_or_else(|| "0/0".to_string());
+            let frontier_key = crate::version::FrontierSourceKey::StreamTable(pgt_id);
+            let prev_lsn = prev_frontier.get_lsn(frontier_key);
+            let new_lsn = new_frontier.get_lsn(frontier_key);
             match Spi::get_one::<bool>(&format!(
                 "SELECT EXISTS(\
                    SELECT 1 FROM \"{change_schema}\".changes_pgt_{pgt_id} \
@@ -1979,8 +2040,8 @@ fn execute_differential_refresh_inner(
     // marker row with action='T'. Differential deltas cannot represent
     // a TRUNCATE — fall back to full refresh.
     let has_truncate = catalog_source_oids.iter().any(|oid| {
-        let prev_lsn = prev_frontier.get_lsn(*oid);
-        let new_lsn = new_frontier.get_lsn(*oid);
+        let prev_lsn = prev_frontier.get_base_lsn(*oid);
+        let new_lsn = new_frontier.get_base_lsn(*oid);
         let buf_name = crate::cdc::buffer_base_name_for_oid(pg_sys::Oid::from(*oid));
         Spi::get_one::<bool>(&format!(
             "SELECT EXISTS(\
@@ -2093,8 +2154,8 @@ fn execute_differential_refresh_inner(
     let mut zero_change_oids: std::collections::HashSet<u32> = std::collections::HashSet::new();
 
     for oid in &catalog_source_oids {
-        let prev_lsn = prev_frontier.get_lsn(*oid);
-        let new_lsn = new_frontier.get_lsn(*oid);
+        let prev_lsn = prev_frontier.get_base_lsn(*oid);
+        let new_lsn = new_frontier.get_base_lsn(*oid);
         let buf_name = crate::cdc::buffer_base_name_for_oid(pg_sys::Oid::from(*oid));
 
         // Only cap the threshold probe if reaching the cap will select FULL.
@@ -2227,17 +2288,9 @@ fn execute_differential_refresh_inner(
     // Keep this out of the independent base-source UNION ratio calculation.
     if fallback_reason.is_none() {
         for &upstream_pgt_id in &st_source_pgt_ids {
-            let key = format!("pgt_{upstream_pgt_id}");
-            let prev_lsn = prev_frontier
-                .sources
-                .get(&key)
-                .map(|sv| sv.lsn.as_str())
-                .unwrap_or("0/0");
-            let new_lsn = new_frontier
-                .sources
-                .get(&key)
-                .map(|sv| sv.lsn.as_str())
-                .unwrap_or("0/0");
+            let frontier_key = crate::version::FrontierSourceKey::StreamTable(upstream_pgt_id);
+            let prev_lsn = prev_frontier.get_lsn(frontier_key);
+            let new_lsn = new_frontier.get_lsn(frontier_key);
             let buffer = format!(
                 "{}.{}",
                 crate::sql_builder::ident(&change_schema),
@@ -2249,7 +2302,7 @@ fn execute_differential_refresh_inner(
                     "SELECT count(*)::bigint FROM {buffer}
                       WHERE lsn > $1::pg_lsn AND lsn <= $2::pg_lsn"
                 ),
-                &[prev_lsn.into(), new_lsn.into()],
+                &[prev_lsn.as_str().into(), new_lsn.as_str().into()],
             )
             .map_err(|e| PgTrickleError::SpiError(e.to_string()))?
             .ok_or_else(|| PgTrickleError::InternalError("missing upstream CDC count".into()))?;
@@ -2353,74 +2406,50 @@ fn execute_differential_refresh_inner(
         return result;
     }
 
-    // ── D-2: Aggregate saturation check ─────────────────────────────
-    // For aggregate stream tables (GROUP BY queries), if the number of
-    // changes exceeds the number of groups (= rows in the materialized
-    // stream table), all groups are likely affected.  In that case FULL
-    // refresh is cheaper than MERGE because it avoids per-row IS DISTINCT
-    // FROM checks.  This catches the common "few groups, many changes"
-    // pattern that falls below the global ratio threshold.
-    //
-    // Skip when:
-    // - `skip_ratio_check` is true (user explicitly forces DIFFERENTIAL
-    //   via the `pg_trickle.refresh_strategy` GUC)
-    // - group count is very small (< 10): the comparison is unreliable
-    //   because a handful of INSERTs for new groups easily triggers the
-    //   threshold without actually saturating existing groups
+    // D-2: AUTO may prefer FULL when changes meet or exceed the group
+    // count. Ignore tiny groups where a few inserts can trip the heuristic.
     if !skip_ratio_check
-        && total_change_count > 0
-        && effective_defining_query
-            .to_ascii_uppercase()
-            .contains("GROUP BY")
-    {
-        // Try pg_class.reltuples first (cheap); fall back to COUNT(*) if
-        // the stream table has never been analyzed (reltuples = -1 or 0).
-        let st_group_count: i64 = Spi::get_one::<i64>(&format!(
-            "SELECT CASE WHEN reltuples >= 1 THEN reltuples::bigint \
-                    ELSE (SELECT COUNT(*) FROM \"{}\".\"{}\" ) END \
-             FROM pg_class WHERE oid = {}::oid",
-            schema.replace('"', "\"\""),
-            name.replace('"', "\"\""),
+        && let Some(sql) = saturation::probe_sql(
+            total_change_count,
+            &effective_defining_query,
+            schema,
+            name,
             st.pgt_relid.to_u32(),
-        ))
-        .unwrap_or(Some(0))
-        .unwrap_or(0);
-
-        if st_group_count >= 10 && total_change_count >= st_group_count {
-            pgrx::warning!(
-                "[pg_trickle] Falling back to FULL refresh for {}.{}: aggregate saturation \
-                 — {} changes >= {} groups.\n\
-                 When the number of source changes meets or exceeds the number of aggregate \
-                 groups, FULL recomputation is faster than per-group differential MERGE. \n\
-                 Suggestion: if this happens regularly, the workload may suit FULL refresh \
-                 mode. Otherwise, refresh more frequently to keep the per-cycle change count \
-                 below the group count.",
-                schema,
-                name,
-                total_change_count,
-                st_group_count,
-            );
-            let reason = crate::refresh::FullRefreshReason::new(
-                crate::refresh::FullRefreshReasonCode::AggregateSaturation,
-                format!(
-                    "{} changes affected at least {} aggregate groups.",
-                    total_change_count, st_group_count
-                ),
-            );
-            crate::refresh::set_pending_elective_full_reason(Some(reason.clone()));
-            StreamTableMeta::set_refresh_reason(st.pgt_id, &reason)?;
-            let t_full_start = Instant::now();
-            let result = execute_full_refresh(st);
-            let full_ms = t_full_start.elapsed().as_secs_f64() * 1000.0;
-            if let Err(e) = StreamTableMeta::update_adaptive_threshold(
-                st.pgt_id,
-                st.auto_threshold,
-                Some(full_ms),
-            ) {
-                pgrx::debug1!("[pg_trickle] Failed to update last_full_ms: {}", e);
-            }
-            return result;
+        )
+        && let Ok(Some(st_group_count)) = Spi::get_one::<i64>(&sql)
+        && (saturation::MIN_GROUPS..=total_change_count).contains(&st_group_count)
+    {
+        pgrx::warning!(
+            "[pg_trickle] Falling back to FULL refresh for {}.{}: aggregate saturation \
+             — {} changes >= {} groups.\n\
+             When the number of source changes meets or exceeds the number of aggregate \
+             groups, FULL recomputation is faster than per-group differential MERGE. \n\
+             Suggestion: if this happens regularly, the workload may suit FULL refresh \
+             mode. Otherwise, refresh more frequently to keep the per-cycle change count \
+             below the group count.",
+            schema,
+            name,
+            total_change_count,
+            st_group_count,
+        );
+        let reason = crate::refresh::FullRefreshReason::new(
+            crate::refresh::FullRefreshReasonCode::AggregateSaturation,
+            format!(
+                "{} changes affected at least {} aggregate groups.",
+                total_change_count, st_group_count
+            ),
+        );
+        crate::refresh::set_pending_elective_full_reason(Some(reason.clone()));
+        StreamTableMeta::set_refresh_reason(st.pgt_id, &reason)?;
+        let t_full_start = Instant::now();
+        let result = execute_full_refresh(st);
+        let full_ms = t_full_start.elapsed().as_secs_f64() * 1000.0;
+        if let Err(e) =
+            StreamTableMeta::update_adaptive_threshold(st.pgt_id, st.auto_threshold, Some(full_ms))
+        {
+            pgrx::debug1!("[pg_trickle] Failed to update last_full_ms: {}", e);
         }
+        return result;
     }
 
     // Per-leaf snapshot strategy is not a second interpretation of the
@@ -2433,30 +2462,30 @@ fn execute_differential_refresh_inner(
     let mut centroid_rebase_reason = None;
     let mut centroid_missing_state = false;
     let mut centroid_fallback = None;
+    let mut centroid_decision_timings: Option<serde_json::Value> = None;
 
     if crate::config::pg_trickle_enable_centroid_state()
-        && Spi::get_one::<pg_sys::Oid>("SELECT pg_catalog.to_regclass('pgtrickle.pgt_centroid_states')::oid")
-            .map_err(|e| PgTrickleError::SpiError(e.to_string()))?.is_some()
         && st.st_partition_key.is_none()
         && st.st_placement == "local"
         && !has_user_triggers
-        && Spi::get_one_with_args::<bool>(
-            "SELECT NOT EXISTS (SELECT 1 FROM pgtrickle.pgt_dependencies WHERE source_relid = $1) \
-             AND NOT EXISTS (SELECT 1 FROM pgtrickle.pgt_output_delta_consumers WHERE pgt_id = $2 AND state <> 'DROPPED') \
-             AND NOT EXISTS (SELECT 1 FROM pgtrickle.pgt_distance_subscriptions WHERE pgt_id = $2)",
-            &[st.pgt_relid.into(), st.pgt_id.into()],
-        ).map_err(|e| PgTrickleError::SpiError(e.to_string()))?.unwrap_or(false)
-        && crate::api::outbox::get_outbox_table_name(st.pgt_id)?.is_none()
         && total_change_count > 0
-        && Spi::get_one::<bool>(
-            "SELECT current_setting('transaction_isolation') = 'read committed'",
+        && Spi::get_one::<pg_sys::Oid>(
+            "SELECT pg_catalog.to_regclass('pgtrickle.pgt_centroid_states')::oid",
         )
         .map_err(|e| PgTrickleError::SpiError(e.to_string()))?
-        .unwrap_or(false)
+        .is_some()
+        && crate::api::outbox::get_outbox_table_name(st.pgt_id)?.is_none()
     {
-        let state = Spi::connect(|client| {
+        let t_admission_start = Instant::now();
+        // Batch eligibility, isolation, and bound-state checks into a single SPI lookup.
+        let gate = Spi::connect(|client| {
             let rows = client.select(
-                "SELECT COALESCE(c.baseline_frontier = t.frontier AND c.materialized_xid IS NULL \
+                "SELECT (current_setting('transaction_isolation') = 'read committed' \
+                   AND NOT EXISTS (SELECT 1 FROM pgtrickle.pgt_dependencies WHERE source_relid = $1) \
+                   AND NOT EXISTS (SELECT 1 FROM pgtrickle.pgt_output_delta_consumers WHERE pgt_id = $2 AND state <> 'DROPPED') \
+                   AND NOT EXISTS (SELECT 1 FROM pgtrickle.pgt_distance_subscriptions WHERE pgt_id = $2)) AS eligible, \
+                 c.pgt_id IS NOT NULL AS has_row, \
+                 COALESCE(c.baseline_frontier = t.frontier AND c.materialized_xid IS NULL \
                    AND NOT c.cost_rescan_active AND c.cost_rescan_xid IS NULL \
                    AND c.stream_relid = t.pgt_relid AND c.defining_query = t.defining_query \
                    AND c.contract_generation = t.contract_generation AND c.schema_version = 1 AND c.status = 'BUILDING', false), \
@@ -2464,169 +2493,270 @@ fn execute_differential_refresh_inner(
                    AND c.materialized_xid IS NULL AND c.stream_relid = t.pgt_relid \
                    AND c.defining_query = t.defining_query AND c.contract_generation = t.contract_generation \
                    AND c.schema_version = 1 AND c.status = 'BUILDING', false) \
-                 FROM pgtrickle.pgt_centroid_states c JOIN pgtrickle.pgt_stream_tables t USING (pgt_id) \
-                 WHERE c.pgt_id = $1", None, &[st.pgt_id.into()],
+                 FROM pgtrickle.pgt_stream_tables t \
+                 LEFT JOIN pgtrickle.pgt_centroid_states c USING (pgt_id) \
+                 WHERE t.pgt_id = $2",
+                None,
+                &[st.pgt_relid.into(), st.pgt_id.into()],
             )?;
             match rows.into_iter().next() {
-                Some(row) => Ok(Some((row.get::<bool>(1)?.unwrap_or(false), row.get::<bool>(2)?.unwrap_or(false)))),
+                Some(row) => Ok(Some((
+                    row.get::<bool>(1)?.unwrap_or(false),
+                    row.get::<bool>(2)?.unwrap_or(false),
+                    row.get::<bool>(3)?.unwrap_or(false),
+                    row.get::<bool>(4)?.unwrap_or(false),
+                ))),
                 None => Ok(None),
             }
-        }).map_err(|e: pgrx::spi::Error| PgTrickleError::SpiError(e.to_string()))?;
-        let state_bound = state.map(|(bound, _)| bound);
-        let cost_rescan_active = state.is_some_and(|(_, active)| active);
-        if state_bound.is_none()
-            && with_stream_owner(st, || Ok(crate::dvm::centroid_numerics::centroid_staging_sql(&st.defining_query)?.is_some()))?
-        {
-            centroid_missing_state = true;
-            centroid_rebase_reason = Some("centroid private state is missing".into());
-            centroid_fallback = Some("STATE_MISSING");
-        } else if state_bound == Some(false) {
-            centroid_fallback = Some("STATE_UNBOUND");
-        }
-        let comparable = total_change_count >= 3 && !input_delta_rows_may_be_incomplete;
-        let history = if comparable && (state_bound == Some(true) || cost_rescan_active) {
-            crate::refresh::centroid_cost::read_history(st.pgt_id)
-        } else {
-            None
-        };
-        let preference = history.as_ref().map(|history| {
-            if comparable {
-                history.preference(st.defining_query_hash, st.contract_generation, total_change_count, _total_table_size)
-            } else {
-                crate::refresh::centroid_cost::Preference::Unknown
-            }
-        });
-        let sample_rescan = strategy == crate::config::RefreshStrategy::Auto
-            && preference == Some(crate::refresh::centroid_cost::Preference::SampleRescan);
-        let cost_rescan = state_bound == Some(true)
-            && (preference == Some(crate::refresh::centroid_cost::Preference::Rescan) || sample_rescan)
-            && history.as_ref().is_some_and(|history| !history.in_cooldown(st.defining_query_hash, st.contract_generation));
-        if cost_rescan {
-            centroid_fallback = Some(if sample_rescan {
-                crate::refresh::centroid_cost::SAMPLE
-            } else {
-                crate::refresh::centroid_cost::RESCAN
-            });
-        } else if state_bound == Some(false) && cost_rescan_active
-        {
-            let small_change = !input_delta_rows_may_be_incomplete && total_change_count <= 2;
-            let inconclusive_history = preference == Some(crate::refresh::centroid_cost::Preference::Unknown)
-                && history.as_ref().is_some_and(|history| history.window_full()
-                    && !history.in_cooldown(st.defining_query_hash, st.contract_generation));
-            if small_change
-                || (preference == Some(crate::refresh::centroid_cost::Preference::Algebraic)
-                    && history.as_ref().is_some_and(|history| !history.in_cooldown(st.defining_query_hash, st.contract_generation)))
-                || inconclusive_history
-            {
-                centroid_fallback = Some(crate::refresh::centroid_cost::REBIND);
-                centroid_rebase_reason = Some(if small_change {
-                    "centroid state rebind for a small change".into()
-                } else if inconclusive_history {
-                    "centroid cost history is inconclusive".into()
-                } else {
-                    "centroid cost model prefers algebraic maintenance".into()
-                });
-            } else {
-                centroid_fallback = Some(crate::refresh::centroid_cost::RESCAN_ACTIVE);
-            }
-        }
-        if state_bound == Some(true) && !cost_rescan {
-        let subtxn = crate::scheduler::SubTransaction::begin();
-        let attempt = pgrx::PgTryBuilder::new(std::panic::AssertUnwindSafe(|| {
-            let source_oids = dependencies
-                .iter()
-                .map(|dependency| dependency.source_relid)
-                .collect::<Vec<_>>();
-            crate::cdc::lock_source_relations(&source_oids)?;
-            if !crate::api::centroid_stage::sources_at_frontier(&dependencies, new_frontier)? {
-                return Err(PgTrickleError::InvalidArgument(
-                    "centroid source snapshot is ahead of the frontier".into(),
-                ));
-            }
-            let staged = crate::api::centroid_stage::stage_centroid_candidates(
-                st,
-                prev_frontier,
-                new_frontier,
-                false,
-            )?;
-            crate::api::centroid_stage::apply_centroid_candidates(st, &staged, new_frontier)
-        }))
-        .catch_when(pgrx::PgSqlErrorCode::ERRCODE_INTERNAL_ERROR, |error| {
-            use pgrx::pg_sys::panic::CaughtError;
-            let message = match &error {
-                CaughtError::PostgresError(report) | CaughtError::ErrorReport(report) => report.message(),
-                CaughtError::RustPanic { ereport, .. } => ereport.message(),
-            };
-            if !message.starts_with("centroid ") && !message.starts_with("invalid argument: centroid ") {
-                error.rethrow();
-            }
-            Err(PgTrickleError::InvalidArgument(format!("centroid candidate rejected: {message}")))
         })
-        .execute();
-        match attempt {
-            Ok(applied) => {
-                subtxn.commit();
-                PENDING_CLEANUP.with(|queue| {
-                    queue.borrow_mut().push(PendingCleanup {
-                        change_schema: change_schema.clone(),
-                        source_oids: catalog_source_oids.clone(),
-                    })
-                });
-                set_merge_strategy("centroid_algebraic");
-                let mut cost_evidence = crate::refresh::build_differential_cost_evidence(
-                    total_change_count,
-                    applied,
-                );
-                if let Some(fields) = cost_evidence.as_object_mut() {
-                    fields.insert(
-                        "input_delta_rows_may_be_incomplete".into(),
-                        serde_json::json!(input_delta_rows_may_be_incomplete),
-                    );
-                    fields.insert(
-                        "source_rows_estimate".into(),
-                        serde_json::json!(_total_table_size.max(0)),
-                    );
-                    fields.insert(
-                        "plan_identity".into(),
-                        serde_json::json!(st.defining_query_hash),
-                    );
-                    fields.insert(
-                        "contract_generation".into(),
-                        serde_json::json!(st.contract_generation),
-                    );
-                    fields.insert("merge_strategy".into(), serde_json::json!("centroid_algebraic"));
-                }
-                crate::refresh::set_last_cost_evidence(
-                    serde_json::to_string(&cost_evidence).map_err(|e| {
-                        PgTrickleError::InternalError(format!("serialize cost evidence: {e}"))
-                    })?,
-                );
-                crate::refresh::set_last_ann_churn_operations(Some(applied));
-                crate::shmem::record_diff_refresh(true);
-                crate::shmem::record_refresh_mode(true);
-                return Ok((applied.max(1), 0));
+        .map_err(|e: pgrx::spi::Error| PgTrickleError::SpiError(e.to_string()))?;
+
+        if let Some((true, has_row, bound, cost_rescan_active)) = gate {
+            let state_bound = has_row.then_some(bound);
+            if state_bound.is_none()
+                && with_stream_owner(st, || {
+                    Ok(
+                        crate::dvm::centroid_numerics::centroid_staging_sql(&st.defining_query)?
+                            .is_some(),
+                    )
+                })?
+            {
+                centroid_missing_state = true;
+                centroid_rebase_reason = Some("centroid private state is missing".into());
+                centroid_fallback = Some("STATE_MISSING");
+            } else if state_bound == Some(false) {
+                centroid_fallback = Some("STATE_UNBOUND");
             }
-            Err(reason) => {
-                subtxn.rollback();
-                centroid_fallback = Some(match &reason {
-                    PgTrickleError::InvalidArgument(detail) if detail == "centroid source snapshot is ahead of the frontier" => "SOURCE_AHEAD_OF_FRONTIER",
-                    PgTrickleError::InvalidArgument(detail) if detail.starts_with("centroid candidate rejected:") => "STATE_REJECTED",
-                    _ => "STAGING_FAILED",
+            let comparable = total_change_count >= 3 && !input_delta_rows_may_be_incomplete;
+            let t_cost_history_start = Instant::now();
+            let history = if comparable && (state_bound == Some(true) || cost_rescan_active) {
+                crate::refresh::centroid_cost::read_history(st.pgt_id)
+            } else {
+                None
+            };
+            let cost_history_ms = t_cost_history_start.elapsed().as_secs_f64() * 1000.0;
+            let preference = history.as_ref().map(|history| {
+                if comparable {
+                    history.preference(
+                        st.defining_query_hash,
+                        st.contract_generation,
+                        total_change_count,
+                        _total_table_size,
+                    )
+                } else {
+                    crate::refresh::centroid_cost::Preference::Unknown
+                }
+            });
+            let sample_rescan = strategy == crate::config::RefreshStrategy::Auto
+                && preference == Some(crate::refresh::centroid_cost::Preference::SampleRescan);
+            let cost_rescan = state_bound == Some(true)
+                && (preference == Some(crate::refresh::centroid_cost::Preference::Rescan)
+                    || sample_rescan)
+                && history.as_ref().is_some_and(|history| {
+                    !history.in_cooldown(st.defining_query_hash, st.contract_generation)
                 });
-                if let PgTrickleError::InvalidArgument(detail) = &reason
-                    && (detail.starts_with("centroid candidate rejected: centroid ")
-                        || detail.starts_with("centroid candidate rejected: invalid argument: centroid "))
+            if cost_rescan {
+                centroid_fallback = Some(if sample_rescan {
+                    crate::refresh::centroid_cost::SAMPLE
+                } else {
+                    crate::refresh::centroid_cost::RESCAN
+                });
+            } else if state_bound == Some(false) && cost_rescan_active {
+                let small_change = !input_delta_rows_may_be_incomplete && total_change_count <= 2;
+                let inconclusive_history = preference
+                    == Some(crate::refresh::centroid_cost::Preference::Unknown)
+                    && history.as_ref().is_some_and(|history| {
+                        history.window_full()
+                            && !history.in_cooldown(st.defining_query_hash, st.contract_generation)
+                    });
+                if small_change
+                    || (preference == Some(crate::refresh::centroid_cost::Preference::Algebraic)
+                        && history.as_ref().is_some_and(|history| {
+                            !history.in_cooldown(st.defining_query_hash, st.contract_generation)
+                        }))
+                    || inconclusive_history
                 {
-                    centroid_rebase_reason = Some(detail.clone());
+                    centroid_fallback = Some(crate::refresh::centroid_cost::REBIND);
+                    centroid_rebase_reason = Some(if small_change {
+                        "centroid state rebind for a small change".into()
+                    } else if inconclusive_history {
+                        "centroid cost history is inconclusive".into()
+                    } else {
+                        "centroid cost model prefers algebraic maintenance".into()
+                    });
+                } else {
+                    centroid_fallback = Some(crate::refresh::centroid_cost::RESCAN_ACTIVE);
                 }
-                pgrx::info!(
-                    "[pg_trickle] centroid state unavailable for {}.{}: {}; using group rescan",
-                    schema,
-                    name,
-                    reason
-                );
             }
-        }
+            let admission_ms = t_admission_start.elapsed().as_secs_f64() * 1000.0 - cost_history_ms;
+            if state_bound == Some(true) && !cost_rescan {
+                let t_attempt_start = Instant::now();
+                let mut stage_timings = crate::api::centroid_stage::CentroidStageTimings::default();
+                let mut lock_and_frontier_ms = 0.0_f64;
+                let subtxn = crate::scheduler::SubTransaction::begin();
+                let attempt = pgrx::PgTryBuilder::new(std::panic::AssertUnwindSafe(|| {
+                    let t_lf = Instant::now();
+                    let source_oids = dependencies
+                        .iter()
+                        .map(|dependency| dependency.source_relid)
+                        .collect::<Vec<_>>();
+                    crate::cdc::lock_source_relations(&source_oids)?;
+                    if !crate::api::centroid_stage::sources_at_frontier(
+                        &dependencies,
+                        new_frontier,
+                    )? {
+                        lock_and_frontier_ms = t_lf.elapsed().as_secs_f64() * 1000.0;
+                        return Err(PgTrickleError::InvalidArgument(
+                            "centroid source snapshot is ahead of the frontier".into(),
+                        ));
+                    }
+                    lock_and_frontier_ms = t_lf.elapsed().as_secs_f64() * 1000.0;
+                    let staged = crate::api::centroid_stage::stage_centroid_candidates(
+                        st,
+                        prev_frontier,
+                        new_frontier,
+                        false,
+                        &mut stage_timings,
+                    )?;
+                    let _apply =
+                        crate::api::centroid_stage::StageTimer::start(&mut stage_timings.apply_ms);
+                    crate::api::centroid_stage::apply_centroid_candidates(st, &staged, new_frontier)
+                }))
+                .catch_when(pgrx::PgSqlErrorCode::ERRCODE_INTERNAL_ERROR, |error| {
+                    use pgrx::pg_sys::panic::CaughtError;
+                    let message = match &error {
+                        CaughtError::PostgresError(report) | CaughtError::ErrorReport(report) => {
+                            report.message()
+                        }
+                        CaughtError::RustPanic { ereport, .. } => ereport.message(),
+                    };
+                    if !message.starts_with("centroid ")
+                        && !message.starts_with("invalid argument: centroid ")
+                    {
+                        error.rethrow();
+                    }
+                    Err(PgTrickleError::InvalidArgument(format!(
+                        "centroid candidate rejected: {message}"
+                    )))
+                })
+                .execute();
+                match attempt {
+                    Ok(applied) => {
+                        subtxn.commit();
+                        PENDING_CLEANUP.with(|queue| {
+                            queue.borrow_mut().push(PendingCleanup {
+                                change_schema: change_schema.clone(),
+                                source_oids: catalog_source_oids.clone(),
+                            })
+                        });
+                        set_merge_strategy("centroid_algebraic");
+                        let mut cost_evidence = crate::refresh::build_differential_cost_evidence(
+                            total_change_count,
+                            applied,
+                        );
+                        if let Some(fields) = cost_evidence.as_object_mut() {
+                            fields.insert(
+                                "input_delta_rows_may_be_incomplete".into(),
+                                serde_json::json!(input_delta_rows_may_be_incomplete),
+                            );
+                            fields.insert(
+                                "source_rows_estimate".into(),
+                                serde_json::json!(_total_table_size.max(0)),
+                            );
+                            fields.insert(
+                                "plan_identity".into(),
+                                serde_json::json!(st.defining_query_hash),
+                            );
+                            fields.insert(
+                                "contract_generation".into(),
+                                serde_json::json!(st.contract_generation),
+                            );
+                            fields.insert(
+                                "merge_strategy".into(),
+                                serde_json::json!("centroid_algebraic"),
+                            );
+                            fields.insert(
+                                "centroid_decision_timings_ms".into(),
+                                serde_json::json!({
+                                    "admission": admission_ms,
+                                    "cost_history": cost_history_ms,
+                                    "lock_and_frontier": lock_and_frontier_ms,
+                                    "lock_and_bind": stage_timings.lock_and_bind_ms,
+                                    "cdc_stage": stage_timings.cdc_stage_ms,
+                                    "delta_codegen": stage_timings.delta_codegen_ms,
+                                    "limit_probe": stage_timings.limit_probe_ms,
+                                    "delta_exec": stage_timings.delta_exec_ms,
+                                    "candidate_stage": stage_timings.candidate_stage_ms,
+                                    "apply": stage_timings.apply_ms,
+                                    "discarded": 0.0,
+                                }),
+                            );
+                        }
+                        crate::refresh::set_last_cost_evidence(
+                            serde_json::to_string(&cost_evidence).map_err(|e| {
+                                PgTrickleError::InternalError(format!(
+                                    "serialize cost evidence: {e}"
+                                ))
+                            })?,
+                        );
+                        crate::refresh::set_last_ann_churn_operations(Some(applied));
+                        crate::shmem::record_diff_refresh(true);
+                        crate::shmem::record_refresh_mode(true);
+                        return Ok((applied, 0));
+                    }
+                    Err(reason) => {
+                        subtxn.rollback();
+                        let discarded_ms = t_attempt_start.elapsed().as_secs_f64() * 1000.0;
+                        centroid_decision_timings = Some(serde_json::json!({
+                            "admission": admission_ms,
+                            "cost_history": cost_history_ms,
+                            "lock_and_frontier": lock_and_frontier_ms,
+                            "lock_and_bind": stage_timings.lock_and_bind_ms,
+                            "cdc_stage": stage_timings.cdc_stage_ms,
+                            "delta_codegen": stage_timings.delta_codegen_ms,
+                            "limit_probe": stage_timings.limit_probe_ms,
+                            "delta_exec": stage_timings.delta_exec_ms,
+                            "candidate_stage": stage_timings.candidate_stage_ms,
+                            "apply": stage_timings.apply_ms,
+                            "discarded": discarded_ms,
+                        }));
+                        centroid_fallback = Some(match &reason {
+                            PgTrickleError::InvalidArgument(detail)
+                                if detail
+                                    == "centroid source snapshot is ahead of the frontier" =>
+                            {
+                                "SOURCE_AHEAD_OF_FRONTIER"
+                            }
+                            PgTrickleError::InvalidArgument(detail)
+                                if detail.starts_with("centroid candidate rejected:") =>
+                            {
+                                "STATE_REJECTED"
+                            }
+                            _ => "STAGING_FAILED",
+                        });
+                        if let PgTrickleError::InvalidArgument(detail) = &reason
+                            && (detail.starts_with("centroid candidate rejected: centroid ")
+                                || detail.starts_with(
+                                    "centroid candidate rejected: invalid argument: centroid ",
+                                ))
+                        {
+                            centroid_rebase_reason = Some(detail.clone());
+                        }
+                        pgrx::info!(
+                            "[pg_trickle] centroid state unavailable for {}.{}: {}; using group rescan",
+                            schema,
+                            name,
+                            reason
+                        );
+                    }
+                }
+            } else {
+                centroid_decision_timings = Some(serde_json::json!({
+                    "admission": admission_ms,
+                    "cost_history": cost_history_ms,
+                    "discarded": 0.0,
+                }));
+            }
         }
     }
 
@@ -2645,25 +2775,33 @@ fn execute_differential_refresh_inner(
     let staging_start = Instant::now();
     let mut delta_stage = match early_stage {
         Some(stage) => stage,
-        None => crate::refresh::delta_stage::DeltaStage::prepare(
+        None => crate::refresh::delta_stage::DeltaStage::prepare_with_ids(
             st,
             &dependencies,
             prev_frontier,
             new_frontier,
+            &upstream_ids,
         )?,
     };
     let t_staging = staging_start.elapsed();
     let t0 = Instant::now();
 
     // ── G8.1: Cross-session cache invalidation ──────────────────────
-    let shared_gen = crate::shmem::current_cache_generation();
-    LOCAL_MERGE_CACHE_GEN.with(|local| {
-        if local.get() < shared_gen {
-            MERGE_TEMPLATE_CACHE.with(|cache| cache.borrow_mut().clear());
-            clear_prepared_merge_statements();
-            local.set(shared_gen);
-        }
-    });
+    // Without shared_preload_libraries, process-local L1 caches cannot observe
+    // cross-session cache_generation bumps; flush them so concurrent/pooled
+    // sessions always read shared PostgreSQL catalog state and L2 cache.
+    if !crate::shmem::is_shmem_available() {
+        crate::refresh::flush_local_template_cache();
+    } else {
+        let shared_gen = crate::shmem::current_cache_generation();
+        LOCAL_MERGE_CACHE_GEN.with(|local| {
+            if local.get() < shared_gen {
+                clear_merge_templates();
+                clear_prepared_merge_statements();
+                local.set(shared_gen);
+            }
+        });
+    }
 
     // ── Try the MERGE template cache first ──────────────────────────
     // PERF-2: Use hash pre-computed at CREATE/ALTER time; fall back only for
@@ -2673,7 +2811,7 @@ fn execute_differential_refresh_inner(
     let query_hash: u64 = {
         use std::hash::{Hash, Hasher};
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
-        "v0.108.3-deferred-history:nonfinite-state:raw-aggregate-columns-v1:join-endpoints-v1:partitioned-insert-v2"
+        "v0.108.3-deferred-history:nonfinite-state:raw-aggregate-columns-v1:join-endpoints-v2:partitioned-insert-v2:storage-type-align-v1"
             .hash(&mut hasher);
         if std::ptr::eq(
             effective_defining_query.as_ref() as *const str,
@@ -2703,11 +2841,11 @@ fn execute_differential_refresh_inner(
     // enter the ordinary cross-refresh template cache.
     let graph_same_pass = crate::refresh::current_safe_bound().is_some();
     // Concrete SQL embeds this window's cuts and staged-source decisions.
-    let endpoint_join = with_stream_owner(st, || {
-        dvm::query_needs_endpoint_join_fence(&effective_defining_query)
-    })?;
+    let endpoint_join = dvm::operators::join::parse_result_needs_endpoints(&parsed_query);
+    let needs_builtin_eq = dvm::operators::join::parse_result_needs_builtin_equality(&parsed_query);
     let concrete_delta = has_recursive_cte
         || endpoint_join
+        || needs_builtin_eq
         || incremental_window_state.is_some()
         || graph_same_pass
         || crate::config::pg_trickle_dvm_decision_trace()
@@ -2723,29 +2861,20 @@ fn execute_differential_refresh_inner(
     let cached = if concrete_delta {
         None
     } else {
-        MERGE_TEMPLATE_CACHE
-            .with(|cache| {
-                let map = cache.borrow();
-                map.peek(&st.pgt_id)
-                    .filter(|entry| {
-                        entry.defining_query_hash == query_hash
-                            && entry.planning_version
-                                == crate::dvm::planner::TEMPLATE_FORMAT_VERSION
-                    })
-                    .cloned()
-            })
-            .filter(|entry| {
-                entry.statistics_epoch
-                    == crate::dvm::planner::statistics_epoch_for_sources(&entry.source_oids)
-            })
+        lookup_merge_template(
+            st.pgt_id,
+            query_hash,
+            crate::dvm::planner::statistics_epoch_for_sources,
+        )
     };
 
     let was_cache_hit = cached.is_some();
 
-    /// Resolved SQL pair: MERGE template, plus D-2 prepared-statement materials
-    /// and user-trigger DML.
-    struct ResolvedSql {
-        merge_sql: String,
+    // Keep the wrappers unbound until bounded reconstruction has finished.
+    struct RefreshTemplates {
+        merge_template: std::sync::Arc<str>,
+        using_template: std::sync::Arc<str>,
+        delta_template: std::sync::Arc<str>,
         /// Source OIDs (needed for D-2 EXECUTE parameter building).
         source_oids: Vec<u32>,
         /// Source OIDs whose bounded historical stage (`__pgt_bound_*`) is
@@ -2762,48 +2891,19 @@ fn execute_differential_refresh_inner(
         trigger_update_sql: String,
         /// INSERT template for user-trigger path (no LSN placeholders).
         trigger_insert_sql: String,
-        /// USING clause with resolved LSN values (for materializing delta
-        /// into a temp table in the user-trigger path).
-        trigger_using_sql: String,
-        /// A1-2: Resolved delta SQL (LSN placeholders replaced with actual
-        /// LSN values). Used to compute partition key range for A1-3 predicate
-        /// injection on partitioned stream tables.
-        resolved_delta_sql: String,
         /// B-1: Whether all aggregates are algebraically invertible.
         is_all_algebraic: bool,
         /// Whether the delta is deduplicated (at most one row per __pgt_row_id).
         is_deduplicated: bool,
     }
 
-    let mut resolved = if let Some(entry) = cached {
+    let resolved = if let Some(entry) = cached {
         // ── Cache hit: resolve LSN placeholders ──────────────────────
         pgrx::debug1!("[pg_trickle] cache HIT for pgt_id={}", st.pgt_id);
-        // Substitute __PGS_PREV/NEW_LSN_{oid}__ tokens with actual values.
-        // Each execution gets a fresh plan with accurate LSN selectivity
-        // estimates, avoiding the PREPARE/EXECUTE custom-plan penalty.
-        let merge_sql = resolve_lsn_placeholders(
-            &entry.merge_sql_template,
-            &entry.source_oids,
-            prev_frontier,
-            new_frontier,
-            &zero_change_oids,
-        )?;
-        let trigger_using_sql = resolve_lsn_placeholders(
-            &entry.trigger_using_template,
-            &entry.source_oids,
-            prev_frontier,
-            new_frontier,
-            &zero_change_oids,
-        )?;
-        let resolved_delta_sql = resolve_lsn_placeholders(
-            &entry.delta_sql_template,
-            &entry.source_oids,
-            prev_frontier,
-            new_frontier,
-            &zero_change_oids,
-        )?;
-        ResolvedSql {
-            merge_sql,
+        RefreshTemplates {
+            merge_template: entry.merge_sql_template,
+            using_template: entry.trigger_using_template,
+            delta_template: entry.delta_sql_template,
             source_oids: entry.source_oids.clone(),
             required_bounded_sources: entry.required_bounded_sources.clone(),
             delta_cache_path: "merge_l1_hit",
@@ -2811,8 +2911,6 @@ fn execute_differential_refresh_inner(
             trigger_delete_sql: entry.trigger_delete_template.as_ref().to_owned(),
             trigger_update_sql: entry.trigger_update_template.as_ref().to_owned(),
             trigger_insert_sql: entry.trigger_insert_template.as_ref().to_owned(),
-            trigger_using_sql,
-            resolved_delta_sql,
             is_all_algebraic: entry.is_all_algebraic,
             is_deduplicated: entry.is_deduplicated,
         }
@@ -2993,75 +3091,58 @@ fn execute_differential_refresh_inner(
             )
         };
 
-        // Store templates in the cache for subsequent refreshes.
+        // Share the raw templates with the cache, never the bound SQL.
+        let merge_template: std::sync::Arc<str> = merge_template.into();
+        let using_template: std::sync::Arc<str> = template_using.into();
+        let delta_template: std::sync::Arc<str> = delta_sql_template.into();
         if !concrete_delta {
-            // P-8: Resize LRU cache if needed, then put() (automatically evicts LRU at capacity).
-            maybe_evict_lru_cache_entry();
-            MERGE_TEMPLATE_CACHE.with(|cache| {
-                cache.borrow_mut().put(
-                    st.pgt_id,
-                    CachedMergeTemplate {
-                        defining_query_hash: query_hash,
-                        statistics_epoch: crate::dvm::planner::statistics_epoch_for_sources(
-                            &source_oids,
-                        ),
-                        planning_version: crate::dvm::planner::TEMPLATE_FORMAT_VERSION,
-                        // PERF-3: convert to Arc<str> for O(1) cache-hit clones.
-                        merge_sql_template: merge_template.clone().into(),
-                        source_oids: source_oids.clone(),
-                        required_bounded_sources: delta_result.required_bounded_sources.clone(),
-                        cleanup_sql_template: cleanup_template.into(),
-                        parameterized_merge_sql: parameterized_merge_sql.clone().into(),
-                        trigger_delete_template: trigger_delete_template.clone().into(),
-                        trigger_update_template: trigger_update_template.clone().into(),
-                        trigger_insert_template: trigger_insert_template.clone().into(),
-                        trigger_using_template: template_using.clone().into(),
-                        delta_sql_template: delta_sql_template.clone().into(),
-                        is_all_algebraic: delta_result.is_all_algebraic,
-                        is_deduplicated: delta_result.is_deduplicated,
-                    },
-                );
-            });
+            cache_merge_template(
+                st.pgt_id,
+                CachedMergeTemplate {
+                    defining_query_hash: query_hash,
+                    statistics_epoch: crate::dvm::planner::statistics_epoch_for_sources(
+                        &source_oids,
+                    ),
+                    planning_version: crate::dvm::planner::TEMPLATE_FORMAT_VERSION,
+                    merge_sql_template: merge_template.clone(),
+                    source_oids: source_oids.clone(),
+                    required_bounded_sources: delta_result.required_bounded_sources.clone(),
+                    cleanup_sql_template: cleanup_template.into(),
+                    parameterized_merge_sql: parameterized_merge_sql.clone().into(),
+                    trigger_delete_template: trigger_delete_template.clone().into(),
+                    trigger_update_template: trigger_update_template.clone().into(),
+                    trigger_insert_template: trigger_insert_template.clone().into(),
+                    trigger_using_template: using_template.clone(),
+                    delta_sql_template: delta_template.clone(),
+                    is_all_algebraic: delta_result.is_all_algebraic,
+                    is_deduplicated: delta_result.is_deduplicated,
+                },
+            );
         }
 
-        // Resolve LSN placeholders for this execution.
-        let merge_sql = resolve_lsn_placeholders(
-            &merge_template,
-            &source_oids,
-            prev_frontier,
-            new_frontier,
-            &zero_change_oids,
-        )?;
-        let trigger_using_sql = resolve_lsn_placeholders(
-            &template_using,
-            &source_oids,
-            prev_frontier,
-            new_frontier,
-            &zero_change_oids,
-        )?;
-        let resolved_delta_sql = resolve_lsn_placeholders(
-            &delta_sql_template,
-            &source_oids,
-            prev_frontier,
-            new_frontier,
-            &zero_change_oids,
-        )?;
-        ResolvedSql {
-            merge_sql,
-            source_oids: source_oids.clone(),
+        RefreshTemplates {
+            merge_template,
+            using_template,
+            delta_template,
+            source_oids,
             required_bounded_sources: delta_result.required_bounded_sources,
             delta_cache_path: delta_result.cache_path.as_str(),
             parameterized_merge_sql,
             trigger_delete_sql: trigger_delete_template,
             trigger_update_sql: trigger_update_template,
             trigger_insert_sql: trigger_insert_template,
-            trigger_using_sql,
-            resolved_delta_sql,
             is_all_algebraic: delta_result.is_all_algebraic,
             is_deduplicated: delta_result.is_deduplicated,
         }
     };
 
+    let mut bound_delta = resolve_lsn_placeholders(
+        &resolved.delta_template,
+        &resolved.source_oids,
+        prev_frontier,
+        new_frontier,
+        &zero_change_oids,
+    )?;
     let t1 = Instant::now();
 
     // ── Diagnostic: detect OID mismatch between catalog and delta ────
@@ -3072,15 +3153,14 @@ fn execute_differential_refresh_inner(
     // For ST-on-ST dependencies, the delta template references the
     // upstream ST's pgt_relid (the storage table OID).  These must be
     // included in the validation set alongside TABLE/FT/MV OIDs.
-    let all_dep_oids: Vec<u32> = StDependency::get_for_st(st.pgt_id)
-        .unwrap_or_default()
+    let all_dep_oids: std::collections::HashSet<u32> = StDependency::get_for_st(st.pgt_id)?
         .into_iter()
         .map(|dep| dep.source_relid.to_u32())
         .collect();
     let delta_oids = &resolved.source_oids;
     let missing_in_delta: Vec<&u32> = delta_oids
         .iter()
-        .filter(|oid| !all_dep_oids.contains(oid))
+        .filter(|oid| !all_dep_oids.contains(*oid))
         .collect();
     if !missing_in_delta.is_empty() {
         return Err(PgTrickleError::InternalError(format!(
@@ -3104,7 +3184,7 @@ fn execute_differential_refresh_inner(
     // stable hash name, not an OID.
     {
         let mut sql_oids: Vec<u32> = Vec::new();
-        let merge_sql_ref = &resolved.merge_sql;
+        let merge_sql_ref = &resolved.merge_template;
         let mut search_from = 0usize;
         while let Some(pos) = merge_sql_ref[search_from..].find("changes_") {
             let start = search_from + pos + 8; // skip "changes_"
@@ -3126,11 +3206,11 @@ fn execute_differential_refresh_inner(
         }
         let missing_in_sql: Vec<&u32> = sql_oids
             .iter()
-            .filter(|oid| !all_dep_oids.contains(oid))
+            .filter(|oid| !all_dep_oids.contains(*oid))
             .collect();
         if !missing_in_sql.is_empty() {
             // Dump first 500 chars of merge SQL for diagnosis
-            let sql_prefix: String = resolved.merge_sql.chars().take(500).collect();
+            let sql_prefix: String = merge_sql_ref.chars().take(500).collect();
             return Err(PgTrickleError::InternalError(format!(
                 "OID MISMATCH (SQL text): merge SQL references changes_* \
                  for OIDs {missing_in_sql:?} not in catalog deps \
@@ -3150,7 +3230,7 @@ fn execute_differential_refresh_inner(
             schema,
             name,
             st.pgt_id,
-            resolved.resolved_delta_sql,
+            bound_delta,
         );
     }
 
@@ -3162,14 +3242,18 @@ fn execute_differential_refresh_inner(
     if !resolved.required_bounded_sources.is_empty()
         && !crate::refresh::current_graph_sources_locked()
     {
-        let old_delta = resolved.resolved_delta_sql.clone();
-        let new_delta = delta_stage.rewrite_bounded_sql(&old_delta)?;
-        resolved.trigger_using_sql = resolved
-            .trigger_using_sql
-            .replacen(&old_delta, &new_delta, 1);
-        resolved.merge_sql = resolved.merge_sql.replacen(&old_delta, &new_delta, 1);
-        resolved.resolved_delta_sql = new_delta;
+        bound_delta = delta_stage.rewrite_bounded_sql(&bound_delta)?;
     }
+    let mut merge_sql = wrap_bound_delta(
+        &resolved.merge_template,
+        &resolved.delta_template,
+        &bound_delta,
+    )?;
+    let mut trigger_using_sql = wrap_bound_delta(
+        &resolved.using_template,
+        &resolved.delta_template,
+        &bound_delta,
+    )?;
     let mut t_bounded_stage = bounded_stage_start.elapsed();
 
     // ── PERF-5: Analyze the relations actually used by delta execution ──
@@ -3183,15 +3267,24 @@ fn execute_differential_refresh_inner(
             .collect::<Vec<_>>();
         if !graph_same_pass {
             let cb_schema = crate::config::pg_trickle_change_buffer_schema();
-            tables.extend(catalog_source_oids.iter().map(|&oid| {
-                format!(
+            for &oid in &catalog_source_oids {
+                let table = format!(
                     "{}.{}",
                     crate::sql_builder::ident(&cb_schema),
                     crate::sql_builder::ident(&crate::cdc::buffer_base_name_for_oid(
                         pg_sys::Oid::from(oid)
                     )),
-                )
-            }));
+                );
+                if !delta_stage.source_tables().contains_key(&oid) {
+                    tables.push(table);
+                } else if buffer_statistics_are_stale(&table)? {
+                    // Once the window is staged, the persistent buffer is only
+                    // range-scanned by LSN and action. Statistics on its payload
+                    // and on the row-id expression index cost far more than the
+                    // refresh itself while older rows are retained (#1671).
+                    tables.push(format!("{table} (lsn, action)"));
+                }
+            }
         }
         for table in tables {
             let analyze_sql = format!("ANALYZE {table}");
@@ -3259,8 +3352,15 @@ fn execute_differential_refresh_inner(
             Spi::run(sql).map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
         }
     }
+    // An incomplete change count cannot bound the cost of a nested loop.
+    let bounded_source_rows = if input_delta_rows_may_be_incomplete {
+        0
+    } else {
+        _total_table_size
+    };
     let work_mem_cap_exceeded = apply_planner_hints(
         total_change_count,
+        bounded_source_rows,
         st.pgt_relid,
         scan_count,
         tuning,
@@ -3290,6 +3390,15 @@ fn execute_differential_refresh_inner(
         return result;
     }
 
+    let nestloop_rescan = !work_mem_cap_exceeded
+        && with_stream_owner(st, || {
+            delta_plan_repeats_source_scans(&bound_delta, total_change_count, bounded_source_rows)
+        })?;
+    if nestloop_rescan {
+        Spi::run("SET LOCAL enable_nestloop = off")
+            .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
+    }
+
     // ── PH-E1: Delta output cardinality estimation ──────────────────
     // Before executing expensive MERGE, run a capped COUNT on the delta
     // subquery. If the output exceeds the budget, fall back to FULL
@@ -3299,7 +3408,7 @@ fn execute_differential_refresh_inner(
     // delta or pollute the recorded refresh duration with extra query work.
     if std::env::var("PGS_PROFILE_DELTA").as_deref() == Ok("1") {
         with_stream_owner(st, || {
-            capture_delta_explain(schema, name, &resolved.resolved_delta_sql);
+            capture_delta_explain(schema, name, &bound_delta);
             Ok(())
         })?;
     }
@@ -3307,10 +3416,7 @@ fn execute_differential_refresh_inner(
     let max_estimate = crate::config::pg_trickle_max_delta_estimate_rows();
     let delta_estimate = if max_estimate > 0 {
         with_stream_owner(st, || {
-            Ok(estimate_delta_output_rows(
-                &resolved.merge_sql,
-                max_estimate,
-            ))
+            Ok(estimate_delta_output_rows(&merge_sql, max_estimate))
         })?
     } else {
         None
@@ -3350,11 +3456,57 @@ fn execute_differential_refresh_inner(
         return result;
     }
 
+    // CIT-1: Pre-compute whether this ST lives on a Citus distributed table.
+    // Used below to override the MERGE strategy — cross-shard MERGE is blocked.
+    let is_distributed_st = st.st_placement == "distributed" && crate::citus::is_citus_loaded();
+
+    let exact_pointwise_scans = super::phd1::exact_rowwise_join_scan_count(&parsed_query.tree);
+    // Generalized exact signed-multiset rowwise inner-join fast path (#1671):
+    // When every leaf is a keyed TABLE/STREAM_TABLE bounded by DeltaStage, the
+    // query is a pure immutable InnerJoin/Filter/Project with <= 3 scans (using
+    // exact DBSP L0 pre-change snapshots), FULL and DIFF share the identical
+    // deterministic JOIN_KEY row_id, and explicit_dml applies exact image-matched
+    // counted DELETE + plain INSERT, skip the O(N) full-table phantom scan iff
+    // runtime verification proves every 'D' and 'I' row in __pgt_delta applied
+    // with exact multiplicity (`del_count + ins_count == delta_rows`). This
+    // checks the applied delta, not the correctness of untouched baseline rows.
+    let exact_signed_multiset_join = query_has_join
+        && !resolved.is_deduplicated
+        && st.has_keyless_source
+        && !parsed_query.tree.needs_pgt_count()
+        && !user_triggers_active
+        && !is_distributed_st
+        && st.st_partition_key.is_none()
+        && !has_recursive_cte
+        && dependencies
+            .iter()
+            .all(|dep| matches!(dep.source_type.as_str(), "TABLE" | "STREAM_TABLE" | "VIEW"))
+        && exact_pointwise_scans.is_some_and(|count| {
+            count <= 3
+                && count <= crate::config::pg_trickle_deep_join_l0_scan_threshold()
+                && count <= crate::config::pg_trickle_part3_max_scan_count()
+        })
+        && super::phd1::exact_rowwise_join_has_keyed_leaves(&parsed_query.tree)
+        && super::phd1::supports_reconciliation_replace(st)?
+        && with_stream_owner(st, || {
+            Ok(super::phd1::exact_rowwise_join_has_deterministic_row_id(
+                &effective_defining_query,
+                &parsed_query.tree,
+            ) && crate::api::defining_query_is_immutable_without_sublinks(
+                &effective_defining_query,
+            )?)
+        })?
+        && super::phd1::has_exact_join_baseline(st.pgt_id, st.contract_generation)?;
+
     // Reconciliation evaluates the original defining query. Before any
     // target DML, prove its live reads are at the selected source boundary.
     // If a writer advanced a source, recompute under a new protected cut
     // rather than overwrite a correctly bounded result with future rows.
+    // An exact signed-multiset join normally skips reconciliation, so its
+    // proof waits until row verification fails: a concurrent writer must not
+    // turn a verified small delta into a FULL rebuild.
     if query_has_join
+        && !exact_signed_multiset_join
         && !has_recursive_cte
         && !resolved.is_deduplicated
         && st.st_partition_key.is_none()
@@ -3391,7 +3543,7 @@ fn execute_differential_refresh_inner(
         && !has_downstream_st_consumers_checked(st.pgt_id)?
         && !bounded_distance_snapshot
     {
-        let non_monotonic = has_non_monotonic_cte(&resolved.merge_sql);
+        let non_monotonic = has_non_monotonic_cte(&merge_sql);
         let keep_append_only_hint =
             crate::refresh::classify_case_in_list_aggregate_drift(&st.defining_query);
         // Non-deduplicated deltas (joins, aggregates) must NOT use the
@@ -3430,7 +3582,13 @@ fn execute_differential_refresh_inner(
             // The MERGE SQL has the form:
             //   MERGE INTO "schema"."table" AS st USING (...delta...) AS d ON ...
             // We extract the delta subquery and wrap it in INSERT INTO.
-            let insert_sql = build_append_only_insert_sql(schema, name, &resolved.merge_sql);
+            // Streams with `has_keyless_source` (including unbounded primary
+            // keys using `row_probe_v1`) lack a unique index on `__pgt_row_id`
+            // and must use the probe-guarded NOT EXISTS path instead of
+            // `ON CONFLICT (__pgt_row_id)`.
+            let has_unique_row_id_index = !st.has_keyless_source && st.st_partition_key.is_none();
+            let insert_sql =
+                build_append_only_insert_sql(schema, name, &merge_sql, has_unique_row_id_index);
 
             // A-3a: If user_triggers = 'off' and the ST has user triggers,
             // suppress them around the INSERT (same as the normal MERGE path).
@@ -3476,13 +3634,15 @@ fn execute_differential_refresh_inner(
                 });
             }
 
-            pgrx::info!(
-                "[PGS_PROFILE] decision={:.2}ms insert_exec={:.2}ms total={:.2}ms affected={} mode=APPEND_ONLY",
-                t_decision.as_secs_f64() * 1000.0,
-                t_insert.as_secs_f64() * 1000.0,
-                (t_decision + t_insert).as_secs_f64() * 1000.0,
-                rows_inserted,
-            );
+            if log_profile {
+                pgrx::info!(
+                    "[PGS_PROFILE] decision={:.2}ms insert_exec={:.2}ms total={:.2}ms affected={} mode=APPEND_ONLY",
+                    t_decision.as_secs_f64() * 1000.0,
+                    t_insert.as_secs_f64() * 1000.0,
+                    (t_decision + t_insert).as_secs_f64() * 1000.0,
+                    rows_inserted,
+                );
+            }
 
             // G12-ERM-1: Record the effective mode for this execution path.
             set_effective_mode("APPEND_ONLY");
@@ -3538,10 +3698,6 @@ fn execute_differential_refresh_inner(
     let is_dedup_flag = crate::dvm::is_delta_deduplicated(st.pgt_id);
     let use_explicit_dml =
         use_explicit_dml || (st.has_keyless_source && !is_dedup_flag) || window_runtime_enabled;
-
-    // CIT-1: Pre-compute whether this ST lives on a Citus distributed table.
-    // Used below to override the MERGE strategy — cross-shard MERGE is blocked.
-    let is_distributed_st = st.st_placement == "distributed" && crate::citus::is_citus_loaded();
 
     // G14-MDED: Record this differential refresh execution in the shared-memory
     // profiling counters.  Called here (after the no-data short-circuit) so we
@@ -3731,8 +3887,8 @@ fn execute_differential_refresh_inner(
                     crate::refresh::delta_stage::DeltaStage::table_name(st.pgt_id, plan.source_oid)
                 );
                 plan.frontier_placeholders = (
-                    prev_frontier.get_lsn(plan.source_oid),
-                    new_frontier.get_lsn(plan.source_oid),
+                    prev_frontier.get_base_lsn(plan.source_oid),
+                    new_frontier.get_base_lsn(plan.source_oid),
                 );
                 if let Some(staged_source) = delta_stage.source_tables().get(&plan.source_oid) {
                     let has_minmax = plan.aggregates.iter().any(|aggregate| {
@@ -3783,8 +3939,7 @@ fn execute_differential_refresh_inner(
     let use_vector_agg = vector_plan.is_some();
     let reconciled_baseline = crate::refresh::current_graph_sources_locked()
         && query_has_join
-        && super::phd1::has_reconciled_baseline(st.pgt_id)?;
-    let exact_pointwise_scans = super::phd1::exact_rowwise_join_scan_count(&parsed_query.tree);
+        && super::phd1::has_reconciled_baseline(st.pgt_id, st.contract_generation)?;
     let exact_pointwise = crate::refresh::current_graph_sources_locked()
         && (query_has_join || !resolved.is_deduplicated)
         && use_explicit_dml
@@ -3793,7 +3948,7 @@ fn execute_differential_refresh_inner(
         && st.st_partition_key.is_none()
         && dependencies
             .iter()
-            .all(|dep| matches!(dep.source_type.as_str(), "TABLE" | "STREAM_TABLE"))
+            .all(|dep| matches!(dep.source_type.as_str(), "TABLE" | "STREAM_TABLE" | "VIEW"))
         && exact_pointwise_scans.is_some_and(|count| {
             // shortcut: retain reconciliation above three scans until deeper-join conformance is complete.
             count <= 3
@@ -3828,8 +3983,7 @@ fn execute_differential_refresh_inner(
         && parsed_query.tree.nonnull_aux_columns().is_empty()
         && !parsed_query.tree.needs_dual_count()
         && !parsed_query.tree.needs_union_dedup_count()
-        && (resolved.trigger_using_sql.len() >= 32 * 1024
-            || (reconciled_baseline && !exact_rowwise_join))
+        && (trigger_using_sql.len() >= 32 * 1024 || (reconciled_baseline && !exact_rowwise_join))
         && dependencies
             .iter()
             .all(|dep| dep.source_type == "STREAM_TABLE")
@@ -3850,7 +4004,7 @@ fn execute_differential_refresh_inner(
         None
     };
     if let Some(delta) = &reconciliation_delta {
-        resolved.trigger_using_sql = format!("({})", delta.sql);
+        trigger_using_sql = format!("({})", delta.sql);
     }
     let uses_reconciliation_delta = reconciliation_delta.is_some();
     // The non-deduplicated pointwise path already normalizes net I/D multiplicities.
@@ -3862,6 +4016,9 @@ fn execute_differential_refresh_inner(
         && crate::config::pg_trickle_diff_output_format() == crate::config::DiffOutputFormat::Split;
     drop(parsed_query);
 
+    let measure_spill = crate::config::pg_trickle_spill_threshold_blocks() > 0;
+    let mut temp_blks_written = -1;
+
     // A delta's partition keys are not a proof of where the old target
     // identity resides (NULL/default partitions and partition-key moves).
     // Never infer an empty delta from NULL extrema, or restrict target
@@ -3870,14 +4027,15 @@ fn execute_differential_refresh_inner(
     // pruning until both old and new target locations can be proved.
     // Retention's explicit DML still uses its independently proved group key.
     let hash_merge_result: Option<(usize, &str)> = if let Some(ref pk) = st.st_partition_key {
-        resolved.merge_sql = resolved.merge_sql.replace("__PGT_PART_PRED__", "");
+        merge_sql = merge_sql.replace("__PGT_PART_PRED__", "");
         if crate::api::parse_partition_method(pk) == crate::api::PartitionMethod::Hash
             && !use_explicit_dml
         {
+            let spill = MergeSpill::start(measure_spill);
             let count = with_stream_owner(st, || {
                 execute_hash_partitioned_merge(
-                    &resolved.merge_sql,
-                    &resolved.resolved_delta_sql,
+                    &merge_sql,
+                    &bound_delta,
                     schema,
                     name,
                     st.pgt_relid,
@@ -3885,6 +4043,7 @@ fn execute_differential_refresh_inner(
                     st.pgt_id,
                 )
             })?;
+            temp_blks_written = spill.finish();
             Some((count, "hash_merge"))
         } else {
             None
@@ -3951,7 +4110,7 @@ fn execute_differential_refresh_inner(
         || use_explicit_dml
         || use_vector_agg;
     let delta_table_basename = format!("__pgt_delta_{}", st.pgt_id);
-    let delta_select = format!("SELECT * FROM {} AS d", resolved.trigger_using_sql);
+    let delta_select = format!("SELECT * FROM {trigger_using_sql} AS d");
     let delta_schema_select = reconciliation_delta.as_ref().map(|delta| {
         format!(
             "SELECT __pgt_row_id, ''::pg_catalog.text AS __pgt_action, {columns}, \
@@ -3963,7 +4122,7 @@ fn execute_differential_refresh_inner(
         )
     });
     let delta_table = if materializes_delta {
-        // resolved.trigger_using_sql is definition-derived: parse/analyze it
+        // trigger_using_sql is definition-derived: parse/analyze it
         // under the owner's identity and stored search_path, not this
         // privileged caller's.
         crate::refresh::with_stream_owner(st, || {
@@ -3989,7 +4148,6 @@ fn execute_differential_refresh_inner(
         })?;
         let accumulator = format!("pg_temp.{accumulator_basename}");
         let raw_delta = format!("pg_temp.{delta_table_basename}");
-        let target = format!("{schema}.{name}");
         // Graph sources are locked at the shared cut, so their live relation
         // already has the same contents as the bounded stage.
         let bounded_source = (!crate::refresh::current_graph_sources_locked()).then(|| {
@@ -4001,14 +4159,6 @@ fn execute_differential_refresh_inner(
                 )
             )
         });
-        let mut finalize = crate::refresh::vectorized_agg::algebraic_finalize_sql(
-            &plan,
-            &target,
-            &accumulator,
-            &raw_delta,
-            insert_only_minmax,
-            bounded_source.as_deref(),
-        )?;
         if bounded_source.is_some()
             && !insert_only_minmax
             && plan.aggregates.iter().any(|aggregate| {
@@ -4022,10 +4172,15 @@ fn execute_differential_refresh_inner(
             let vec_bound_start = Instant::now();
             delta_stage
                 .ensure_bounded_sources(st, &std::collections::HashSet::from([plan.source_oid]))?;
-            finalize = delta_stage.rewrite_bounded_sql(&finalize)?;
             t_bounded_stage += vec_bound_start.elapsed();
         }
-        Some((plan, accumulator, raw_delta, finalize, insert_only_minmax))
+        Some((
+            plan,
+            accumulator,
+            raw_delta,
+            bounded_source,
+            insert_only_minmax,
+        ))
     } else {
         None
     };
@@ -4064,11 +4219,7 @@ fn execute_differential_refresh_inner(
         None
     };
     if use_pipeline {
-        crate::refresh::pipeline::prepare_merge_pipeline(
-            st,
-            st.pgt_id,
-            &resolved.trigger_using_sql,
-        )?;
+        crate::refresh::pipeline::prepare_merge_pipeline(st, st.pgt_id, &trigger_using_sql)?;
     }
 
     // PREPARE is forbidden while a temporary owner role is active inside a
@@ -4104,342 +4255,312 @@ fn execute_differential_refresh_inner(
         }
     }
 
-    let ((merge_count, strategy_label), downstream_capture, materialized_delta_rows) =
-        with_stream_owner(st, || {
-            // Tiny graph deltas otherwise compile thousands of JIT functions on every apply.
-            if crate::refresh::current_graph_refresh_id().is_some()
-                && crate::config::pg_trickle_merge_planner_hints()
-                && total_change_count < PLANNER_HINT_NESTLOOP_THRESHOLD
-            {
-                Spi::run("SET LOCAL jit = off").map_err(|e| {
-                    PgTrickleError::SpiError(format!(
-                        "disable small graph delta JIT for {schema}.{name}: {e}"
-                    ))
-                })?;
-            }
-            if uses_reconciliation_delta
-                && crate::config::pg_trickle_merge_planner_hints()
-                && crate::config::pg_trickle_delta_enable_nestloop()
-                && crate::config::pg_trickle_merge_join_strategy()
-                    == crate::config::MergeJoinStrategy::Auto
-            {
-                // The comparison no longer executes the deep-join delta that needed this hint.
-                Spi::run("SET LOCAL enable_nestloop = on").map_err(|e| {
-                    PgTrickleError::SpiError(format!(
-                        "reconciliation planner hint for {schema}.{name}: {e}"
-                    ))
-                })?;
-            }
-            let mut downstream_capture = None;
-            let mut materialized_delta_rows: Option<usize> = None;
-            let result = if let Some((plan, accumulator, raw_delta, finalize, insert_only_minmax)) =
-                &vector_runtime
-            {
-                let apply = [
-                    resolved.trigger_delete_sql.as_str(),
-                    resolved.trigger_update_sql.as_str(),
-                    resolved.trigger_insert_sql.as_str(),
-                ];
-                let execution = crate::refresh::vectorized_agg::VectorAggregateExecution {
-                    accumulator_relation: accumulator,
-                    delta_relation: raw_delta,
-                    insert_only_minmax: *insert_only_minmax,
-                    finalize_page_sql: finalize,
-                    apply_page_sql: &apply,
-                    page_byte_limit: crate::config::pg_trickle_memory_budget().delta_pipeline_bytes,
-                };
-                let stats = crate::refresh::vectorized_agg::execute_vectorized_aggregate(
-                    plan,
-                    &execution,
-                    |relation, rows| apply_planner.prepare(st, relation, rows),
-                )?;
-                pgrx::debug1!(
-                    "[pg_trickle] MT-8 vector aggregate {}.{} pages={} rows={} groups={} bytes={}",
-                    schema,
-                    name,
-                    stats.pages_completed,
-                    stats.rows_read,
-                    stats.groups_emitted,
-                    stats.bytes_copied,
-                );
+    // An exact join that skipped the source proof above may still need it when
+    // row verification fails. Apply it in a subtransaction, so the protected
+    // FULL rebuild, and any error on the way there, starts from the target and
+    // subscriptions as they were before this delta.
+    let mut vector_stats = None;
+    let exact_apply = exact_signed_multiset_join.then(crate::scheduler::SubTransaction::begin);
+    let (
+        (merge_count, strategy_label),
+        downstream_capture,
+        materialized_delta_rows,
+        exact_signed_multiset_verified,
+    ) = with_stream_owner(st, || {
+        // Tiny graph deltas otherwise compile thousands of JIT functions on every apply.
+        if crate::refresh::current_graph_refresh_id().is_some()
+            && crate::config::pg_trickle_merge_planner_hints()
+            && total_change_count < PLANNER_HINT_NESTLOOP_THRESHOLD
+        {
+            Spi::run("SET LOCAL jit = off").map_err(|e| {
+                PgTrickleError::SpiError(format!(
+                    "disable small graph delta JIT for {schema}.{name}: {e}"
+                ))
+            })?;
+        }
+        if uses_reconciliation_delta
+            && crate::config::pg_trickle_merge_planner_hints()
+            && crate::config::pg_trickle_delta_enable_nestloop()
+            && crate::config::pg_trickle_merge_join_strategy()
+                == crate::config::MergeJoinStrategy::Auto
+        {
+            // The comparison no longer executes the deep-join delta that needed this hint.
+            Spi::run("SET LOCAL enable_nestloop = on").map_err(|e| {
+                PgTrickleError::SpiError(format!(
+                    "reconciliation planner hint for {schema}.{name}: {e}"
+                ))
+            })?;
+        }
+        let mut downstream_capture = None;
+        let mut materialized_delta_rows: Option<usize> = None;
+        let mut exact_signed_multiset_verified = false;
+        let result = if let Some((plan, accumulator, raw_delta, bound, insert_only_minmax)) =
+            &vector_runtime
+        {
+            let apply = [
+                resolved.trigger_delete_sql.as_str(),
+                resolved.trigger_update_sql.as_str(),
+                resolved.trigger_insert_sql.as_str(),
+            ];
+            let execution = crate::refresh::vectorized_agg::VectorAggregateExecution {
+                accumulator_relation: accumulator,
+                delta_relation: raw_delta,
+                insert_only_minmax: *insert_only_minmax,
+                apply_page_sql: &apply,
+                page_byte_limit: crate::config::pg_trickle_memory_budget().delta_pipeline_bytes,
+            };
+            let stats = crate::refresh::vectorized_agg::execute_vectorized_aggregate(
+                plan,
+                &execution,
+                |layout| {
+                    let sql = crate::refresh::vectorized_agg::algebraic_finalize_sql(
+                        plan,
+                        &format!("{schema}.{name}"),
+                        accumulator,
+                        raw_delta,
+                        *insert_only_minmax,
+                        bound.as_deref(),
+                        layout,
+                    )?;
+                    if bound.is_some() && !insert_only_minmax {
+                        delta_stage.rewrite_bounded_sql(&sql)
+                    } else {
+                        Ok(sql)
+                    }
+                },
+                |relation, rows| apply_planner.prepare(st, relation, rows),
+            )?;
+            pgrx::debug1!(
+                "[pg_trickle] MT-8 vector aggregate {}.{} pages={} rows={} groups={} bytes={}",
+                schema,
+                name,
+                stats.pages_completed,
+                stats.rows_read,
+                stats.groups_emitted,
+                stats.bytes_copied,
+            );
+            vector_stats = Some(stats);
+            let repair = stats.rescan_groups_requested.is_some();
+            if log_profile {
                 pgrx::info!(
-                    "[PGS_VECTOR_AGG] rows={} pages={} groups={} rescans={} bytes={} max_page_bytes={} read_ms={:.3} reduce_ms={:.3} rescan_ms={:.3} apply_ms={:.3}",
+                    "[PGS_VECTOR_AGG] rows={} pages={} groups={} rescans={} bytes={} max_page_bytes={} read_ms={:.3} reduce_ms={:.3} rescan_ms={} apply_ms={:.3} rescan_selected={} finalize_ms={:.3}",
                     stats.rows_read,
                     stats.pages_completed,
                     stats.groups_emitted,
-                    stats.groups_rescanned,
+                    stats.rescan_groups_requested.unwrap_or(0),
                     stats.bytes_copied,
                     stats.largest_page_bytes,
                     stats.read_time.as_secs_f64() * 1000.0,
                     stats.reduce_time.as_secs_f64() * 1000.0,
-                    stats.rescan_time.as_secs_f64() * 1000.0,
+                    if repair { "unavailable" } else { "0.000" },
                     stats.apply_time.as_secs_f64() * 1000.0,
+                    repair,
+                    stats.finalize_time.as_secs_f64() * 1000.0,
                 );
-                (
-                    usize::try_from(stats.applied_rows).map_err(|_| {
-                        PgTrickleError::InternalError(
-                            "vector aggregate applied row count exceeds usize".to_string(),
-                        )
-                    })?,
-                    "vector_agg",
-                )
-            } else if let Some(result) = hash_merge_result {
-                // A1-3b: HASH parent-level MERGE already executed above.
-                result
-            } else if uses_intersect_private_state {
-                // Stage the complete private count delta before changing either
-                // the state relation or the public result. Both writes stay in
-                // this refresh transaction and therefore roll back together.
-                // nosemgrep: rust.spi.run.dynamic-format — the temp-table name and generated delta query come from the extension's validated DVM plan.
-                Spi::run(&format!("INSERT INTO {delta_table} {delta_select}"))
-                    .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
-                crate::setop_state::apply_intersect_delta(st)?;
-                // nosemgrep: rust.spi.run.dynamic-format -- delta_table is a numeric-ID-derived temp table name.
-                Spi::run(&format!(
-                    "DELETE FROM {delta_table} WHERE __pgt_action NOT IN ('I', 'D')"
-                ))
+            }
+            (
+                usize::try_from(stats.applied_rows).map_err(|_| {
+                    PgTrickleError::InternalError(
+                        "vector aggregate applied row count exceeds usize".to_string(),
+                    )
+                })?,
+                "vector_agg",
+            )
+        } else if let Some(result) = hash_merge_result {
+            // A1-3b: HASH parent-level MERGE already executed above.
+            result
+        } else if uses_intersect_private_state {
+            // Stage the complete private count delta before changing either
+            // the state relation or the public result. Both writes stay in
+            // this refresh transaction and therefore roll back together.
+            // nosemgrep: rust.spi.run.dynamic-format — the temp-table name and generated delta query come from the extension's validated DVM plan.
+            Spi::run(&format!("INSERT INTO {delta_table} {delta_select}"))
                 .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
-                // nosemgrep: rust.spi.run.dynamic-format -- delta_table is a numeric-ID-derived temp table name.
-                Spi::run(&format!(
-                    "ALTER TABLE {delta_table} DROP COLUMN __pgt_count_l, \
+            crate::setop_state::apply_intersect_delta(st)?;
+            // nosemgrep: rust.spi.run.dynamic-format -- delta_table is a numeric-ID-derived temp table name.
+            Spi::run(&format!(
+                "DELETE FROM {delta_table} WHERE __pgt_action NOT IN ('I', 'D')"
+            ))
+            .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
+            // nosemgrep: rust.spi.run.dynamic-format -- delta_table is a numeric-ID-derived temp table name.
+            Spi::run(&format!(
+                "ALTER TABLE {delta_table} DROP COLUMN __pgt_count_l, \
                  DROP COLUMN __pgt_count_r"
-                ))
-                .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
+            ))
+            .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
 
-                let quoted_table = format!(
-                    "\"{}\".\"{}\"",
-                    schema.replace('"', "\"\""),
-                    name.replace('"', "\"\""),
-                );
-                // The private state has produced a complete public delta.
-                // Count and analyze it before the separate target MERGE.
-                let delta_rows =
+            let quoted_table = format!(
+                "\"{}\".\"{}\"",
+                schema.replace('"', "\"\""),
+                name.replace('"', "\"\""),
+            );
+            // The private state has produced a complete public delta.
+            // Count and analyze it before the separate target MERGE.
+            let delta_rows =
                     // nosemgrep: rust.spi.query.dynamic-format — delta_table is a generated temp relation name.
                     Spi::get_one::<i64>(&format!("SELECT count(*) FROM {delta_table}"))
                         .map_err(|e| PgTrickleError::SpiError(e.to_string()))?
                         .ok_or_else(|| {
                             PgTrickleError::InternalError("missing INTERSECT delta count".into())
                         })?;
-                let delta_rows = usize::try_from(delta_rows).map_err(|_| {
-                    PgTrickleError::InternalError("invalid INTERSECT delta count".into())
-                })?;
-                apply_planner.prepare(st, &delta_table, delta_rows)?;
-                materialized_delta_rows = Some(delta_rows);
-                let public_delta =
-                    format!("(SELECT * FROM {delta_table} WHERE __pgt_action IN ('I', 'D'))");
-                let merge_sql = build_merge_sql(
-                    &quoted_table,
-                    &public_delta,
-                    &crate::refresh::get_st_user_columns(st),
-                    st.st_partition_key.is_some(),
-                );
-                let applied = Spi::connect_mut(|client| {
-                    let result = client
-                        .update(&merge_sql, None, &[])
-                        .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
-                    Ok::<usize, PgTrickleError>(result.len())
-                })?;
-                (applied, "intersect_private_state")
-            } else if use_pipeline {
-                let (count, stats) = crate::refresh::pipeline::execute_merge_pipeline(
-                    st.pgt_id,
-                    &resolved.trigger_using_sql,
-                    &resolved.merge_sql,
-                    crate::config::pg_trickle_pipeline_batch_size(),
-                    crate::config::pg_trickle_memory_budget().delta_pipeline_bytes,
-                    |relation, rows| apply_planner.prepare(st, relation, rows),
-                )?;
-                pgrx::debug1!(
-                    "[pg_trickle] v0.87 pipeline {}.{} reason={} batches={} rows={} bytes={}",
-                    schema,
-                    name,
-                    pipeline_decision.reason.as_str(),
+            let delta_rows = usize::try_from(delta_rows).map_err(|_| {
+                PgTrickleError::InternalError("invalid INTERSECT delta count".into())
+            })?;
+            apply_planner.prepare(st, &delta_table, delta_rows)?;
+            materialized_delta_rows = Some(delta_rows);
+            let public_delta =
+                format!("(SELECT * FROM {delta_table} WHERE __pgt_action IN ('I', 'D'))");
+            let merge_sql = build_merge_sql(
+                &quoted_table,
+                &public_delta,
+                &crate::refresh::get_st_user_columns(st),
+                st.st_partition_key.is_some(),
+            );
+            let spill = MergeSpill::start(measure_spill);
+            let applied = Spi::connect_mut(|client| {
+                let result = client
+                    .update(&merge_sql, None, &[])
+                    .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
+                Ok::<usize, PgTrickleError>(result.len())
+            })?;
+            temp_blks_written = spill.finish();
+            (applied, "intersect_private_state")
+        } else if use_pipeline {
+            let spill = MergeSpill::start(measure_spill);
+            let (count, stats) = crate::refresh::pipeline::execute_merge_pipeline(
+                st.pgt_id,
+                &trigger_using_sql,
+                &merge_sql,
+                crate::config::pg_trickle_pipeline_batch_size(),
+                crate::config::pg_trickle_memory_budget().delta_pipeline_bytes,
+                |relation, rows| apply_planner.prepare(st, relation, rows),
+            )?;
+            // An empty first fetch can perform staging work without a MERGE.
+            if stats.batches_completed > 0 {
+                temp_blks_written = spill.finish();
+            }
+            pgrx::debug1!(
+                "[pg_trickle] v0.87 pipeline {}.{} reason={} batches={} rows={} bytes={}",
+                schema,
+                name,
+                pipeline_decision.reason.as_str(),
+                stats.batches_completed,
+                stats.rows_staged,
+                stats.bytes_staged,
+            );
+            crate::shmem::record_pipeline_metrics(
+                pipeline_decision.reason.as_str(),
+                Some((
                     stats.batches_completed,
                     stats.rows_staged,
                     stats.bytes_staged,
-                );
-                crate::shmem::record_pipeline_metrics(
-                    pipeline_decision.reason.as_str(),
-                    Some((
-                        stats.batches_completed,
-                        stats.rows_staged,
-                        stats.bytes_staged,
-                        stats.largest_batch_rows,
-                        stats.largest_batch_bytes,
-                        stats.oversize_batches,
-                    )),
-                );
-                (count, "pipeline")
-            } else if use_delete_insert {
-                // ── PH-D1: DELETE+INSERT path ───────────────────────────────
-                // For small deltas against large tables, separate DELETE + INSERT
-                // avoids the MERGE join cost. The delta is materialized into a
-                // temp table, then applied as two targeted statements.
-                let t_mat_start = Instant::now();
+                    stats.largest_batch_rows,
+                    stats.largest_batch_bytes,
+                    stats.oversize_batches,
+                )),
+            );
+            (count, "pipeline")
+        } else if use_delete_insert {
+            // ── PH-D1: DELETE+INSERT path ───────────────────────────────
+            // For small deltas against large tables, separate DELETE + INSERT
+            // avoids the MERGE join cost. The delta is materialized into a
+            // temp table, then applied as two targeted statements.
+            let t_mat_start = Instant::now();
 
-                let delta_rows = Spi::connect_mut(|client| {
-                    // nosemgrep: rust.spi.connect_mut.dynamic-format — delta_table is a quoted extension temp name; delta_select is the owner-validated DVM plan.
-                    let result = client
-                        .update(
-                            &format!("INSERT INTO {delta_table} {delta_select}"),
-                            None,
-                            &[],
-                        )
-                        .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
-                    Ok::<usize, PgTrickleError>(result.len())
-                })?;
-                apply_planner.prepare(st, &delta_table, delta_rows)?;
-                materialized_delta_rows = Some(delta_rows);
-                let t_mat = t_mat_start.elapsed();
+            let delta_rows = Spi::connect_mut(|client| {
+                // nosemgrep: rust.spi.connect_mut.dynamic-format — delta_table is a quoted extension temp name; delta_select is the owner-validated DVM plan.
+                let result = client
+                    .update(
+                        &format!("INSERT INTO {delta_table} {delta_select}"),
+                        None,
+                        &[],
+                    )
+                    .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
+                Ok::<usize, PgTrickleError>(result.len())
+            })?;
+            apply_planner.prepare(st, &delta_table, delta_rows)?;
+            materialized_delta_rows = Some(delta_rows);
+            let t_mat = t_mat_start.elapsed();
 
-                // Step 1: DELETE rows touched by the delta.
-                //
-                // For keyed sources, delete ALL rows whose __pgt_row_id appears
-                // anywhere in the delta (both 'D' and 'I' actions).  This is
-                // critical for join deltas: an UPDATE on a source row produces
-                // both a 'D' (old values) and an 'I' (new values) with the same
-                // __pgt_row_id. Deleting all matching row_ids up-front guarantees
-                // the subsequent INSERT never hits a UNIQUE_VIOLATION, eliminating
-                // the fragile ON CONFLICT + pre-delete approach.
-                //
-                // For keyless sources, only delete rows matching 'D' actions
-                // (the __pgt_row_id index is non-unique, so no conflict risk).
-                let t_del_start = Instant::now();
-                let del_count = if !st.has_keyless_source {
-                    let quoted_table = format!(
-                        "\"{}\".\"{}\"",
-                        schema.replace('"', "\"\""),
-                        name.replace('"', "\"\""),
-                    );
-                    let unified_del_sql = format!(
-                        "DELETE FROM {quoted_table} AS st \
+            // Step 1: DELETE rows touched by the delta.
+            //
+            // For keyed sources, delete ALL rows whose __pgt_row_id appears
+            // anywhere in the delta (both 'D' and 'I' actions).  This is
+            // critical for join deltas: an UPDATE on a source row produces
+            // both a 'D' (old values) and an 'I' (new values) with the same
+            // __pgt_row_id. Deleting all matching row_ids up-front guarantees
+            // the subsequent INSERT never hits a UNIQUE_VIOLATION, eliminating
+            // the fragile ON CONFLICT + pre-delete approach.
+            //
+            // For keyless sources, only delete rows matching 'D' actions
+            // (the __pgt_row_id index is non-unique, so no conflict risk).
+            let t_del_start = Instant::now();
+            let del_count = if !st.has_keyless_source {
+                let quoted_table = format!(
+                    "\"{}\".\"{}\"",
+                    schema.replace('"', "\"\""),
+                    name.replace('"', "\"\""),
+                );
+                let unified_del_sql = format!(
+                    "DELETE FROM {quoted_table} AS st \
                      USING (SELECT DISTINCT __pgt_row_id FROM __pgt_delta_{pgt_id}) AS d \
                      WHERE pgtrickle.row_probe_v1(st.__pgt_row_id) = pgtrickle.row_probe_v1(d.__pgt_row_id) \
                        AND st.__pgt_row_id = d.__pgt_row_id",
-                        pgt_id = st.pgt_id,
-                    );
-                    Spi::connect_mut(|client| {
-                        let result = client.update(&unified_del_sql, None, &[]).map_err(|e| {
-                            PgTrickleError::SpiError(format!("[PH-D1-DELETE] {}", e))
-                        })?;
-                        Ok::<usize, PgTrickleError>(result.len())
-                    })?
-                } else {
-                    Spi::connect_mut(|client| {
-                        let result = client
-                            .update(&resolved.trigger_delete_sql, None, &[])
-                            .map_err(|e| {
-                                PgTrickleError::SpiError(format!("[PH-D1-DELETE] {}", e))
-                            })?;
-                        Ok::<usize, PgTrickleError>(result.len())
-                    })?
-                };
-                let t_del = t_del_start.elapsed();
-
-                // Step 2: UPDATE existing rows where values changed.
-                // For keyed sources, the unified DELETE in step 1 already removed
-                // all rows matching delta row_ids (both 'D' and 'I'), so the
-                // UPDATE step is unnecessary — the INSERT will re-create them
-                // with updated values.
-                let t_upd_start = Instant::now();
-                let upd_count = if st.has_keyless_source {
-                    // Keyless sources still need the UPDATE step
-                    Spi::connect_mut(|client| {
-                        let result = client
-                            .update(&resolved.trigger_update_sql, None, &[])
-                            .map_err(|e| {
-                                PgTrickleError::SpiError(format!("[PH-D1-UPDATE] {}", e))
-                            })?;
-                        Ok::<usize, PgTrickleError>(result.len())
-                    })?
-                } else {
-                    // Keyed sources: skip UPDATE, unified DELETE + INSERT handles it
-                    0
-                };
-                let t_upd = t_upd_start.elapsed();
-
-                // Step 3: INSERT genuinely new rows.
-                // For keyed sources, all conflicting row_ids were removed in step 1,
-                // so no ON CONFLICT clause is needed. DISTINCT ON in the INSERT SQL
-                // (from build_trigger_insert_sql) handles within-delta duplicates.
-                let t_ins_start = Instant::now();
-                let ins_count = Spi::connect_mut(|client| {
-                    let result = client
-                        .update(&resolved.trigger_insert_sql, None, &[])
-                        .map_err(|e| PgTrickleError::SpiError(format!("[PH-D1-INSERT] {}", e)))?;
-                    Ok::<usize, PgTrickleError>(result.len())
-                })?;
-                let t_ins = t_ins_start.elapsed();
-
-                pgrx::info!(
-                    "[PGS_PROFILE] delete_insert: materialize={:.2}ms delete={:.2}ms({}) \
-             update={:.2}ms({}) insert={:.2}ms({}) for {}.{}",
-                    t_mat.as_secs_f64() * 1000.0,
-                    t_del.as_secs_f64() * 1000.0,
-                    del_count,
-                    t_upd.as_secs_f64() * 1000.0,
-                    upd_count,
-                    t_ins.as_secs_f64() * 1000.0,
-                    ins_count,
-                    schema,
-                    name,
+                    pgt_id = st.pgt_id,
                 );
-
-                (del_count + upd_count + ins_count, "delete_insert")
-            } else if use_agg_fast_path {
-                // ── B-1: Aggregate fast-path ────────────────────────────────
-                // For all-algebraic aggregate queries, use explicit DML
-                // (DELETE+UPDATE+INSERT) to avoid the MERGE hash-join cost.
-                let t_mat_start = Instant::now();
-
-                let delta_rows = Spi::connect_mut(|client| {
-                    // nosemgrep: rust.spi.connect_mut.dynamic-format — delta_table is a quoted extension temp name; delta_select is the owner-validated DVM plan.
+                Spi::connect_mut(|client| {
                     let result = client
-                        .update(
-                            &format!("INSERT INTO {delta_table} {delta_select}"),
-                            None,
-                            &[],
-                        )
-                        .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
+                        .update(&unified_del_sql, None, &[])
+                        .map_err(|e| PgTrickleError::SpiError(format!("[PH-D1-DELETE] {}", e)))?;
                     Ok::<usize, PgTrickleError>(result.len())
-                })?;
-                apply_planner.prepare(st, &delta_table, delta_rows)?;
-                materialized_delta_rows = Some(delta_rows);
-                let t_mat = t_mat_start.elapsed();
-
-                // Step 1: DELETE rows marked for removal
-                let t_del_start = Instant::now();
-                let del_count = Spi::connect_mut(|client| {
+                })?
+            } else {
+                Spi::connect_mut(|client| {
                     let result = client
                         .update(&resolved.trigger_delete_sql, None, &[])
-                        .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
+                        .map_err(|e| PgTrickleError::SpiError(format!("[PH-D1-DELETE] {}", e)))?;
                     Ok::<usize, PgTrickleError>(result.len())
-                })?;
-                let t_del = t_del_start.elapsed();
+                })?
+            };
+            let t_del = t_del_start.elapsed();
 
-                // Step 2: UPDATE existing rows where values changed
-                let t_upd_start = Instant::now();
-                let upd_count = Spi::connect_mut(|client| {
+            // Step 2: UPDATE existing rows where values changed.
+            // For keyed sources, the unified DELETE in step 1 already removed
+            // all rows matching delta row_ids (both 'D' and 'I'), so the
+            // UPDATE step is unnecessary — the INSERT will re-create them
+            // with updated values.
+            let t_upd_start = Instant::now();
+            let upd_count = if st.has_keyless_source {
+                // Keyless sources still need the UPDATE step
+                Spi::connect_mut(|client| {
                     let result = client
                         .update(&resolved.trigger_update_sql, None, &[])
-                        .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
+                        .map_err(|e| PgTrickleError::SpiError(format!("[PH-D1-UPDATE] {}", e)))?;
                     Ok::<usize, PgTrickleError>(result.len())
-                })?;
-                let t_upd = t_upd_start.elapsed();
+                })?
+            } else {
+                // Keyed sources: skip UPDATE, unified DELETE + INSERT handles it
+                0
+            };
+            let t_upd = t_upd_start.elapsed();
 
-                // Step 3: INSERT genuinely new rows
-                let t_ins_start = Instant::now();
-                let ins_count = Spi::connect_mut(|client| {
-                    let result = client
-                        .update(&resolved.trigger_insert_sql, None, &[])
-                        .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
-                    Ok::<usize, PgTrickleError>(result.len())
-                })?;
-                let t_ins = t_ins_start.elapsed();
+            // Step 3: INSERT genuinely new rows.
+            // For keyed sources, all conflicting row_ids were removed in step 1,
+            // so no ON CONFLICT clause is needed. DISTINCT ON in the INSERT SQL
+            // (from build_trigger_insert_sql) handles within-delta duplicates.
+            let t_ins_start = Instant::now();
+            let ins_count = Spi::connect_mut(|client| {
+                let result = client
+                    .update(&resolved.trigger_insert_sql, None, &[])
+                    .map_err(|e| PgTrickleError::SpiError(format!("[PH-D1-INSERT] {}", e)))?;
+                Ok::<usize, PgTrickleError>(result.len())
+            })?;
+            let t_ins = t_ins_start.elapsed();
 
+            if log_profile {
                 pgrx::info!(
-                    "[PGS_PROFILE] agg_fast_path: materialize={:.2}ms delete={:.2}ms({}) \
-             update={:.2}ms({}) insert={:.2}ms({}) for {}.{}",
+                    "[PGS_PROFILE] delete_insert: materialize={:.2}ms delete={:.2}ms({}) \
+                 update={:.2}ms({}) insert={:.2}ms({}) for {}.{}",
                     t_mat.as_secs_f64() * 1000.0,
                     t_del.as_secs_f64() * 1000.0,
                     del_count,
@@ -4450,158 +4571,228 @@ fn execute_differential_refresh_inner(
                     schema,
                     name,
                 );
+            }
 
-                (del_count + upd_count + ins_count, "agg_fast_path")
-            } else if use_explicit_dml {
-                // ── User-trigger path: explicit DML ─────────────────────────
-                // Decompose the MERGE into DELETE + UPDATE + INSERT so that
-                // user-defined triggers fire with correct TG_OP / OLD / NEW.
+            (del_count + upd_count + ins_count, "delete_insert")
+        } else if use_agg_fast_path {
+            // ── B-1: Aggregate fast-path ────────────────────────────────
+            // For all-algebraic aggregate queries, use explicit DML
+            // (DELETE+UPDATE+INSERT) to avoid the MERGE hash-join cost.
+            let t_mat_start = Instant::now();
 
-                // Step 1: Materialize delta into a temp table (ON COMMIT DROP).
-                // This avoids evaluating the delta query three times.
-                let t_mat_start = Instant::now();
+            let delta_rows = Spi::connect_mut(|client| {
+                // nosemgrep: rust.spi.connect_mut.dynamic-format — delta_table is a quoted extension temp name; delta_select is the owner-validated DVM plan.
+                let result = client
+                    .update(
+                        &format!("INSERT INTO {delta_table} {delta_select}"),
+                        None,
+                        &[],
+                    )
+                    .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
+                Ok::<usize, PgTrickleError>(result.len())
+            })?;
+            apply_planner.prepare(st, &delta_table, delta_rows)?;
+            materialized_delta_rows = Some(delta_rows);
+            let t_mat = t_mat_start.elapsed();
 
-                let delta_rows = Spi::connect_mut(|client| {
-                    // nosemgrep: rust.spi.connect_mut.dynamic-format — delta_table is a quoted extension temp name; delta_select is the owner-validated DVM plan.
-                    let result = client
-                        .update(
-                            &format!("INSERT INTO {delta_table} {delta_select}"),
-                            None,
-                            &[],
+            // Step 1: DELETE rows marked for removal
+            let t_del_start = Instant::now();
+            let del_count = Spi::connect_mut(|client| {
+                let result = client
+                    .update(&resolved.trigger_delete_sql, None, &[])
+                    .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
+                Ok::<usize, PgTrickleError>(result.len())
+            })?;
+            let t_del = t_del_start.elapsed();
+
+            // Step 2: UPDATE existing rows where values changed
+            let t_upd_start = Instant::now();
+            let upd_count = Spi::connect_mut(|client| {
+                let result = client
+                    .update(&resolved.trigger_update_sql, None, &[])
+                    .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
+                Ok::<usize, PgTrickleError>(result.len())
+            })?;
+            let t_upd = t_upd_start.elapsed();
+
+            // Step 3: INSERT genuinely new rows
+            let t_ins_start = Instant::now();
+            let ins_count = Spi::connect_mut(|client| {
+                let result = client
+                    .update(&resolved.trigger_insert_sql, None, &[])
+                    .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
+                Ok::<usize, PgTrickleError>(result.len())
+            })?;
+            let t_ins = t_ins_start.elapsed();
+
+            if log_profile {
+                pgrx::info!(
+                    "[PGS_PROFILE] agg_fast_path: materialize={:.2}ms delete={:.2}ms({}) \
+                 update={:.2}ms({}) insert={:.2}ms({}) for {}.{}",
+                    t_mat.as_secs_f64() * 1000.0,
+                    t_del.as_secs_f64() * 1000.0,
+                    del_count,
+                    t_upd.as_secs_f64() * 1000.0,
+                    upd_count,
+                    t_ins.as_secs_f64() * 1000.0,
+                    ins_count,
+                    schema,
+                    name,
+                );
+            }
+
+            (del_count + upd_count + ins_count, "agg_fast_path")
+        } else if use_explicit_dml {
+            // ── User-trigger path: explicit DML ─────────────────────────
+            // Decompose the MERGE into DELETE + UPDATE + INSERT so that
+            // user-defined triggers fire with correct TG_OP / OLD / NEW.
+
+            // Step 1: Materialize delta into a temp table (ON COMMIT DROP).
+            // This avoids evaluating the delta query three times.
+            let t_mat_start = Instant::now();
+
+            let delta_rows = Spi::connect_mut(|client| {
+                // nosemgrep: rust.spi.connect_mut.dynamic-format — delta_table is a quoted extension temp name; delta_select is the owner-validated DVM plan.
+                let result = client
+                    .update(
+                        &format!("INSERT INTO {delta_table} {delta_select}"),
+                        None,
+                        &[],
+                    )
+                    .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
+                Ok::<usize, PgTrickleError>(result.len())
+            })?;
+            apply_planner.prepare(st, &delta_table, delta_rows)?;
+            materialized_delta_rows = Some(delta_rows);
+            if bounded_distance_snapshot {
+                crate::api::prepare_distance_delta_snapshot(st, &delta_table);
+            }
+            let t_mat = t_mat_start.elapsed();
+            if crate::refresh::is_retention_catchup() {
+                crate::dvm::retention::set_retention_apply_planner()?;
+            }
+            // ST-ST-10: When this ST has downstream ST consumers, snapshot
+            // the affected rows BEFORE applying DML.  The weight-aggregation
+            // wrapper collapses D+I pairs for the same __pgt_row_id into a
+            // single I action, which is correct for the MERGE but loses the
+            // DELETE for old column values.  The pre-snapshot lets us compute
+            // the true effective delta (including value-change DELETEs) after
+            // the DML completes.
+            let needs_diff_capture = needs_downstream_capture;
+            // These exact normalized deltas already describe the committed visible multiset.
+            let diff_capture_cols = if needs_diff_capture && !capture_exact_delta {
+                let cols = prepared_diff_capture_cols.clone().unwrap_or_default();
+                let col_list = cols
+                    .iter()
+                    .map(|c| format!("\"{}\"", c.replace('"', "\"\"")))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                let qt = format!(
+                    "\"{}\".\"{}\"",
+                    schema.replace('"', "\"\""),
+                    name.replace('"', "\"\""),
+                );
+                let pre_table = format!("__pgt_pre_{}", st.pgt_id);
+                let snapshot_sql = if crate::refresh::is_retention_catchup() {
+                    format!(
+                        "INSERT INTO {pre_table} {}",
+                        retention_scoped_rows_sql(
+                            &qt,
+                            &delta_table,
+                            &cols,
+                            false,
+                            crate::refresh::retention_partition_key(st.pgt_id).as_deref(),
                         )
-                        .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
-                    Ok::<usize, PgTrickleError>(result.len())
-                })?;
-                apply_planner.prepare(st, &delta_table, delta_rows)?;
-                materialized_delta_rows = Some(delta_rows);
-                if bounded_distance_snapshot {
-                    crate::api::prepare_distance_delta_snapshot(st, &delta_table);
-                }
-                let t_mat = t_mat_start.elapsed();
-                if crate::refresh::is_retention_catchup() {
-                    crate::dvm::retention::set_retention_apply_planner()?;
-                }
-                // ST-ST-10: When this ST has downstream ST consumers, snapshot
-                // the affected rows BEFORE applying DML.  The weight-aggregation
-                // wrapper collapses D+I pairs for the same __pgt_row_id into a
-                // single I action, which is correct for the MERGE but loses the
-                // DELETE for old column values.  The pre-snapshot lets us compute
-                // the true effective delta (including value-change DELETEs) after
-                // the DML completes.
-                let needs_diff_capture = needs_downstream_capture;
-                // These exact normalized deltas already describe the committed visible multiset.
-                let diff_capture_cols = if needs_diff_capture && !capture_exact_delta {
-                    let cols = prepared_diff_capture_cols.clone().unwrap_or_default();
-                    let col_list = cols
-                        .iter()
-                        .map(|c| format!("\"{}\"", c.replace('"', "\"\"")))
-                        .collect::<Vec<_>>()
-                        .join(", ");
-                    let qt = format!(
-                        "\"{}\".\"{}\"",
-                        schema.replace('"', "\"\""),
-                        name.replace('"', "\"\""),
-                    );
-                    let pre_table = format!("__pgt_pre_{}", st.pgt_id);
-                    let snapshot_sql = if crate::refresh::is_retention_catchup() {
-                        format!(
-                            "INSERT INTO {pre_table} {}",
-                            retention_scoped_rows_sql(
-                                &qt,
-                                &delta_table,
-                                &cols,
-                                false,
-                                crate::refresh::retention_partition_key(st.pgt_id).as_deref(),
-                            )
-                        )
-                    } else {
-                        format!(
-                            "INSERT INTO {pre_table} \
+                    )
+                } else {
+                    format!(
+                        "INSERT INTO {pre_table} \
                          SELECT st.__pgt_row_id, {col_list} FROM {qt} st \
                          WHERE EXISTS (SELECT 1 FROM {delta_table} d \
                            WHERE pgtrickle.row_probe_v1(st.__pgt_row_id) = pgtrickle.row_probe_v1(d.__pgt_row_id) \
                              AND st.__pgt_row_id = d.__pgt_row_id)"
-                        )
-                    };
-                    if cols.is_empty() {
-                        Vec::new()
-                    } else if let Err(e) = Spi::run(&snapshot_sql) {
-                        return Err(PgTrickleError::RefreshFinalizationFailed {
-                            pgt_id: st.pgt_id,
-                            stage: "downstream pre-snapshot".to_string(),
-                            reason: format!(
-                                "cannot capture an exact downstream delta for {}.{}: {e}",
-                                schema, name
-                            ),
-                        });
-                    } else {
-                        cols
-                    }
-                } else {
+                    )
+                };
+                if cols.is_empty() {
                     Vec::new()
-                };
-
-                // Step 2: DELETE removed rows (AFTER DELETE triggers fire)
-                let t_del_start = Instant::now();
-                let delete_sql = reconciliation_delta.as_ref().map(|delta| {
-                    format!(
-                        "DELETE FROM {}.{} WHERE ctid IN (\
-                       SELECT {column} FROM {delta_table} WHERE __pgt_action = 'D')",
-                        crate::sql_builder::ident(schema),
-                        crate::sql_builder::ident(name),
-                        column = delta.delete_column,
-                    )
-                });
-                let del_count = Spi::connect_mut(|client| {
-                    let result = client
-                        .update(
-                            delete_sql.as_ref().unwrap_or(&resolved.trigger_delete_sql),
-                            None,
-                            &[],
-                        )
-                        .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
-                    Ok::<usize, PgTrickleError>(result.len())
-                })?;
-                let t_del = t_del_start.elapsed();
-
-                // Step 3: UPDATE changed existing rows (AFTER UPDATE triggers fire)
-                // The IS DISTINCT FROM guard (B-1) prevents no-op UPDATE triggers.
-                let t_upd_start = Instant::now();
-                let upd_count = if uses_reconciliation_delta {
-                    0
+                } else if let Err(e) = Spi::run(&snapshot_sql) {
+                    return Err(PgTrickleError::RefreshFinalizationFailed {
+                        pgt_id: st.pgt_id,
+                        stage: "downstream pre-snapshot".to_string(),
+                        reason: format!(
+                            "cannot capture an exact downstream delta for {}.{}: {e}",
+                            schema, name
+                        ),
+                    });
                 } else {
-                    Spi::connect_mut(|client| {
-                        let result = client
-                            .update(&resolved.trigger_update_sql, None, &[])
-                            .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
-                        Ok::<usize, PgTrickleError>(result.len())
-                    })?
-                };
-                let t_upd = t_upd_start.elapsed();
+                    cols
+                }
+            } else {
+                Vec::new()
+            };
 
-                // Step 4: INSERT genuinely new rows (AFTER INSERT triggers fire)
-                let t_ins_start = Instant::now();
-                let insert_sql = reconciliation_delta.as_ref().map(|delta| {
-                    format!(
-                        "INSERT INTO {}.{} (__pgt_row_id, {columns}) \
-                     SELECT __pgt_row_id, {columns} FROM {delta_table} WHERE __pgt_action = 'I'",
-                        crate::sql_builder::ident(schema),
-                        crate::sql_builder::ident(name),
-                        columns = delta.columns,
+            // Step 2: DELETE removed rows (AFTER DELETE triggers fire)
+            let t_del_start = Instant::now();
+            let delete_sql = reconciliation_delta.as_ref().map(|delta| {
+                format!(
+                    "DELETE FROM {}.{} WHERE ctid IN (\
+                       SELECT {column} FROM {delta_table} WHERE __pgt_action = 'D')",
+                    crate::sql_builder::ident(schema),
+                    crate::sql_builder::ident(name),
+                    column = delta.delete_column,
+                )
+            });
+            let del_count = Spi::connect_mut(|client| {
+                let result = client
+                    .update(
+                        delete_sql.as_ref().unwrap_or(&resolved.trigger_delete_sql),
+                        None,
+                        &[],
                     )
-                });
-                let ins_count = Spi::connect_mut(|client| {
+                    .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
+                Ok::<usize, PgTrickleError>(result.len())
+            })?;
+            let t_del = t_del_start.elapsed();
+
+            // Step 3: UPDATE changed existing rows (AFTER UPDATE triggers fire)
+            // The IS DISTINCT FROM guard (B-1) prevents no-op UPDATE triggers.
+            let t_upd_start = Instant::now();
+            let upd_count = if uses_reconciliation_delta {
+                0
+            } else {
+                Spi::connect_mut(|client| {
                     let result = client
-                        .update(
-                            insert_sql.as_ref().unwrap_or(&resolved.trigger_insert_sql),
-                            None,
-                            &[],
-                        )
+                        .update(&resolved.trigger_update_sql, None, &[])
                         .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
                     Ok::<usize, PgTrickleError>(result.len())
-                })?;
-                let t_ins = t_ins_start.elapsed();
+                })?
+            };
+            let t_upd = t_upd_start.elapsed();
 
+            // Step 4: INSERT genuinely new rows (AFTER INSERT triggers fire)
+            let t_ins_start = Instant::now();
+            let insert_sql = reconciliation_delta.as_ref().map(|delta| {
+                format!(
+                    "INSERT INTO {}.{} (__pgt_row_id, {columns}) \
+                     SELECT __pgt_row_id, {columns} FROM {delta_table} WHERE __pgt_action = 'I'",
+                    crate::sql_builder::ident(schema),
+                    crate::sql_builder::ident(name),
+                    columns = delta.columns,
+                )
+            });
+            let ins_count = Spi::connect_mut(|client| {
+                let result = client
+                    .update(
+                        insert_sql.as_ref().unwrap_or(&resolved.trigger_insert_sql),
+                        None,
+                        &[],
+                    )
+                    .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
+                Ok::<usize, PgTrickleError>(result.len())
+            })?;
+            let t_ins = t_ins_start.elapsed();
+
+            if log_profile {
                 pgrx::info!(
                     "[PGS_PROFILE] explicit_dml: materialize={:.2}ms delete={:.2}ms({}) update={:.2}ms({}) insert={:.2}ms({}) for {}.{}",
                     t_mat.as_secs_f64() * 1000.0,
@@ -4614,75 +4805,134 @@ fn execute_differential_refresh_inner(
                     schema,
                     name,
                 );
+            }
 
-                if needs_diff_capture {
-                    downstream_capture = Some(diff_capture_cols);
+            if exact_signed_multiset_join
+                && !uses_reconciliation_delta
+                && upd_count == 0
+                && del_count.checked_add(ins_count) == Some(delta_rows)
+            {
+                // Every 'D' row in the exact signed-multiset delta matched
+                // its full binary image in `st` and every 'I' row inserted.
+                // Any missing target row or mismatch yields del_count < expected
+                // and fails closed into `cleanup_cross_cycle_phantoms`.
+                exact_signed_multiset_verified = true;
+            }
+
+            if needs_diff_capture {
+                downstream_capture = Some(diff_capture_cols);
+            }
+
+            (
+                del_count + upd_count + ins_count,
+                if uses_reconciliation_delta {
+                    "reconciliation_delta"
+                } else {
+                    "explicit_dml"
+                },
+            )
+        } else if use_materialized_merge {
+            // nosemgrep: rust.spi.connect_mut.dynamic-format — generated temp table and validated delta SQL.
+            let delta_rows = Spi::connect_mut(|client| {
+                // nosemgrep: rust.spi.connect_mut.dynamic-format — delta_table is a quoted extension temp name; delta_select is the owner-validated DVM plan.
+                let result = client
+                    .update(
+                        &format!("INSERT INTO {delta_table} {delta_select}"),
+                        None,
+                        &[],
+                    )
+                    .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
+                Ok::<usize, PgTrickleError>(result.len())
+            })?;
+            apply_planner.prepare(st, &delta_table, delta_rows)?;
+            materialized_delta_rows = Some(delta_rows);
+            let merge_sql = crate::refresh::pipeline::replace_merge_source(
+                &merge_sql,
+                &trigger_using_sql,
+                &delta_table,
+            )?;
+            let spill = MergeSpill::start(measure_spill);
+            let count = Spi::connect_mut(|client| {
+                let result = client
+                    .update(&merge_sql, None, &[])
+                    .map_err(|e| PgTrickleError::SpiError(format!("[MATERIALIZED-MERGE] {e}")))?;
+                Ok::<usize, PgTrickleError>(result.len())
+            })?;
+            temp_blks_written = spill.finish();
+            (count, "merge")
+        } else if use_prepared {
+            // ── D-2: MERGE via prepared statement ────────────────────────
+            // After ~5 executions PostgreSQL switches from custom to generic
+            // plan, saving ~1-2ms of parse/plan overhead per refresh cycle.
+            let stmt_name = format!("__pgt_merge_{}", st.pgt_id);
+
+            let params = build_execute_params(&resolved.source_oids, prev_frontier, new_frontier);
+            let execute_sql = format!("EXECUTE {stmt_name}({params})");
+
+            let spill = MergeSpill::start(measure_spill);
+            let n = Spi::connect_mut(|client| {
+                let result = client
+                    .update(&execute_sql, None, &[])
+                    .map_err(|e| PgTrickleError::SpiError(format!("[MERGE-PREPARED] {}", e)))?;
+                Ok::<usize, PgTrickleError>(result.len())
+            })?;
+            temp_blks_written = spill.finish();
+            (n, "merge_prepared")
+        } else {
+            // ── MERGE path (default for small deltas) ───────────────────
+            let spill = MergeSpill::start(measure_spill);
+            let n = Spi::connect_mut(|client| {
+                let result = client
+                    .update(&merge_sql, None, &[])
+                    .map_err(|e| PgTrickleError::SpiError(format!("[MERGE] {}", e)))?;
+                Ok::<usize, PgTrickleError>(result.len())
+            })?;
+            temp_blks_written = spill.finish();
+            (n, "merge")
+        };
+        Ok((
+            result,
+            downstream_capture,
+            materialized_delta_rows,
+            exact_signed_multiset_verified,
+        ))
+    })?;
+    if let Some(exact_apply) = exact_apply {
+        // Also reject a TRUNCATE that committed after the bounded stage was
+        // probed: the delta then read an emptied source, not the cut.
+        let at_cut = if exact_signed_multiset_verified || uses_reconciliation_delta {
+            match delta_stage.verify_and_cleanup_bounded_views() {
+                Err(PgTrickleError::UnsupportedOperator(_)) => Ok(false),
+                result => result.map(|()| true),
+            }
+        } else {
+            live_sources_at_refresh_cut(st, &dependencies, new_frontier)
+        };
+        if matches!(at_cut, Ok(true)) {
+            exact_apply.commit();
+        } else {
+            exact_apply.rollback();
+            if suppress_triggers {
+                crate::refresh::restore_user_triggers(st, &suppressed_triggers)?;
+            }
+            delta_stage.cleanup_bounded_views()?;
+            at_cut?;
+            if !exact_signed_multiset_verified {
+                // The stored rows had already drifted from what was published,
+                // so FULL's own diff cannot repair downstream STs either.
+                for downstream_id in
+                    crate::catalog::StDependency::get_downstream_pgt_ids(st.pgt_relid)?
+                {
+                    StreamTableMeta::mark_for_reinitialize(downstream_id)?;
                 }
-
-                (
-                    del_count + upd_count + ins_count,
-                    if uses_reconciliation_delta {
-                        "reconciliation_delta"
-                    } else {
-                        "explicit_dml"
-                    },
-                )
-            } else if use_materialized_merge {
-                // nosemgrep: rust.spi.connect_mut.dynamic-format — generated temp table and validated delta SQL.
-                let delta_rows = Spi::connect_mut(|client| {
-                    // nosemgrep: rust.spi.connect_mut.dynamic-format — delta_table is a quoted extension temp name; delta_select is the owner-validated DVM plan.
-                    let result = client
-                        .update(
-                            &format!("INSERT INTO {delta_table} {delta_select}"),
-                            None,
-                            &[],
-                        )
-                        .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
-                    Ok::<usize, PgTrickleError>(result.len())
-                })?;
-                apply_planner.prepare(st, &delta_table, delta_rows)?;
-                materialized_delta_rows = Some(delta_rows);
-                let merge_sql = crate::refresh::pipeline::replace_merge_source(
-                    &resolved.merge_sql,
-                    &resolved.trigger_using_sql,
-                    &delta_table,
-                )?;
-                let count = Spi::connect_mut(|client| {
-                    let result = client.update(&merge_sql, None, &[]).map_err(|e| {
-                        PgTrickleError::SpiError(format!("[MATERIALIZED-MERGE] {e}"))
-                    })?;
-                    Ok::<usize, PgTrickleError>(result.len())
-                })?;
-                (count, "merge")
-            } else if use_prepared {
-                // ── D-2: MERGE via prepared statement ────────────────────────
-                // After ~5 executions PostgreSQL switches from custom to generic
-                // plan, saving ~1-2ms of parse/plan overhead per refresh cycle.
-                let stmt_name = format!("__pgt_merge_{}", st.pgt_id);
-
-                let params =
-                    build_execute_params(&resolved.source_oids, prev_frontier, new_frontier);
-                let execute_sql = format!("EXECUTE {stmt_name}({params})");
-
-                let n = Spi::connect_mut(|client| {
-                    let result = client
-                        .update(&execute_sql, None, &[])
-                        .map_err(|e| PgTrickleError::SpiError(format!("[MERGE-PREPARED] {}", e)))?;
-                    Ok::<usize, PgTrickleError>(result.len())
-                })?;
-                (n, "merge_prepared")
-            } else {
-                // ── MERGE path (default for small deltas) ───────────────────
-                let n = Spi::connect_mut(|client| {
-                    let result = client
-                        .update(&resolved.merge_sql, None, &[])
-                        .map_err(|e| PgTrickleError::SpiError(format!("[MERGE] {}", e)))?;
-                    Ok::<usize, PgTrickleError>(result.len())
-                })?;
-                (n, "merge")
-            };
-            Ok((result, downstream_capture, materialized_delta_rows))
-        })?;
+            }
+            return source_boundary_fallback(
+                st,
+                &dependencies,
+                "phantom reconciliation requires a protected source endpoint",
+            );
+        }
+    }
     crate::refresh::set_merge_strategy(strategy_label);
 
     // `with_stream_owner` unwinds `SET LOCAL` changes made inside its GUC nest
@@ -4709,9 +4959,10 @@ fn execute_differential_refresh_inner(
     // the defining query has produced it. Reconciliation against that query
     // would erase the trigger's result, so only reconcile when triggers are
     // disabled or absent.
+    let exact_join_verified = exact_rowwise_join || exact_signed_multiset_verified;
     let phantom_cleanup_count = if query_has_join
         && !uses_reconciliation_delta
-        && !exact_rowwise_join
+        && !exact_join_verified
         && !has_recursive_cte
         && !resolved.is_deduplicated
         && st.st_partition_key.is_none()
@@ -4733,7 +4984,7 @@ fn execute_differential_refresh_inner(
 
     let mut strategy_label = if uses_reconciliation_delta {
         strategy_label
-    } else if exact_rowwise_join {
+    } else if exact_join_verified {
         "explicit_dml_exact_join"
     } else if strategy_label == "explicit_dml"
         && query_has_join
@@ -4818,13 +5069,8 @@ fn execute_differential_refresh_inner(
     // (which costs 0.5–7ms), we enqueue the cleanup work and execute it
     // at the start of the NEXT refresh.  The cleanup uses the min-frontier
     // approach to safely handle shared change buffers across multiple STs.
-    let cleanup_source_oids = MERGE_TEMPLATE_CACHE.with(|cache| {
-        let map = cache.borrow();
-        map.peek(&st.pgt_id)
-            .map(|entry| entry.source_oids.clone())
-            .unwrap_or_default()
-    });
-
+    // Oversized and concrete templates may never enter the L1 cache.
+    let cleanup_source_oids = resolved.source_oids;
     if !cleanup_source_oids.is_empty() {
         PENDING_CLEANUP.with(|q| {
             q.borrow_mut().push(PendingCleanup {
@@ -4835,20 +5081,6 @@ fn execute_differential_refresh_inner(
     }
 
     let t3 = Instant::now();
-
-    // PH-E2: Query pg_stat_statements for temp file spill metrics.
-    // Store in thread-local for the scheduler to read after this function returns.
-    let spill_threshold = crate::config::pg_trickle_spill_threshold_blocks();
-    let temp_blks_written = if spill_threshold > 0 {
-        let temp_blks = crate::monitor::query_temp_file_usage(name)
-            .map(|(_read, written)| written)
-            .unwrap_or(0);
-        set_last_temp_blks_written(temp_blks);
-        temp_blks
-    } else {
-        set_last_temp_blks_written(-1);
-        -1
-    };
 
     // Determine cache path and hint tier for profiling
     let cache_path = if was_cache_hit {
@@ -4861,27 +5093,32 @@ fn execute_differential_refresh_inner(
         "off"
     } else if total_change_count >= PLANNER_HINT_WORKMEM_THRESHOLD {
         "nestloop+workmem"
-    } else if total_change_count >= PLANNER_HINT_NESTLOOP_THRESHOLD {
+    } else if nestloop_rescan
+        || (total_change_count >= PLANNER_HINT_NESTLOOP_THRESHOLD
+            && !nested_loops_bounded_by_source_scan(total_change_count, bounded_source_rows))
+    {
         "nestloop"
     } else {
         "none"
     };
 
     // Emit timing breakdown for profiling
-    pgrx::info!(
-        "[PGS_PROFILE] decision={:.2}ms generate+build={:.2}ms merge_exec={:.2}ms cleanup_enqueue={:.2}ms total={:.2}ms affected={} phantom_cleanup={} delta_est={} mode=INCR path={} hints={} strategy={}",
-        t_decision.as_secs_f64() * 1000.0,
-        t1.duration_since(t0).as_secs_f64() * 1000.0,
-        t2.duration_since(t1).as_secs_f64() * 1000.0,
-        t3.duration_since(t2).as_secs_f64() * 1000.0,
-        (t_decision.as_secs_f64() + t3.duration_since(t0).as_secs_f64()) * 1000.0,
-        merge_count,
-        phantom_cleanup_count,
-        total_change_count,
-        cache_path,
-        hint_tier,
-        strategy_label,
-    );
+    if log_profile {
+        pgrx::info!(
+            "[PGS_PROFILE] decision={:.2}ms generate+build={:.2}ms merge_exec={:.2}ms cleanup_enqueue={:.2}ms total={:.2}ms affected={} phantom_cleanup={} delta_est={} mode=INCR path={} hints={} strategy={}",
+            t_decision.as_secs_f64() * 1000.0,
+            t1.duration_since(t0).as_secs_f64() * 1000.0,
+            t2.duration_since(t1).as_secs_f64() * 1000.0,
+            t3.duration_since(t2).as_secs_f64() * 1000.0,
+            (t_decision.as_secs_f64() + t3.duration_since(t0).as_secs_f64()) * 1000.0,
+            merge_count,
+            phantom_cleanup_count,
+            total_change_count,
+            cache_path,
+            hint_tier,
+            strategy_label,
+        );
+    }
 
     // PERF-2 (v0.31.0): Plan-aware delta routing log.
     // When adaptive_merge_strategy = true, log a recommendation if the
@@ -4948,8 +5185,18 @@ fn execute_differential_refresh_inner(
     if materializes_delta && merge_count == 0 && phantom_cleanup_count == 0 {
         crate::api::output_delta::record_empty_apply(st.pgt_id);
     }
-    // Preserve the legacy work counter independently of proven empty output capture.
-    let effective_count = (merge_count as i64).max(1);
+    // A nonempty CDC window can produce no target writes. Do not turn
+    // consumed input into a synthetic insert. Keep a conservative signal
+    // for repair-only work and effects we cannot observe on the target.
+    let effective_count = if user_triggers_active
+        || phantom_cleanup_count > 0
+        || st.st_partition_key.is_some()
+        || is_distributed_st
+    {
+        (merge_count as i64).max(1)
+    } else {
+        merge_count as i64
+    };
     crate::refresh::set_last_ann_churn_operations(if user_triggers_active {
         None
     } else {
@@ -4960,6 +5207,7 @@ fn execute_differential_refresh_inner(
 
     let mut centroid_rebase = None;
     if let Some(reason) = centroid_rebase_reason {
+        let rebase_start = Instant::now();
         let change_limit = reason.contains("centroid state requires rebase: ChangeLimit");
         let consecutive_change_limit = if change_limit {
             Spi::get_one_with_args::<bool>(
@@ -5056,6 +5304,9 @@ fn execute_differential_refresh_inner(
                 }
             }
         }
+        if let Some(timings) = &mut centroid_decision_timings {
+            timings["rebase"] = serde_json::json!(rebase_start.elapsed().as_secs_f64() * 1000.0);
+        }
     }
     if centroid_fallback == Some(crate::refresh::centroid_cost::RESCAN)
         || centroid_fallback == Some(crate::refresh::centroid_cost::SAMPLE)
@@ -5088,6 +5339,20 @@ fn execute_differential_refresh_inner(
             serde_json::json!(st.contract_generation),
         );
         fields.insert("merge_strategy".into(), serde_json::json!(strategy_label));
+        if let Some(stats) = vector_stats {
+            let repair = stats.rescan_groups_requested.is_some();
+            fields.insert(
+                "vector_agg".into(),
+                serde_json::json!({
+                    "rescan_selected": repair,
+                    "rescan_groups_requested": stats.rescan_groups_requested.unwrap_or(0),
+                    "rescan_rows_read": (!repair).then_some(0),
+                    "rescan_ms": (!repair).then_some(0.0),
+                    "finalize_ms": stats.finalize_time.as_secs_f64() * 1000.0,
+                    "apply_ms": stats.apply_time.as_secs_f64() * 1000.0,
+                }),
+            );
+        }
         if let Some(rebase) = centroid_rebase {
             fields.insert("centroid_rebase".into(), rebase);
         }
@@ -5096,6 +5361,9 @@ fn execute_differential_refresh_inner(
                 "centroid_fallback".into(),
                 serde_json::json!({"reason": reason}),
             );
+        }
+        if let Some(timings) = centroid_decision_timings {
+            fields.insert("centroid_decision_timings_ms".into(), timings);
         }
         fields.insert("cache_path".into(), serde_json::json!(cache_path));
         fields.insert(
@@ -5215,6 +5483,17 @@ fn execute_differential_refresh_inner(
     // invalidated the lock-free inverse views, then clean them up after the
     // final DVM read so they cannot pin source table DDL across transactions.
     delta_stage.verify_and_cleanup_bounded_views()?;
+    for table in delta_stage.source_tables().values() {
+        super::forget_scratch_cache_entries(table);
+    }
+    if materializes_delta {
+        super::forget_scratch_cache_entries(&delta_table);
+    }
+    if let Some((_, accumulator, ..)) = &vector_runtime {
+        super::forget_scratch_cache_entries(accumulator);
+    }
+    // Publish only after all fallible post-apply work has succeeded.
+    set_last_temp_blks_written(temp_blks_written);
     Ok((effective_count, 0))
 }
 
@@ -5393,6 +5672,17 @@ fn build_exact_invariant_sql(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_aggregate_saturation_probe_limits() {
+        let probe = |changes| saturation::probe_sql(changes, "group by g", "a.b", "s\"t", 42);
+        for changes in [0, 1, 9] {
+            assert!(probe(changes).is_none());
+        }
+        assert!(saturation::probe_sql(10, "SELECT 1", "a", "b", 42).is_none());
+        assert!(probe(10).unwrap().contains(r#"FROM "a.b"."s""t" LIMIT 11"#));
+        assert!(probe(i64::MAX).unwrap().contains("LIMIT ALL"));
+    }
 
     #[test]
     fn test_independent_union_all_changes_use_combined_denominator() {

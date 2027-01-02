@@ -1,6 +1,6 @@
 packages:
   - git: "https://github.com/trickle-labs/pg-trickle"
     subdirectory: "dbt-pgtrickle"
-    revision: main   # pin to a release tag (e.g. v0.4.0) for production use
+    revision: v0.109.0
     # To test local changes without pushing, temporarily switch to:
     # local: ../../dbt-pgtrickle

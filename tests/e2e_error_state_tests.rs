@@ -413,3 +413,353 @@ async fn test_resume_after_permanent_parallel_failure_survives_dispatcher_reap()
         .await;
     assert_eq!(status, "ACTIVE", "old failed job overwrote the resume");
 }
+
+/// #1694: A permanent SQLSTATE class-42 error (e.g. 42P01 `missing FROM-clause entry`)
+/// inside a parallel refresh worker must:
+/// 1. Classify as PERMANENT (`PERMANENT_FAILED` job, `ERROR` stream table), not `UNKNOWN_RETRYABLE`.
+/// 2. Record the plain PostgreSQL error message (not the `ErrorReport` Debug form).
+/// 3. Insert a `FAILED` row in `pgt_refresh_history`.
+/// 4. Stop retrying the stream table immediately.
+#[tokio::test]
+async fn test_parallel_worker_permanent_42p01_records_error_and_history_without_retry_loop() {
+    let db = E2eDb::new_dedicated().await.with_extension().await;
+    db.alter_system_set_and_wait("pg_trickle.parallel_refresh_mode", "on", "on")
+        .await;
+    db.alter_system_set_and_wait("pg_trickle.scheduler_interval_ms", "200", "200")
+        .await;
+    db.alter_system_set_and_wait("pg_trickle.min_schedule_seconds", "1", "1")
+        .await;
+    db.alter_system_set_and_wait("pg_trickle.auto_backoff", "off", "off")
+        .await;
+    assert!(
+        db.wait_for_scheduler(Duration::from_secs(90)).await,
+        "parallel scheduler failed to start"
+    );
+
+    db.execute("CREATE TABLE err1694_perm_src (id INT PRIMARY KEY, val INT NOT NULL)")
+        .await;
+    db.execute("INSERT INTO err1694_perm_src VALUES (1, 1)")
+        .await;
+    // IMMUTABLE function that raises 42P01 with a message containing none of the
+    // legacy English text-classifier patterns ("does not exist", "syntax error", ...).
+    db.execute(
+        r#"CREATE FUNCTION public.fail_42p01_1694(v INT) RETURNS INT
+           LANGUAGE plpgsql IMMUTABLE AS $$
+           BEGIN
+             IF v > 1 THEN
+               RAISE EXCEPTION 'missing FROM-clause entry for table "j"' USING ERRCODE = '42P01';
+             END IF;
+             RETURN v;
+           END
+           $$"#,
+    )
+    .await;
+    db.create_st(
+        "err1694_perm_st",
+        "SELECT id, public.fail_42p01_1694(val) AS v FROM err1694_perm_src",
+        "1s",
+        "DIFFERENTIAL",
+    )
+    .await;
+
+    db.execute("INSERT INTO err1694_perm_src VALUES (2, 2)")
+        .await;
+
+    assert!(
+        db.wait_for_condition(
+            "parallel worker records permanent 42P01 error and stops",
+            "SELECT EXISTS(
+                SELECT 1 FROM pgtrickle.pgt_stream_tables
+                WHERE pgt_name = 'err1694_perm_st' AND status = 'ERROR'
+            )",
+            Duration::from_secs(60),
+            Duration::from_millis(100),
+        )
+        .await,
+        "ST did not transition to ERROR after 42P01 in parallel worker"
+    );
+
+    let (status, last_error_code, last_error_msg, last_error_retryable, consecutive_errors): (
+        String,
+        Option<String>,
+        Option<String>,
+        Option<bool>,
+        i32,
+    ) = sqlx::query_as(
+        "SELECT status, last_error_code, last_error_message, last_error_retryable, consecutive_errors
+         FROM pgtrickle.pgt_stream_tables
+         WHERE pgt_name = 'err1694_perm_st'",
+    )
+    .fetch_one(&db.pool)
+    .await
+    .expect("read catalog row");
+    assert_eq!(status, "ERROR");
+    assert_eq!(last_error_code.as_deref(), Some("PERMANENT"));
+    assert_eq!(last_error_retryable, Some(false));
+    assert_eq!(consecutive_errors, 0);
+    let msg = last_error_msg.expect("last_error_message must be populated");
+    assert!(
+        msg.contains("missing FROM-clause entry for table \"j\""),
+        "expected plain PG message, got: {msg}"
+    );
+    assert!(
+        !msg.contains("ErrorReport"),
+        "last_error_message must not be Debug-formatted ErrorReport: {msg}"
+    );
+
+    let (job_status, outcome_code, outcome_sqlstate, outcome_detail, member_failure_recorded): (
+        String,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+        bool,
+    ) = sqlx::query_as(
+        "SELECT j.status, j.outcome_code, j.outcome_sqlstate, j.outcome_detail, j.member_failure_recorded
+         FROM pgtrickle.pgt_scheduler_jobs j
+         JOIN pgtrickle.pgt_stream_tables s ON s.pgt_id = ANY(j.member_pgt_ids)
+         WHERE s.pgt_name = 'err1694_perm_st'
+           AND j.outcome_code IS NOT NULL
+         ORDER BY j.job_id DESC
+         LIMIT 1",
+    )
+    .fetch_one(&db.pool)
+    .await
+    .expect("read failed scheduler job");
+    assert_eq!(job_status, "PERMANENT_FAILED");
+    assert_eq!(outcome_code.as_deref(), Some("PERMANENT"));
+    assert_eq!(outcome_sqlstate.as_deref(), Some("42P01"));
+    assert!(member_failure_recorded);
+    let detail = outcome_detail.expect("outcome_detail must be set");
+    assert!(
+        detail.contains("missing FROM-clause entry for table \"j\"")
+            && !detail.contains("ErrorReport"),
+        "expected plain outcome_detail, got: {detail}"
+    );
+
+    let (hist_action, hist_code, hist_sqlstate, hist_retryable, hist_msg): (
+        String,
+        Option<String>,
+        Option<String>,
+        Option<bool>,
+        Option<String>,
+    ) = sqlx::query_as(
+        "SELECT h.action, h.error_code, h.error_sqlstate, h.retryable, h.error_message
+         FROM pgtrickle.pgt_refresh_history h
+         JOIN pgtrickle.pgt_stream_tables s USING (pgt_id)
+         WHERE s.pgt_name = 'err1694_perm_st' AND h.status = 'FAILED'
+         ORDER BY h.refresh_id DESC
+         LIMIT 1",
+    )
+    .fetch_one(&db.pool)
+    .await
+    .expect("expected FAILED row in pgt_refresh_history");
+    assert_eq!(hist_action, "DIFFERENTIAL");
+    assert_eq!(hist_code.as_deref(), Some("PERMANENT"));
+    assert_eq!(hist_sqlstate.as_deref(), Some("42P01"));
+    assert_eq!(hist_retryable, Some(false));
+    assert!(
+        hist_msg
+            .as_deref()
+            .is_some_and(|m| m.contains("missing FROM-clause entry for table \"j\"")),
+        "unexpected history error_message: {hist_msg:?}"
+    );
+
+    // Ensure the scheduler stopped retrying.
+    let jobs_before: i64 = db
+        .query_scalar(
+            "SELECT count(*) FROM pgtrickle.pgt_scheduler_jobs j
+             JOIN pgtrickle.pgt_stream_tables s ON s.pgt_id = ANY(j.member_pgt_ids)
+             WHERE s.pgt_name = 'err1694_perm_st'",
+        )
+        .await;
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    let jobs_after: i64 = db
+        .query_scalar(
+            "SELECT count(*) FROM pgtrickle.pgt_scheduler_jobs j
+             JOIN pgtrickle.pgt_stream_tables s ON s.pgt_id = ANY(j.member_pgt_ids)
+             WHERE s.pgt_name = 'err1694_perm_st'",
+        )
+        .await;
+    assert_eq!(
+        jobs_before, jobs_after,
+        "scheduler must not retry a PERMANENT_FAILED stream table"
+    );
+}
+
+/// #1694: When the parallel refresh worker hits retryable errors that count
+/// toward suspension (even after an earlier LOCK_TIMEOUT), it must:
+/// 1. Overwrite `last_error_message` together with `last_error_code` (not leave the lock timeout message).
+/// 2. Record `FAILED` rows in `pgt_refresh_history`.
+/// 3. Suspend the stream table once `consecutive_errors >= max_consecutive_errors` and stop retrying.
+#[tokio::test]
+async fn test_parallel_worker_retryable_error_suspends_and_updates_error_message_and_history() {
+    let db = E2eDb::new_dedicated().await.with_extension().await;
+    db.alter_system_set_and_wait("pg_trickle.parallel_refresh_mode", "on", "on")
+        .await;
+    db.alter_system_set_and_wait("pg_trickle.scheduler_interval_ms", "200", "200")
+        .await;
+    db.alter_system_set_and_wait("pg_trickle.min_schedule_seconds", "1", "1")
+        .await;
+    db.alter_system_set_and_wait("pg_trickle.auto_backoff", "off", "off")
+        .await;
+    db.alter_system_set_and_wait("pg_trickle.max_consecutive_errors", "3", "3")
+        .await;
+    assert!(
+        db.wait_for_scheduler(Duration::from_secs(90)).await,
+        "parallel scheduler failed to start"
+    );
+
+    db.execute("CREATE TABLE err1694_retry_src (id INT PRIMARY KEY, val INT NOT NULL)")
+        .await;
+    db.execute("INSERT INTO err1694_retry_src VALUES (1, 1)")
+        .await;
+    db.execute(
+        r#"CREATE FUNCTION public.fail_retryable_1694(v INT) RETURNS INT
+           LANGUAGE plpgsql IMMUTABLE AS $$
+           BEGIN
+             IF v > 1 THEN
+               RAISE EXCEPTION 'synthetic transient worker failure for val=%', v;
+             END IF;
+             RETURN v;
+           END
+           $$"#,
+    )
+    .await;
+    db.create_st(
+        "err1694_retry_st",
+        "SELECT id, public.fail_retryable_1694(val) AS v FROM err1694_retry_src",
+        "1s",
+        "DIFFERENTIAL",
+    )
+    .await;
+
+    // Hold an ACCESS EXCLUSIVE lock on the target stream table so the first
+    // scheduled DIFFERENTIAL attempt hits LOCK_TIMEOUT (55P03) before
+    // evaluating the failing query expression.
+    let mut locker = db
+        .pool
+        .acquire()
+        .await
+        .expect("acquire lock holder connection");
+    sqlx::query("BEGIN")
+        .execute(&mut *locker)
+        .await
+        .expect("begin lock tx");
+    sqlx::query("LOCK TABLE public.err1694_retry_st IN ACCESS EXCLUSIVE MODE")
+        .execute(&mut *locker)
+        .await
+        .expect("lock stream table");
+
+    db.execute("INSERT INTO err1694_retry_src VALUES (2, 2)")
+        .await;
+
+    assert!(
+        db.wait_for_condition(
+            "parallel worker observes initial LOCK_TIMEOUT",
+            "SELECT EXISTS(
+                SELECT 1 FROM pgtrickle.pgt_stream_tables
+                WHERE pgt_name = 'err1694_retry_st'
+                  AND last_error_code = 'LOCK_TIMEOUT'
+                  AND consecutive_errors = 0
+            )",
+            Duration::from_secs(30),
+            Duration::from_millis(100),
+        )
+        .await,
+        "expected an initial LOCK_TIMEOUT before releasing the lock"
+    );
+
+    sqlx::query("ROLLBACK")
+        .execute(&mut *locker)
+        .await
+        .expect("release stream table lock");
+
+    // Subsequent retries hit P0001 (UNKNOWN_RETRYABLE) and should suspend at 3 errors.
+    assert!(
+        db.wait_for_condition(
+            "parallel worker suspends ST after max_consecutive_errors",
+            "SELECT EXISTS(
+                SELECT 1 FROM pgtrickle.pgt_stream_tables
+                WHERE pgt_name = 'err1694_retry_st' AND status = 'SUSPENDED'
+            )",
+            Duration::from_secs(60),
+            Duration::from_millis(100),
+        )
+        .await,
+        "ST was not suspended after max_consecutive_errors in parallel worker"
+    );
+
+    let (status, consecutive_errors, last_error_code, last_error_msg, last_error_at_set): (
+        String,
+        i32,
+        Option<String>,
+        Option<String>,
+        bool,
+    ) = sqlx::query_as(
+        "SELECT status, consecutive_errors, last_error_code, last_error_message, last_error_at IS NOT NULL
+         FROM pgtrickle.pgt_stream_tables
+         WHERE pgt_name = 'err1694_retry_st'",
+    )
+    .fetch_one(&db.pool)
+    .await
+    .expect("read suspended catalog row");
+    assert_eq!(status, "SUSPENDED");
+    assert_eq!(consecutive_errors, 3);
+    assert_eq!(last_error_code.as_deref(), Some("UNKNOWN_RETRYABLE"));
+    assert!(last_error_at_set, "last_error_at should be set");
+    let msg = last_error_msg.expect("last_error_message must be populated");
+    assert!(
+        msg.contains("synthetic transient worker failure for val=2"),
+        "last_error_message must match last_error_code, got: {msg}"
+    );
+    assert!(
+        !msg.contains("lock timeout") && !msg.contains("ErrorReport"),
+        "last_error_message must not retain stale lock timeout or Debug ErrorReport: {msg}"
+    );
+
+    let failed_unknown_count: i64 = db
+        .query_scalar(
+            "SELECT count(*) FROM pgtrickle.pgt_refresh_history h
+             JOIN pgtrickle.pgt_stream_tables s USING (pgt_id)
+             WHERE s.pgt_name = 'err1694_retry_st'
+               AND h.status = 'FAILED'
+               AND h.action = 'DIFFERENTIAL'
+               AND h.error_code = 'UNKNOWN_RETRYABLE'
+               AND h.error_sqlstate = 'P0001'
+               AND h.retryable = true
+               AND h.error_message LIKE '%synthetic transient worker failure for val=2%'",
+        )
+        .await;
+    assert_eq!(
+        failed_unknown_count, 3,
+        "expected 3 FAILED rows in pgt_refresh_history for UNKNOWN_RETRYABLE"
+    );
+
+    let failed_lock_count: i64 = db
+        .query_scalar(
+            "SELECT count(*) FROM pgtrickle.pgt_refresh_history h
+             JOIN pgtrickle.pgt_stream_tables s USING (pgt_id)
+             WHERE s.pgt_name = 'err1694_retry_st'
+               AND h.status = 'FAILED'
+               AND h.error_code = 'LOCK_TIMEOUT'
+               AND h.error_sqlstate = '55P03'",
+        )
+        .await;
+    assert!(
+        failed_lock_count >= 1,
+        "expected at least 1 FAILED row in pgt_refresh_history for LOCK_TIMEOUT"
+    );
+
+    // Ensure the scheduler stops retrying once suspended.
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    let errors_after: i32 = db
+        .query_scalar(
+            "SELECT consecutive_errors FROM pgtrickle.pgt_stream_tables
+             WHERE pgt_name = 'err1694_retry_st'",
+        )
+        .await;
+    assert_eq!(
+        errors_after, 3,
+        "consecutive_errors must stay at 3 after suspension"
+    );
+}

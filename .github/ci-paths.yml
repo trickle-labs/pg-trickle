@@ -40,6 +40,15 @@ runtime:
 
 # These scripts and CI definitions affect compiled tests or candidate identity.
 harness:
+  - '.config/nextest.toml'
+  - 'scripts/ci_plan_audit.py'
+  - 'scripts/ci_merge_plan.py'
+  - 'scripts/ci_vector_filter.py'
+  - 'scripts/test_ci_merge_plan.py'
+  - 'scripts/stage_package_sql.py'
+  - 'scripts/check_sql_api_policy.py'
+  - 'scripts/check_upgrade_boundary.py'
+  - 'scripts/sql_api_policy.json'
   - 'scripts/pg_stub.c'
   - 'scripts/gen_test_schema.py'
   - 'scripts/run_*'
@@ -58,6 +67,12 @@ harness:
   - 'scripts/ci_prepare_disk.sh'
   - 'scripts/ci_test_reports.py'
   - 'scripts/check_ci_results.py'
+  - 'scripts/assemble_release_qualification.py'
+  - 'scripts/test_criterion_regression_check.py'
+  - 'scripts/test_run_release_criterion.py'
+  - 'scripts/test_release_qualification_parallel.py'
+  - 'scripts/ci_queue_policy.py'
+  - 'scripts/test_ci_queue_policy.py'
   - '!**/*.md'
 
 intersect_mutants:
@@ -82,8 +97,11 @@ benchmarks:
   - 'benchmarks/**'
   - '!**/*.md'
   - 'scripts/run_benchmarks.sh'
+  - 'scripts/run_release_criterion.py'
   - 'scripts/criterion_regression_check.py'
+  - '.github/workflows/criterion-methodology.yml'
   - '.github/workflows/benchmarks.yml'
+  - '.github/workflows/release.yml'
 
 shipping:
   - 'Dockerfile.ghcr'
@@ -104,6 +122,7 @@ getting_started:
 # Sensitive checks share the static-contract selector; avoid a second queued job.
 failure_recovery_changed:
   - '.github/ci-paths.yml'
+  - 'vendor/pgrx-pg-sys/**'
   - 'src/refresh/**'
   - 'src/cdc/**'
   - 'src/ivm.rs'
@@ -123,8 +142,10 @@ failure_recovery_changed:
   - 'scripts/ci_prepare_disk.sh'
 unsafe_boundary_changed:
   - '.github/ci-paths.yml'
+  - 'vendor/pgrx-pg-sys/**'
   - 'Cargo.toml'
   - 'src/error.rs'
+  - 'src/dvm/centroid_numerics.rs'
   - 'src/refresh/pipeline.rs'
   - 'src/api/security_context.rs'
   - 'src/api/refresh_ops.rs'
@@ -142,6 +163,7 @@ unsafe_boundary_changed:
 
 # Require installed crash/WAL coverage before merging scheduler or CDC changes.
 production_recovery_changed:
+  - 'vendor/pgrx-pg-sys/**'
   - 'src/scheduler/**'
   - 'src/config/scheduler.rs'
   - 'src/cdc/**'
@@ -160,6 +182,7 @@ production_recovery_changed:
   - '.github/ci-paths.yml'
   - '.github/workflows/ci.yml'
   - 'scripts/check_ci_results.py'
+  - 'scripts/ci_queue_policy.py'
 
 # Shared DVM/refresh/identity/SQL/runtime paths and direct pgvector files.
 # Unknown paths match pgvector_shared so selection fails closed.
@@ -203,6 +226,15 @@ pgvector_shared:
   - '!Dockerfile.ghcr'
 
 pgvector_direct:
+  - '.config/nextest.toml'
+  - 'scripts/ci_plan_audit.py'
+  - 'scripts/ci_merge_plan.py'
+  - 'scripts/ci_vector_filter.py'
+  - 'scripts/test_ci_merge_plan.py'
+  - 'scripts/stage_package_sql.py'
+  - 'scripts/check_sql_api_policy.py'
+  - 'scripts/check_upgrade_boundary.py'
+  - 'scripts/sql_api_policy.json'
   - 'benchmarks/pgvector/**'
   - '!benchmarks/pgvector/results/**'
   - 'tests/e2e_pgvector*.rs'
@@ -226,6 +258,7 @@ pgvector_direct:
   - 'scripts/check_vector_aggregate_benchmark.py'
   - 'scripts/ci_test_reports.py'
   - 'scripts/check_ci_results.py'
+  - 'scripts/ci_queue_policy.py'
   - '.github/actions/**'
   - '.github/ci-paths.yml'
   - '.github/workflows/pgvector-conformance.yml'
@@ -277,6 +310,10 @@ shipping_upgrade_shared:
   - '!Dockerfile.demo'
 
 shipping_upgrade_direct:
+  - 'scripts/stage_package_sql.py'
+  - 'scripts/check_sql_api_policy.py'
+  - 'scripts/check_upgrade_boundary.py'
+  - 'scripts/sql_api_policy.json'
   - 'Dockerfile.ghcr'
   - '.dockerignore'
   - 'docker/pg_trickle-defaults.conf'
@@ -284,6 +321,7 @@ shipping_upgrade_direct:
   - '.github/ci-paths.yml'
   - '.github/workflows/ci.yml'
   - 'scripts/check_ci_results.py'
+  - 'scripts/ci_queue_policy.py'
   - '!**/*.md'
 
 # Live published-package upgrade inputs (src, sql, manifests, and upgrade runner).
@@ -328,12 +366,18 @@ published_upgrade_shared:
   - '!.dockerignore'
 
 published_upgrade_direct:
+  - 'scripts/stage_package_sql.py'
+  - 'scripts/check_sql_api_policy.py'
+  - 'scripts/check_upgrade_boundary.py'
+  - 'scripts/sql_api_policy.json'
   - 'scripts/qualify_live_package_upgrade.sh'
+  - 'scripts/run_light_e2e_tests.sh'
   - 'scripts/release_install_attestation.py'
   - 'scripts/candidate_provenance.py'
   - 'scripts/gen_test_schema.py'
   - 'scripts/pg_stub.c'
   - 'scripts/check_ci_results.py'
+  - 'scripts/ci_queue_policy.py'
   - '.github/actions/**'
   - '.github/ci-paths.yml'
   - '.github/workflows/ci.yml'
@@ -386,7 +430,48 @@ windows_compile_shared:
 windows_compile_direct:
   - 'scripts/gen_test_schema.py'
   - 'scripts/check_ci_results.py'
+  - 'scripts/ci_queue_policy.py'
   - '.github/actions/**'
   - '.github/ci-paths.yml'
   - '.github/workflows/ci.yml'
   - '!**/*.md'
+
+# Policy changes must qualify under the previous full PR policy, even while
+# ordinary PRs defer expensive work to the mandatory merge queue.
+queue_policy:
+  - '.config/nextest.toml'
+  - 'scripts/ci_plan_audit.py'
+  - 'scripts/ci_merge_plan.py'
+  - 'scripts/ci_vector_filter.py'
+  - 'scripts/test_ci_merge_plan.py'
+  - '.github/workflows/**'
+  - '.github/actions/**'
+  - '.github/ci-paths.yml'
+  - '.github/ci-suites.json'
+  - 'scripts/check_ci_results.py'
+  - 'scripts/ci_queue_policy.py'
+  - 'scripts/test_ci_queue_policy.py'
+  - 'scripts/test_ci_pr_suite.py'
+  - 'scripts/candidate_provenance.py'
+  - 'scripts/ci_test_reports.py'
+  - 'scripts/ci_pr_suite.py'
+  - 'AGENTS.md'
+
+# Only a wholly reviewed routine cohort may use the representative queue suite.
+# Any mixed group, new/unclassified path, test, SQL, harness or core runtime
+# change retains the full existing merge qualification.
+routine_merge:
+  - 'Cargo.lock'
+  - 'src/bin/**'
+  - 'src/diagnostics.rs'
+  - 'src/metrics_server.rs'
+  - 'src/monitor/**'
+  - 'src/otel.rs'
+nonroutine_merge:
+  - '**'
+  - '!Cargo.lock'
+  - '!src/bin/**'
+  - '!src/diagnostics.rs'
+  - '!src/metrics_server.rs'
+  - '!src/monitor/**'
+  - '!src/otel.rs'

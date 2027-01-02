@@ -177,6 +177,34 @@ pub fn poll_foreign_table_changes(
         PgTrickleError::SpiError(format!("Failed to materialize polling snapshot: {e}"))
     })?;
 
+    // An exact binary match implies SQL equality only for a narrower set
+    // than the stable senders used to check representation after SQL equality.
+    // Avoid text transcoding and require the same snapshot column types.
+    let image_proof = polling_image_proof(source_oid, &snapshot_table)?;
+    if image_proof == ImageProof::BeforeDeltas {
+        // Each local input appears once. A zero balance for every complete
+        // bytea image proves equality in both directions, including duplicates,
+        // NULL fields and empty inputs. A mismatch still needs SQL differences:
+        // e.g. 1.0 and 1.00 have different images but are numerically equal.
+        let same_image_sql = format!(
+            "SELECT NOT EXISTS (
+               SELECT 1 FROM (
+                 SELECT pg_catalog.record_send(ROW({src_col_list})) AS image, 1 AS weight
+                 FROM {snapshot_table}
+                 UNION ALL
+                 SELECT pg_catalog.record_send(ROW({src_col_list})), -1 FROM {poll_table}
+               ) AS images
+               GROUP BY image HAVING pg_catalog.sum(weight) <> 0
+             )"
+        );
+        if Spi::get_one::<bool>(&same_image_sql)
+            .map_err(|e| PgTrickleError::SpiError(format!("Compare polling images: {e}")))?
+            .unwrap_or(false)
+        {
+            return Ok(());
+        }
+    }
+
     // ── Deleted rows: in snapshot but not in current foreign table ──
     // These appear as 'D' (delete) rows in the change buffer.
     // INSERT target uses cb_col_list (change-buffer names); SELECT uses src_col_list
@@ -190,7 +218,14 @@ pub fn poll_foreign_table_changes(
            SELECT {src_col_list} FROM {poll_table}\
          ) __pgt_del"
     );
-    Spi::run(&deleted_sql).map_err(|e| PgTrickleError::SpiError(e.to_string()))?; // nosemgrep: semgrep.rust.spi.run.dynamic-format — identifiers are catalog-derived and quoted.
+    let deleted_rows = Spi::connect_mut(|client| {
+        let result = client.update(&deleted_sql, None, &[]).map_err(|e| {
+            PgTrickleError::SpiError(format!(
+                "Failed to insert polling delete changes for source OID {oid_u32}: {e}"
+            ))
+        })?;
+        Ok::<usize, PgTrickleError>(result.len())
+    })?; // nosemgrep: semgrep.rust.spi.run.dynamic-format — identifiers are catalog-derived and quoted.
 
     // ── Inserted rows: in current foreign table but not in snapshot ──
     // These appear as 'I' (insert) rows in the change buffer.
@@ -203,7 +238,31 @@ pub fn poll_foreign_table_changes(
            SELECT {src_col_list} FROM {snapshot_table}\
          ) __pgt_ins"
     );
-    Spi::run(&inserted_sql).map_err(|e| PgTrickleError::SpiError(e.to_string()))?; // nosemgrep: semgrep.rust.spi.run.dynamic-format — identifiers are catalog-derived and quoted.
+    let inserted_rows = Spi::connect_mut(|client| {
+        let result = client.update(&inserted_sql, None, &[]).map_err(|e| {
+            PgTrickleError::SpiError(format!(
+                "Failed to insert polling insert changes for source OID {oid_u32}: {e}"
+            ))
+        })?;
+        Ok::<usize, PgTrickleError>(result.len())
+    })?; // nosemgrep: semgrep.rust.spi.run.dynamic-format — identifiers are catalog-derived and quoted.
+
+    if deleted_rows == 0 && inserted_rows == 0 && image_proof == ImageProof::AfterDeltas {
+        // Both SQL differences are empty, so equal cardinality is already proven.
+        let image_diff_sql = format!(
+            "SELECT NOT EXISTS (
+               SELECT pg_catalog.record_send(ROW({src_col_list})) FROM {snapshot_table}
+               EXCEPT ALL
+               SELECT pg_catalog.record_send(ROW({src_col_list})) FROM {poll_table}
+             )"
+        );
+        if Spi::get_one::<bool>(&image_diff_sql)
+            .map_err(|e| PgTrickleError::SpiError(e.to_string()))?
+            .unwrap_or(false)
+        {
+            return Ok(());
+        }
+    }
 
     // ── Refresh snapshot — replace contents with current foreign table ──
     // snapshot_table: extension-controlled name; source_table: PostgreSQL regclass::text (safe).
@@ -213,6 +272,50 @@ pub fn poll_foreign_table_changes(
     Spi::run(&refresh_sql).map_err(|e| PgTrickleError::SpiError(e.to_string()))?; // nosemgrep: semgrep.rust.spi.run.dynamic-format
 
     Ok(())
+}
+
+#[derive(PartialEq, Eq)]
+enum ImageProof {
+    BeforeDeltas,
+    AfterDeltas,
+    Unsupported,
+}
+
+fn polling_image_proof(
+    source_oid: pg_sys::Oid,
+    snapshot_table: &str,
+) -> Result<ImageProof, PgTrickleError> {
+    // NULL keeps the unconditional snapshot replacement for unsupported
+    // senders. Other built-ins retain the post-delta representation check.
+    let early = Spi::get_one_with_args::<bool>(
+        "SELECT CASE WHEN pg_catalog.bool_and(
+             n.nspname = 'pg_catalog' AND t.typtype = 'b' AND t.typelem = 0
+             AND t.typsend <> 0 AND send.provolatile IS NOT NULL
+             AND send.provolatile IN ('i', 's')
+         ) THEN pg_catalog.bool_and(
+             s.atttypid IS NOT NULL AND s.atttypid = a.atttypid
+             AND s.attcollation = a.attcollation
+             AND (t.typname IN ('bool', 'int2', 'int4', 'int8', 'numeric', 'bytea',
+                                'uuid', 'date', 'timestamp', 'timestamptz')
+                  OR (t.typname IN ('text', 'varchar')
+                      AND pg_catalog.current_setting('client_encoding')
+                          = pg_catalog.current_setting('server_encoding')))
+         ) END
+         FROM pg_catalog.pg_attribute a
+         JOIN pg_catalog.pg_type t ON t.oid = a.atttypid
+         JOIN pg_catalog.pg_namespace n ON n.oid = t.typnamespace
+         LEFT JOIN pg_catalog.pg_proc send ON send.oid = t.typsend
+         LEFT JOIN pg_catalog.pg_attribute s ON s.attrelid = $2::regclass
+              AND s.attname = a.attname AND s.attnum > 0 AND NOT s.attisdropped
+         WHERE a.attrelid = $1 AND a.attnum > 0 AND NOT a.attisdropped",
+        &[source_oid.into(), snapshot_table.into()],
+    )
+    .map_err(|e| PgTrickleError::SpiError(format!("Check polling image support: {e}")))?;
+    Ok(match early {
+        Some(true) => ImageProof::BeforeDeltas,
+        Some(false) => ImageProof::AfterDeltas,
+        None => ImageProof::Unsupported,
+    })
 }
 
 /// Set up polling-based CDC for a materialized view source (P2-4).

@@ -6,7 +6,7 @@
 |---|---|
 | **Local development / quick evaluation** | [Docker sandbox](playground/) — `docker compose up -d` in `playground/` gets you a running pg_trickle instance in ~60 seconds with no build step. |
 | **Self-hosted Linux server** | [Pre-built release](#installing-from-a-pre-built-release) — download the `.tar.gz`, copy two directories, `CREATE EXTENSION`. |
-| **macOS development** | [Build from source](#building-from-source) using `cargo pgrx install`, or use the Docker sandbox above. |
+| **macOS Apple Silicon development** | [Build from source](#building-from-source) using `cargo pgrx install`, or use the Docker sandbox above. |
 | **Kubernetes / CNPG** | [CloudNativePG](docs/integrations/cloudnativepg.md) — use the `Dockerfile.ghcr` image or the CNPG extension manifest. |
 | **Managed PostgreSQL** | Check your provider's extension list. If pg_trickle is not available, the Docker or Kubernetes path is your best option. |
 
@@ -17,8 +17,9 @@
 | Requirement | Version |
 |---|---|
 | PostgreSQL | 18.x |
+| Python (source builds) | 3.11+ |
 
-> **Building from source** additionally requires Rust 1.85+ (edition 2024) and pgrx 0.18.x.
+> **Building from source** additionally requires Python 3.11+, Rust 1.85+ (edition 2024), and pgrx 0.18.x.
 > Pre-built release artifacts only need a running PostgreSQL 18.x instance.
 
 ---
@@ -35,6 +36,10 @@ Download the archive for your platform from the
 | Linux x86_64 | `pg_trickle-<ver>-pg18-linux-amd64.tar.gz` |
 | macOS Apple Silicon | `pg_trickle-<ver>-pg18-macos-arm64.tar.gz` |
 | Windows x64 | `pg_trickle-<ver>-pg18-windows-amd64.zip` |
+
+Starting with v0.110.0, official macOS release packages are limited to Apple
+Silicon (ARM64). Intel Mac source builds are not blocked by the project, but
+they are outside the official support and release qualification contract.
 
 Optionally verify the checksum against `SHA256SUMS.txt` from the same release:
 
@@ -105,7 +110,14 @@ Available tags:
 |-----|---------|
 | `latest` | Most recent release |
 | `pg18` | Floating alias for the latest PostgreSQL 18 build |
-| `<version>-pg18.6` | Immutable tag, e.g. `0.13.0-pg18.6` |
+| `<version>-pg18.6` | Immutable tag, e.g. `0.110.0-pg18.6` |
+| `main` | Rolling development build from the main branch |
+| `main-<full commit SHA>` | Development build for a specific revision |
+
+To try a merged fix, run `docker pull ghcr.io/trickle-labs/pg_trickle:main`.
+Both amd64 and arm64 must pass startup checks before publication. Development
+images skip release qualification. Use a disposable database for testing and
+pin the image digest for reproducible runs.
 
 Override any GUC at runtime without rebuilding:
 
@@ -179,7 +191,7 @@ pgxn install pg_trickle
 To install a specific version:
 
 ```bash
-pgxn install pg_trickle=0.10.0
+pgxn install pg_trickle=0.110.0
 ```
 
 > **Note:** After installation, follow the [PostgreSQL Configuration](#postgresql-configuration) and
@@ -273,8 +285,8 @@ After installation, verify everything is working:
 -- Check the extension version
 SELECT extname, extversion FROM pg_extension WHERE extname = 'pg_trickle';
 
--- Or get a full status overview (includes version, scheduler state, stream table count)
-SELECT * FROM pgtrickle.pgt_status();
+-- Check the scheduler and stream table counts, even before creating any tables
+SELECT * FROM pgtrickle.health_summary();
 ```
 
 ### Quick functional test
@@ -290,7 +302,7 @@ SELECT pgtrickle.create_stream_table(
     'FULL'
 );
 
-SELECT * FROM test_st;
+SELECT id, val FROM test_st;
 -- Should return: 1 | hello
 
 -- Clean up
@@ -299,6 +311,10 @@ DROP TABLE test_source;
 ```
 
 ## Upgrading
+
+For the published v0.110.0 release, direct in-place upgrades require v0.106.1 or later. Earlier
+versions require a verified intermediate procedure or backup, export and
+recreation; see [Upgrading](docs/UPGRADING.md).
 
 To upgrade pg_trickle to a newer version without losing data:
 
@@ -397,28 +413,44 @@ dyld[66617]: symbol not found in flat namespace '_CacheMemoryContext'
 **This affects local development only** — integration tests, E2E tests, and the
 extension itself running inside PostgreSQL are unaffected.
 
-The fix is built into the `just test-unit` recipe. It automatically:
+Run `just test-unit` from the repository root. On macOS and Linux,
+[`scripts/run_unit_tests.sh`](https://github.com/trickle-labs/pg-trickle/blob/main/scripts/run_unit_tests.sh)
+builds a test-only library from `scripts/pg_stub.c` and preloads it with
+`DYLD_INSERT_LIBRARIES` or `LD_PRELOAD`. This lets the standalone Rust test
+binary resolve backend symbols. Use the installed-extension tests to
+exercise PostgreSQL operations.
 
-1. Compiles a tiny C stub library (`scripts/pg_stub.c` → `target/libpg_stub.dylib`)
-   that provides NULL/no-op definitions for the ~28 PostgreSQL symbols.
-2. Compiles the test binary with `--no-run`.
-3. Runs the binary with `DYLD_INSERT_LIBRARIES` pointing to the stub.
-
-The stub is only built on macOS 26+. On Linux or older macOS, `just test-unit`
-runs `cargo test --lib` directly with no changes.
-
-> **Note:** The stub symbols are never called — unit tests exercise pure Rust
-> logic only. If a test accidentally calls a PostgreSQL function it will crash
-> with a NULL dereference (the desired fail-fast behavior).
-
-If you run unit tests without `just` (e.g. directly via `cargo test --lib`),
-you can use the wrapper script instead:
+Without `just`, run the wrapper directly. The second command should report
+one passing test. A successful exit with zero tests means the filter
+matched nothing.
 
 ```bash
 ./scripts/run_unit_tests.sh pg18
+./scripts/run_unit_tests.sh pg18 test_quote_ident_qualified_basic
+```
 
-# With test name filter:
-./scripts/run_unit_tests.sh pg18 -- test_parse_basic
+### Standalone unit tests on Linux arm64
+
+If the test binary reports an undefined PostgreSQL symbol before any tests
+run, check that the wrapper built `libpg_stub.so` from the same checkout.
+New backend references may need matching definitions in `scripts/pg_stub.c`.
+
+On Debian arm64 with GNU ld 2.44, the standalone binary can stop with
+`SIGSEGV` during an expected-panic test. The unit wrapper now prefers the
+Rust toolchain's bundled LLD on native `aarch64-unknown-linux-gnu` and
+prints the selected path. This choice is scoped to the unit command. It
+leaves extension builds and PostgreSQL's normal symbol resolution unchanged.
+
+If the wrapper falls back to the default linker, check that the active Rust
+toolchain includes an executable `lib/rustlib/aarch64-unknown-linux-gnu/bin/gcc-ld/ld.lld`
+under its sysroot and that the path contains no whitespace. Explicit Rust
+flags or a target linker in the environment take precedence. To verify the
+panic path, check for **one passed test** in the first run, then run the
+complete suite.
+
+```bash
+./scripts/run_unit_tests.sh pg18 test_get_current_table_ref_non_scan
+./scripts/run_unit_tests.sh pg18
 ```
 
 ### Extension fails to load

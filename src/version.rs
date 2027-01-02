@@ -24,11 +24,41 @@ use crate::lsn::{Lsn, LsnParseError};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
+/// Source namespace used by the persisted `frontier.sources` JSONB map.
+///
+/// Base relations encode as their decimal relation OID; stream tables encode
+/// as `pgt_<pgt_id>`. Keep the variants distinct even when their numeric IDs
+/// are equal.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum FrontierSourceKey {
+    BaseRelation(u32),
+    StreamTable(i64),
+}
+
+impl FrontierSourceKey {
+    /// Encode this source key using the existing on-disk JSONB contract.
+    pub fn encoded(self) -> String {
+        match self {
+            Self::BaseRelation(oid) => oid.to_string(),
+            Self::StreamTable(pgt_id) => format!("pgt_{pgt_id}"),
+        }
+    }
+
+    /// Parse a persisted frontier key, preserving its source namespace.
+    pub fn parse(encoded: &str) -> Option<Self> {
+        if let Some(pgt_id) = encoded.strip_prefix("pgt_") {
+            pgt_id.parse().ok().map(Self::StreamTable)
+        } else {
+            encoded.parse().ok().map(Self::BaseRelation)
+        }
+    }
+}
+
 /// A frontier represents the "point in time" for all sources of a stream table.
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct Frontier {
-    /// Per-source version information, keyed by source OID as string.
-    pub sources: HashMap<String, SourceVersion>,
+    /// Per-source version information, keyed by decimal base OID or `pgt_<id>`.
+    sources: HashMap<String, SourceVersion>,
     /// The overall data timestamp for this frontier (ISO 8601).
     pub data_timestamp: Option<String>,
 }
@@ -48,25 +78,64 @@ impl Frontier {
         Self::default()
     }
 
-    /// Get the LSN for a specific source, or "0/0" if not tracked.
-    pub fn get_lsn(&self, source_oid: u32) -> String {
+    /// Get a source version without changing missing-source semantics.
+    pub fn source(&self, key: FrontierSourceKey) -> Option<&SourceVersion> {
+        self.sources.get(&key.encoded())
+    }
+
+    /// Iterate over source versions without exposing persisted key strings.
+    pub fn source_versions(&self) -> impl Iterator<Item = &SourceVersion> {
+        self.sources.values()
+    }
+
+    /// Get the LSN for a source, or "0/0" if not tracked.
+    pub fn get_lsn(&self, key: FrontierSourceKey) -> String {
         self.sources
-            .get(&source_oid.to_string())
+            .get(&key.encoded())
             .map(|sv| sv.lsn.clone())
             .unwrap_or_else(|| "0/0".to_string())
     }
 
-    /// Get the snapshot timestamp for a specific source, or None if not tracked.
-    pub fn get_snapshot_ts(&self, source_oid: u32) -> Option<String> {
+    /// Get the snapshot timestamp for a source, or None if not tracked.
+    pub fn get_snapshot_ts(&self, key: FrontierSourceKey) -> Option<String> {
         self.sources
-            .get(&source_oid.to_string())
+            .get(&key.encoded())
             .map(|sv| sv.snapshot_ts.clone())
     }
 
-    /// Update the frontier for a specific source.
-    pub fn set_source(&mut self, source_oid: u32, lsn: String, snapshot_ts: String) {
+    /// Update the frontier for a source.
+    pub fn set_source(&mut self, key: FrontierSourceKey, lsn: String, snapshot_ts: String) {
         self.sources
-            .insert(source_oid.to_string(), SourceVersion { lsn, snapshot_ts });
+            .insert(key.encoded(), SourceVersion { lsn, snapshot_ts });
+    }
+
+    /// Get the LSN for a base relation, or "0/0" if not tracked.
+    pub fn get_base_lsn(&self, source_oid: u32) -> String {
+        self.get_lsn(FrontierSourceKey::BaseRelation(source_oid))
+    }
+
+    /// Get the snapshot timestamp for a base relation.
+    pub fn get_base_snapshot_ts(&self, source_oid: u32) -> Option<String> {
+        self.get_snapshot_ts(FrontierSourceKey::BaseRelation(source_oid))
+    }
+
+    /// Update the frontier for a base relation.
+    pub fn set_base_source(&mut self, source_oid: u32, lsn: String, snapshot_ts: String) {
+        self.set_source(
+            FrontierSourceKey::BaseRelation(source_oid),
+            lsn,
+            snapshot_ts,
+        );
+    }
+
+    /// Get the LSN for a stream-table source, or "0/0" if not tracked.
+    pub fn get_stream_lsn(&self, pgt_id: i64) -> String {
+        self.get_lsn(FrontierSourceKey::StreamTable(pgt_id))
+    }
+
+    /// Update the frontier for a stream-table source.
+    pub fn set_stream_source(&mut self, pgt_id: i64, lsn: String, snapshot_ts: String) {
+        self.set_source(FrontierSourceKey::StreamTable(pgt_id), lsn, snapshot_ts);
     }
 
     /// Set the overall data timestamp.
@@ -74,26 +143,14 @@ impl Frontier {
         self.data_timestamp = Some(ts);
     }
 
-    /// Set the frontier for an ST source, keyed by `pgt_{pgt_id}`.
-    pub fn set_st_source(&mut self, pgt_id: i64, lsn: String, snapshot_ts: String) {
-        let key = format!("pgt_{pgt_id}");
-        self.sources.insert(key, SourceVersion { lsn, snapshot_ts });
-    }
-
-    /// Get the LSN for an ST source, or "0/0" if not tracked.
-    pub fn get_st_lsn(&self, pgt_id: i64) -> String {
-        let key = format!("pgt_{pgt_id}");
-        self.sources
-            .get(&key)
-            .map(|sv| sv.lsn.clone())
-            .unwrap_or_else(|| "0/0".to_string())
-    }
-
     /// Get all source OIDs tracked by this frontier.
     pub fn source_oids(&self) -> Vec<u32> {
         self.sources
             .keys()
-            .filter_map(|k| k.parse::<u32>().ok())
+            .filter_map(|key| match FrontierSourceKey::parse(key) {
+                Some(FrontierSourceKey::BaseRelation(oid)) => Some(oid),
+                Some(FrontierSourceKey::StreamTable(_)) | None => None,
+            })
             .collect()
     }
 
@@ -265,7 +322,11 @@ pub fn compute_new_frontier(slot_positions: &HashMap<u32, String>, data_ts: &str
     frontier.set_data_timestamp(data_ts.to_string());
 
     for (oid, lsn) in slot_positions {
-        frontier.set_source(*oid, lsn.clone(), data_ts.to_string());
+        frontier.set_source(
+            FrontierSourceKey::BaseRelation(*oid),
+            lsn.clone(),
+            data_ts.to_string(),
+        );
     }
 
     frontier
@@ -297,7 +358,7 @@ pub fn capture_current_frontier() -> Result<Frontier, crate::error::PgTrickleErr
         .map_err(|e| crate::error::PgTrickleError::SpiError(e.to_string()))?
         .unwrap_or_else(|| "epoch".to_string());
     let mut frontier = Frontier::new();
-    frontier.set_source(0, lsn, ts.clone());
+    frontier.set_source(FrontierSourceKey::BaseRelation(0), lsn, ts.clone());
     frontier.set_data_timestamp(ts);
     Ok(frontier)
 }
@@ -368,20 +429,44 @@ mod tests {
     #[test]
     fn test_frontier_get_lsn() {
         let mut frontier = Frontier::new();
-        assert_eq!(frontier.get_lsn(12345), "0/0");
+        assert_eq!(frontier.get_base_lsn(12345), "0/0");
 
-        frontier.set_source(
+        frontier.set_base_source(
             12345,
             "0/1A2B3C".to_string(),
             "2026-02-17T10:00:00Z".to_string(),
         );
-        assert_eq!(frontier.get_lsn(12345), "0/1A2B3C");
+        assert_eq!(frontier.get_base_lsn(12345), "0/1A2B3C");
+    }
+
+    #[test]
+    fn test_frontier_source_keys_keep_equal_numeric_ids_in_separate_namespaces() {
+        let base = FrontierSourceKey::BaseRelation(65);
+        let stream = FrontierSourceKey::StreamTable(65);
+        assert_eq!(base.encoded(), "65");
+        assert_eq!(stream.encoded(), "pgt_65");
+        assert_ne!(base.encoded(), stream.encoded());
+        assert_eq!(FrontierSourceKey::parse("65"), Some(base));
+        assert_eq!(FrontierSourceKey::parse("pgt_65"), Some(stream));
+
+        let mut frontier = Frontier::new();
+        assert_eq!(frontier.get_lsn(base), "0/0");
+        assert_eq!(frontier.get_lsn(stream), "0/0");
+        frontier.set_source(base, "0/A".into(), "base-ts".into());
+        frontier.set_source(stream, "0/B".into(), "stream-ts".into());
+        assert_eq!(frontier.get_lsn(base), "0/A");
+        assert_eq!(frontier.get_lsn(stream), "0/B");
+        assert_eq!(frontier.source_oids(), vec![65]);
+
+        let serialized = frontier.to_json().expect("serialize frontier");
+        assert!(serialized.contains(r#""65""#));
+        assert!(serialized.contains(r#""pgt_65""#));
     }
 
     #[test]
     fn test_frontier_serialization() {
         let mut frontier = Frontier::new();
-        frontier.set_source(
+        frontier.set_base_source(
             16384,
             "0/DEADBEEF".to_string(),
             "2026-02-17T10:00:00Z".to_string(),
@@ -391,7 +476,7 @@ mod tests {
         let json = serde_json::to_string(&frontier).unwrap();
         let deserialized: Frontier = serde_json::from_str(&json).unwrap();
 
-        assert_eq!(deserialized.get_lsn(16384), "0/DEADBEEF");
+        assert_eq!(deserialized.get_base_lsn(16384), "0/DEADBEEF");
         assert_eq!(
             deserialized.data_timestamp.as_deref(),
             Some("2026-02-17T10:00:00Z")
@@ -403,7 +488,7 @@ mod tests {
         let predecessor = r#"{"sources":{"16384":{"lsn":"0/A","snapshot_ts":"2026-02-17T10:00:00Z"}},"data_timestamp":"2026-02-17T10:00:00Z"}"#;
         let frontier = Frontier::from_json(predecessor).expect("predecessor frontier JSON");
 
-        assert_eq!(frontier.get_lsn(16384), "0/A");
+        assert_eq!(frontier.get_base_lsn(16384), "0/A");
         let serialized = frontier.to_json().expect("serialize frontier");
         assert!(serialized.contains(r#""lsn":"0/A""#));
     }
@@ -418,9 +503,9 @@ mod tests {
     #[test]
     fn test_frontier_get_snapshot_ts_present() {
         let mut frontier = Frontier::new();
-        frontier.set_source(100, "0/1".to_string(), "2026-03-03T10:00:00Z".to_string());
+        frontier.set_base_source(100, "0/1".to_string(), "2026-03-03T10:00:00Z".to_string());
         assert_eq!(
-            frontier.get_snapshot_ts(100),
+            frontier.get_base_snapshot_ts(100),
             Some("2026-03-03T10:00:00Z".to_string())
         );
     }
@@ -428,7 +513,7 @@ mod tests {
     #[test]
     fn test_frontier_get_snapshot_ts_absent() {
         let frontier = Frontier::new();
-        assert_eq!(frontier.get_snapshot_ts(999), None);
+        assert_eq!(frontier.get_base_snapshot_ts(999), None);
     }
 
     #[test]
@@ -440,7 +525,7 @@ mod tests {
     #[test]
     fn test_frontier_is_empty_after_set_source() {
         let mut frontier = Frontier::new();
-        frontier.set_source(1, "0/1".to_string(), "ts".to_string());
+        frontier.set_base_source(1, "0/1".to_string(), "ts".to_string());
         assert!(
             !frontier.is_empty(),
             "Frontier with sources should not be empty"
@@ -464,41 +549,41 @@ mod tests {
     #[test]
     fn test_frontier_merge() {
         let mut f1 = Frontier::new();
-        f1.set_source(100, "0/10".to_string(), "ts1".to_string());
-        f1.set_source(200, "0/20".to_string(), "ts1".to_string());
+        f1.set_base_source(100, "0/10".to_string(), "ts1".to_string());
+        f1.set_base_source(200, "0/20".to_string(), "ts1".to_string());
 
         let mut f2 = Frontier::new();
-        f2.set_source(100, "0/05".to_string(), "ts2".to_string()); // lower
-        f2.set_source(200, "0/30".to_string(), "ts2".to_string()); // higher
-        f2.set_source(300, "0/40".to_string(), "ts2".to_string()); // new
+        f2.set_base_source(100, "0/05".to_string(), "ts2".to_string()); // lower
+        f2.set_base_source(200, "0/30".to_string(), "ts2".to_string()); // higher
+        f2.set_base_source(300, "0/40".to_string(), "ts2".to_string()); // new
 
         f1.merge_from(&f2).unwrap();
 
-        assert_eq!(f1.get_lsn(100), "0/10"); // lower frontier rejected
-        assert_eq!(f1.get_lsn(200), "0/30"); // updated (higher)
-        assert_eq!(f1.get_lsn(300), "0/40"); // added
+        assert_eq!(f1.get_base_lsn(100), "0/10"); // lower frontier rejected
+        assert_eq!(f1.get_base_lsn(200), "0/30"); // updated (higher)
+        assert_eq!(f1.get_base_lsn(300), "0/40"); // added
     }
 
     #[test]
     fn test_frontier_merge_invalid_lsn_leaves_frontier_unchanged() {
         let mut current = Frontier::new();
-        current.set_source(100, "0/10".to_string(), "ts1".to_string());
+        current.set_base_source(100, "0/10".to_string(), "ts1".to_string());
         let before = current.clone();
 
         let mut incoming = Frontier::new();
-        incoming.set_source(100, "0/20".to_string(), "ts2".to_string());
-        incoming.set_source(200, "bad".to_string(), "ts2".to_string());
+        incoming.set_base_source(100, "0/20".to_string(), "ts2".to_string());
+        incoming.set_base_source(200, "bad".to_string(), "ts2".to_string());
 
         assert!(current.merge_from(&incoming).is_err());
-        assert_eq!(current.get_lsn(100), before.get_lsn(100));
+        assert_eq!(current.get_base_lsn(100), before.get_base_lsn(100));
         assert_eq!(current.sources.len(), before.sources.len());
     }
 
     #[test]
     fn test_frontier_source_oids() {
         let mut frontier = Frontier::new();
-        frontier.set_source(100, "0/1".to_string(), "ts".to_string());
-        frontier.set_source(200, "0/2".to_string(), "ts".to_string());
+        frontier.set_base_source(100, "0/1".to_string(), "ts".to_string());
+        frontier.set_base_source(200, "0/2".to_string(), "ts".to_string());
 
         let mut oids = frontier.source_oids();
         oids.sort();
@@ -508,15 +593,15 @@ mod tests {
     #[test]
     fn test_snapshot_restore_requires_reinit_when_history_may_be_missing() {
         let mut current = Frontier::new();
-        current.set_source(100, "0/20".into(), "current".into());
+        current.set_base_source(100, "0/20".into(), "current".into());
         let mut older = Frontier::new();
-        older.set_source(100, "0/10".into(), "older".into());
+        older.set_base_source(100, "0/10".into(), "older".into());
         assert!(snapshot_restore_needs_reinit(Some(&current), Some(&older)).unwrap());
         assert!(snapshot_restore_needs_reinit(None, Some(&older)).unwrap());
         assert!(snapshot_restore_needs_reinit(Some(&current), None).unwrap());
 
         let mut newer = Frontier::new();
-        newer.set_source(100, "0/30".into(), "newer".into());
+        newer.set_base_source(100, "0/30".into(), "newer".into());
         assert!(!snapshot_restore_needs_reinit(Some(&current), Some(&newer)).unwrap());
         assert!(!snapshot_restore_needs_reinit(Some(&current), Some(&current)).unwrap());
     }
@@ -524,18 +609,18 @@ mod tests {
     #[test]
     fn test_snapshot_restore_requires_reinit_when_source_set_changes() {
         let mut current = Frontier::new();
-        current.set_source(100, "0/10".into(), "ts".into());
+        current.set_base_source(100, "0/10".into(), "ts".into());
         let mut restored = Frontier::new();
-        restored.set_source(200, "0/10".into(), "ts".into());
+        restored.set_base_source(200, "0/10".into(), "ts".into());
         assert!(snapshot_restore_needs_reinit(Some(&current), Some(&restored)).unwrap());
     }
 
     #[test]
     fn test_snapshot_restore_rejects_malformed_frontier_lsn() {
         let mut current = Frontier::new();
-        current.set_source(100, "0/20".into(), "current".into());
+        current.set_base_source(100, "0/20".into(), "current".into());
         let mut restored = Frontier::new();
-        restored.set_source(100, "bad".into(), "older".into());
+        restored.set_base_source(100, "bad".into(), "older".into());
         assert!(snapshot_restore_needs_reinit(Some(&current), Some(&restored)).is_err());
     }
 
@@ -547,8 +632,8 @@ mod tests {
 
         let frontier = compute_new_frontier(&positions, "2026-02-17T10:00:00Z");
 
-        assert_eq!(frontier.get_lsn(100), "0/1A");
-        assert_eq!(frontier.get_lsn(200), "0/2B");
+        assert_eq!(frontier.get_base_lsn(100), "0/1A");
+        assert_eq!(frontier.get_base_lsn(200), "0/2B");
         assert_eq!(
             frontier.data_timestamp.as_deref(),
             Some("2026-02-17T10:00:00Z"),

@@ -36,6 +36,13 @@ pub fn diff_union_all(ctx: &mut DiffContext, op: &OpTree) -> Result<DiffResult, 
         validate_set_operation("UNION ALL", &child_results[0].schema, &child.schema)?;
     }
     let cte_name = ctx.next_cte_name("union");
+    let mut default_col_list = String::with_capacity(output_cols.iter().map(|c| c.len() + 4).sum());
+    for (idx, col) in output_cols.iter().enumerate() {
+        if idx > 0 {
+            default_col_list.push_str(", ");
+        }
+        crate::dvm::diff::push_quoted_ident(&mut default_col_list, col);
+    }
 
     // Build UNION ALL of all child deltas with prefixed row IDs
     let parts: Vec<String> = child_results
@@ -46,18 +53,32 @@ pub fn diff_union_all(ctx: &mut DiffContext, op: &OpTree) -> Result<DiffResult, 
                 "SET_KEY",
                 &[format!("{}::int4", i + 1), "__pgt_row_id".to_string()],
             );
-            let branch_alias = format!("__pgt_union_branch_{i}");
-            let input = ctx.positional_cte_input(&result.cte_name, &result.columns, &branch_alias);
-            let col_list =
-                positional_projection_list(&input.column_names, &input.col_refs, &output_cols);
-            format!(
-                "SELECT {row_id_expr} \
-                 AS __pgt_row_id,\n\
-                 __pgt_action, {col_list}\n\
-                 FROM {from_sql}",
-                row_id_expr = row_id_expr,
-                from_sql = input.from_sql,
-            )
+            if !crate::dvm::diff::has_duplicate_column_names(&result.columns)
+                && result.columns == output_cols
+            {
+                format!(
+                    "SELECT {row_id_expr} \
+                     AS __pgt_row_id,\n\
+                     __pgt_action, {default_col_list}\n\
+                     FROM {cte}",
+                    row_id_expr = row_id_expr,
+                    cte = result.cte_name,
+                )
+            } else {
+                let branch_alias = format!("__pgt_union_branch_{i}");
+                let input =
+                    ctx.positional_cte_input(&result.cte_name, &result.columns, &branch_alias);
+                let col_list =
+                    positional_projection_list(&input.column_names, &input.col_refs, &output_cols);
+                format!(
+                    "SELECT {row_id_expr} \
+                     AS __pgt_row_id,\n\
+                     __pgt_action, {col_list}\n\
+                     FROM {from_sql}",
+                    row_id_expr = row_id_expr,
+                    from_sql = input.from_sql,
+                )
+            }
         })
         .collect();
 

@@ -5,7 +5,7 @@ failed its combined post-crash centroid assertion. That assertion did not report
 which of the vector value, native AVG, frontier, transaction state or selected
 strategy differed; the test now prints the individual values on failure.
 
-On 2026-11-09, five [recorded repetitions](crash-recovery.log) passed against
+On 2026-11-09, five [recorded repetitions](../../../EVIDENCE_ARCHIVE.md) passed against
 the linux-amd64 archive from
 [qualification run 42600697708](https://github.com/trickle-labs/pg-trickle/actions/runs/42600697708).
 The archive reports candidate `1e291536bf0380b37a509b730155ca3d3a0ccea4`

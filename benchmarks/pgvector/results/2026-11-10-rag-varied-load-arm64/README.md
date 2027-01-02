@@ -11,11 +11,11 @@ initialization. This is not final-candidate release qualification.
 
 | Rows | Dimensions | pgvector | Test log | Installation record |
 | ---: | ---: | --- | --- | --- |
-| 1,000 | 384 | 0.8.1 | [log](1k-081.log) | [record](attest-1k-081.json.gz) |
-| 1,000 | 384 | 0.8.7 | [log](1k-087.log) | [record](attest-1k-087.json.gz) |
-| 1,000 | 768 | 0.8.7 | [log](1k-768-087.log) | [record](attest-1k-768-087.json.gz) |
-| 1,000 | 1,536 | 0.8.7 | [log](1k-1536-087.log) | [record](attest-1k-1536-087.json.gz) |
-| 10,000 | 384 | 0.8.7 | [log](10k-087.log) | [record](attest-10k-087.json.gz) |
+| 1,000 | 384 | 0.8.1 | [log](../../../EVIDENCE_ARCHIVE.md) | [record](../../../EVIDENCE_ARCHIVE.md) |
+| 1,000 | 384 | 0.8.7 | [log](../../../EVIDENCE_ARCHIVE.md) | [record](../../../EVIDENCE_ARCHIVE.md) |
+| 1,000 | 768 | 0.8.7 | [log](../../../EVIDENCE_ARCHIVE.md) | [record](../../../EVIDENCE_ARCHIVE.md) |
+| 1,000 | 1,536 | 0.8.7 | [log](../../../EVIDENCE_ARCHIVE.md) | [record](../../../EVIDENCE_ARCHIVE.md) |
+| 10,000 | 384 | 0.8.7 | [log](../../../EVIDENCE_ARCHIVE.md) | [record](../../../EVIDENCE_ARCHIVE.md) |
 
 Each approach ran in a fresh database in fixed order: application batching,
 periodic full recomputation, then differential refresh. The corpus was split

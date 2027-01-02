@@ -19,11 +19,11 @@ concurrent workloads, and do not calibrate the strategy selector.
 
 The test images contained the earlier `1e291536` package, but the automatic
 attestation was mistakenly supplied metadata and a payload path for the later
-`c138e4fe` archive. Both [original observations](mismatched-attestation-081.json.gz)
-([0.8.7](mismatched-attestation-087.json.gz)) correctly show that mismatch; their
+`c138e4fe` archive. Both [original observations](../../../EVIDENCE_ARCHIVE.md)
+([0.8.7](../../../EVIDENCE_ARCHIVE.md)) correctly show that mismatch; their
 candidate metadata must not be used to identify the installed package. Their
 157 installed files match the candidate file list in the retained
-[earlier archive attestation](reference-1e-attestations.json.gz). A second
-[observation](attestation-081-correct.json.gz), taken while the 0.8.1 test was
+[earlier archive attestation](../../../EVIDENCE_ARCHIVE.md). A second
+[observation](../../../EVIDENCE_ARCHIVE.md), taken while the 0.8.1 test was
 running with the correct metadata and payload, also matches all 157 files.
 The evidence is for the earlier candidate, not the final integrated release.

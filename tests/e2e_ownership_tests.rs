@@ -68,6 +68,9 @@ async fn test_distinct_aggregate_refresh_without_private_catalog_grants() {
 #[tokio::test]
 async fn test_full_owner_downstream_cast_sum_matches_query() {
     let db = E2eDb::new().await.with_extension().await;
+    // Every refresh here is manual; a scheduled one would hold the table's lock
+    // and make the manual call skip it.
+    e2e::disable_scheduler(&db).await;
     db.execute("CREATE ROLE r1263_owner LOGIN").await;
     db.execute("GRANT pgtrickle_admin, pgtrickle_operator TO r1263_owner")
         .await;

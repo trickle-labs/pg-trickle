@@ -7,17 +7,26 @@ FROM_VERSION="${1:?previous release version required}"
 TO_VERSION="${2:?candidate release version required}"
 IDENTITY_MIGRATION=false
 VECTOR_UPGRADE=false
+LEGACY_SNAPSHOT_UPGRADE=false
 RETENTION_UPGRADE=false
 SYNTHETIC_BASELINE=false
 POSTGRES_IMAGE=postgres:18.6
-if [[ "$FROM_VERSION" == "0.108.3" && "$TO_VERSION" == "0.109.0" ]]; then
+if [[ "$FROM_VERSION" == "0.108.3" ]]; then
+    LEGACY_SNAPSHOT_UPGRADE=true
+fi
+if [[ "$FROM_VERSION" == "0.108.3" && ( "$TO_VERSION" == "0.109.0" || "$TO_VERSION" == "0.110.0" || "$TO_VERSION" == "0.111.0" ) ]]; then
     VECTOR_UPGRADE=true
     POSTGRES_IMAGE='pgvector/pgvector:0.8.7-pg18@sha256:c29f30688a9ad961691bdf0ec1650717cc132a5814619d80f80463d6e4c42e47'
 fi
-if [[ ( "$FROM_VERSION" == "0.108.3" || "$FROM_VERSION" == "0.108.4" ) && "$TO_VERSION" == "0.109.0" ]]; then
+if [[ ( "$FROM_VERSION" == "0.108.3" || "$FROM_VERSION" == "0.108.4" ) && ( "$TO_VERSION" == "0.109.0" || "$TO_VERSION" == "0.110.0" || "$TO_VERSION" == "0.111.0" ) ]]; then
     RETENTION_UPGRADE=true
 fi
-if [[ "$FROM_VERSION" == "0.106.1" && ( "$TO_VERSION" == "0.108.3" || "$TO_VERSION" == "0.109.0" ) ]]; then
+if [[ ( "$FROM_VERSION" == "0.108.3" || "$FROM_VERSION" == "0.109.0" ) && ( "$TO_VERSION" == "0.110.0" || "$TO_VERSION" == "0.111.0" ) ]]; then
+    COVERING_INDEX_UPGRADE=true
+else
+    COVERING_INDEX_UPGRADE=false
+fi
+if [[ "$FROM_VERSION" == "0.106.1" && ( "$TO_VERSION" == "0.108.3" || "$TO_VERSION" == "0.109.0" || "$TO_VERSION" == "0.110.0" || "$TO_VERSION" == "0.111.0" ) ]]; then
     IDENTITY_MIGRATION=true
 fi
 CANDIDATE_DIR="${PGT_EXTENSION_DIR:?candidate package directory is required}"
@@ -36,14 +45,20 @@ trap cleanup EXIT INT TERM
 
 if [[ -n "${PGS_PREVIOUS_RELEASE_ARCHIVE:-}" ]]; then
     cp "$PGS_PREVIOUS_RELEASE_ARCHIVE" "$WORK_DIR/$ARCHIVE_NAME"
-elif [[ "$FROM_VERSION" == "0.108.4" && "$TO_VERSION" == "0.109.0" ]]; then
-    # v0.108.4 was never published; use its archived install SQL with the
-    # exact candidate library to exercise the direct catalog migration.
+elif [[ "$FROM_VERSION" == "0.108.4" && ( "$TO_VERSION" == "0.109.0" || "$TO_VERSION" == "0.110.0" || "$TO_VERSION" == "0.111.0" ) ]]; then
+    # v0.108.4 was never published. Use the last published binary to seed
+    # its archived catalog before switching to the candidate at restart.
     mkdir -p "$WORK_DIR/previous/lib" "$WORK_DIR/previous/extension"
-    cp -a "$CANDIDATE_DIR/usr/lib/postgresql/18/lib/." "$WORK_DIR/previous/lib/"
+    curl --fail --location --retry 3 \
+        "https://github.com/trickle-labs/pg-trickle/releases/download/v0.108.3/pg_trickle-0.108.3-pg18-linux-amd64.tar.gz" \
+        --output "$WORK_DIR/0.108.3.tar.gz"
+    echo "e36202e84687953a0ad58e78a27f8a52c13983cc5512abcd1abc6020425e256f  $WORK_DIR/0.108.3.tar.gz" | shasum -a 256 -c -
+    mkdir "$WORK_DIR/published"
+    tar xzf "$WORK_DIR/0.108.3.tar.gz" -C "$WORK_DIR/published" --strip-components=1
+    cp -a "$WORK_DIR/published/lib/." "$WORK_DIR/previous/lib/"
     cp -a "$CANDIDATE_DIR/usr/share/postgresql/18/extension/." "$WORK_DIR/previous/extension/"
     cp sql/archive/pg_trickle--0.108.4.sql "$WORK_DIR/previous/extension/"
-    sed -i "s/^default_version = .*/default_version = '${FROM_VERSION}'/" \
+    sed -i.bak "s/^default_version = .*/default_version = '${FROM_VERSION}'/" \
         "$WORK_DIR/previous/extension/pg_trickle.control"
     grep -Fxq "default_version = '${FROM_VERSION}'" \
         "$WORK_DIR/previous/extension/pg_trickle.control"
@@ -52,6 +67,17 @@ else
     curl --fail --location --retry 3 \
         "https://github.com/trickle-labs/pg-trickle/releases/download/v${FROM_VERSION}/${ARCHIVE_NAME}" \
         --output "$WORK_DIR/$ARCHIVE_NAME"
+    # Pin published Linux amd64 inputs used by the development CI matrix.
+    case "$FROM_VERSION" in
+        0.106.1) expected=e6976e4e6477b5241008f5ec3b48edb395b600aea4fe78c1944e69e12046d2bf ;;
+        0.108.3) expected=e36202e84687953a0ad58e78a27f8a52c13983cc5512abcd1abc6020425e256f ;;
+        0.109.0) expected=5b73988f52223d1d17b6e6f0fe54522bf95c5ae4d7e8d49c5c497071d5d1c090 ;;
+        0.110.0) expected=0fcd8bf532fa30d05d67a77f184b5da6be7a633b53f141f2599326ba09062a2f ;;
+        *) expected="" ;;
+    esac
+    if [[ -n "$expected" ]]; then
+        echo "$expected  $WORK_DIR/$ARCHIVE_NAME" | shasum -a 256 -c -
+    fi
 fi
 if [[ "$SYNTHETIC_BASELINE" != true ]]; then
     mkdir "$WORK_DIR/previous"
@@ -63,9 +89,8 @@ fi
 
 EXTRA_PG_ARGS=()
 if [[ "$SYNTHETIC_BASELINE" == true ]]; then
-    # Keep the candidate worker idle while its binary is loaded against the
-    # intentionally older synthetic catalog; this fixture carries CDC backlog
-    # across the upgrade and has no running refresh to quiesce.
+    # Keep workers idle while the synthetic catalog carries CDC backlog
+    # across the upgrade, so no refresh needs to be drained.
     EXTRA_PG_ARGS=(-c pg_trickle.enabled=off)
 fi
 
@@ -150,9 +175,18 @@ if [[ "$RETENTION_UPGRADE" == true ]]; then
     psql "SELECT count(*)=2 FROM public.retention_upgrade_st" | grep -qx t
 fi
 
+if [[ "$LEGACY_SNAPSHOT_UPGRADE" == true ]]; then
+    psql "CREATE TABLE public.upgrade_legacy_source(id int PRIMARY KEY, payload text NOT NULL);
+        INSERT INTO public.upgrade_legacy_source VALUES (1, 'before upgrade'), (2, 'kept');
+        SELECT pgtrickle.create_stream_table(
+            name=>'upgrade_legacy_st',
+            query=>'SELECT id, payload FROM public.upgrade_legacy_source',
+            schedule=>'1h', refresh_mode=>'DIFFERENTIAL')" >/dev/null
+fi
+
 # Exercise upgrade of actual stream-table storage created by the published
 # v0.108.3 binary (not a freshly created stream under the candidate binary).
-if [[ "$FROM_VERSION" == "0.108.3" && ( "$TO_VERSION" == "0.109.0" || "$TO_VERSION" == "0.110.0" || "$TO_VERSION" == "0.110.1" || "$TO_VERSION" == "0.110.2" ) ]]; then
+if [[ "$FROM_VERSION" == "0.108.3" && ( "$TO_VERSION" == "0.109.0" || "$TO_VERSION" == "0.110.0" || "$TO_VERSION" == "0.110.1" || "$TO_VERSION" == "0.110.2" || "$TO_VERSION" == "0.111.0" ) ]]; then
     AGGREGATE_UPGRADE=true
     psql "CREATE TABLE public.upgrade_agg_orders(
               id int PRIMARY KEY, customer text, amt numeric)" >/dev/null
@@ -203,8 +237,33 @@ if [[ "$FROM_VERSION" == "0.108.3" && ( "$TO_VERSION" == "0.109.0" || "$TO_VERSI
     UPGRADE_MIXED_RELID_BEFORE="$(psql "SELECT 'public.upgrade_agg_mixed_st'::regclass::oid")"
 fi
 
+if [[ "$COVERING_INDEX_UPGRADE" == true ]]; then
+    psql "CREATE TABLE public.cov1763_src (id int PRIMARY KEY, payload text NOT NULL);
+        INSERT INTO public.cov1763_src VALUES (1, 'seed');
+        CREATE TABLE public.cov1763_safe_src (id int PRIMARY KEY, val int NOT NULL);
+        INSERT INTO public.cov1763_safe_src VALUES (1, 10);
+        SELECT pgtrickle.create_stream_table('cov1763_diff', 'SELECT id, payload FROM public.cov1763_src', '1h', 'DIFFERENTIAL');
+        SELECT pgtrickle.create_stream_table('cov1763_full', 'SELECT id, payload FROM public.cov1763_src', '1h', 'FULL');
+        SELECT pgtrickle.create_stream_table('cov1763_imm', 'SELECT id, payload FROM public.cov1763_src', NULL, 'IMMEDIATE');
+        SELECT pgtrickle.create_stream_table('cov1763_safe', 'SELECT id, val FROM public.cov1763_safe_src', '1h', 'DIFFERENTIAL');" >/dev/null
+    if [[ "$FROM_VERSION" == "0.109.0" ]]; then
+        # Simulate legacy unsafe covering indexes carried over from 0.108.3 -> 0.109.0.
+        psql "ALTER TABLE public.cov1763_diff REPLICA IDENTITY DEFAULT;
+            DROP INDEX public.cov1763_diff_row_id_idx;
+            CREATE UNIQUE INDEX cov1763_diff_row_id_idx ON public.cov1763_diff (__pgt_row_id) INCLUDE (id, payload);
+            ALTER TABLE public.cov1763_diff REPLICA IDENTITY USING INDEX cov1763_diff_row_id_idx;
+            DROP INDEX public.cov1763_full_row_id_idx;
+            CREATE INDEX cov1763_full_row_id_idx ON public.cov1763_full (pgtrickle.row_probe_v1(__pgt_row_id)) INCLUDE (id, payload);
+            ALTER TABLE public.cov1763_imm REPLICA IDENTITY DEFAULT;
+            DROP INDEX public.cov1763_imm_row_id_idx;
+            CREATE UNIQUE INDEX cov1763_imm_row_id_idx ON public.cov1763_imm (__pgt_row_id) INCLUDE (id, payload);
+            ALTER TABLE public.cov1763_imm REPLICA IDENTITY USING INDEX cov1763_imm_row_id_idx;" >/dev/null
+    fi
+    COV1763_SAFE_FILENODE_BEFORE="$(psql "SELECT pg_relation_filenode('public.cov1763_safe_row_id_idx'::regclass)")"
+fi
+
 WAL_SLOT=""
-if [[ "$FROM_VERSION" == "0.108.3" && "$TO_VERSION" == "0.109.0" ]]; then
+if [[ "$FROM_VERSION" == "0.108.3" && ( "$TO_VERSION" == "0.109.0" || "$TO_VERSION" == "0.110.0" || "$TO_VERSION" == "0.111.0" ) ]]; then
     psql "ALTER SYSTEM SET pg_trickle.scheduler_interval_ms='1000'" >/dev/null
     psql 'SELECT pg_reload_conf()' >/dev/null
     psql "CREATE TABLE public.retirement_upgrade_source(id int PRIMARY KEY,value text);
@@ -312,6 +371,11 @@ BATCHES_BEFORE="$(psql "SELECT md5(COALESCE(string_agg(row_to_json(b)::text, '|'
 PAYLOAD_BEFORE="$(psql "SELECT md5(COALESCE(string_agg(row_to_json(p)::text, '|' \
     ORDER BY batch_token, ordinal), '')) FROM ${DELTA_RELATION} p")"
 if [[ "$SYNTHETIC_BASELINE" != true ]]; then
+    # Older scheduler ticks can wait on the capture-row lock held by quiesce.
+    if [[ "$FROM_VERSION" == "0.106.1" || "$FROM_VERSION" == "0.108.3" ]]; then
+        DRAINED="$(psql 'SELECT pgtrickle.drain(30)')"
+        [[ "$DRAINED" == "t" ]] || { echo "historical scheduler did not drain" >&2; exit 1; }
+    fi
     QUIESCED="$(psql 'SELECT pgtrickle.quiesce(30)')"
     [[ "$QUIESCED" == "t" ]] || { echo "upgrade quiesce failed" >&2; exit 1; }
 fi
@@ -330,8 +394,14 @@ if [[ ! -f "$UPGRADE_DIR/pg_trickle--${FROM_VERSION}--${TO_VERSION}.sql" \
     if [[ "$IDENTITY_MIGRATION" == true ]]; then
         test -f "$UPGRADE_DIR/pg_trickle--0.108.1--0.108.3.sql"
     fi
-    if [[ "$TO_VERSION" == "0.109.0" ]]; then
+    if [[ "$TO_VERSION" == "0.109.0" || "$TO_VERSION" == "0.110.0" || "$TO_VERSION" == "0.111.0" ]]; then
         test -f "$UPGRADE_DIR/pg_trickle--0.108.3--0.109.0.sql"
+    fi
+    if [[ "$TO_VERSION" == "0.110.0" || "$TO_VERSION" == "0.111.0" ]]; then
+        test -f "$UPGRADE_DIR/pg_trickle--0.109.0--0.110.0.sql"
+    fi
+    if [[ "$TO_VERSION" == "0.111.0" ]]; then
+        test -f "$UPGRADE_DIR/pg_trickle--0.110.0--0.111.0.sql"
     fi
 fi
 docker cp "$CANDIDATE_DIR/usr/lib/postgresql/18/lib/." "$CONTAINER_ID:/usr/lib/postgresql/18/lib/"
@@ -352,8 +422,7 @@ for attempt in $(seq 1 60); do
 done
 
 # Verify the *installed* upgrade graph, not only a direct SQL filename.
-# For example, 0.108.3 -> 0.110.1 legitimately traverses
-# 0.108.3 -> 0.109.0 -> 0.110.0 -> 0.110.1. A missing edge must
+# For example, 0.108.3 -> 0.111.0 traverses 0.109.0 and 0.110.0. A missing edge must
 # remain a hard failure before ALTER EXTENSION can touch durable state.
 UPDATE_PATH="$(psql "SELECT path FROM pg_extension_update_paths('pg_trickle')
     WHERE source = '${FROM_VERSION}' AND target = '${TO_VERSION}'")"
@@ -405,8 +474,10 @@ exec docker exec "$CONTAINER_ID" psql -U postgres "\$@"
 EOF
     chmod +x "$WORK_DIR/docker-psql"
 
-    PARITY_ALLOW_ARGS=(--allow-table-ordinal-drift)
+    PARITY_ALLOW_ARGS=()
     if ! printf '%s\n%s\n' "0.109.0" "$FROM_VERSION" | sort -V -C; then
+        # Older upgrades append columns. The v0.109.0 baseline requires exact parity.
+        PARITY_ALLOW_ARGS+=(--allow-table-ordinal-drift)
         # Migrations crossing < 0.109.0 -> >= 0.109.0 add these CHECK constraints
         # NOT VALID to preserve existing rows; only is_validated may differ.
         PARITY_ALLOW_ARGS+=(
@@ -414,15 +485,6 @@ EOF
             --allow-path '$.constraints.pgtrickle.pgt_distance_subscriptions.pgt_distance_subscriptions_threshold_check.is_validated'
         )
     fi
-    if [[ "$TO_VERSION" == "0.109.0" ]] && grep -q 'would_replace_stream_table_storage' "$UPGRADE_DIR/pg_trickle--0.109.0.sql" 2>/dev/null; then
-        # Raw pgrx dev/CI packages export this v0.110.2 preflight helper prior to
-        # release packaging swapping in sql/archive/pg_trickle--0.109.0.sql.
-        PARITY_ALLOW_ARGS+=(
-            --allow-path '$.extension_membership.function pgtrickle.would_replace_stream_table_storage(text,text)'
-            --allow-path '$.routines.pgtrickle.would_replace_stream_table_storage(name text, query text)'
-        )
-    fi
-
     psql "CREATE DATABASE parity_fresh" >/dev/null
     docker exec "$CONTAINER_ID" psql -X -v ON_ERROR_STOP=1 -U postgres -d parity_fresh \
         -Atc "CREATE EXTENSION pg_trickle VERSION '${TO_VERSION}' CASCADE" >/dev/null
@@ -476,7 +538,50 @@ if [[ "$AGGREGATE_UPGRADE" == true ]]; then
                     'public.upgrade_agg_control_st'])" >/dev/null
 fi
 psql 'SELECT pgtrickle.resume_all()' >/dev/null
+if [[ "$LEGACY_SNAPSHOT_UPGRADE" == true ]]; then
+    # v0.108.3 snapshots predate source-kind metadata. Promote only after the
+    # upgraded extension completes protected recovery, then prove CDC resumes.
+    psql "SELECT pgtrickle.refresh_stream_table('public.upgrade_legacy_st')" >/dev/null
+    psql "SELECT h.action='REINITIALIZE' AND h.status='COMPLETED'
+        AND NOT s.needs_reinit
+        AND d.column_snapshot->>'source_kind'='heap'
+        AND d.column_snapshot ? 'partition_descendant_oids'
+        FROM pgtrickle.pgt_refresh_history h
+        JOIN pgtrickle.pgt_stream_tables s USING (pgt_id)
+        JOIN pgtrickle.pgt_dependencies d ON d.pgt_id=s.pgt_id
+        WHERE s.pgt_name='upgrade_legacy_st'
+          AND d.source_relid='public.upgrade_legacy_source'::regclass
+        ORDER BY h.refresh_id DESC LIMIT 1" | grep -qx t
+    psql "SELECT NOT EXISTS ((SELECT id,payload FROM public.upgrade_legacy_st EXCEPT ALL SELECT id,payload FROM public.upgrade_legacy_source)
+        UNION ALL (SELECT id,payload FROM public.upgrade_legacy_source EXCEPT ALL SELECT id,payload FROM public.upgrade_legacy_st))" | grep -qx t
+    psql "UPDATE public.upgrade_legacy_source SET payload='updated' WHERE id=1;
+        INSERT INTO public.upgrade_legacy_source VALUES (3, 'new');
+        DELETE FROM public.upgrade_legacy_source WHERE id=2" >/dev/null
+    psql "SET pg_trickle.refresh_strategy='differential';
+        SET pg_trickle.differential_max_change_ratio=0;
+        SELECT pgtrickle.refresh_stream_table('public.upgrade_legacy_st')" >/dev/null
+    psql "SELECT NOT EXISTS ((SELECT id,payload FROM public.upgrade_legacy_st EXCEPT ALL SELECT id,payload FROM public.upgrade_legacy_source)
+        UNION ALL (SELECT id,payload FROM public.upgrade_legacy_source EXCEPT ALL SELECT id,payload FROM public.upgrade_legacy_st))" | grep -qx t
+    psql "SELECT h.action='DIFFERENTIAL' AND h.status='COMPLETED' AND NOT h.was_full_fallback
+        FROM pgtrickle.pgt_refresh_history h JOIN pgtrickle.pgt_stream_tables s USING (pgt_id)
+        WHERE s.pgt_name='upgrade_legacy_st' ORDER BY h.refresh_id DESC LIMIT 1" | grep -qx t
+fi
 if [[ "$VECTOR_UPGRADE" == true ]]; then
+    # v0.108.3 snapshots predate source-kind metadata. Establish a protected
+    # current-source baseline before testing that later heap changes stay differential.
+    psql "SELECT pgtrickle.refresh_stream_table('public.upgrade_vector_st')" >/dev/null
+    psql "SELECT h.action='REINITIALIZE' AND h.status='COMPLETED'
+        AND NOT s.needs_reinit
+        AND d.column_snapshot->>'source_kind'='heap'
+        AND d.column_snapshot ? 'partition_descendant_oids'
+        FROM pgtrickle.pgt_refresh_history h
+        JOIN pgtrickle.pgt_stream_tables s USING (pgt_id)
+        JOIN pgtrickle.pgt_dependencies d ON d.pgt_id=s.pgt_id
+        WHERE s.pgt_name='upgrade_vector_st'
+          AND d.source_relid='public.upgrade_vector_source'::regclass
+        ORDER BY h.refresh_id DESC LIMIT 1" | grep -qx t
+    psql "SELECT NOT EXISTS ((SELECT id,embedding FROM public.upgrade_vector_st EXCEPT ALL SELECT id,embedding FROM public.upgrade_vector_source)
+        UNION ALL (SELECT id,embedding FROM public.upgrade_vector_source EXCEPT ALL SELECT id,embedding FROM public.upgrade_vector_st))" | grep -qx t
     psql "UPDATE public.upgrade_vector_source SET embedding='[0,0,1]' WHERE id=1;
         INSERT INTO public.upgrade_vector_source VALUES (3, '[1,1,0]');
         DELETE FROM public.upgrade_vector_source WHERE id=2" >/dev/null
@@ -613,6 +718,29 @@ if [[ "$AGGREGATE_UPGRADE" == true ]]; then
     echo "Published v0.108.3 SUM/AVG storage repaired; incremental non-finite state and COUNT/MAX control verified."
 fi
 
+if [[ "$COVERING_INDEX_UPGRADE" == true ]]; then
+    psql "SELECT indnatts = 1 AND indnkeyatts = 1 AND indisunique AND indisreplident
+        FROM pg_index WHERE indexrelid = 'public.cov1763_diff_row_id_idx'::regclass" | grep -qx t
+    psql "SELECT indnatts = 1 AND indnkeyatts = 1 AND NOT indisunique AND NOT indisreplident
+        FROM pg_index WHERE indexrelid = 'public.cov1763_full_row_id_idx'::regclass" | grep -qx t
+    psql "SELECT indnatts = 1 AND indnkeyatts = 1 AND indisunique AND indisreplident
+        FROM pg_index WHERE indexrelid = 'public.cov1763_imm_row_id_idx'::regclass" | grep -qx t
+    psql "SELECT indnatts = 3 AND pg_relation_filenode(indexrelid) = ${COV1763_SAFE_FILENODE_BEFORE}
+        FROM pg_index WHERE indexrelid = 'public.cov1763_safe_row_id_idx'::regclass" | grep -qx t
+    psql "SELECT (pgtrickle.rebuild_row_id_indexes()::jsonb)->>'indexes_replaced' = '0'" | grep -qx t
+    psql "INSERT INTO public.cov1763_src SELECT 2, string_agg(md5(g::text), '') FROM generate_series(1, 1024) g;
+        SELECT pgtrickle.refresh_stream_table('public.cov1763_diff');
+        SELECT pgtrickle.refresh_stream_table('public.cov1763_full');
+        UPDATE public.cov1763_src SET payload = (SELECT string_agg(md5((g + 5000)::text), '') FROM generate_series(1, 1024) g) WHERE id = 2;
+        SELECT pgtrickle.refresh_stream_table('public.cov1763_diff');
+        SELECT pgtrickle.refresh_stream_table('public.cov1763_full');" >/dev/null
+    for st in cov1763_diff cov1763_full cov1763_imm; do
+        psql "SELECT NOT EXISTS ((SELECT id, payload FROM public.${st} EXCEPT ALL SELECT id, payload FROM public.cov1763_src)
+            UNION ALL (SELECT id, payload FROM public.cov1763_src EXCEPT ALL SELECT id, payload FROM public.${st}))" | grep -qx t
+    done
+    echo "Legacy covering indexes replaced across ${FROM_VERSION} -> ${TO_VERSION}; 32 KiB payloads verified across DIFFERENTIAL, FULL, and IMMEDIATE."
+fi
+
 PENDING_AFTER="$(psql "SELECT count(*) FROM ${BUFFER}")"
 GRAPH_AFTER="$(psql "SELECT encode(graph_digest, 'hex') FROM \
     pgtrickle.graph_contract(ARRAY['public.v106_upgrade_st'::regclass])")"
@@ -692,4 +820,8 @@ if [[ -n "$WAL_SLOT" ]]; then
     [[ "$retired" == t ]] || { echo "upgraded scheduler did not retire committed slot" >&2; exit 1; }
     echo "Published WAL state survived upgrade; durable private retirement catalog, rollback and committed drain passed."
 fi
-echo "Published v${FROM_VERSION} binary upgraded to v${TO_VERSION} with pending changes and durable consumer data preserved."
+if [[ "$SYNTHETIC_BASELINE" == true ]]; then
+    echo "Synthetic v${FROM_VERSION} catalog with published v0.108.3 binary upgraded to v${TO_VERSION} with pending changes and durable consumer data preserved."
+else
+    echo "Published v${FROM_VERSION} binary upgraded to v${TO_VERSION} with pending changes and durable consumer data preserved."
+fi

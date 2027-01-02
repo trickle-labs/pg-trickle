@@ -685,6 +685,35 @@ async fn test_mixed_sched_diamond_view_branch_parallel() {
 // End-to-end: source table → user view → ST₁ (DIFF) → ST₂ (ST-on-ST)
 // → user view (downstream consumer). Verify correctness at every layer.
 
+async fn create_chain_downstream_st(db: &E2eDb, refresh_mode: &str) {
+    let create_sql = format!(
+        "SELECT pgtrickle.create_stream_table(
+            'ms3_st_heavy_routes',
+            $$SELECT origin, destination, total_kg FROM ms3_st_routes WHERE total_kg >= 200$$,
+            'calculated',
+            '{refresh_mode}'
+        )"
+    );
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    loop {
+        match db.try_execute(&create_sql).await {
+            Ok(()) => return,
+            Err(sqlx::Error::Database(e))
+                if e.code().as_deref() == Some("55P03")
+                    && e.message()
+                        .starts_with("lock timeout: upstream stream-table metadata") =>
+            {
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "timed out acquiring upstream metadata for chain fixture: {e}"
+                );
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+            Err(e) => panic!("chain fixture creation failed: {e:?}"),
+        }
+    }
+}
+
 async fn run_three_layer_chain(mode: ScheduleMode) {
     let db = db_for_mode(mode).await;
     let sched = schedule_for_mode(mode);
@@ -727,16 +756,7 @@ async fn run_three_layer_chain(mode: ScheduleMode) {
     } else {
         "DIFFERENTIAL"
     };
-    db.execute(&format!(
-        "SELECT pgtrickle.create_stream_table(
-            'ms3_st_heavy_routes',
-            $$SELECT origin, destination, total_kg
-              FROM ms3_st_routes WHERE total_kg >= 200$$,
-            'calculated',
-            '{downstream_mode}'
-        )"
-    ))
-    .await;
+    create_chain_downstream_st(&db, downstream_mode).await;
 
     // Downstream view on ST₂
     db.execute(

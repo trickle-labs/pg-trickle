@@ -60,12 +60,12 @@ fn eq_cond(left_alias: &str, left_col: &str, right_alias: &str, right_col: &str)
 
 fn make_ctx() -> DiffContext {
     let mut prev_frontier = Frontier::new();
-    prev_frontier.set_source(1, "0/0".to_string(), "2025-01-01T00:00:00Z".to_string());
-    prev_frontier.set_source(2, "0/0".to_string(), "2025-01-01T00:00:00Z".to_string());
+    prev_frontier.set_base_source(1, "0/0".to_string(), "2025-01-01T00:00:00Z".to_string());
+    prev_frontier.set_base_source(2, "0/0".to_string(), "2025-01-01T00:00:00Z".to_string());
 
     let mut frontier = Frontier::new();
-    frontier.set_source(1, "0/10".to_string(), "2025-01-01T00:00:10Z".to_string());
-    frontier.set_source(2, "0/10".to_string(), "2025-01-01T00:00:10Z".to_string());
+    frontier.set_base_source(1, "0/10".to_string(), "2025-01-01T00:00:10Z".to_string());
+    frontier.set_base_source(2, "0/10".to_string(), "2025-01-01T00:00:10Z".to_string());
 
     DiffContext::new_standalone(prev_frontier, frontier)
 }
@@ -384,14 +384,14 @@ async fn test_diff_anti_join_emits_unmatched_left_insert() {
 
 fn make_nested_ctx() -> DiffContext {
     let mut prev_frontier = Frontier::new();
-    prev_frontier.set_source(1, "0/0".to_string(), "2025-01-01T00:00:00Z".to_string());
-    prev_frontier.set_source(2, "0/0".to_string(), "2025-01-01T00:00:00Z".to_string());
-    prev_frontier.set_source(3, "0/0".to_string(), "2025-01-01T00:00:00Z".to_string());
+    prev_frontier.set_base_source(1, "0/0".to_string(), "2025-01-01T00:00:00Z".to_string());
+    prev_frontier.set_base_source(2, "0/0".to_string(), "2025-01-01T00:00:00Z".to_string());
+    prev_frontier.set_base_source(3, "0/0".to_string(), "2025-01-01T00:00:00Z".to_string());
 
     let mut frontier = Frontier::new();
-    frontier.set_source(1, "0/10".to_string(), "2025-01-01T00:00:10Z".to_string());
-    frontier.set_source(2, "0/10".to_string(), "2025-01-01T00:00:10Z".to_string());
-    frontier.set_source(3, "0/10".to_string(), "2025-01-01T00:00:10Z".to_string());
+    frontier.set_base_source(1, "0/10".to_string(), "2025-01-01T00:00:10Z".to_string());
+    frontier.set_base_source(2, "0/10".to_string(), "2025-01-01T00:00:10Z".to_string());
+    frontier.set_base_source(3, "0/10".to_string(), "2025-01-01T00:00:10Z".to_string());
 
     DiffContext::new_standalone(prev_frontier, frontier)
 }
@@ -642,4 +642,47 @@ async fn test_diff_anti_join_null_absence() {
         query_rows(&db, &sql).await,
         vec![("D".to_string(), 1, 10, 100)]
     );
+
+    // NOT IN with a NULL left key depends on whether *any* right row
+    // survives. A delta for 10 must not hide the unchanged customer 20.
+    reset_semijoin_fixture(&db).await;
+    db.execute("ALTER TABLE public.orders ALTER COLUMN cust_id DROP NOT NULL")
+        .await;
+    db.execute("UPDATE public.orders SET cust_id = NULL WHERE id = 1")
+        .await;
+    db.execute("INSERT INTO public.customers VALUES (20, 'Bob')")
+        .await;
+    db.execute(
+        "INSERT INTO pgtrickle_changes.changes_2 (lsn, action, __pgt_row_id, id, name) \
+         VALUES ('0/1', 'D', pgtrickle.test_int_to_row_id(10), 10, 'Alice')",
+    )
+    .await;
+    let mut tree = build_anti_join_tree();
+    if let OpTree::AntiJoin {
+        null_aware_keys,
+        condition: Expr::BinaryOp { left, right, .. },
+        ..
+    } = &mut tree
+    {
+        *null_aware_keys = Some((left.as_ref().clone(), right.as_ref().clone()));
+    }
+    let sql = make_ctx().differentiate(&tree).unwrap();
+    let actions = format!("SELECT __pgt_action, id FROM ({sql}) delta ORDER BY id");
+    let rows = sqlx::query_as::<_, (String, i32)>(sqlx::AssertSqlSafe(actions.clone()))
+        .fetch_all(&db.pool)
+        .await
+        .unwrap();
+    assert!(rows.is_empty());
+
+    db.execute("DELETE FROM public.customers").await;
+    db.execute(
+        "INSERT INTO pgtrickle_changes.changes_2 (lsn, action, __pgt_row_id, id, name) \
+         VALUES ('0/2', 'D', pgtrickle.test_int_to_row_id(20), 20, 'Bob')",
+    )
+    .await;
+    let rows = sqlx::query_as::<_, (String, i32)>(sqlx::AssertSqlSafe(actions))
+        .fetch_all(&db.pool)
+        .await
+        .unwrap();
+    assert_eq!(rows, vec![("I".to_string(), 1), ("I".to_string(), 2)]);
 }

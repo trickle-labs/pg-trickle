@@ -778,20 +778,9 @@ impl StDag {
 
     // ── Diamond dependency detection ──────────────────────────────────
 
-    /// S-1 (v0.54.0): Precompute transitive ancestor sets for all nodes in
-    /// a single O(V+E) topological traversal.
-    ///
-    /// Processes nodes in **forward** topological order (sources/roots first)
-    /// so that when a node V is processed, all its parents' ancestor sets are
-    /// already complete.  Each node's ancestor set is built by unioning the
-    /// parent ancestor sets plus the parent itself.
-    ///
-    /// `ancestors_of(V) = ∪ ({P} ∪ ancestors_of(P))` for each parent P of V.
-    ///
-    /// This replaces the per-branch `collect_ancestors()` calls in
-    /// `detect_diamonds()`, which were O(V) per fan-in branch and O(V²) total.
-    /// With memoized ancestor sets, the total work for ancestor union operations
-    /// is bounded by the sum of out-degrees, which is O(V+E).
+    /// Precompute transitive ancestor sets in topological order. Storage and
+    /// work are proportional to the ancestor entries copied across edges; a
+    /// chain can therefore require quadratic space and time.
     fn compute_all_ancestors(&self) -> HashMap<NodeId, HashSet<NodeId>> {
         let topo = self.topological_order().unwrap_or_default();
         let mut ancestor_sets: HashMap<NodeId, HashSet<NodeId>> = HashMap::new();
@@ -822,17 +811,21 @@ impl StDag {
     /// A diamond exists when a fan-in ST node D (with ≥2 upstream ST
     /// dependencies) has two upstream paths that share a common ancestor.
     ///
-    /// Returns a list of [`Diamond`] values with overlapping diamonds merged.
+    /// Merge overlapping branch pairs only within the same convergence point.
     ///
-    /// S-1 (v0.54.0): Uses precomputed ancestor sets from `compute_all_ancestors()`
-    /// (O(V+E) single pass) instead of per-branch `collect_ancestors()` calls
-    /// (O(V²) pairwise).  For 500 stream tables, this reduces diamond detection
-    /// from ~250ms to ~1ms.
+    /// Ancestor sets are constructed only when a stream table has fan-in.
+    /// Pair comparisons remain quadratic in the number of upstream branches.
     pub fn detect_diamonds(&self) -> Vec<Diamond> {
-        let mut diamonds = Vec::new();
+        if !self
+            .reverse_edges
+            .iter()
+            .any(|(node, upstream)| matches!(node, NodeId::StreamTable(_)) && upstream.len() >= 2)
+        {
+            return Vec::new();
+        }
 
-        // S-1: Precompute ALL ancestor sets in one O(V+E) pass.
         let ancestor_sets = self.compute_all_ancestors();
+        let mut diamonds: Vec<(NodeId, HashSet<NodeId>, HashSet<NodeId>)> = Vec::new();
 
         // Find all fan-in nodes: STs with ≥2 upstream ST-or-base dependencies
         // that have at least 2 upstream *ST* dependencies (the interesting case
@@ -910,21 +903,32 @@ impl StDag {
                     }
 
                     // Only keep ST nodes as intermediates (base tables don't refresh).
-                    let intermediates: Vec<NodeId> = intermediates_set
-                        .into_iter()
-                        .filter(|n| matches!(n, NodeId::StreamTable(_)))
-                        .collect();
+                    intermediates_set.retain(|n| matches!(n, NodeId::StreamTable(_)));
 
-                    diamonds.push(Diamond {
-                        convergence: node,
-                        shared_sources: shared,
-                        intermediates,
-                    });
+                    // Keep accumulated sets between pairs instead of rebuilding
+                    // the growing intermediate vector for every overlap.
+                    if let Some((_, sources, members)) =
+                        diamonds.iter_mut().find(|(convergence, _, members)| {
+                            *convergence == node && !members.is_disjoint(&intermediates_set)
+                        })
+                    {
+                        sources.extend(shared);
+                        members.extend(intermediates_set);
+                    } else {
+                        diamonds.push((node, shared.into_iter().collect(), intermediates_set));
+                    }
                 }
             }
         }
 
-        Self::merge_overlapping_diamonds(diamonds)
+        diamonds
+            .into_iter()
+            .map(|(convergence, sources, members)| Diamond {
+                convergence,
+                shared_sources: sources.into_iter().collect(),
+                intermediates: members.into_iter().collect(),
+            })
+            .collect()
     }
 
     /// Compute consistency groups for the scheduler.
@@ -1108,65 +1112,6 @@ impl StDag {
                 }
             }
         }
-    }
-
-    /// Merge diamonds whose `intermediates` sets overlap into a single diamond.
-    ///
-    /// This handles nested diamonds (e.g., D and G both being fan-in nodes
-    /// sharing an intermediate ST) by transitively merging overlapping sets.
-    fn merge_overlapping_diamonds(diamonds: Vec<Diamond>) -> Vec<Diamond> {
-        if diamonds.is_empty() {
-            return diamonds;
-        }
-
-        // Union-Find approach: group diamonds whose intermediates overlap.
-        let mut merged: Vec<Diamond> = Vec::new();
-
-        for diamond in diamonds {
-            let int_set: HashSet<NodeId> = diamond.intermediates.iter().copied().collect();
-
-            // Find which merged diamond overlaps with this one.
-            let mut merge_target: Option<usize> = None;
-            for (i, existing) in merged.iter().enumerate() {
-                let existing_set: HashSet<NodeId> =
-                    existing.intermediates.iter().copied().collect();
-                if !int_set.is_disjoint(&existing_set) {
-                    merge_target = Some(i);
-                    break;
-                }
-            }
-
-            match merge_target {
-                Some(idx) => {
-                    // Merge into existing diamond.
-                    let existing = &mut merged[idx];
-                    let mut combined_int: HashSet<NodeId> =
-                        existing.intermediates.iter().copied().collect();
-                    combined_int.extend(diamond.intermediates);
-                    existing.intermediates = combined_int.into_iter().collect();
-
-                    let mut combined_sources: HashSet<NodeId> =
-                        existing.shared_sources.iter().copied().collect();
-                    combined_sources.extend(diamond.shared_sources);
-                    existing.shared_sources = combined_sources.into_iter().collect();
-
-                    // If the convergence points differ, the original convergence
-                    // becomes an intermediate (it's now an interior node of a
-                    // larger merged diamond), unless they're the same.
-                    if diamond.convergence != existing.convergence {
-                        // Keep the downstream-most convergence; add the other
-                        // to intermediates. For simplicity, keep the new one's
-                        // convergence as well — the consistency group computation
-                        // handles multiple convergence points.
-                    }
-                }
-                None => {
-                    merged.push(diamond);
-                }
-            }
-        }
-
-        merged
     }
 
     // ── Strongly Connected Components (CYC-1) ──────────────────────────
@@ -1385,13 +1330,38 @@ impl StDag {
         self.invalidate_topo_cache();
     }
 
+    /// Each catalog dependency belongs to its consumer. Reloading a producer
+    /// must leave the incoming edges of its unchanged consumers intact.
+    #[cfg(any(feature = "pg18", test))]
+    fn apply_catalog_update(
+        &mut self,
+        pgt_id: i64,
+        node: Option<DagNode>,
+        sources: Vec<NodeId>,
+        schedule_roots: &mut Vec<i64>,
+    ) {
+        let target = NodeId::StreamTable(pgt_id);
+        // A detached source can no longer be reached by walking upstream
+        // from the updated node, but its CALCULATED schedule may change.
+        for source in self.get_upstream(target) {
+            if let NodeId::StreamTable(id) = source {
+                schedule_roots.push(id);
+            }
+        }
+
+        if let Some(node) = node {
+            self.add_st_node(node);
+            self.replace_incoming_edges(target, sources);
+            schedule_roots.push(pgt_id);
+        } else {
+            self.remove_st_node(pgt_id);
+        }
+    }
+
     /// G-8: Incrementally rebuild only the affected stream tables.
     ///
-    /// Instead of rebuilding the entire DAG from catalog O(V+E), this method:
-    /// 1. Removes old nodes/edges for each affected `pgt_id`
-    /// 2. Re-queries catalog for those specific stream tables and their deps
-    /// 3. Re-adds nodes and edges
-    /// 4. Re-resolves CALCULATED schedules
+    /// Refresh metadata and incoming edges for each affected table, remove
+    /// dropped tables, then re-resolve old and new upstream schedules.
     ///
     /// Returns `Ok(())` on success. The caller should fall back to a full
     /// `build_from_catalog` if this returns `Err`.
@@ -1401,12 +1371,7 @@ impl StDag {
         affected_ids: &[i64],
         fallback_schedule_secs: i32,
     ) -> Result<(), PgTrickleError> {
-        // Phase 1: Remove old nodes and edges for affected IDs.
-        for &pgt_id in affected_ids {
-            self.remove_st_node(pgt_id);
-        }
-
-        // Phase 2: Re-query catalog for only the affected stream tables.
+        let mut schedule_roots = Vec::with_capacity(affected_ids.len());
         Spi::connect(|client| {
             for &pgt_id in affected_ids {
                 // Re-load this stream table's metadata (if it still exists).
@@ -1422,6 +1387,7 @@ impl StDag {
                     )
                     .map_err(|e: pgrx::spi::SpiError| PgTrickleError::SpiError(e.to_string()))?;
 
+                let mut node = None;
                 for row in st_table {
                     let map_spi = |e: pgrx::spi::SpiError| PgTrickleError::SpiError(e.to_string());
 
@@ -1440,7 +1406,7 @@ impl StDag {
                     let status = StStatus::from_str(&status_str).unwrap_or(StStatus::Error);
                     let effective_schedule = schedule.unwrap_or(Duration::ZERO);
 
-                    self.add_st_node(DagNode {
+                    node = Some(DagNode {
                         id: NodeId::StreamTable(id),
                         schedule,
                         effective_schedule,
@@ -1449,8 +1415,6 @@ impl StDag {
                         schedule_raw: schedule_text,
                     });
                 }
-                // If the query returns no rows, the ST was dropped and we've
-                // already removed it in Phase 1 — correct behavior.
 
                 // Re-load dependencies for this pgt_id.
                 let dep_table = client
@@ -1466,10 +1430,10 @@ impl StDag {
                     )
                     .map_err(|e: pgrx::spi::SpiError| PgTrickleError::SpiError(e.to_string()))?;
 
+                let mut sources = Vec::new();
                 for row in dep_table {
                     let map_spi = |e: pgrx::spi::SpiError| PgTrickleError::SpiError(e.to_string());
 
-                    let dep_pgt_id = row.get::<i64>(1).map_err(map_spi)?.unwrap_or(0);
                     let source_relid = row
                         .get::<pg_sys::Oid>(2)
                         .map_err(map_spi)?
@@ -1481,18 +1445,15 @@ impl StDag {
                         None => NodeId::BaseTable(source_relid.to_u32()),
                     };
 
-                    let downstream_node = NodeId::StreamTable(dep_pgt_id);
-                    self.add_edge(source_node, downstream_node);
+                    sources.push(source_node);
                 }
+                self.apply_catalog_update(pgt_id, node, sources, &mut schedule_roots);
             }
 
             Ok::<(), PgTrickleError>(())
         })?;
 
-        // Phase 3: Re-resolve CALCULATED schedules.
-        // A46-9: Use incremental resolution for the affected subset — avoids
-        // O(V) iteration when only a few nodes changed.
-        self.resolve_calculated_schedule_incremental(affected_ids, fallback_schedule_secs);
+        self.resolve_calculated_schedule_incremental(&schedule_roots, fallback_schedule_secs);
 
         Ok(())
     }
@@ -3280,6 +3241,73 @@ mod tests {
     }
 
     #[test]
+    fn test_groups_shared_branches_retain_both_convergence_points() {
+        let mut dag = StDag::new();
+        let source = NodeId::BaseTable(10);
+        let left = NodeId::StreamTable(4);
+        let right = NodeId::StreamTable(5);
+        for id in 1..=5 {
+            dag.add_st_node(make_dag_node(id));
+        }
+        // Each fan-in yields three overlapping branch pairs. Both fan-ins
+        // must participate in the same group, regardless of traversal order.
+        for id in 1..=3 {
+            let branch = NodeId::StreamTable(id);
+            dag.add_edge(source, branch);
+            dag.add_edge(branch, left);
+            dag.add_edge(branch, right);
+        }
+
+        let diamonds = dag.detect_diamonds();
+        assert_eq!(diamonds.len(), 2);
+        assert!(diamonds.iter().all(|d| d.intermediates.len() == 3));
+
+        let groups = dag.compute_consistency_groups();
+        assert_eq!(groups.len(), 1);
+        let group = &groups[0];
+        assert_eq!(group.members.len(), 5);
+        assert_eq!(group.convergence_points.len(), 2);
+        for output in [left, right] {
+            assert!(group.convergence_points.contains(&output));
+            assert!(group.members[3..].contains(&output));
+        }
+    }
+
+    #[test]
+    fn test_groups_wide_fan_in_and_graph_changes() {
+        let mut dag = StDag::new();
+        let source = NodeId::BaseTable(1);
+        let output = NodeId::StreamTable(65);
+        for id in 1..=65 {
+            dag.add_st_node(make_dag_node(id));
+        }
+        for id in 1..=64 {
+            let branch = NodeId::StreamTable(id);
+            dag.add_edge(source, branch);
+            dag.add_edge(branch, output);
+        }
+        let groups = dag.compute_consistency_groups();
+        assert_eq!(groups.len(), 1);
+        assert_eq!(groups[0].members.len(), 65);
+        assert_eq!(groups[0].members.last(), Some(&output));
+        assert_eq!(groups[0].convergence_points, vec![output]);
+
+        dag.remove_st_node(65);
+        let groups = dag.compute_consistency_groups();
+        assert_eq!(groups.len(), 64);
+        assert!(groups.iter().all(ConsistencyGroup::is_singleton));
+
+        dag.add_st_node(make_dag_node(65));
+        dag.add_edge(NodeId::StreamTable(1), output);
+        dag.add_edge(NodeId::StreamTable(2), output);
+        let groups = dag.compute_consistency_groups();
+        let group = groups.iter().find(|g| g.members.contains(&output)).unwrap();
+        assert_eq!(group.members.len(), 3);
+        assert_eq!(group.members.last(), Some(&output));
+        assert_eq!(group.convergence_points, vec![output]);
+    }
+
+    #[test]
     fn test_groups_singleton_non_diamond() {
         // Linear: A → B → C (no diamond)
         let mut dag = StDag::new();
@@ -3380,9 +3408,17 @@ mod tests {
 
         let groups = dag.compute_consistency_groups();
         let non_singleton: Vec<_> = groups.iter().filter(|g| !g.is_singleton()).collect();
+        assert_eq!(non_singleton.len(), 2);
+        for convergence in [d, g] {
+            let group = non_singleton
+                .iter()
+                .find(|group| group.convergence_points.contains(&convergence))
+                .unwrap();
+            assert_eq!(group.members.last(), Some(&convergence));
+        }
 
-        // D is shared between both diamonds, so groups should be merged.
-        // Total non-singleton group(s) should contain B, C, D, E, F, G.
+        // The shared source D is not an intermediate of the second diamond.
+        // Together the two groups contain B, C, D, E, F, G.
         let all_members: HashSet<NodeId> = non_singleton
             .iter()
             .flat_map(|g| g.members.iter().copied())
@@ -4280,6 +4316,60 @@ mod tests {
         assert!(dag.get_upstream(NodeId::StreamTable(3)).is_empty());
         // Downstream of base table should be empty (st1 was removed).
         assert!(dag.get_downstream(NodeId::BaseTable(1)).is_empty());
+    }
+
+    #[test]
+    fn test_incremental_reload_preserves_unchanged_consumers() {
+        let mut dag = StDag::new();
+        let producer = NodeId::StreamTable(1);
+        let consumer = NodeId::StreamTable(2);
+        let old_source = NodeId::BaseTable(10);
+        let new_source = NodeId::BaseTable(20);
+        dag.add_st_node(make_dag_node(1));
+        dag.add_st_node(make_dag_node(2));
+        dag.add_edge(old_source, producer);
+        dag.add_edge(producer, consumer);
+
+        let mut roots = Vec::new();
+        // Only the producer was invalidated, twice in the same batch.
+        for _ in 0..2 {
+            let mut node = make_dag_node(1);
+            node.schedule = None;
+            node.effective_schedule = Duration::ZERO;
+            dag.apply_catalog_update(1, Some(node), vec![new_source], &mut roots);
+        }
+        dag.resolve_calculated_schedule_incremental(&roots, 300);
+
+        assert!(dag.get_downstream(old_source).is_empty());
+        assert_eq!(dag.get_downstream(new_source), vec![producer]);
+        assert_eq!(dag.get_upstream(producer), vec![new_source]);
+        assert_eq!(dag.get_downstream(producer), vec![consumer]);
+        assert_eq!(dag.get_upstream(consumer), vec![producer]);
+        assert_eq!(dag.topological_order().unwrap(), vec![producer, consumer]);
+        assert_eq!(dag.nodes[&producer].effective_schedule.as_secs(), 60);
+    }
+
+    #[test]
+    fn test_incremental_reload_recomputes_detached_source_schedule() {
+        let mut dag = StDag::new();
+        // Keep the affected set below the threshold for a full resolution.
+        for id in 1..=12 {
+            dag.add_st_node(make_dag_node(id));
+        }
+        let source = NodeId::StreamTable(1);
+        let child = NodeId::StreamTable(2);
+        dag.nodes.get_mut(&source).unwrap().schedule = None;
+        dag.add_edge(source, child);
+        dag.resolve_calculated_schedule(300);
+        assert_eq!(dag.nodes[&source].effective_schedule.as_secs(), 60);
+
+        let mut roots = Vec::new();
+        dag.apply_catalog_update(2, Some(make_dag_node(2)), vec![], &mut roots);
+        dag.resolve_calculated_schedule_incremental(&roots, 300);
+        assert_eq!(dag.nodes[&source].effective_schedule.as_secs(), 300);
+
+        dag.apply_catalog_update(2, None, vec![], &mut roots);
+        assert!(!dag.has_st_node(2));
     }
 
     #[test]

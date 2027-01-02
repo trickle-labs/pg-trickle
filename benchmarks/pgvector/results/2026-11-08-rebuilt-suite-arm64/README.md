@@ -18,8 +18,8 @@ leaving existing local tags unchanged. The resulting ARM64 image IDs were:
 - pgvector 0.8.7: `sha256:5b287f617939c9fe1d692e0a6dc9d0d26f5c337b554da85d49188155da2d87a3`
 
 The build ran on an Apple M1 Pro using PostgreSQL 18.6 containers. Image IDs,
-the recorded source checkout, and the [base](base-build.log),
-[0.8.1](vector-0.8.1-build.log), and [0.8.7](vector-0.8.7-build.log) build
+the recorded source checkout, and the [base](../../../EVIDENCE_ARCHIVE.md),
+[0.8.1](../../../EVIDENCE_ARCHIVE.md), and [0.8.7](../../../EVIDENCE_ARCHIVE.md) build
 logs identify this build; the local builder tag and package repositories are
 not pinned by the recipe, so this is not a claim of bit-for-bit reproducibility.
 ANSI colors were removed from the archived build logs.
@@ -41,7 +41,7 @@ PGS_E2E_PLATFORM=linux/arm64 PGS_E2E_IMAGE=pg_trickle_e2e_pgvector:$VERSION-a878
 
 The host supplied its Docker socket through `DOCKER_HOST` and used a Python 3
 installation compatible with the schema generator. See the complete
-[0.8.1 test log](tests-0.8.1.log) and [0.8.7 test log](tests-0.8.7.log).
+[0.8.1 test log](../../../EVIDENCE_ARCHIVE.md) and [0.8.7 test log](../../../EVIDENCE_ARCHIVE.md).
 These runs strengthen the provenance of the earlier
 [suite evidence](../2026-11-08-packaged-suite-arm64/README.md). They do not
 resolve the intermittent benchmark failures in the

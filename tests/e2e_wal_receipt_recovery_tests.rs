@@ -716,6 +716,43 @@ async fn run_update_to_null_case(mode: &str) {
         cdc_mode(&db, &source).await.as_deref(),
         Some(expected_mode.as_str())
     );
+    if mode == "wal" {
+        // The scheduler is still paused for both consumers. Inspect a key
+        // move and single-image changes from one transaction before cleanup.
+        let mut tx = db.pool.begin().await.unwrap();
+        for sql in [
+            format!("UPDATE {source} SET id = 2, value = 'moved-key' WHERE id = 1"),
+            format!("INSERT INTO {source} VALUES (3, 'temporary')"),
+            format!("DELETE FROM {source} WHERE id = 3"),
+        ] {
+            sqlx::query(AssertSqlSafe(sql))
+                .execute(&mut *tx)
+                .await
+                .unwrap();
+        }
+        let moved_xid: String = sqlx::query_scalar("SELECT pg_current_xact_id()::xid::text")
+            .fetch_one(&mut *tx)
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+        wait_for_receipt(&db.pool, oid, "ACKNOWLEDGED", "moved-key").await;
+        let images: (String, bool, bool) = sqlx::query_as(AssertSqlSafe(format!(
+            "SELECT string_agg(action::text || id::text, ',' ORDER BY change_id), \
+                    bool_and(source_commit_at IS NOT DISTINCT FROM \
+                        CASE WHEN current_setting('track_commit_timestamp') = 'on' \
+                             THEN pg_xact_commit_timestamp(source_xid) END), \
+                    count(DISTINCT lsn) = 1 \
+             FROM {buffer} WHERE source_xid::text = $1 AND action <> 'S'"
+        )))
+        .bind(moved_xid)
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
+        assert_eq!(images, ("D1,I2,I3,D3".into(), true, true));
+        db.refresh_st(&stream).await;
+        assert_eq!(exact_diff(&db.pool, &stream, &source).await, 0);
+        wait_for_cdc_mode(&db, &source, "WAL").await;
+    }
     eprintln!(
         "[Q1172] capture={expected_mode} xid={xid} result={actual:?} refresh=DIFFERENTIAL parity=exact"
     );
@@ -927,6 +964,21 @@ async fn test_wal_receipt_commit_order_preserves_late_old_lsn_transaction() {
     )
     .await;
     wait_for_exact(&fixture.db.pool, &fixture.stream, &fixture.journal).await;
+    // Final row parity alone would also pass if we replayed these independent
+    // inserts in LSN order. Check the actual inversion in durable receipt order.
+    let order: Vec<(bool, bool)> = sqlx::query_as(
+        "SELECT data LIKE '%early-new-lsn%', \
+                coalesce(lsn < lag(lsn) OVER (ORDER BY receipt_id), false) \
+         FROM pgtrickle.pgt_wal_receipts \
+         WHERE source_relid = $1 AND source_change AND status = 'ACKNOWLEDGED' \
+           AND (data LIKE '%early-new-lsn%' OR data LIKE '%late-old-lsn%') \
+         ORDER BY receipt_id",
+    )
+    .bind(fixture.oid)
+    .fetch_all(&fixture.db.pool)
+    .await
+    .unwrap();
+    assert_eq!(order, [(true, false), (false, true)]);
     // Receipt acknowledgement may precede completion of the asynchronous
     // TRIGGER-to-WAL handoff. Verify eventual WAL mode rather than sampling
     // the transient state at the exact moment the data converges.
@@ -962,7 +1014,8 @@ async fn test_wal_receipt_small_limits_preserve_complete_transactions() {
         let mut tx = fixture.db.pool.begin().await.unwrap();
         for table in [&fixture.source, &fixture.journal] {
             sqlx::query(AssertSqlSafe(format!(
-                "INSERT INTO public.{table} SELECT id, $3 FROM generate_series($1::int, $2::int) id"
+                "INSERT INTO public.{table} SELECT id, $3 \
+                 FROM generate_series($1::int, $2::int) id ORDER BY id"
             )))
             .bind(2 + cycle as i32 * 52)
             .bind(53 + cycle as i32 * 52)
@@ -990,17 +1043,127 @@ async fn test_wal_receipt_small_limits_preserve_complete_transactions() {
                 String::from_utf8_lossy(&logs.stderr)
             );
         }
-        let (messages, pending, commits): (i64, i64, i64) = sqlx::query_as(
-            "SELECT count(*), count(*) FILTER (WHERE status <> 'ACKNOWLEDGED'), \
-             count(*) FILTER (WHERE data LIKE 'COMMIT %') \
-             FROM pgtrickle.pgt_wal_receipts WHERE source_relid = $1 AND source_xid::text = $2",
+        let receipts: Vec<(i64, String, String, bool, String, String)> = sqlx::query_as(
+            "SELECT receipt_id, status, source_xid::text, source_change, data, lsn::text
+             FROM pgtrickle.pgt_wal_receipts \
+             WHERE source_relid = $1 AND source_xid::text = $2 ORDER BY receipt_id",
         )
         .bind(fixture.oid)
-        .bind(xid)
+        .bind(&xid)
+        .fetch_all(&fixture.db.pool)
+        .await
+        .unwrap();
+        assert_eq!(receipts.len(), 106, "limit={limit}: complete transaction");
+        assert!(
+            receipts.windows(2).all(|pair| pair[0].0 < pair[1].0),
+            "limit={limit}: receipt identities must remain ordered"
+        );
+        assert!(
+            receipts.iter().all(|receipt| receipt.1 == "ACKNOWLEDGED"),
+            "limit={limit}: transaction has unacknowledged receipts"
+        );
+        assert!(
+            receipts.iter().all(|receipt| receipt.2 == xid),
+            "limit={limit}: transaction XID changed"
+        );
+        let lsn_ordered: bool = sqlx::query_scalar(
+            "SELECT COALESCE(bool_and(lsn >= previous_lsn), true)
+             FROM (
+                 SELECT lsn, lag(lsn) OVER (ORDER BY receipt_id) AS previous_lsn
+                 FROM pgtrickle.pgt_wal_receipts
+                 WHERE source_relid = $1 AND source_xid::text = $2
+             ) ordered_receipts",
+        )
+        .bind(fixture.oid)
+        .bind(&xid)
         .fetch_one(&fixture.db.pool)
         .await
         .unwrap();
-        assert_eq!((messages, pending, commits), (106, 0, 1), "limit={limit}");
+        assert!(
+            lsn_ordered,
+            "limit={limit}: WAL receipt LSN order regressed"
+        );
+        let (safe_progress, progress_state): (bool, String) = sqlx::query_as(
+            "WITH observed AS (
+                 SELECT d.slot_name::text AS slot_name,
+                        ct.receipt_high_water_lsn::text AS receipt_high_water_lsn,
+                        ct.acknowledged_high_water_lsn::text AS acknowledged_high_water_lsn,
+                        ct.last_consumed_lsn::text AS last_consumed_lsn,
+                        d.decoder_confirmed_lsn::text AS decoder_confirmed_lsn,
+                        s.confirmed_flush_lsn::text AS confirmed_flush_lsn
+                 FROM pgtrickle.pgt_change_tracking ct
+                 JOIN pgtrickle.pgt_dependencies d
+                   ON d.source_relid = ct.source_relid AND d.cdc_mode = 'WAL'
+                 LEFT JOIN pg_replication_slots s ON s.slot_name = d.slot_name
+                 WHERE ct.source_relid = $1
+             ), transaction_receipts AS (
+                 SELECT max(r.lsn) AS max_receipt_lsn
+                 FROM pgtrickle.pgt_wal_receipts r
+                 WHERE r.source_relid = $1 AND r.source_xid::text = $3
+             )
+             SELECT EXISTS (
+                 SELECT 1 FROM observed o CROSS JOIN transaction_receipts t
+                 WHERE o.slot_name = $2
+                   AND o.receipt_high_water_lsn::pg_lsn >= t.max_receipt_lsn
+                   AND o.acknowledged_high_water_lsn::pg_lsn >= t.max_receipt_lsn
+                   AND o.acknowledged_high_water_lsn::pg_lsn <= o.receipt_high_water_lsn::pg_lsn
+                   AND o.last_consumed_lsn = o.acknowledged_high_water_lsn
+                   AND o.decoder_confirmed_lsn::pg_lsn >= t.max_receipt_lsn
+                   AND o.confirmed_flush_lsn::pg_lsn >= o.decoder_confirmed_lsn::pg_lsn
+                   AND o.confirmed_flush_lsn::pg_lsn >= o.acknowledged_high_water_lsn::pg_lsn
+             ),
+             COALESCE((
+                 SELECT jsonb_build_object(
+                     'slot_name', o.slot_name,
+                     'receipt_high_water_lsn', o.receipt_high_water_lsn,
+                     'acknowledged_high_water_lsn', o.acknowledged_high_water_lsn,
+                     'last_consumed_lsn', o.last_consumed_lsn,
+                     'decoder_confirmed_lsn', o.decoder_confirmed_lsn,
+                     'confirmed_flush_lsn', o.confirmed_flush_lsn,
+                     'transaction_max_receipt_lsn', t.max_receipt_lsn::text
+                 )::text
+                 FROM observed o CROSS JOIN transaction_receipts t
+             ), '{}')",
+        )
+        .bind(fixture.oid)
+        .bind(&fixture.slot)
+        .bind(&xid)
+        .fetch_one(&fixture.db.pool)
+        .await
+        .unwrap();
+        assert!(
+            safe_progress,
+            "limit={limit}: XID {xid} on slot {} must be completely received and acknowledged without checked progress outrunning durable receipt visibility; observed={progress_state}",
+            fixture.slot,
+        );
+        assert!(receipts[0].4.starts_with(&format!("BEGIN {xid}")));
+        assert!(!receipts[0].3, "BEGIN is not a source row change");
+        for (offset, receipt) in receipts[1..53].iter().enumerate() {
+            let id = 2 + cycle as i32 * 52 + offset as i32;
+            assert!(receipt.3, "limit={limit}: source row {id} was redacted");
+            assert_eq!(
+                receipt.4,
+                format!(
+                    "table public.{}: INSERT: id[integer]:{id} value[text]:'{token}'",
+                    fixture.source
+                ),
+                "limit={limit}: source receipt order or payload changed"
+            );
+        }
+        for (offset, receipt) in receipts[53..105].iter().enumerate() {
+            let ordinal = offset + 54;
+            assert!(!receipt.3, "limit={limit}: journal WAL must be non-source");
+            assert_eq!(
+                receipt.4,
+                format!("pgtrickle:non-source:{xid}:{ordinal}"),
+                "limit={limit}: non-source receipt order changed"
+            );
+        }
+        assert!(!receipts[105].3, "COMMIT is not a source row change");
+        assert!(
+            receipts[105].4.starts_with(&format!("COMMIT {xid}")),
+            "limit={limit}: transaction COMMIT boundary is missing or belongs to another XID"
+        );
         let reinitialized: bool = fixture.db.query_scalar(&format!(
             "SELECT EXISTS(SELECT 1 FROM pgtrickle.pgt_refresh_history \
              WHERE refresh_id > {before} AND (action IN ('FULL', 'REINITIALIZE') OR was_full_fallback))"
@@ -1008,6 +1171,10 @@ async fn test_wal_receipt_small_limits_preserve_complete_transactions() {
         assert!(
             !reinitialized,
             "limit={limit}: fallback cannot qualify receipt batching"
+        );
+        eprintln!(
+            "[F3] limit={limit} source_oid={} slot={} xid={xid} receipts={receipts:?} progress={progress_state}",
+            fixture.oid, fixture.slot
         );
     }
 }
@@ -1271,6 +1438,258 @@ async fn test_wal_receipts_acknowledge_transaction_larger_than_poll_limit() {
     );
     assert_eq!(cdc_mode(db, &fixture.source).await.as_deref(), Some("WAL"));
     wait_for_exact(&db.pool, &fixture.stream, &fixture.journal).await;
+}
+
+async fn take_basebackup(db: &E2eDb) {
+    let backup = tokio::process::Command::new("docker")
+        .args([
+            "exec",
+            "-u",
+            "postgres",
+            db.container_id(),
+            "sh",
+            "-ec",
+            r#"pg_basebackup -D /tmp/restore -c fast -X stream
+               pg_verifybackup /tmp/restore
+               printf "\ndata_directory = '/tmp/restore'\n" >> "$PGDATA/postgresql.conf""#,
+        ])
+        .output()
+        .await
+        .unwrap();
+    assert!(backup.status.success(), "base backup failed: {backup:?}");
+}
+
+async fn restart_backup_instance(db: &mut E2eDb) {
+    db.pool.close().await;
+    let restart = tokio::process::Command::new("docker")
+        .args(["restart", db.container_id()])
+        .output()
+        .await
+        .unwrap();
+    assert!(restart.status.success(), "restart failed: {restart:?}");
+    db.pool = db.reconnect_after_restart().await;
+}
+
+// Boot the verified copy on the same disposable container's published port.
+async fn boot_basebackup(db: &mut E2eDb) {
+    db.execute("CREATE TABLE after_backup(id int)").await;
+    restart_backup_instance(db).await;
+    assert!(
+        db.query_scalar::<bool>(
+            "SELECT current_setting('data_directory') = '/tmp/restore'
+                AND to_regclass('after_backup') IS NULL AND NOT pg_is_in_recovery()
+                AND current_setting('pg_trickle.enabled') = 'off'"
+        )
+        .await
+    );
+}
+
+#[tokio::test]
+async fn test_wal_basebackup_missing_slot_suspends_stream() {
+    let mut fixture = setup_wal_fixture("backup").await;
+    let db = &mut fixture.db;
+    db.alter_system_set_and_wait("pg_trickle.enabled", "off", "off")
+        .await;
+    let slot_exists = format!(
+        "SELECT EXISTS(SELECT FROM pg_replication_slots WHERE slot_name='{}')",
+        fixture.slot
+    );
+    assert!(db.query_scalar::<bool>(&slot_exists).await);
+    take_basebackup(db).await;
+    boot_basebackup(db).await;
+    assert!(!db.query_scalar::<bool>(&slot_exists).await);
+    let report: serde_json::Value = db
+        .query_scalar("SELECT pgtrickle.validate_recovery()::jsonb")
+        .await;
+    assert_eq!(report["status"], "REINITIALIZATION_REQUIRED", "{report}");
+    assert!(
+        db.query_scalar::<bool>(
+            "SELECT status='SUSPENDED' AND needs_reinit AND refresh_reason='CDC_SLOT_MISSING'
+             FROM pgtrickle.pgt_stream_tables WHERE pgt_name='wal_backup_stream'"
+        )
+        .await,
+        "{report}"
+    );
+}
+
+#[tokio::test]
+async fn test_trigger_basebackup_preserves_sealed_history_and_pending_changes() {
+    let mut db = E2eDb::new_dedicated().await.with_extension().await;
+    db.alter_system_set_and_wait("pg_trickle.enabled", "off", "off")
+        .await;
+    db.execute_seq(&[
+        "CREATE TABLE readings(id int, d date, v int, PRIMARY KEY(id,d)) PARTITION BY RANGE(d)",
+        "CREATE TABLE expired PARTITION OF readings FOR VALUES FROM ('2025-01-01') TO ('2026-01-01')",
+        "CREATE TABLE live PARTITION OF readings FOR VALUES FROM ('2026-01-01') TO ('2027-01-01')",
+        "INSERT INTO readings VALUES (1,'2025-03-01',10),(2,'2025-03-01',20),(3,'2026-03-01',40)",
+        "CREATE TABLE journal AS SELECT * FROM readings",
+        "SELECT pgtrickle.create_stream_table_with_retention('daily',
+            'SELECT d,sum(v) AS total,count(*) AS n FROM readings GROUP BY d',
+            'RETAIN','d','2026-01-01','1h')",
+        "DROP TABLE expired",
+        "UPDATE readings SET v=41 WHERE id=3",
+        "UPDATE journal SET v=41 WHERE id=3",
+    ]).await;
+    let sealed = "SELECT pgtrickle.get_stream_table_partition_retention('daily')->'sealed_ranges'";
+    let before: serde_json::Value = db.query_scalar(sealed).await;
+    assert_eq!(
+        before,
+        serde_json::json!([{"lower":"2025-01-01","upper":"2026-01-01"}])
+    );
+    take_basebackup(&db).await;
+    boot_basebackup(&mut db).await;
+    let report: serde_json::Value = db
+        .query_scalar("SELECT pgtrickle.validate_recovery()::jsonb")
+        .await;
+    assert_eq!(report["status"], "SAFE", "{report}");
+    assert_eq!(db.query_scalar::<serde_json::Value>(sealed).await, before);
+    assert!(
+        db.query_scalar::<bool>(
+            "SELECT to_regclass('expired') IS NULL AND total=40 AND (SELECT v FROM readings)=41
+             FROM daily WHERE d='2026-03-01'"
+        )
+        .await
+    );
+    db.refresh_st("daily").await;
+    e2e::timescaledb::assert_differential_refresh(&db, "daily", "DIFFERENTIAL").await;
+    e2e::oracle::assert_st_query_exact(
+        &db,
+        "daily",
+        "SELECT d,sum(v) AS total,count(*) AS n FROM journal GROUP BY d",
+        "sealed and outstanding rows after physical restore",
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn test_trigger_pitr_shared_consumers_resume_at_named_cut() {
+    const FAST: &str = "SELECT id, bucket, v FROM facts";
+    const SLOW: &str = "SELECT bucket, count(*) AS n, sum(v) AS total FROM facts GROUP BY bucket";
+    let mut db = E2eDb::new_dedicated().await.with_extension().await;
+    db.alter_system_set_and_wait("pg_trickle.enabled", "off", "off")
+        .await;
+    db.execute("ALTER SYSTEM SET archive_mode = on").await;
+    db.execute(
+        "ALTER SYSTEM SET archive_command =
+        'mkdir -p /tmp/archive && test ! -f /tmp/archive/%f && cp %p /tmp/archive/%f'",
+    )
+    .await;
+    restart_backup_instance(&mut db).await;
+    db.execute("CREATE TABLE facts(id int PRIMARY KEY, bucket int, v int)")
+        .await;
+    db.execute("INSERT INTO facts VALUES (1,1,NULL),(2,1,10)")
+        .await;
+    db.create_st("fast", FAST, "24h", "DIFFERENTIAL").await;
+    db.create_st("slow", SLOW, "24h", "DIFFERENTIAL").await;
+    db.execute(&format!("CREATE TABLE slow_cut AS {SLOW}"))
+        .await;
+    take_basebackup(&db).await;
+
+    db.execute("UPDATE facts SET bucket=2, v=20 WHERE id=2")
+        .await;
+    db.refresh_st("fast").await;
+    e2e::timescaledb::assert_differential_refresh(&db, "fast", "DIFFERENTIAL").await;
+    db.execute(&format!("CREATE TABLE fast_cut AS {FAST}"))
+        .await;
+    db.execute("INSERT INTO facts VALUES (3,1,NULL)").await;
+    let source = "SELECT jsonb_agg(facts ORDER BY id) FROM facts";
+    let at_target: serde_json::Value = db.query_scalar(source).await;
+    let segment: String = db
+        .query_scalar("SELECT pg_walfile_name(pg_create_restore_point('consumer_cut'))")
+        .await;
+    db.execute("UPDATE facts SET v=999 WHERE id=2").await;
+    db.refresh_st("fast").await;
+    db.refresh_st("slow").await;
+    assert_eq!(
+        db.query_scalar::<i32>("SELECT v FROM fast WHERE id=2")
+            .await,
+        999
+    );
+    db.execute("SELECT pg_switch_wal()").await;
+    assert!(
+        db.wait_for_condition(
+            "archive the segment containing consumer_cut",
+            &format!(
+                "SELECT coalesce((pg_stat_file('/tmp/archive/{segment}', true)).size =
+                    pg_size_bytes(current_setting('wal_segment_size')), false)"
+            ),
+            Duration::from_secs(30),
+            Duration::from_millis(100)
+        )
+        .await,
+        "WAL segment {segment} was not archived"
+    );
+
+    // The original cluster may recycle the required WAL during shutdown.
+    let config = tokio::process::Command::new("docker")
+        .args([
+            "exec",
+            "-u",
+            "postgres",
+            db.container_id(),
+            "sh",
+            "-ec",
+            r#"touch /tmp/restore/recovery.signal
+               printf '%s\n' "restore_command = 'cp /tmp/archive/%f %p'" \
+                   "recovery_target_name = 'consumer_cut'" "recovery_target_action = 'promote'" \
+                   "hot_standby = off" >> "$PGDATA/postgresql.conf""#,
+        ])
+        .output()
+        .await
+        .unwrap();
+    assert!(config.status.success(), "recovery setup failed: {config:?}");
+    boot_basebackup(&mut db).await;
+    let report: serde_json::Value = db
+        .query_scalar("SELECT pgtrickle.validate_recovery()::jsonb")
+        .await;
+    assert_eq!(report["status"], "SAFE", "{report}");
+    assert!(
+        db.query_scalar::<bool>("SELECT pg_last_wal_replay_lsn() IS NOT NULL")
+            .await
+    );
+    assert_eq!(
+        db.query_scalar::<serde_json::Value>(source).await,
+        at_target
+    );
+    let oid: i64 = db
+        .query_scalar("SELECT 'facts'::regclass::oid::bigint")
+        .await;
+    let buffer = db.change_buffer_table(oid).await;
+    let end: String = db
+        .query_scalar(&format!(
+            "SELECT max(lsn)::text FROM {buffer} WHERE action IN ('I','D')"
+        ))
+        .await;
+    for (name, cut, query, pending) in [
+        ("fast", "SELECT * FROM fast_cut", FAST, 1),
+        ("slow", "SELECT * FROM slow_cut", SLOW, 3),
+    ] {
+        e2e::oracle::assert_st_query_exact(&db, name, cut, "restored boundary").await;
+        let remaining = format!(
+            "SELECT count(*) FROM {buffer} WHERE action IN ('I','D')
+            AND lsn > (SELECT (frontier->'sources'->'{oid}'->>'lsn')::pg_lsn
+                       FROM pgtrickle.pgt_stream_tables WHERE pgt_name='{name}')"
+        );
+        assert_eq!(db.query_scalar::<i64>(&remaining).await, pending, "{name}");
+        let history = format!(
+            "SELECT count(*) FROM pgtrickle.pgt_refresh_history h
+             JOIN pgtrickle.pgt_stream_tables USING (pgt_id)
+             WHERE pgt_name='{name}' AND h.initiated_by='MANUAL' AND h.status='COMPLETED'"
+        );
+        let prior: i64 = db.query_scalar(&history).await;
+        db.refresh_st(name).await;
+        assert_eq!(db.query_scalar::<i64>(&history).await, prior + 1, "{name}");
+        e2e::timescaledb::assert_differential_refresh(&db, name, "DIFFERENTIAL").await;
+        e2e::oracle::assert_st_query_exact(&db, name, query, "PITR catch-up").await;
+        assert!(
+            db.query_scalar::<bool>(&format!(
+                "SELECT (frontier->'sources'->'{oid}'->>'lsn')::pg_lsn >= '{end}'::pg_lsn
+             FROM pgtrickle.pgt_stream_tables WHERE pgt_name='{name}'"
+            ))
+            .await,
+            "{name} did not reach {end}"
+        );
+    }
 }
 
 #[tokio::test]
@@ -1709,6 +2128,13 @@ async fn test_shared_source_cleanup_serializes_new_consumer_registration() {
     let (db, source, slow, fast, oid, buffer) = cleanup_fixture().await;
     commit_row(&db, &source, "cleanup_journal", 3, "shared-checkpoint").await;
     db.refresh_st_with_retry(&slow).await;
+    // Cleanup is deferred to the next refresh in the same session, so this one
+    // queues the DELETE that the blocked refresh below must run.
+    let mut refresh_connection = db.pool.acquire().await.expect("acquire refresh session");
+    sqlx::query("SELECT pgtrickle.refresh_stream_table('cleanup_fast_stream')")
+        .execute(&mut *refresh_connection)
+        .await
+        .expect("queue fast consumer cleanup");
     commit_row(&db, &source, "cleanup_journal", 4, "cleanup-race-pending").await;
 
     let slow_frontier = frontier(&db, &slow, oid).await;
@@ -1734,7 +2160,6 @@ async fn test_shared_source_cleanup_serializes_new_consumer_registration() {
         .await
         .expect("get cleanup blocker PID");
 
-    let mut refresh_connection = db.pool.acquire().await.expect("acquire refresh session");
     sqlx::query("SET application_name = 'pgt_cleanup_registration_refresh'")
         .execute(&mut *refresh_connection)
         .await
@@ -3957,8 +4382,15 @@ async fn test_lifecycle_seeded_restore_lag_and_crash_preserve_committed_journal(
         fixture.slot = format!("pgtrickle_{stable_name}");
         let wal_value = format!("wal-{wal_phase}-{seed:016x}");
         let next_value = format!("wal-next-{wal_phase}-{seed:016x}");
-        let (mut barrier, blocker_pid) =
-            hold_wal_barrier(&fixture.db, fixture.oid, wal_phase).await;
+        eprintln!("lifecycle seed={seed:016x} phase={wal_phase} before crash");
+        if wal_phase == "after_slot_advance" {
+            // Distinct peeks can return together when crash recovery rewinds the slot.
+            for (id, value) in [(-3, "first-ack"), (-4, "second-ack")] {
+                commit_row(&fixture.db, &fixture.source, &fixture.journal, id, value).await;
+                wait_for_receipt(&fixture.db.pool, fixture.oid, "ACKNOWLEDGED", value).await;
+            }
+        }
+        let (barrier, blocker_pid) = hold_wal_barrier(&fixture.db, fixture.oid, wal_phase).await;
         set_wal_phase(&fixture.db, fixture.oid, wal_phase, &wal_value).await;
         commit_row(
             &fixture.db,
@@ -3997,9 +4429,7 @@ async fn test_lifecycle_seeded_restore_lag_and_crash_preserve_committed_journal(
                 .await;
             }
         }
-        terminate_backend(&fixture.db, worker_pid).await;
-        release_wal_barrier(&mut barrier, fixture.oid, wal_phase).await;
-        drop(barrier);
+        // Keep the worker blocked until SIGKILL. SIGTERM alone can let it finish the batch.
         clear_wal_phase(&fixture.db).await;
         fixture
             .db
@@ -4015,7 +4445,11 @@ async fn test_lifecycle_seeded_restore_lag_and_crash_preserve_committed_journal(
             &mut history,
             serde_json::json!({"step":"SIGKILL with interrupted WAL receipt","retained_identity":format!("{:?}",fixture.identity)}),
         );
-        fixture.db.pool.close().await;
+        assert_eq!(
+            wait_for_wal_barrier(&fixture.db, fixture.oid, wal_phase, blocker_pid).await,
+            worker_pid
+        );
+        terminate_backend(&fixture.db, worker_pid).await;
         for args in [
             vec!["kill", "--signal", "KILL", fixture.db.container_id()],
             vec!["start", fixture.db.container_id()],
@@ -4031,12 +4465,29 @@ async fn test_lifecycle_seeded_restore_lag_and_crash_preserve_committed_journal(
                 String::from_utf8_lossy(&output.stderr)
             );
         }
+        drop(barrier);
+        fixture.db.pool.close().await;
+        eprintln!("lifecycle seed={seed:016x} phase={wal_phase} after restart");
         fixture.db.pool = fixture.db.reconnect_after_restart().await;
         let restarted: String = fixture
             .db
             .query_scalar("SELECT pg_postmaster_start_time()::text")
             .await;
         assert_ne!(restarted, settings.3, "recovery must restart PostgreSQL");
+        if wal_phase == "after_slot_advance" {
+            let rewound: bool = sqlx::query_scalar(
+                "SELECT s.confirmed_flush_lsn < r.lsn FROM pg_replication_slots s \
+                 JOIN pgtrickle.pgt_wal_receipts r ON r.slot_name = s.slot_name \
+                 WHERE s.slot_name = $1 AND r.source_relid = $2 AND r.source_change \
+                   AND r.status = 'ACKNOWLEDGED' AND r.data LIKE '%second-ack%'",
+            )
+            .bind(&fixture.slot)
+            .bind(fixture.oid)
+            .fetch_one(&fixture.db.pool)
+            .await
+            .expect("inspect retained logical slot before reenabling the scheduler");
+            assert!(rewound, "expected replay of previously acknowledged WAL");
+        }
         fixture
             .db
             .execute("SELECT pgtrickle.pause_scheduler(ARRAY['public.history_fast','public.history_slow'])")
@@ -4053,6 +4504,16 @@ async fn test_lifecycle_seeded_restore_lag_and_crash_preserve_committed_journal(
         );
         wait_for_receipt(&fixture.db.pool, fixture.oid, "ACKNOWLEDGED", &wal_value).await;
         wait_for_cdc_mode(&fixture.db, &fixture.source, "WAL").await;
+        if wal_phase == "after_slot_advance" {
+            let probe = "post-restart";
+            commit_row(&fixture.db, &fixture.source, &fixture.journal, -5, probe).await;
+            wait_for_receipt(&fixture.db.pool, fixture.oid, "ACKNOWLEDGED", probe).await;
+            assert!(receipt_slot_reached(&fixture.db, &fixture.slot, fixture.oid, probe).await);
+            assert_eq!(
+                cdc_mode(&fixture.db, &fixture.source).await.as_deref(),
+                Some("WAL")
+            );
+        }
         let next_receipt_acknowledged = if wal_phase == "after_slot_advance" {
             let recovered = fixture
                 .db

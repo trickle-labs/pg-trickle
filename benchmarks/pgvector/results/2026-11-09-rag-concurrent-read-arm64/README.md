@@ -8,12 +8,12 @@ the image was `sha256:f1a28666a96308630d613d012b3889628ab8f295d7e2f0a436c000011b
 The v0.109.0 archive was from [qualification run 42600697708](https://github.com/trickle-labs/pg-trickle/actions/runs/42600697708),
 candidate `1e291536bf0380b37a509b730155ca3d3a0ccea4`, archive SHA-256
 `2cd9d52c1d9d744557e2f16a7faf1cb5c44213fdc72c72beebed37122b34f73b`.
-The attestation in [results.json.gz](results.json.gz) matched 157 installed
+The attestation in [results.json.gz](../../../EVIDENCE_ARCHIVE.md) matched 157 installed
 files and the database identity before and after the run.
 
 All three corpora matched defining SQL initially and after every batch. Initial
 differential population fell back to FULL; the three measured small-batch
-refreshes were differential. The [run log](run.log.gz) preserves notices and
+refreshes were differential. The [run log](../../../EVIDENCE_ARCHIVE.md) preserves notices and
 the result contains the per-query plans, availability and timing samples.
 
 | Cycle | Approach | Maintenance seconds | Completed reads | Database-time overlaps | Client timeouts overlapping maintenance window |
@@ -35,7 +35,7 @@ the 30-second timeouts are excluded from completed-read percentiles. The
 then-current harness had no server-side statement deadline; later inspection
 in a separate run observed timed-out clients leaving blocked backends behind,
 so this run's one-reader setting does not prove a one-query server-side limit.
-The initial [warmup attempt](warmup-failure.log.gz) stopped after a reader exceeded
+The initial [warmup attempt](../../../EVIDENCE_ARCHIVE.md) stopped after a reader exceeded
 30 seconds before measurement; the reported run used a fresh container and a
 revised harness that records timeouts.
 
@@ -49,9 +49,9 @@ helper, and the eligible-to-searchable endpoint was corrected to exclude
 reader-drain time. Do not use that interval from this run. The maintenance
 durations and reported read intervals above do not include that drain time.
 
-A separate [fresh one-cycle run](corrected-frozen.json.gz) used the corrected
+A separate [fresh one-cycle run](../../../EVIDENCE_ARCHIVE.md) used the corrected
 source at `0cb70773` and the same earlier attested archive, with a
-[separate log](corrected-frozen.log.gz). All corpora matched. Application,
+[separate log](../../../EVIDENCE_ARCHIVE.md). All corpora matched. Application,
 differential, and periodic-full maintenance took 0.074, 0.655, and 29.808
 seconds, with 1, 6, and 2 completed reads overlapping respectively; no client
 read timed out in this sample. The differential eligible-to-searchable time

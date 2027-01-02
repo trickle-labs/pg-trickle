@@ -79,8 +79,10 @@ pub(crate) fn with_internal_trigger_ddl<T>(
 
 // ── A45-7: Submodules extracted from this file ────────────────────────────
 
-/// Trigger rebuild and WAL availability helpers.
+mod frontier_sql;
 pub(crate) mod rebuild;
+/// Trigger rebuild and WAL availability helpers.
+pub(crate) mod window;
 
 /// Polling-based CDC for foreign tables and materialized views.
 pub(crate) mod polling;
@@ -153,10 +155,344 @@ pub fn get_cdc_name_for_source(source_oid: pg_sys::Oid) -> String {
     .unwrap_or_else(|| source_oid.to_u32().to_string())
 }
 
-/// Retention sources require row triggers so direct child writes are captured.
+/// Verify that a TimescaleDB metadata relation belongs to the installed
+/// `timescaledb` extension, is owned by the extension owner, has expected
+/// relkind and columns, and is readable by the current role.
+fn has_trusted_timescaledb_relation(
+    schema_name: &str,
+    relname: &str,
+    relkind: &str,
+    schema_col: &str,
+    table_col: &str,
+) -> Result<bool, PgTrickleError> {
+    Spi::get_one_with_args::<bool>(
+        "SELECT EXISTS ( \
+             SELECT 1 \
+             FROM pg_catalog.pg_extension e \
+             JOIN pg_catalog.pg_depend d \
+               ON d.refclassid = 'pg_catalog.pg_extension'::pg_catalog.regclass \
+              AND d.refobjid = e.oid \
+              AND d.classid = 'pg_catalog.pg_class'::pg_catalog.regclass \
+              AND d.deptype = 'e' \
+             JOIN pg_catalog.pg_class c ON c.oid = d.objid \
+             JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
+             WHERE e.extname = 'timescaledb' \
+               AND n.nspname::text = $1 \
+               AND c.relname::text = $2 \
+               AND c.relkind::text = $3 \
+               AND n.nspowner = e.extowner \
+               AND c.relowner = e.extowner \
+               AND (c.relkind <> 'r' OR NOT c.relrowsecurity) \
+               AND pg_catalog.has_schema_privilege(n.oid, 'USAGE') \
+               AND pg_catalog.has_table_privilege(c.oid, 'SELECT') \
+               AND EXISTS ( \
+                   SELECT 1 FROM pg_catalog.pg_attribute a \
+                   WHERE a.attrelid = c.oid AND a.attname::text = $4 AND NOT a.attisdropped \
+               ) \
+               AND EXISTS ( \
+                   SELECT 1 FROM pg_catalog.pg_attribute a \
+                   WHERE a.attrelid = c.oid AND a.attname::text = $5 AND NOT a.attisdropped \
+               ) \
+         )",
+        &[
+            schema_name.into(),
+            relname.into(),
+            relkind.into(),
+            schema_col.into(),
+            table_col.into(),
+        ],
+    )
+    .map_err(|e| PgTrickleError::SpiError(e.to_string()))
+    .map(|found| found.unwrap_or(false))
+}
+
+#[derive(Clone, Copy)]
+enum TrustedHypertableCatalog {
+    InformationView,
+    InternalTable,
+}
+
+impl TrustedHypertableCatalog {
+    /// SQL fragment joining `c` (`pg_class`) and `n` (`pg_namespace`) to the
+    /// trusted TimescaleDB hypertable catalog with zero embedded OIDs.
+    fn trigger_root_lookup_sql(self) -> (&'static str, &'static str) {
+        match self {
+            Self::InformationView => (
+                "timescaledb_information.hypertables h",
+                "h.hypertable_schema::pg_catalog.text OPERATOR(pg_catalog.=) n.nspname::pg_catalog.text \
+                 AND h.hypertable_name::pg_catalog.text OPERATOR(pg_catalog.=) c.relname::pg_catalog.text",
+            ),
+            Self::InternalTable => (
+                "_timescaledb_catalog.hypertable h",
+                "h.schema_name::pg_catalog.text OPERATOR(pg_catalog.=) n.nspname::pg_catalog.text \
+                 AND h.table_name::pg_catalog.text OPERATOR(pg_catalog.=) c.relname::pg_catalog.text",
+            ),
+        }
+    }
+}
+
+fn trusted_hypertable_catalog_source() -> Result<Option<TrustedHypertableCatalog>, PgTrickleError> {
+    let installed = Spi::get_one::<bool>(
+        "SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_extension WHERE extname = 'timescaledb')",
+    )
+    .map_err(|e| PgTrickleError::SpiError(e.to_string()))?
+    .unwrap_or(false);
+    if !installed {
+        return Ok(None);
+    }
+
+    if has_trusted_timescaledb_relation(
+        "timescaledb_information",
+        "hypertables",
+        "v",
+        "hypertable_schema",
+        "hypertable_name",
+    )? {
+        return Ok(Some(TrustedHypertableCatalog::InformationView));
+    }
+
+    if has_trusted_timescaledb_relation(
+        "_timescaledb_catalog",
+        "hypertable",
+        "r",
+        "schema_name",
+        "table_name",
+    )? {
+        return Ok(Some(TrustedHypertableCatalog::InternalTable));
+    }
+
+    Ok(None)
+}
+
+/// The public chunks view is the authoritative logical-membership source used
+/// for hypertables; private backing relations are deliberately not inferred.
+pub(crate) fn trusted_timescaledb_chunks_available() -> Result<bool, PgTrickleError> {
+    if !has_trusted_timescaledb_relation(
+        "timescaledb_information",
+        "chunks",
+        "v",
+        "hypertable_schema",
+        "chunk_name",
+    )? {
+        return Ok(false);
+    }
+    Spi::get_one::<bool>(
+        "SELECT bool_and(EXISTS ( \
+             SELECT 1 FROM pg_catalog.pg_attribute a \
+             WHERE a.attrelid = 'timescaledb_information.chunks'::pg_catalog.regclass \
+               AND a.attname::text = required.column_name AND NOT a.attisdropped \
+         )) \
+         FROM unnest(ARRAY['chunk_schema','chunk_creation_time','is_compressed', \
+                           'range_start','range_end','primary_dimension']) required(column_name)",
+    )
+    .map_err(|e| PgTrickleError::SpiError(e.to_string()))
+    .map(|found| found.unwrap_or(false))
+}
+
+/// Check whether `source_oid` is an authentic TimescaleDB hypertable.
+///
+/// Requires `timescaledb` to be installed in `pg_catalog.pg_extension` and
+/// validates extension membership (`pg_depend` with `deptype = 'e'`) and
+/// extension-owner ownership before consulting `timescaledb_information.hypertables`
+/// (preferred documented interface) or `_timescaledb_catalog.hypertable` (fallback).
+/// Spoofed schemas, tables, or views are ignored without being queried.
+pub(crate) fn is_timescaledb_hypertable(source_oid: pg_sys::Oid) -> Result<bool, PgTrickleError> {
+    let Some(catalog) = trusted_hypertable_catalog_source()? else {
+        return Ok(false);
+    };
+    let (join_rel, join_cond) = catalog.trigger_root_lookup_sql();
+    let sql = format!(
+        "SELECT EXISTS ( \
+             SELECT 1 \
+             FROM pg_catalog.pg_class c \
+             JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
+             JOIN {join_rel} ON {join_cond} \
+             WHERE c.oid = $1 \
+         )"
+    );
+    // nosemgrep: rust.spi.get-one.dynamic-format -- static compile-time literal relation & predicate from TrustedHypertableCatalog.
+    Spi::get_one_with_args::<bool>(&sql, &[source_oid.into()])
+        .map_err(|e| PgTrickleError::SpiError(e.to_string()))
+        .map(|found| found.unwrap_or(false))
+}
+
+/// Check whether `source_oid` is an authentic TimescaleDB hypertable or an
+/// inheritance chunk of one.
+///
+/// Reuses `trusted_hypertable_catalog_source()` so spoofed metadata without an
+/// installed `timescaledb` extension is ignored with zero extra queries.
+pub(crate) fn is_timescaledb_hypertable_or_chunk(
+    source_oid: pg_sys::Oid,
+) -> Result<bool, PgTrickleError> {
+    let Some(catalog) = trusted_hypertable_catalog_source()? else {
+        return Ok(false);
+    };
+    let (join_rel, join_cond) = catalog.trigger_root_lookup_sql();
+    let sql = format!(
+        "WITH RECURSIVE lineage(oid) AS ( \
+             SELECT $1::oid \
+             UNION \
+             SELECT i.inhparent \
+             FROM pg_catalog.pg_inherits i \
+             JOIN lineage l ON i.inhrelid = l.oid \
+         ) \
+         SELECT EXISTS ( \
+             SELECT 1 \
+             FROM lineage l \
+             JOIN pg_catalog.pg_class c ON c.oid = l.oid \
+             JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
+             JOIN {join_rel} ON {join_cond} \
+         )"
+    );
+    // nosemgrep: rust.spi.get-one.dynamic-format -- static compile-time literal relation & predicate from TrustedHypertableCatalog.
+    Spi::get_one_with_args::<bool>(&sql, &[source_oid.into()])
+        .map_err(|e| PgTrickleError::SpiError(e.to_string()))
+        .map(|found| found.unwrap_or(false))
+}
+
+/// Format a relation OID as `schema.table` (falling back to `OID <n>`).
+pub(crate) fn format_relation_name(source_oid: pg_sys::Oid) -> String {
+    Spi::get_one_with_args::<String>(
+        "SELECT format('%I.%I', n.nspname, c.relname) \
+         FROM pg_catalog.pg_class c \
+         JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
+         WHERE c.oid = $1",
+        &[source_oid.into()],
+    )
+    .unwrap_or(None)
+    .unwrap_or_else(|| format!("OID {}", source_oid.to_u32()))
+}
+
+/// Expand any `VIEW` (`relkind = 'v'`) OIDs in `oids` to include all
+/// transitively referenced relation OIDs via `pg_rewrite` and `pg_depend`.
+fn expand_view_base_oids(oids: &[pg_sys::Oid]) -> Result<Vec<pg_sys::Oid>, PgTrickleError> {
+    if oids.is_empty() {
+        return Ok(Vec::new());
+    }
+    Spi::connect(|client| {
+        let rows = client
+            .select(
+                "WITH RECURSIVE rels(relid) AS ( \
+                     SELECT unnest($1::oid[]) \
+                     UNION \
+                     SELECT d.refobjid \
+                     FROM rels r \
+                     JOIN pg_catalog.pg_class vc ON vc.oid = r.relid AND vc.relkind = 'v' \
+                     JOIN pg_catalog.pg_rewrite rw ON rw.ev_class = vc.oid AND rw.ev_type = '1' \
+                     JOIN pg_catalog.pg_depend d \
+                       ON d.classid = 'pg_catalog.pg_rewrite'::regclass \
+                      AND d.objid = rw.oid \
+                      AND d.refclassid = 'pg_catalog.pg_class'::regclass \
+                      AND d.refobjid <> r.relid \
+                 ) \
+                 SELECT DISTINCT relid FROM rels ORDER BY relid",
+                None,
+                &[oids.to_vec().into()],
+            )
+            .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
+        let mut out = Vec::new();
+        for row in rows {
+            if let Some(oid) = row
+                .get::<pg_sys::Oid>(1)
+                .map_err(|e| PgTrickleError::SpiError(e.to_string()))?
+            {
+                out.push(oid);
+            }
+        }
+        Ok(out)
+    })
+}
+
+/// Return the formatted name of the first TimescaleDB hypertable (or chunk)
+/// among `oids` (expanding any un-inlined views via `pg_rewrite`), or `None`.
+pub(crate) fn first_timescaledb_hypertable_source(
+    oids: &[pg_sys::Oid],
+) -> Result<Option<String>, PgTrickleError> {
+    if oids.is_empty() || trusted_hypertable_catalog_source()?.is_none() {
+        return Ok(None);
+    }
+    for oid in expand_view_base_oids(oids)? {
+        if is_timescaledb_hypertable_or_chunk(oid)? {
+            return Ok(Some(format_relation_name(oid)));
+        }
+    }
+    Ok(None)
+}
+
+/// Return the formatted name of the first TimescaleDB hypertable (or chunk)
+/// among `(oid, source_type)` pairs, or `None`.
+pub(crate) fn first_timescaledb_hypertable_for_sources(
+    sources: &[(pg_sys::Oid, String)],
+) -> Result<Option<String>, PgTrickleError> {
+    let oids: Vec<pg_sys::Oid> = sources.iter().map(|(oid, _)| *oid).collect();
+    first_timescaledb_hypertable_source(&oids)
+}
+
+/// Return the formatted name of the first TimescaleDB hypertable (or chunk)
+/// among tracked dependencies of `pgt_id`, or `None`.
+pub(crate) fn first_timescaledb_hypertable_for_st(
+    pgt_id: i64,
+) -> Result<Option<String>, PgTrickleError> {
+    if trusted_hypertable_catalog_source()?.is_none() {
+        return Ok(None);
+    }
+    let oids = Spi::connect(|client| {
+        let rows = client
+            .select(
+                "SELECT DISTINCT source_relid \
+                 FROM pgtrickle.pgt_dependencies \
+                 WHERE pgt_id = $1 \
+                   AND source_type IN ('TABLE', 'VIEW') \
+                 ORDER BY source_relid",
+                None,
+                &[pgt_id.into()],
+            )
+            .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
+        let mut out = Vec::new();
+        for row in rows {
+            if let Some(oid) = row
+                .get::<pg_sys::Oid>(1)
+                .map_err(|e| PgTrickleError::SpiError(e.to_string()))?
+            {
+                out.push(oid);
+            }
+        }
+        Ok::<_, PgTrickleError>(out)
+    })?;
+    first_timescaledb_hypertable_source(&oids)
+}
+
+/// Targeted diagnostic error for rejecting IMMEDIATE refresh mode on a
+/// TimescaleDB hypertable source.
+pub(crate) fn immediate_hypertable_rejection_error(source_name: &str) -> PgTrickleError {
+    PgTrickleError::InvalidArgument(format!(
+        "IMMEDIATE refresh mode is not supported for TimescaleDB hypertable source \"{source_name}\" — \
+         use 'DIFFERENTIAL', 'FULL', or 'AUTO' mode instead"
+    ))
+}
+
+/// Return the OID-free root-membership SQL `(relation, predicate)` when
+/// `source_oid` is an authentic TimescaleDB hypertable, or `None` for ordinary
+/// tables/partitions so ordinary row-level CDC paths incur zero extra queries.
+pub(crate) fn hypertable_trigger_root_lookup(
+    source_oid: pg_sys::Oid,
+) -> Result<Option<(&'static str, &'static str)>, PgTrickleError> {
+    if !is_timescaledb_hypertable(source_oid)? {
+        return Ok(None);
+    }
+    Ok(trusted_hypertable_catalog_source()?.map(TrustedHypertableCatalog::trigger_root_lookup_sql))
+}
+
+/// Retention sources and TimescaleDB hypertables require row triggers so
+/// direct child/chunk writes are captured and transition-table restrictions
+/// are respected.
 pub(crate) fn trigger_mode_for_source(
     source_oid: pg_sys::Oid,
 ) -> Result<config::CdcTriggerMode, PgTrickleError> {
+    let guc_mode = config::pg_trickle_cdc_trigger_mode();
+    if guc_mode == config::CdcTriggerMode::Row {
+        return Ok(config::CdcTriggerMode::Row);
+    }
     let retention = Spi::get_one_with_args::<bool>(
         "SELECT EXISTS (SELECT 1 FROM pgtrickle.pgt_dependencies \
          WHERE source_relid = $1 AND source_type = 'TABLE' \
@@ -165,11 +501,11 @@ pub(crate) fn trigger_mode_for_source(
     )
     .map_err(|e| PgTrickleError::SpiError(e.to_string()))?
     .unwrap_or(false);
-    Ok(if retention {
-        config::CdcTriggerMode::Row
+    if retention || is_timescaledb_hypertable(source_oid)? {
+        Ok(config::CdcTriggerMode::Row)
     } else {
-        config::pg_trickle_cdc_trigger_mode()
-    })
+        Ok(guc_mode)
+    }
 }
 
 fn resolve_relation_info(
@@ -206,15 +542,86 @@ fn resolve_relation_name(source_oid: pg_sys::Oid) -> Result<Option<String>, PgTr
     Ok(resolve_relation_info(source_oid)?.map(|(name, _)| name))
 }
 
-/// Lock all managed source relations, including partition descendants, in OID
-/// order before a FULL baseline reads them.
+/// Lock all managed source relations, including partition descendants, with
+/// parents before children and sibling relations in OID order.
 pub fn lock_source_relations(source_oids: &[pg_sys::Oid]) -> Result<(), PgTrickleError> {
+    lock_source_relations_with_mode(source_oids, SourceRelationLockMode::Share)
+}
+
+/// Fence membership changes without blocking ordinary source DML.
+pub(crate) fn lock_source_topology(source_oids: &[pg_sys::Oid]) -> Result<(), PgTrickleError> {
+    lock_source_relations_with_mode(source_oids, SourceRelationLockMode::ShareUpdateExclusive)
+}
+
+/// Hold the active capture-function definitions stable through refresh commit.
+pub(crate) fn lock_capture_trigger_functions(
+    source_oid: pg_sys::Oid,
+) -> Result<(), PgTrickleError> {
+    let stable_name = get_cdc_name_for_source(source_oid);
+    let change_schema = crate::config::pg_trickle_change_buffer_schema();
+    let function_names = [
+        format!("pg_trickle_cdc_fn_{stable_name}"),
+        format!("pg_trickle_cdc_ins_fn_{stable_name}"),
+        format!("pg_trickle_cdc_upd_fn_{stable_name}"),
+        format!("pg_trickle_cdc_del_fn_{stable_name}"),
+        format!("pg_trickle_cdc_truncate_fn_{stable_name}"),
+    ];
+    Spi::connect(|client| {
+        let rows = client
+            .select(
+                "SELECT p.oid::text FROM pg_catalog.pg_proc p \
+                 JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace \
+                 WHERE n.nspname::text = $1 \
+                   AND p.proname IN ($2, $3, $4, $5, $6) \
+                 ORDER BY p.oid FOR SHARE OF p",
+                None,
+                &[
+                    change_schema.as_str().into(),
+                    function_names[0].as_str().into(),
+                    function_names[1].as_str().into(),
+                    function_names[2].as_str().into(),
+                    function_names[3].as_str().into(),
+                    function_names[4].as_str().into(),
+                ],
+            )
+            .map_err(|e| PgTrickleError::SpiError(format!("capture function lock failed: {e}")))?;
+        for row in rows {
+            let _: String = row
+                .get(1)
+                .map_err(|e| PgTrickleError::SpiError(e.to_string()))?
+                .ok_or_else(|| {
+                    PgTrickleError::InternalError("capture function OID is NULL".into())
+                })?;
+        }
+        Ok(())
+    })
+}
+
+#[derive(Clone, Copy)]
+enum SourceRelationLockMode {
+    Share,
+    ShareUpdateExclusive,
+}
+
+impl SourceRelationLockMode {
+    fn sql(self) -> &'static str {
+        match self {
+            Self::Share => "SHARE MODE",
+            Self::ShareUpdateExclusive => "SHARE UPDATE EXCLUSIVE MODE",
+        }
+    }
+}
+
+fn lock_source_relations_with_mode(
+    source_oids: &[pg_sys::Oid],
+    mode: SourceRelationLockMode,
+) -> Result<(), PgTrickleError> {
     if source_oids.is_empty() {
         return Ok(());
     }
-    // Discover the union of all roots and their descendants in one catalog
-    // snapshot. UNION deduplicates overlapping inheritance trees before
-    // the existing ascending-OID lock acquisition.
+    // TimescaleDB detaches a chunk while holding the hypertable root first,
+    // then takes the chunk lock. Use the same parent-first order even when a
+    // preexisting attached chunk has an OID lower than its hypertable.
     let relation_oids = Spi::connect(|client| {
         let rows = client
             .select(
@@ -222,7 +629,23 @@ pub fn lock_source_relations(source_oids: &[pg_sys::Oid]) -> Result<(), PgTrickl
                      SELECT unnest($1::oid[])
                      UNION
                      SELECT i.inhrelid FROM pg_inherits i JOIN rels r ON r.oid = i.inhparent
-                 ) SELECT oid::text FROM rels ORDER BY rels.oid",
+                 ), roots(oid) AS (
+                     SELECT r.oid FROM rels r
+                     WHERE NOT EXISTS (
+                         SELECT 1 FROM pg_inherits i
+                         JOIN rels parent ON parent.oid = i.inhparent
+                         WHERE i.inhrelid = r.oid
+                     )
+                 ), ordered(oid, depth) AS (
+                     SELECT oid, 0 FROM roots
+                     UNION ALL
+                     SELECT i.inhrelid, ordered.depth + 1
+                     FROM ordered
+                     JOIN pg_inherits i ON i.inhparent = ordered.oid
+                     JOIN rels child ON child.oid = i.inhrelid
+                 )
+                 SELECT oid::text FROM ordered GROUP BY oid
+                 ORDER BY min(depth), oid",
                 None,
                 &[source_oids.to_vec().into()],
             )
@@ -249,7 +672,7 @@ pub fn lock_source_relations(source_oids: &[pg_sys::Oid]) -> Result<(), PgTrickl
         if relkind == "f" {
             continue;
         }
-        Spi::run(&format!("LOCK TABLE {table} IN SHARE MODE")) // nosemgrep: rust.spi.run.dynamic-format — table is returned by PostgreSQL format('%I.%I') from a catalog OID.
+        Spi::run(&format!("LOCK TABLE {table} IN {}", mode.sql())) // nosemgrep: rust.spi.run.dynamic-format — table is returned by PostgreSQL format('%I.%I') from a catalog OID; lock mode is a closed enum.
             .map_err(|e| {
                 PgTrickleError::LockTimeout(format!("could not lock source {table}: {e}"))
             })?;
@@ -522,6 +945,54 @@ pub(crate) fn validate_st_change_buffer(
     )
 }
 
+/// Lock an ST downstream change buffer in `ROW EXCLUSIVE` mode before checking
+/// catalog and rewrite-rule invariants so concurrent DDL/`CREATE RULE` cannot
+/// race between validation and publication (#1649), then validate and return the
+/// schema-qualified target relation identifier.
+pub(crate) fn lock_and_validate_st_change_buffer(
+    pgt_id: i64,
+    raw_change_schema: &str,
+) -> Result<String, PgTrickleError> {
+    let trimmed_schema = raw_change_schema.trim_matches('"');
+    let escaped_schema = trimmed_schema.replace('"', "\"\"");
+    let target_table = format!("\"{escaped_schema}\".changes_pgt_{pgt_id}");
+    if has_st_change_buffer(pgt_id, trimmed_schema) {
+        // Hold ROW EXCLUSIVE before checking rewrite rules so CREATE RULE cannot
+        // sneak in between validation and downstream INSERT (#1649).
+        // nosemgrep: rust.spi.run.dynamic-format — escaped_schema is identifier-escaped and pgt_id is i64.
+        Spi::run(&format!("LOCK TABLE {target_table} IN ROW EXCLUSIVE MODE"))
+            .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
+    }
+    set_sync_commit_for_buffer(&format!("changes_pgt_{pgt_id}"))?;
+    validate_st_change_buffer(pgt_id, trimmed_schema)?;
+    Ok(target_table)
+}
+
+/// Older selective rebuilds could omit unprojected identity fields. Never
+/// treat SQL NULL backfilled by ADD COLUMN as a captured value.
+pub(crate) fn incomplete_keyless_layout(
+    source: pg_sys::Oid,
+    schema: &str,
+    buffer: &str,
+) -> Result<bool, PgTrickleError> {
+    Spi::get_one_with_args::<bool>(
+        "SELECT NOT EXISTS (SELECT FROM pg_catalog.pg_constraint
+                            WHERE conrelid=$1 AND contype='p')
+            AND EXISTS (
+                SELECT FROM pg_catalog.pg_attribute a
+                WHERE a.attrelid=$1 AND a.attnum>0 AND NOT a.attisdropped AND a.attgenerated=''
+                  AND NOT EXISTS (
+                    SELECT FROM pg_catalog.pg_attribute b
+                    WHERE b.attrelid=pg_catalog.to_regclass(pg_catalog.format('%I.%I',$2::text,$3::text))
+                      AND b.attnum>0 AND NOT b.attisdropped
+                      AND b.attname::text=CASE WHEN a.attname::text=ANY($4::text[])
+                          THEN '__usr_' || a.attname::text ELSE a.attname::text END
+                      AND b.atttypid=a.atttypid AND b.atttypmod=a.atttypmod))",
+        &[source.into(),schema.trim_matches('"').into(),buffer.into(),triggers::RESERVED_CB_COLS.to_vec().into()]
+    ).map_err(|e|PgTrickleError::SpiError(e.to_string()))?
+    .ok_or_else(||PgTrickleError::InternalError("missing keyless layout result".into()))
+}
+
 fn validate_one_change_buffer(
     pgt_id: i64,
     source: &str,
@@ -629,6 +1100,15 @@ fn validate_one_change_buffer(
             "buffer relation missing or has invalid relkind".into(),
         ));
     };
+    if source_kind == "BASE"
+        && incomplete_keyless_layout(
+            pg_sys::Oid::from(source_id as u32),
+            change_schema,
+            buffer_name,
+        )?
+    {
+        return Err(invalid("incomplete keyless capture descriptor. Run repair_stream_table and protected reinitialization for affected consumers".into()));
+    }
     let expected_persistence = if durability == config::ChangeBufferDurability::Unlogged {
         "u"
     } else {
@@ -671,6 +1151,15 @@ fn validate_one_change_buffer(
     .unwrap_or(false);
     if !sentinel_ok {
         return Err(invalid("sentinel is missing or malformed".into()));
+    }
+    let has_rewrite_rules = Spi::get_one_with_args::<bool>(
+        "SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_rewrite WHERE ev_class = $1)",
+        &[relation_oid.into()],
+    )
+    .map_err(|e| invalid(format!("rewrite rule lookup failed: {e}")))?
+    .unwrap_or(true);
+    if has_rewrite_rules {
+        return Err(invalid("change buffer has untrusted rewrite rules".into()));
     }
     Ok(ResolvedChangeBuffer {
         source_kind: source_kind.to_string(),
@@ -1009,7 +1498,14 @@ pub fn create_change_trigger(
             }
         }
         config::CdcTriggerMode::Row => {
-            let fn_sql = build_row_trigger_fn_sql(change_schema, stable_name, pk_columns, columns);
+            let hypertable_lookup = hypertable_trigger_root_lookup(source_oid)?;
+            let fn_sql = build_row_trigger_fn_sql(
+                change_schema,
+                stable_name,
+                pk_columns,
+                columns,
+                hypertable_lookup,
+            );
             Spi::run(&with_sync_guard(&fn_sql, sync_commit)).map_err(|e| {
                 PgTrickleError::SpiError(format!("Failed to create CDC trigger function: {}", e))
             })?;
@@ -1071,6 +1567,157 @@ pub fn create_change_trigger(
         config::CdcTriggerMode::Row => trigger_name,
     };
     Ok(primary_trig)
+}
+
+/// Drop verified `pg_trickle` CDC / guard triggers from detached chunk/child
+/// tables under `ACCESS EXCLUSIVE` lock after verifying detachment in `pg_inherits`.
+///
+/// Only drops triggers whose schema (`change_schema`), function name, and trigger
+/// name match the exact expected identity for `source_oid`.
+#[cfg(not(test))]
+pub(crate) fn cleanup_detached_child_triggers(
+    source_oid: pg_sys::Oid,
+    removed_oids: &[pg_sys::Oid],
+) -> Result<(), PgTrickleError> {
+    if removed_oids.is_empty() {
+        return Ok(());
+    }
+    // Preserve parent -> detached child locking order, deduplicated and sorted by OID.
+    lock_source_topology(&[source_oid])?;
+    let mut targets: Vec<u32> = removed_oids
+        .iter()
+        .copied()
+        .filter(|oid| *oid != source_oid && *oid != pg_sys::InvalidOid)
+        .map(|oid| oid.to_u32())
+        .collect();
+    targets.sort_unstable();
+    targets.dedup();
+    if targets.is_empty() {
+        return Ok(());
+    }
+
+    let change_schema = config::pg_trickle_change_buffer_schema();
+    let escaped_schema = change_schema.replace('\'', "''");
+    let stable_name = get_cdc_name_for_source(source_oid);
+    let oid_str = source_oid.to_u32().to_string();
+
+    // Enumerate exact (trigger_name, proname) pairs owned by `source_oid` so we
+    // never drop user triggers or triggers cloned from another inheritance parent.
+    let mut allowed_pairs: Vec<(String, String)> = Vec::new();
+    for suffix in [&stable_name, &oid_str] {
+        allowed_pairs.push((
+            format!("pg_trickle_cdc_{suffix}"),
+            format!("pg_trickle_cdc_fn_{suffix}"),
+        ));
+        allowed_pairs.push((
+            format!("pg_trickle_cdc_ins_{suffix}"),
+            format!("pg_trickle_cdc_ins_fn_{suffix}"),
+        ));
+        allowed_pairs.push((
+            format!("pg_trickle_cdc_upd_{suffix}"),
+            format!("pg_trickle_cdc_upd_fn_{suffix}"),
+        ));
+        allowed_pairs.push((
+            format!("pg_trickle_cdc_del_{suffix}"),
+            format!("pg_trickle_cdc_del_fn_{suffix}"),
+        ));
+        allowed_pairs.push((
+            format!("pg_trickle_cdc_truncate_{suffix}"),
+            format!("pg_trickle_cdc_truncate_fn_{suffix}"),
+        ));
+        allowed_pairs.push((
+            format!("pg_trickle_retention_truncate_{suffix}"),
+            format!("pg_trickle_retention_truncate_fn_{suffix}"),
+        ));
+    }
+    let allowed_values_sql = allowed_pairs
+        .iter()
+        .map(|(tg, fn_name)| {
+            format!(
+                "('{}', '{}')",
+                tg.replace('\'', "''"),
+                fn_name.replace('\'', "''")
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
+
+    let source_oid_u32 = source_oid.to_u32();
+    for child_oid in targets {
+        let cleanup_sql = format!(
+            "DO $$
+             DECLARE
+                 v_schema TEXT;
+                 v_table  TEXT;
+                 v_trig   RECORD;
+             BEGIN
+                 SELECT n.nspname::text, c.relname::text
+                   INTO v_schema, v_table
+                   FROM pg_catalog.pg_class c
+                   JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+                  WHERE c.oid = {child_oid}::oid
+                    AND c.relkind IN ('r', 'p');
+                 IF NOT FOUND THEN
+                     RETURN;
+                 END IF;
+
+                 BEGIN
+                     EXECUTE pg_catalog.format(
+                         'LOCK TABLE %I.%I IN ACCESS EXCLUSIVE MODE',
+                         v_schema,
+                         v_table
+                     );
+                 EXCEPTION
+                     WHEN undefined_table THEN
+                         RETURN;
+                 END;
+
+                 -- Re-verify under ACCESS EXCLUSIVE lock that child_oid is still detached.
+                 IF EXISTS (
+                     WITH RECURSIVE ancestors(oid) AS (
+                         SELECT i.inhparent FROM pg_catalog.pg_inherits i
+                          WHERE i.inhrelid = {child_oid}::oid
+                         UNION ALL
+                         SELECT i.inhparent FROM pg_catalog.pg_inherits i
+                         JOIN ancestors a ON i.inhrelid = a.oid
+                     )
+                     SELECT 1 FROM ancestors WHERE oid = {source_oid_u32}::oid
+                 ) THEN
+                     RETURN;
+                 END IF;
+
+                 FOR v_trig IN
+                     SELECT t.tgname::text AS tgname
+                       FROM pg_catalog.pg_trigger t
+                       JOIN pg_catalog.pg_proc p ON p.oid = t.tgfoid
+                       JOIN pg_catalog.pg_namespace pn ON pn.oid = p.pronamespace
+                      WHERE t.tgrelid = {child_oid}::oid
+                        AND NOT t.tgisinternal
+                        AND t.tgparentid = 0
+                        AND pn.nspname::text = '{escaped_schema}'
+                        AND (t.tgname::text, p.proname::text) IN ({allowed_values_sql})
+                 LOOP
+                     EXECUTE pg_catalog.format(
+                         'DROP TRIGGER IF EXISTS %I ON %I.%I',
+                         v_trig.tgname,
+                         v_schema,
+                         v_table
+                     );
+                 END LOOP;
+             END $$"
+        );
+        // nosemgrep: rust.spi.run.dynamic-format -- internal OIDs, quoted schema, and static trigger/fn allowlist for source_oid; re-verifies detachment under ACCESS EXCLUSIVE lock.
+        Spi::run(&cleanup_sql).map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+pub(crate) fn cleanup_detached_child_triggers(
+    _source_oid: pg_sys::Oid,
+    _removed_oids: &[pg_sys::Oid],
+) -> Result<(), PgTrickleError> {
+    Ok(())
 }
 
 /// Drop a CDC trigger and its function for a source table.
@@ -1165,7 +1812,7 @@ pub fn create_change_buffer_table(
     // __pgt_row_id is always present as the complete V3 identity.
     // changed_cols is a VARBIT bitmask for UPDATE rows — bit i (leftmost=0)
     // is B'1' when column i changed. NULL for INSERT/DELETE rows.
-    let pk_col = ",__pgt_row_id BYTEA NOT NULL,changed_cols VARBIT";
+    let pk_col = ",__pgt_row_id BYTEA NOT NULL,changed_cols VARBIT,capture_relid OID";
 
     // Build typed column definitions: "new_col" TYPE, "old_col" TYPE
     let typed_col_defs = build_typed_col_defs(columns);
@@ -1199,24 +1846,9 @@ pub fn create_change_buffer_table(
     // is gated on pg_trickle.enable_trace_propagation = on at refresh time.
     // Always-on column avoids conditional trigger SQL and ALTER TABLE migrations.
 
-    // INVARIANT: change_id uses BIGSERIAL which defaults to CACHE 1.
-    // CACHE 1 is a **hard correctness requirement** — do NOT increase it.
-    //
-    // With CACHE > 1, backends pre-allocate sequence blocks. Two concurrent
-    // transactions modifying the same row can commit in an order that
-    // inverts their cached sequence values (Tx B commits first with
-    // change_id=33, Tx A commits last with change_id=16). The compaction
-    // and delta pipelines use ORDER BY change_id to determine first/last
-    // state per PK — a cache inversion causes them to pick the stale row
-    // as the final state (silent data corruption).
-    //
-    // With CACHE 1, nextval() is called at trigger fire time while the
-    // row lock is held, so change_id order matches row-lock serialization
-    // order for same-row modifications.
-    //
-    // The WAL/logical-decoding CDC backend is immune (uses commit-LSN
-    // ordering). See: https://github.com/trickle-labs/pg-trickle/issues/536
-    //
+    // Preserve CACHE 1 for cursor consumers (#536). Even with CACHE 1,
+    // nested statements allocate in capture order, not mutation order.
+    // Reconstruct endpoints only from signed images in a complete window.
     // CITUS-4: Use stable_name instead of OID for all object names so that
     // names survive pg_dump/restore and are identical across Citus nodes.
     let sql = format!(
@@ -1313,10 +1945,7 @@ pub fn create_st_change_buffer_table(
         ""
     };
 
-    // INVARIANT: change_id BIGSERIAL must use CACHE 1 (the default).
-    // See the base-table change buffer comment above for the full
-    // rationale — increasing CACHE causes sequence-cache inversion that
-    // silently corrupts compaction and delta ordering. Ref: issue #536.
+    // Preserve the existing CACHE 1 cursor contract (#536).
     let sql = format!(
         "CREATE {unlogged_kw}TABLE IF NOT EXISTS {schema}.changes_pgt_{id} (\
             change_id             BIGSERIAL,\
@@ -1489,6 +2118,52 @@ pub fn count_downstream_st_consumers(pgt_id: i64) -> Result<i64, PgTrickleError>
     .ok_or_else(|| PgTrickleError::InternalError("downstream consumer count returned NULL".into()))
 }
 
+/// Called only after finding no eligible consumers and marking suspended
+/// dependants for reinitialization. Keep TRUNCATE's lock order and strength:
+/// two concurrent probes must not both take ACCESS SHARE then try to upgrade.
+fn clear_inactive_st_buffer(pgt_id: i64, change_schema: &str) -> Result<(), PgTrickleError> {
+    let name = format!("changes_pgt_{pgt_id}");
+    let buffer = crate::sql_builder::qualified(change_schema, &name);
+    let exists = Spi::get_one_with_args::<bool>(
+        "SELECT to_regclass($1) IS NOT NULL",
+        &[buffer.clone().into()],
+    )
+    .map_err(|e| PgTrickleError::SpiError(format!("checking stream-table buffer {buffer}: {e}")))?
+    .unwrap_or(false);
+    if !exists {
+        return Ok(());
+    }
+
+    // nosemgrep: rust.spi.run.dynamic-format — buffer is a quoted schema and numeric stream-table ID.
+    Spi::run(&format!("LOCK TABLE {buffer} IN ACCESS EXCLUSIVE MODE"))
+        .map_err(|e| PgTrickleError::SpiError(format!("locking inactive buffer {buffer}: {e}")))?;
+
+    // Probe the whole buffer, not just action = 'S'. A second row of any
+    // kind disproves cleanliness, even a duplicate of the correct sentinel.
+    let sql = format!(
+        "SELECT count(*) = 1 AND bool_and(\
+             b.lsn = '0/0'::pg_lsn AND b.action = 'S' AND b.__pgt_row_id = (\
+                 SELECT pgtrickle.encode_row_id_v3('SYNTHETIC', ROW(sentinel_token::bigint)) \
+                 FROM pgtrickle.pgt_change_buffers \
+                 WHERE source_kind = 'STREAM_TABLE' AND source_id = $1 AND buffer_key = $2\
+             )) \
+         FROM (SELECT lsn, action, __pgt_row_id FROM {buffer} LIMIT 2) b"
+    );
+    let clean = Spi::get_one_with_args::<bool>(&sql, &[pgt_id.into(), name.as_str().into()])
+        .map_err(|e| PgTrickleError::SpiError(format!("checking inactive buffer {buffer}: {e}")))?;
+    if clean == Some(true) {
+        return Ok(());
+    }
+
+    // nosemgrep: rust.spi.run.dynamic-format — buffer is a quoted schema and numeric stream-table ID.
+    Spi::run(&format!("TRUNCATE TABLE {buffer}")).map_err(|e| {
+        PgTrickleError::SpiError(format!(
+            "clearing inactive stream-table buffer {buffer}: {e}"
+        ))
+    })?;
+    restore_registered_sentinel(change_schema, &name, "STREAM_TABLE", pgt_id)
+}
+
 /// Keep an ST change buffer only while at least one consumer can use its deltas.
 ///
 /// When every downstream ST is suspended or errored, those consumers need a
@@ -1538,37 +2213,14 @@ pub fn sync_st_change_buffer_capture(pgt_id: i64) -> Result<bool, PgTrickleError
         ))
     })?;
 
-    let change_schema = crate::config::pg_trickle_change_buffer_schema();
-    let buffer = crate::sql_builder::qualified(&change_schema, &format!("changes_pgt_{pgt_id}"));
-    let exists = Spi::get_one_with_args::<bool>(
-        "SELECT to_regclass($1) IS NOT NULL",
-        &[buffer.clone().into()],
-    )
-    .map_err(|e| PgTrickleError::SpiError(format!("checking stream-table buffer {buffer}: {e}")))?
-    .unwrap_or(false);
-    if exists {
-        Spi::run(&format!("TRUNCATE TABLE {buffer}")) // nosemgrep: rust.spi.run.dynamic-format — buffer uses quoted schema and a numeric stream-table ID.
-            .map_err(|e| {
-                PgTrickleError::SpiError(format!(
-                    "clearing inactive stream-table buffer {buffer}: {e}"
-                ))
-            })?;
-        // Buffer validation requires its registry sentinel after the clear.
-        restore_registered_sentinel(
-            &change_schema,
-            &format!("changes_pgt_{pgt_id}"),
-            "STREAM_TABLE",
-            pgt_id,
-        )?;
-    }
+    clear_inactive_st_buffer(pgt_id, &crate::config::pg_trickle_change_buffer_schema())?;
     Ok(false)
 }
 
 // QUAL-3: CompactionResult moved to src/cdc/compact.rs.
 pub use compact::CompactionResult;
 
-/// C-4: Compact a change buffer to the minimal endpoint actions per
-/// `__pgt_row_id`, removing net-zero histories and superseded events.
+/// C-4: Remove only certified zero-sum subsets of the fenced history.
 ///
 /// COR-4: Returns [`CompactionResult`] instead of `Result<i64>` so callers
 /// can distinguish "contended" from "nothing to compact".
@@ -1636,8 +2288,8 @@ pub fn compact_change_buffer(
 
     // ponytail: keep shared/keyless histories intact; compact them only with
     // a multiplicity-preserving algorithm that respects every consumer frontier.
-    let (has_immediate_unique_identity, has_single_consumer, has_truncate_barrier) = Spi::connect(
-        |client| {
+    let (has_immediate_unique_identity, has_single_consumer, has_truncate_barrier, has_delete) =
+        Spi::connect(|client| {
             let facts = client
                 .select(
                     &format!(
@@ -1645,10 +2297,16 @@ pub fn compact_change_buffer(
                                         WHERE conrelid = $1 AND contype = 'p' AND NOT condeferrable),
                                 (SELECT count(DISTINCT pgt_id) FROM pgtrickle.pgt_dependencies
                                  WHERE source_relid = $1) = 1,
-                                EXISTS (SELECT 1 FROM \"{schema}\".{buffer}
-                                        WHERE action = 'T'
-                                          AND lsn > '{prev_lsn}'::pg_lsn
-                                          AND lsn <= '{new_lsn}'::pg_lsn)",
+                                COALESCE(b.has_truncate, false),
+                                COALESCE(b.has_delete, false)
+                           FROM (
+                             SELECT bool_or(action = 'T') AS has_truncate,
+                                    bool_or(action = 'D') AS has_delete
+                               FROM \"{schema}\".{buffer}
+                              WHERE action IN ('D', 'T')
+                                AND lsn > '{prev_lsn}'::pg_lsn
+                                AND lsn <= '{new_lsn}'::pg_lsn
+                           ) b",
                         schema = change_schema,
                         buffer = buf_name,
                     ),
@@ -1667,46 +2325,24 @@ pub fn compact_change_buffer(
                 row.get::<bool>(3)
                     .map_err(|e| PgTrickleError::SpiError(e.to_string()))?
                     .unwrap_or(false),
+                row.get::<bool>(4)
+                    .map_err(|e| PgTrickleError::SpiError(e.to_string()))?
+                    .unwrap_or(false),
             ))
-        },
-    )?;
-    let can_compact = crate::cdc_elision::can_compact_history(
-        has_immediate_unique_identity,
-        has_single_consumer,
-        has_truncate_barrier,
-    );
-    if !can_compact {
+        })?;
+    if !should_execute_compaction(
+        crate::cdc_elision::can_compact_history(
+            has_immediate_unique_identity,
+            has_single_consumer,
+            has_truncate_barrier,
+        ),
+        has_delete,
+    ) {
         return Ok(CompactionResult::BelowThreshold);
     }
 
-    // Keep the minimal endpoints for each identity: nothing for I→D, both for
-    // D→I, only the last row for I→I, and only the first row for D→D.
-    let prune_predicate =
-        crate::cdc_elision::compaction_prune_sql("first_act", "last_act", "rn_asc", "rn_desc");
-    let compact_sql = format!(
-        "DELETE FROM \"{schema}\".{buf} \
-         WHERE change_id IN (\
-           SELECT change_id FROM (\
-             SELECT change_id, \
-                    ROW_NUMBER() OVER (PARTITION BY __pgt_row_id ORDER BY change_id) AS rn_asc, \
-                    ROW_NUMBER() OVER (PARTITION BY __pgt_row_id ORDER BY change_id DESC) AS rn_desc, \
-                    FIRST_VALUE(action) OVER (\
-                      PARTITION BY __pgt_row_id ORDER BY change_id\
-                    ) AS first_act, \
-                    LAST_VALUE(action) OVER (\
-                      PARTITION BY __pgt_row_id ORDER BY change_id \
-                      ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING\
-                    ) AS last_act \
-             FROM \"{schema}\".{buf} \
-             WHERE action IN ('I', 'D') \
-               AND lsn > '{prev_lsn}'::pg_lsn AND lsn <= '{new_lsn}'::pg_lsn\
-           ) __pgt_ranked \
-           WHERE {prune_predicate}\
-         )",
-        schema = change_schema,
-        buf = buf_name,
-        prune_predicate = prune_predicate,
-    );
+    let table = crate::sql_builder::qualified(change_schema, &buf_name);
+    let compact_sql = build_compact_sql(&table, prev_lsn, new_lsn, &compact_payload(&table)?, true);
 
     let deleted = Spi::connect_mut(|client| {
         let result = client
@@ -1800,8 +2436,8 @@ pub fn compact_st_change_buffer(
 
     // The row-id index is the ST equivalent of a source primary key. Keep the
     // same verified one-consumer and no-reset-window gate for both buffers.
-    let (has_immediate_unique_identity, has_single_consumer, has_truncate_barrier) = Spi::connect(
-        |client| {
+    let (has_immediate_unique_identity, has_single_consumer, has_truncate_barrier, has_delete) =
+        Spi::connect(|client| {
             let facts = client
                 .select(
                     &format!(
@@ -1817,10 +2453,16 @@ pub fn compact_st_change_buffer(
                           FROM pgtrickle.pgt_dependencies dep
                           JOIN pgtrickle.pgt_stream_tables st ON st.pgt_relid = dep.source_relid
                           WHERE st.pgt_id = $1) = 1,
-                         EXISTS (SELECT 1 FROM \"{schema}\".changes_pgt_{id}
-                                 WHERE action = 'T'
-                                   AND lsn > '{prev_lsn}'::pg_lsn
-                                   AND lsn <= '{new_lsn}'::pg_lsn)",
+                         COALESCE(b.has_truncate, false),
+                         COALESCE(b.has_delete, false)
+                         FROM (
+                             SELECT bool_or(action = 'T') AS has_truncate,
+                                    bool_or(action = 'D') AS has_delete
+                               FROM \"{schema}\".changes_pgt_{id}
+                              WHERE action IN ('D', 'T')
+                                AND lsn > '{prev_lsn}'::pg_lsn
+                                AND lsn <= '{new_lsn}'::pg_lsn
+                         ) b",
                         schema = change_schema,
                         id = pgt_id,
                     ),
@@ -1839,19 +2481,25 @@ pub fn compact_st_change_buffer(
                 row.get::<bool>(3)
                     .map_err(|e| PgTrickleError::SpiError(e.to_string()))?
                     .unwrap_or(false),
+                row.get::<bool>(4)
+                    .map_err(|e| PgTrickleError::SpiError(e.to_string()))?
+                    .unwrap_or(false),
             ))
-        },
-    )?;
-    let can_compact = crate::cdc_elision::can_compact_history(
-        has_immediate_unique_identity,
-        has_single_consumer,
-        has_truncate_barrier,
-    );
-    if !can_compact {
+        })?;
+    if !should_execute_compaction(
+        crate::cdc_elision::can_compact_history(
+            has_immediate_unique_identity,
+            has_single_consumer,
+            has_truncate_barrier,
+        ),
+        has_delete,
+    ) {
         return Ok(0);
     }
 
-    let compact_sql = build_st_compact_sql(change_schema, pgt_id, prev_lsn, new_lsn);
+    let table = crate::sql_builder::qualified(change_schema, &format!("changes_pgt_{pgt_id}"));
+    let compact_sql =
+        build_compact_sql(&table, prev_lsn, new_lsn, &compact_payload(&table)?, false);
 
     let deleted = Spi::connect_mut(|client| {
         let result = client.update(&compact_sql, None, &[]).map_err(|e| {
@@ -1873,36 +2521,69 @@ pub fn compact_st_change_buffer(
     Ok(deleted)
 }
 
-/// DAG-5: Build the compaction SQL for an ST change buffer.
-///
-/// Pure function for unit-testability. Generates a DELETE that retains only
-/// the minimal endpoint events for each `__pgt_row_id` history.
-fn build_st_compact_sql(change_schema: &str, pgt_id: i64, prev_lsn: &str, new_lsn: &str) -> String {
-    let prune_predicate =
+/// Pure predicate: skip expensive window-function compaction when the checked
+/// barrier disallows compaction or when no `D` row exists in an
+/// immediate-unique-identity window (insert-only keys cannot repeat or cancel
+/// without a delete).
+fn should_execute_compaction(barrier_allows: bool, has_delete: bool) -> bool {
+    barrier_allows && has_delete
+}
+
+// Read the buffer layout, including captured columns no longer projected by
+// the current consumer. Compare typed images without invoking type senders.
+fn compact_payload(table: &str) -> Result<String, PgTrickleError> {
+    Spi::get_one_with_args::<String>(
+        "SELECT string_agg(pg_catalog.quote_ident(attname),', ' ORDER BY attnum)
+           FROM pg_catalog.pg_attribute WHERE attrelid=$1::regclass AND attnum>0 AND NOT attisdropped
+             AND attname NOT IN ('change_id','lsn','action','source_xid','source_commit_at',
+                                 'changed_cols','__pgt_trace_context')",
+        &[table.into()]
+    ).map_err(|e|PgTrickleError::SpiError(e.to_string()))?
+    .ok_or_else(||PgTrickleError::InternalError(format!("missing CDC payload in {table}")))
+}
+
+// Ordered pruning only proposes a subset. A nested statement may invalidate
+// the proposal. Never delete a bucket unless its exact signed sum is zero.
+fn build_compact_sql(
+    table: &str,
+    prev_lsn: &str,
+    new_lsn: &str,
+    payload: &str,
+    base: bool,
+) -> String {
+    let prune =
         crate::cdc_elision::compaction_prune_sql("first_act", "last_act", "rn_asc", "rn_desc");
+    let weight = crate::cdc_elision::image_event_weight_sql("action");
+    // An UPDATE mask describes the original pair, not the surviving pair.
+    // Clear it for survivors of changed keys in the same atomic command.
+    let reset = if base {
+        format!(
+            ", reset_masks AS (UPDATE {table} SET changed_cols=NULL
+          WHERE changed_cols IS NOT NULL AND change_id IN (
+            SELECT change_id FROM ranked WHERE __pgt_row_id IN (SELECT __pgt_row_id FROM removable)
+            EXCEPT SELECT change_id FROM removable))"
+        )
+    } else {
+        String::new()
+    };
     format!(
-        "DELETE FROM \"{schema}\".changes_pgt_{id} \
-         WHERE change_id IN (\
-           SELECT change_id FROM (\
-             SELECT change_id, \
-                    ROW_NUMBER() OVER (PARTITION BY __pgt_row_id ORDER BY change_id) AS rn_asc, \
-                    ROW_NUMBER() OVER (PARTITION BY __pgt_row_id ORDER BY change_id DESC) AS rn_desc, \
-                    FIRST_VALUE(action) OVER (\
-                      PARTITION BY __pgt_row_id ORDER BY change_id\
-                    ) AS first_act, \
-                    LAST_VALUE(action) OVER (\
-                      PARTITION BY __pgt_row_id ORDER BY change_id \
-                      ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING\
-                    ) AS last_act \
-             FROM \"{schema}\".changes_pgt_{id} \
-             WHERE action IN ('I', 'D') \
-               AND lsn > '{prev_lsn}'::pg_lsn AND lsn <= '{new_lsn}'::pg_lsn\
-           ) __pgt_ranked \
-           WHERE {prune_predicate}\
-         )",
-        schema = change_schema,
-        id = pgt_id,
-        prune_predicate = prune_predicate,
+        "WITH ranked AS MATERIALIZED (
+           SELECT change_id,__pgt_row_id,action,
+                  dense_rank() OVER (PARTITION BY __pgt_row_id ORDER BY ROW({payload}) USING OPERATOR(pg_catalog.*<)) AS image_rank,
+                  ROW_NUMBER() OVER (PARTITION BY __pgt_row_id ORDER BY change_id) AS rn_asc,
+                  ROW_NUMBER() OVER (PARTITION BY __pgt_row_id ORDER BY change_id DESC) AS rn_desc,
+                  FIRST_VALUE(action) OVER (PARTITION BY __pgt_row_id ORDER BY change_id) AS first_act,
+                  LAST_VALUE(action) OVER (PARTITION BY __pgt_row_id ORDER BY change_id
+                    ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING) AS last_act
+             FROM {table} WHERE action IN ('I','D')
+              AND lsn > '{prev_lsn}'::pg_lsn AND lsn <= '{new_lsn}'::pg_lsn
+         ), removable AS MATERIALIZED (
+            SELECT change_id,__pgt_row_id FROM (
+                SELECT change_id,__pgt_row_id,SUM({weight}) OVER (PARTITION BY __pgt_row_id,image_rank) AS balance
+                  FROM ranked WHERE {prune}
+            ) proposed WHERE balance=0
+         ){reset}
+         DELETE FROM {table} WHERE change_id IN (SELECT change_id FROM removable)"
     )
 }
 
@@ -1990,9 +2671,10 @@ pub fn detach_consumed_partitions(
     )? {
         return Ok(0);
     }
-    let oid_key = source_oid.to_string();
-    let pins =
-        crate::refresh::shadow_lifecycle::active_shadow_pins_for_source(source_oid, &oid_key)?;
+    let pins = crate::refresh::shadow_lifecycle::active_shadow_pins_for_source(
+        source_oid,
+        crate::version::FrontierSourceKey::BaseRelation(source_oid),
+    )?;
     let Some(effective_safe_lsn) =
         crate::refresh::shadow_lifecycle::compute_effective_gc_lsn(&[Some(safe_lsn)], &pins, false)
     else {
@@ -2347,6 +3029,12 @@ pub fn resolve_referenced_column_defs(
     // Step 2: always include PK columns.
     let pk_cols = resolve_pk_columns(source_oid)?;
 
+    // A keyless CDC identity includes every source attribute, even if
+    // consumers currently reference only a subset of the payload.
+    if pk_cols.is_empty() {
+        return resolve_source_column_defs(source_oid);
+    }
+
     // Quoted PostgreSQL identifiers are case-sensitive. Keep the catalog and
     // parser spellings exact; unquoted identifiers have already been folded by
     // PostgreSQL before they reach this path.
@@ -2386,6 +3074,9 @@ pub fn is_selective_capture_active(source_oid: pg_sys::Oid) -> bool {
     let Ok(pk_cols) = resolve_pk_columns(source_oid) else {
         return false;
     };
+    if pk_cols.is_empty() {
+        return false;
+    }
     let Ok(all_cols) = resolve_source_column_defs(source_oid) else {
         return false;
     };
@@ -2567,7 +3258,328 @@ fn build_pk_hash_trigger_exprs(
     }
 }
 
-fn scalar_pk_row_id_expr(domain: &str, value: &str, sql_type: &str) -> Option<String> {
+/// Build the same complete row identity used by the row CDC trigger for a
+/// source-row alias. This is used only to verify newly attached chunk contents.
+pub(crate) fn source_row_id_expr(
+    source_oid: pg_sys::Oid,
+    row_alias: &str,
+) -> Result<String, PgTrickleError> {
+    let pk_columns = resolve_pk_columns(source_oid)?;
+    let columns = resolve_source_column_defs(source_oid)?;
+    let (expr, _) = build_pk_hash_trigger_exprs(&pk_columns, &columns);
+    Ok(expr.replace("NEW.", &format!("{row_alias}.")))
+}
+
+/// Append a shared continuity barrier so every consumer whose frontier is
+/// behind this point can recover after trigger coverage was uncertain.
+pub(crate) fn mark_hypertable_capture_discontinuity(
+    source_oid: pg_sys::Oid,
+) -> Result<(), PgTrickleError> {
+    let change_schema = crate::config::pg_trickle_change_buffer_schema();
+    let buffer = buffer_qualified_name_for_oid(&change_schema, source_oid);
+    // nosemgrep: rust.spi.run_with_args.dynamic-format — buffer is a quoted internal relation name derived from the source OID; source_oid remains bound.
+    Spi::run_with_args(
+        &format!(
+            "INSERT INTO {buffer} (lsn, action, __pgt_row_id, capture_relid, source_xid) \
+             VALUES (pg_catalog.pg_current_wal_insert_lsn(), 'T', \
+                     pgtrickle.encode_row_id_v3('SYNTHETIC', ROW(0::int8)), \
+                     $1, pg_catalog.pg_current_xact_id()::xid)"
+        ),
+        &[source_oid.into()],
+    )
+    .map_err(|e| {
+        PgTrickleError::SpiError(format!(
+            "Failed to fence hypertable CDC continuity for source {}: {e}",
+            source_oid.to_u32()
+        ))
+    })
+}
+
+/// Append a generic full-refresh barrier after trigger CDC coverage was lost.
+pub(crate) fn mark_source_capture_discontinuity(
+    source_oid: pg_sys::Oid,
+) -> Result<(), PgTrickleError> {
+    let change_schema = crate::config::pg_trickle_change_buffer_schema();
+    let buffer = buffer_qualified_name_for_oid(&change_schema, source_oid);
+    // nosemgrep: rust.spi.run.dynamic-format — buffer is quoted by buffer_qualified_name_for_oid.
+    Spi::run(&format!(
+        "INSERT INTO {buffer} (lsn, action, __pgt_row_id, source_xid) \
+         VALUES (pg_catalog.pg_current_wal_insert_lsn(), 'T', \
+                 pgtrickle.encode_row_id_v3('SYNTHETIC', ROW(0::int8)), \
+                 pg_catalog.pg_current_xact_id()::xid)"
+    ))
+    .map_err(|e| {
+        PgTrickleError::SpiError(format!(
+            "Failed to fence source CDC continuity for source {}: {e}",
+            source_oid.to_u32()
+        ))
+    })
+}
+
+/// Verify that trigger CDC remains installed and active for a generic source.
+pub(crate) fn source_capture_triggers_healthy(
+    source_oid: pg_sys::Oid,
+) -> Result<bool, PgTrickleError> {
+    let stable_name = get_cdc_name_for_source(source_oid);
+    let insert_only = is_insert_only_table(source_oid);
+    let change_schema = crate::config::pg_trickle_change_buffer_schema();
+    let row_trigger = format!("pg_trickle_cdc_{stable_name}");
+    let row_function = format!("pg_trickle_cdc_fn_{stable_name}");
+    let truncate_trigger = format!("pg_trickle_cdc_truncate_{stable_name}");
+    let truncate_function = format!("pg_trickle_cdc_truncate_fn_{stable_name}");
+    let insert_trigger = format!("pg_trickle_cdc_ins_{stable_name}");
+    let insert_function = format!("pg_trickle_cdc_ins_fn_{stable_name}");
+    let update_trigger = format!("pg_trickle_cdc_upd_{stable_name}");
+    let update_function = format!("pg_trickle_cdc_upd_fn_{stable_name}");
+    let delete_trigger = format!("pg_trickle_cdc_del_{stable_name}");
+    let delete_function = format!("pg_trickle_cdc_del_fn_{stable_name}");
+    let [
+        row_body,
+        truncate_body,
+        insert_body,
+        update_body,
+        delete_body,
+    ] = expected_capture_function_bodies(source_oid, &stable_name, &change_schema, None)?;
+    Spi::get_one_with_args::<bool>(
+        "WITH RECURSIVE expected_functions AS ( \
+             SELECT p.oid, p.proname, p.prosrc FROM pg_catalog.pg_proc p \
+             JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace \
+             JOIN pg_catalog.pg_language l ON l.oid = p.prolang \
+             WHERE n.nspname::text = $14 AND l.lanname = 'plpgsql' \
+               AND p.prorettype = 'trigger'::pg_catalog.regtype AND p.prosecdef \
+               AND p.proconfig = ARRAY[ \
+                   'search_path=pgtrickle_changes, pgtrickle, pg_catalog, pg_temp' \
+               ]::text[] \
+         ), rels(oid) AS ( \
+             SELECT $1::oid UNION \
+             SELECT i.inhrelid FROM pg_catalog.pg_inherits i JOIN rels r ON i.inhparent = r.oid \
+         ), row_mode(enabled) AS ( \
+             SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_trigger \
+                             WHERE tgrelid = $1 AND tgname = $2 AND (tgtype::int & 1) = 1) \
+         ) \
+         SELECT CASE WHEN row_mode.enabled THEN \
+             NOT EXISTS (SELECT 1 FROM rels r WHERE NOT EXISTS ( \
+                 SELECT 1 FROM pg_catalog.pg_trigger t \
+                 JOIN expected_functions p ON p.oid = t.tgfoid \
+                  WHERE t.tgrelid = r.oid AND t.tgname = $2 \
+                    AND t.tgenabled IN ('O', 'A') \
+                    AND (t.tgtype::int & 1) = 1 AND (t.tgtype::int & 2) = 0 \
+                    AND (t.tgtype::int & 28) = $3 \
+                    AND t.tgqual IS NULL \
+                    AND p.proname = $4 \
+                    AND p.prosrc = $15 \
+             )) \
+             AND EXISTS (SELECT 1 FROM pg_catalog.pg_trigger t \
+                         JOIN expected_functions p ON p.oid = t.tgfoid \
+                          WHERE t.tgrelid = $1 AND t.tgname = $5 \
+                            AND t.tgenabled IN ('O', 'A') AND (t.tgtype::int & 32) = 32 \
+                            AND t.tgqual IS NULL \
+                            AND p.proname = $6 \
+                            AND p.prosrc = $16) \
+         ELSE \
+             EXISTS (SELECT 1 FROM pg_catalog.pg_trigger t \
+                     JOIN expected_functions p ON p.oid = t.tgfoid \
+                      WHERE t.tgrelid = $1 AND t.tgname = $7 \
+                        AND t.tgenabled IN ('O', 'A') AND (t.tgtype::int & 1) = 0 \
+                        AND (t.tgtype::int & 2) = 0 AND (t.tgtype::int & 28) = 4 \
+                        AND t.tgqual IS NULL \
+                        AND p.proname = $8 \
+                        AND p.prosrc = $17) \
+             AND ($13::boolean OR ( \
+                 EXISTS (SELECT 1 FROM pg_catalog.pg_trigger t \
+                         JOIN expected_functions p ON p.oid = t.tgfoid \
+                          WHERE t.tgrelid = $1 AND t.tgname = $9 \
+                            AND t.tgenabled IN ('O', 'A') AND (t.tgtype::int & 1) = 0 \
+                            AND (t.tgtype::int & 2) = 0 AND (t.tgtype::int & 28) = 16 \
+                            AND t.tgqual IS NULL \
+                            AND p.proname = $10 \
+                            AND p.prosrc = $18) \
+                 AND EXISTS (SELECT 1 FROM pg_catalog.pg_trigger t \
+                             JOIN expected_functions p ON p.oid = t.tgfoid \
+                              WHERE t.tgrelid = $1 AND t.tgname = $11 \
+                                AND t.tgenabled IN ('O', 'A') AND (t.tgtype::int & 1) = 0 \
+                                AND (t.tgtype::int & 2) = 0 AND (t.tgtype::int & 28) = 8 \
+                                AND t.tgqual IS NULL \
+                                AND p.proname = $12 \
+                                AND p.prosrc = $19) \
+             )) \
+             AND EXISTS (SELECT 1 FROM pg_catalog.pg_trigger t \
+                         JOIN expected_functions p ON p.oid = t.tgfoid \
+                          WHERE t.tgrelid = $1 AND t.tgname = $5 \
+                            AND t.tgenabled IN ('O', 'A') AND (t.tgtype::int & 32) = 32 \
+                            AND t.tgqual IS NULL \
+                            AND p.proname = $6 \
+                            AND p.prosrc = $16) \
+         END FROM row_mode",
+        &[
+            source_oid.into(),
+            row_trigger.as_str().into(),
+            (if insert_only { 4i32 } else { 28i32 }).into(),
+            row_function.as_str().into(),
+            truncate_trigger.as_str().into(),
+            truncate_function.as_str().into(),
+            insert_trigger.as_str().into(),
+            insert_function.as_str().into(),
+            update_trigger.as_str().into(),
+            update_function.as_str().into(),
+            delete_trigger.as_str().into(),
+            delete_function.as_str().into(),
+            insert_only.into(),
+            change_schema.as_str().into(),
+            row_body.as_str().into(),
+            truncate_body.as_str().into(),
+            insert_body.as_str().into(),
+            update_body.as_str().into(),
+            delete_body.as_str().into(),
+        ],
+    )
+    .map_err(|e| {
+        PgTrickleError::SpiError(format!(
+            "source CDC trigger inspection for source {}: {e}",
+            source_oid.to_u32()
+        ))
+    })
+    .map(|healthy| healthy.unwrap_or(false))
+}
+
+fn trigger_function_body(sql: &str) -> Result<String, PgTrickleError> {
+    sql.split_once(" AS $$")
+        .and_then(|(_, body)| body.strip_suffix("$$"))
+        .map(str::to_owned)
+        .ok_or_else(|| {
+            PgTrickleError::InternalError(
+                "generated CDC trigger function SQL has no body delimiter".into(),
+            )
+        })
+}
+
+fn expected_capture_function_bodies(
+    source_oid: pg_sys::Oid,
+    stable_name: &str,
+    change_schema: &str,
+    hypertable_lookup: Option<(&str, &str)>,
+) -> Result<[String; 5], PgTrickleError> {
+    let pk_columns = resolve_pk_columns(source_oid)?;
+    let columns = resolve_referenced_column_defs(source_oid)?;
+    let sync_commit = buffer_uses_sync_commit(&format!("changes_{stable_name}"))?;
+    let row = build_row_trigger_fn_sql(
+        change_schema,
+        stable_name,
+        &pk_columns,
+        &columns,
+        hypertable_lookup,
+    );
+    let (insert, update, delete) = build_stmt_trigger_fn_sql(
+        change_schema,
+        stable_name,
+        &pk_columns,
+        &columns,
+        has_immediate_primary_key(source_oid)?,
+    );
+    let truncate = build_truncate_trigger_fn_sql(change_schema, stable_name, sync_commit);
+    Ok([
+        trigger_function_body(&with_sync_guard(&row, sync_commit))?,
+        trigger_function_body(&truncate)?,
+        trigger_function_body(&with_sync_guard(&insert, sync_commit))?,
+        trigger_function_body(&with_sync_guard(&update, sync_commit))?,
+        trigger_function_body(&with_sync_guard(&delete, sync_commit))?,
+    ])
+}
+
+/// Verify that the root and every current chunk have the expected active row
+/// trigger body. This inventory check is necessary but is not itself proof of
+/// historical capture; newly added chunks are checked against their buffered row IDs.
+pub(crate) fn hypertable_capture_triggers_healthy(
+    source_oid: pg_sys::Oid,
+) -> Result<bool, PgTrickleError> {
+    let change_schema = crate::config::pg_trickle_change_buffer_schema();
+    let stable_name = get_cdc_name_for_source(source_oid);
+    let insert_only = is_insert_only_table(source_oid);
+    let expected_events = if insert_only { 4i32 } else { 28i32 };
+    let buffer = buffer_qualified_name_for_oid(&change_schema, source_oid);
+    let buffer_ready = Spi::get_one_with_args::<bool>(
+        "SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_attribute \
+         WHERE attrelid = $1::pg_catalog.regclass AND attname = 'capture_relid' \
+           AND atttypid = 'pg_catalog.oid'::pg_catalog.regtype \
+           AND attnum > 0 AND NOT attisdropped)",
+        &[buffer.as_str().into()],
+    )
+    .map_err(|e| PgTrickleError::SpiError(e.to_string()))?
+    .unwrap_or(false);
+    if !buffer_ready {
+        return Ok(false);
+    }
+
+    let row_trigger = format!("pg_trickle_cdc_{stable_name}");
+    let row_function = format!("pg_trickle_cdc_fn_{stable_name}");
+    let truncate_trigger = format!("pg_trickle_cdc_truncate_{stable_name}");
+    let truncate_function = format!("pg_trickle_cdc_truncate_fn_{stable_name}");
+    let buffer_name = format!("changes_{stable_name}");
+    let function_lookup = hypertable_trigger_root_lookup(source_oid)?;
+    let [row_body, truncate_body, _, _, _] = expected_capture_function_bodies(
+        source_oid,
+        &stable_name,
+        &change_schema,
+        function_lookup,
+    )?;
+    Spi::get_one_with_args::<bool>(
+        "WITH RECURSIVE expected_functions AS ( \
+             SELECT p.oid, p.proname, p.prosrc FROM pg_catalog.pg_proc p \
+             JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace \
+             JOIN pg_catalog.pg_language l ON l.oid = p.prolang \
+             WHERE n.nspname::text = $5 AND l.lanname = 'plpgsql' \
+               AND p.prorettype = 'trigger'::pg_catalog.regtype AND p.prosecdef \
+               AND p.proconfig = ARRAY[ \
+                   'search_path=pgtrickle_changes, pgtrickle, pg_catalog, pg_temp' \
+               ]::text[] \
+         ), rels(oid) AS ( \
+             SELECT $1::oid UNION \
+             SELECT i.inhrelid FROM pg_catalog.pg_inherits i JOIN rels r ON i.inhparent = r.oid \
+         ) \
+         SELECT NOT EXISTS ( \
+             SELECT 1 FROM rels r WHERE NOT EXISTS ( \
+                 SELECT 1 FROM pg_catalog.pg_trigger t \
+                 JOIN expected_functions p ON p.oid = t.tgfoid \
+                 WHERE t.tgrelid = r.oid AND t.tgname = $2 \
+                   AND t.tgenabled IN ('O','A') \
+                   AND (t.tgtype::int & 1) = 1 AND (t.tgtype::int & 2) = 0 \
+                   AND (t.tgtype::int & 28) = $3 \
+                   AND t.tgqual IS NULL \
+                   AND p.proname = $4 \
+                   AND p.prosrc = $9 \
+             ) \
+         ) AND EXISTS ( \
+                 SELECT 1 FROM pg_catalog.pg_trigger t \
+                 JOIN expected_functions p ON p.oid = t.tgfoid \
+                 WHERE t.tgrelid = $1::oid AND t.tgname = $6 \
+                   AND t.tgenabled IN ('O','A') AND (t.tgtype::int & 32) = 32 \
+                   AND p.proname = $7 \
+                   AND p.prosrc = $10 \
+         )",
+        &[
+            source_oid.into(),
+            row_trigger.as_str().into(),
+            expected_events.into(),
+            row_function.as_str().into(),
+            change_schema.as_str().into(),
+            truncate_trigger.as_str().into(),
+            truncate_function.as_str().into(),
+            buffer_name.as_str().into(),
+            row_body.as_str().into(),
+            truncate_body.as_str().into(),
+        ],
+    )
+    .map_err(|e| {
+        PgTrickleError::SpiError(format!(
+            "hypertable CDC trigger inspection for source {}: {e}",
+            source_oid.to_u32()
+        ))
+    })
+    .map(|healthy| healthy.unwrap_or(false))
+}
+
+/// Direct V3 frame for a proven non-null scalar integer primary key.
+pub(crate) fn scalar_pk_row_id_expr(domain: &str, value: &str, sql_type: &str) -> Option<String> {
     if domain != "SCAN_KEY" {
         return None;
     }
@@ -2599,17 +3611,28 @@ fn scalar_pk_row_id_expr(domain: &str, value: &str, sql_type: &str) -> Option<St
 /// monotonically within the transaction.  This invariant is preserved by
 /// construction and must not be changed if the trigger body is restructured.
 /// -- D-row must be emitted before I-row (change_id ordering invariant).
-fn build_row_trigger_fn_sql(
+pub(crate) fn build_row_trigger_fn_sql(
     change_schema: &str,
     name: &str,
     pk_columns: &[String],
     columns: &[(String, String)],
+    hypertable_root_lookup: Option<(&str, &str)>,
 ) -> String {
     let (pk_hash_new, pk_hash_old) = build_pk_hash_trigger_exprs(pk_columns, columns);
     let ins_pk = format!(", {pk_hash_new}");
     let del_pk = format!(", {pk_hash_old}");
 
     let bitmask_opt = build_changed_cols_bitmask_expr(pk_columns, columns);
+    let capture_column = if hypertable_root_lookup.is_some() {
+        ", capture_relid"
+    } else {
+        ""
+    };
+    let capture_value = if hypertable_root_lookup.is_some() {
+        ", TG_RELID"
+    } else {
+        ""
+    };
     // A44-10: Both D-row and I-row from UPDATE carry the same changed_cols bitmask.
     let upd_cc_decl = if bitmask_opt.is_some() {
         ", changed_cols"
@@ -2642,6 +3665,33 @@ fn build_row_trigger_fn_sql(
         .collect::<Vec<_>>()
         .join("");
 
+    let detach_guard_sql = if let Some((join_rel, join_cond)) = hypertable_root_lookup {
+        format!(
+            "             -- Guard against detached hypertable chunks whose cloned trigger has not yet\n\
+             -- been cleaned up after leaving pg_inherits (OID-free for restore safety).\n\
+             IF NOT EXISTS (\n\
+                 SELECT 1\n\
+                 FROM pg_catalog.pg_inherits i\n\
+                 JOIN pg_catalog.pg_trigger pt\n\
+                   ON pt.tgrelid OPERATOR(pg_catalog.=) i.inhparent\n\
+                  AND pt.tgname OPERATOR(pg_catalog.=) TG_NAME\n\
+                 WHERE i.inhrelid OPERATOR(pg_catalog.=) TG_RELID\n\
+             ) AND NOT EXISTS (\n\
+                 SELECT 1\n\
+                 FROM pg_catalog.pg_class c\n\
+                 JOIN pg_catalog.pg_namespace n\n\
+                   ON n.oid OPERATOR(pg_catalog.=) c.relnamespace\n\
+                 JOIN {join_rel}\n\
+                   ON {join_cond}\n\
+                 WHERE c.oid OPERATOR(pg_catalog.=) TG_RELID\n\
+             ) THEN\n\
+                 RETURN NULL;\n\
+             END IF;\n"
+        )
+    } else {
+        String::new()
+    };
+
     // The scheduler polls change buffers; notifying here would serialize
     // concurrent source transactions at COMMIT.
     //
@@ -2656,7 +3706,7 @@ fn build_row_trigger_fn_sql(
          SECURITY DEFINER -- nosemgrep: sql.security-definer.present
          SET search_path = pgtrickle_changes, pgtrickle, pg_catalog, pg_temp AS $$
          BEGIN
-             -- A07: discard mode is lossy; hold mode keeps capture active.
+{guard}             -- A07: discard mode is lossy; hold mode keeps capture active.
              IF (current_setting('pg_trickle.cdc_paused', true) = 'on'
                  AND current_setting('pg_trickle.cdc_capture_mode', true)
                      IS DISTINCT FROM 'hold') THEN
@@ -2664,8 +3714,9 @@ fn build_row_trigger_fn_sql(
              END IF;
              IF TG_OP = 'INSERT' THEN
                  INSERT INTO {cs}.changes_{name}
-                     (lsn, action, __pgt_row_id{cn}, __pgt_trace_context)
+                     (lsn, action{capture_column}, __pgt_row_id{cn}, __pgt_trace_context)
                  VALUES (pg_current_wal_insert_lsn(), 'I'
+                         {capture_value}
                          {ip}{nv},
                          NULLIF(current_setting('pg_trickle.trace_id', true), ''));
                  RETURN NEW;
@@ -2674,21 +3725,24 @@ fn build_row_trigger_fn_sql(
                  -- changed_cols IS NULL for INSERT/DELETE rows.
                  -- D-row (OLD values):
                  INSERT INTO {cs}.changes_{name}
-                     (lsn, action, __pgt_row_id{uccd}{cn}, __pgt_trace_context)
+                     (lsn, action{capture_column}, __pgt_row_id{uccd}{cn}, __pgt_trace_context)
                  VALUES (pg_current_wal_insert_lsn(), 'D'
+                         {capture_value}
                          {dp}{ucv}{ov},
                          NULLIF(current_setting('pg_trickle.trace_id', true), ''));
                  -- I-row (NEW values):
                  INSERT INTO {cs}.changes_{name}
-                     (lsn, action, __pgt_row_id{uccd}{cn}, __pgt_trace_context)
+                     (lsn, action{capture_column}, __pgt_row_id{uccd}{cn}, __pgt_trace_context)
                  VALUES (pg_current_wal_insert_lsn(), 'I'
+                         {capture_value}
                          {ip}{ucv}{nv},
                          NULLIF(current_setting('pg_trickle.trace_id', true), ''));
                  RETURN NEW;
              ELSIF TG_OP = 'DELETE' THEN
                  INSERT INTO {cs}.changes_{name}
-                     (lsn, action, __pgt_row_id{cn}, __pgt_trace_context)
+                     (lsn, action{capture_column}, __pgt_row_id{cn}, __pgt_trace_context)
                  VALUES (pg_current_wal_insert_lsn(), 'D'
+                         {capture_value}
                          {dp}{ov},
                          NULLIF(current_setting('pg_trickle.trace_id', true), ''));
                  RETURN OLD;
@@ -2698,8 +3752,11 @@ fn build_row_trigger_fn_sql(
          $$",
         cs = change_schema,
         name = name,
+        guard = detach_guard_sql,
         ip = ins_pk,
         uccd = upd_cc_decl,
+        capture_column = capture_column,
+        capture_value = capture_value,
         ucv = upd_cc_val,
         dp = del_pk,
     )
@@ -2866,7 +3923,7 @@ fn build_stmt_trigger_fn_sql(
             |bitmask| format!("CASE WHEN {n_present} AND {o_present} THEN ({bitmask}) END"),
         );
         // A materialized pair CTE computes identity and the changed mask once
-        // per matched UPDATE. Scan compaction uses change_id, so explicitly order
+        // per matched UPDATE. For stable capture within this statement, order
         // the D/I stream; UNION ALL alone does not guarantee row order.
         format!(
             "CREATE OR REPLACE FUNCTION {cs}.pg_trickle_cdc_upd_fn_{name}()
@@ -3198,10 +4255,33 @@ pub fn get_slot_positions_at_bound(
             context: format!("source OID {}", oid.to_u32()),
             reason: e.to_string(),
         })?;
+        let untracked_full_buffer =
+            if full_baseline && wal_position.is_none() && tracking_slot.is_none() {
+                let change_schema = crate::config::pg_trickle_change_buffer_schema();
+                let buffer = buffer_qualified_name_for_oid(&change_schema, *oid);
+                let exists = Spi::get_one_with_args::<bool>(
+                    "SELECT pg_catalog.to_regclass($1) IS NOT NULL",
+                    &[buffer.as_str().into()],
+                )
+                .map_err(|e| PgTrickleError::SafeFrontierUnavailable {
+                    context: format!("protected source OID {}", oid.to_u32()),
+                    reason: format!("change-buffer existence lookup failed: {e}"),
+                })?
+                .unwrap_or(false);
+                Some((buffer, exists))
+            } else {
+                None
+            };
         let position = match wal_position {
-            Some(_) if full_baseline => safe_bound.to_string(),
+            Some(_) if full_baseline => protected_full_baseline_position(*oid, safe_bound)?,
             Some(lsn) => confirmed_wal_position(*oid, &lsn)?,
-            None if tracking_slot.is_none() => safe_bound.to_string(),
+            None if tracking_slot.is_none()
+                && !untracked_full_buffer
+                    .as_ref()
+                    .is_some_and(|(_, exists)| *exists) =>
+            {
+                safe_bound.to_string()
+            }
             None if full_baseline
                 && tracking_slot
                     .as_deref()
@@ -3226,25 +4306,15 @@ pub fn get_slot_positions_at_bound(
                     reason: "polling baseline frontier was NULL".to_string(),
                 })?
             }
+            None if full_baseline => protected_full_baseline_position(*oid, safe_bound)?,
             None => {
-                // Protected FULL/REINITIALIZE snapshots hold source SHARE
-                // locks and use an insertion LSN sampled *after* those locks.
-                // That post-lock cut covers even changes above the old tick,
-                // but a buffer row ahead of the cut must never extend it:
-                // centroid state binding needs to see that unsafe row.
-                // DIFFERENTIAL instead uses its immutable, holdback-aware
-                // visibility bound and caps the visible buffer high-water mark.
                 let change_schema = crate::config::pg_trickle_change_buffer_schema();
                 let buffer = buffer_qualified_name_for_oid(&change_schema, *oid);
-                // nosemgrep: rust.spi.get_one_with_args.dynamic-format — buffer is a quoted catalog-derived identifier; safe_bound is a parameter.
+                // Keep the plain MAX eligible for an index endpoint plan even
+                // when PostgreSQL cannot fold parameters in a generic plan.
                 Spi::get_one_with_args::<String>(
-                    &format!(
-                        "SELECT (CASE WHEN $2::boolean THEN $1::pg_lsn \
-                                ELSE COALESCE(LEAST(MAX(lsn), $1::pg_lsn), $1::pg_lsn) \
-                                END)::text \
-                         FROM {buffer} WHERE lsn > '0/0'::pg_lsn"
-                    ),
-                    &[safe_bound.into(), full_baseline.into()],
+                    &frontier_sql::differential(&buffer),
+                    &[safe_bound.into()],
                 )
                 .map_err(|e| PgTrickleError::SafeFrontierUnavailable {
                     context: format!("trigger source OID {}", oid.to_u32()),
@@ -3259,6 +4329,23 @@ pub fn get_slot_positions_at_bound(
         positions.insert(oid.to_u32(), position);
     }
     Ok(positions)
+}
+
+fn protected_full_baseline_position(
+    source_oid: pg_sys::Oid,
+    safe_bound: &str,
+) -> Result<String, PgTrickleError> {
+    let change_schema = crate::config::pg_trickle_change_buffer_schema();
+    let buffer = buffer_qualified_name_for_oid(&change_schema, source_oid);
+    Spi::get_one_with_args::<String>(&frontier_sql::protected(&buffer), &[safe_bound.into()])
+        .map_err(|e| PgTrickleError::SafeFrontierUnavailable {
+            context: format!("protected source OID {}", source_oid.to_u32()),
+            reason: format!("capture discontinuity frontier lookup failed: {e}"),
+        })?
+        .ok_or_else(|| PgTrickleError::SafeFrontierUnavailable {
+            context: format!("protected source OID {}", source_oid.to_u32()),
+            reason: "capture discontinuity frontier was NULL".to_string(),
+        })
 }
 
 fn confirmed_wal_position(source_oid: pg_sys::Oid, lsn: &str) -> Result<String, PgTrickleError> {
@@ -3650,7 +4737,7 @@ fn is_valid_lsn(lsn: &str) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
+mod unit_tests {
     use super::*;
 
     #[test]
@@ -3748,7 +4835,22 @@ mod tests {
             ("id".to_string(), "integer".to_string()),
             ("value".to_string(), "text".to_string()),
         ];
-        let row = build_row_trigger_fn_sql("pgtrickle_changes", "source", &pk, &columns);
+        let row = build_row_trigger_fn_sql("pgtrickle_changes", "source", &pk, &columns, None);
+        assert!(!row.contains("TG_RELID"));
+        assert!(!row.contains("capture_relid"));
+        let guarded_row = build_row_trigger_fn_sql(
+            "pgtrickle_changes",
+            "source",
+            &pk,
+            &columns,
+            Some(TrustedHypertableCatalog::InformationView.trigger_root_lookup_sql()),
+        );
+        assert!(guarded_row.contains("TG_RELID"));
+        assert!(guarded_row.contains("capture_relid"));
+        assert!(guarded_row.contains("TG_NAME"));
+        assert!(guarded_row.contains("timescaledb_information.hypertables"));
+        let guard_header = guarded_row.split("-- A07:").next().unwrap_or("");
+        assert!(!guard_header.contains("::oid"));
         let (insert, paired_update, delete) =
             build_stmt_trigger_fn_sql("pgtrickle_changes", "source", &pk, &columns, true);
         let (_, unpaired_update, _) =
@@ -3804,6 +4906,18 @@ mod tests {
         let sync_fn = with_sync_guard(trigger_fn, true);
         assert!(sync_fn.contains("set_config('synchronous_commit', 'on', true)"));
         assert!(!sync_fn.contains("pgt_change_buffers"));
+    }
+
+    #[test]
+    fn trigger_function_body_extracts_only_the_generated_plpgsql_body() {
+        assert_eq!(
+            trigger_function_body(
+                "CREATE FUNCTION x() RETURNS trigger AS $$\nBEGIN\nRETURN NULL;\nEND;\n$$"
+            )
+            .unwrap(),
+            "\nBEGIN\nRETURN NULL;\nEND;\n"
+        );
+        assert!(trigger_function_body("CREATE FUNCTION x() RETURNS trigger").is_err());
     }
 
     #[test]
@@ -4357,6 +5471,27 @@ mod tests {
 
     // ── DAG-5: ST buffer compaction tests ─────────────────────────────
 
+    fn build_st_compact_sql(schema: &str, id: i64, prev: &str, new: &str) -> String {
+        build_compact_sql(
+            &format!("\"{schema}\".changes_pgt_{id}"),
+            prev,
+            new,
+            "id, val",
+            false,
+        )
+    }
+
+    #[test]
+    fn test_compaction_certifies_exact_image_balance_and_invalidates_old_masks() {
+        for base in [true, false] {
+            let sql = build_compact_sql("buf", "0/0", "0/F", "id, val", base);
+            assert!(sql.contains("ROW(id, val) USING OPERATOR(pg_catalog.*<)"));
+            assert!(sql.contains("PARTITION BY __pgt_row_id,image_rank"));
+            assert!(sql.contains("WHERE balance=0"));
+            assert_eq!(sql.contains("SET changed_cols=NULL"), base);
+        }
+    }
+
     #[test]
     fn test_build_st_compact_sql_contains_table_name() {
         let sql = build_st_compact_sql("pgtrickle_changes", 42, "0/0", "0/FFFF");
@@ -4483,5 +5618,434 @@ mod tests {
         assert_eq!(fences.transition_writer_fences(202, "9/1"), 0x200);
         // Unobserved OIDs still fail closed to 0.
         assert_eq!(fences.transition_writer_fences(999, "3/45"), 0);
+    }
+
+    #[test]
+    fn test_should_execute_compaction_skips_delete_free_windows() {
+        assert!(!should_execute_compaction(true, false));
+        assert!(should_execute_compaction(true, true));
+        assert!(!should_execute_compaction(false, true));
+        assert!(!should_execute_compaction(false, false));
+    }
+
+    #[test]
+    fn test_immediate_hypertable_rejection_error_mentions_source_and_alternatives() {
+        let err = immediate_hypertable_rejection_error("tm.ht");
+        let msg = err.to_string();
+        assert!(msg.contains("IMMEDIATE"), "expected IMMEDIATE in {msg}");
+        assert!(
+            msg.contains("TimescaleDB hypertable"),
+            "expected hypertable in {msg}"
+        );
+        assert!(msg.contains("tm.ht"), "expected source name in {msg}");
+        assert!(
+            msg.contains("DIFFERENTIAL") && msg.contains("FULL") && msg.contains("AUTO"),
+            "expected alternative modes in {msg}"
+        );
+    }
+}
+
+#[cfg(feature = "pg_test")]
+#[pgrx::pg_schema]
+mod tests {
+    use super::*;
+    use crate::catalog::{StDependency, StreamTableMeta};
+
+    #[pg_test]
+    fn protected_reinitialize_covers_same_transaction_capture_barrier() {
+        Spi::run("CREATE TABLE public.cdc_reinit_frontier_left (id INT PRIMARY KEY, value TEXT)")
+            .expect("create left source");
+        Spi::run("CREATE TABLE public.cdc_reinit_frontier_right (id INT PRIMARY KEY, value TEXT)")
+            .expect("create right source");
+        Spi::run("INSERT INTO public.cdc_reinit_frontier_left VALUES (1, 'left-before')")
+            .expect("seed left source");
+        Spi::run("INSERT INTO public.cdc_reinit_frontier_right VALUES (2, 'right-before')")
+            .expect("seed right source");
+        Spi::run("SET LOCAL pg_trickle.cdc_mode = 'trigger'").expect("select trigger CDC");
+        Spi::run(
+            "SELECT pgtrickle.create_stream_table(\
+                name => 'public.cdc_reinit_frontier_st',\
+                query => 'SELECT id, value FROM public.cdc_reinit_frontier_left \
+                          UNION ALL \
+                          SELECT id, value FROM public.cdc_reinit_frontier_right',\
+                schedule => '1h', refresh_mode => 'DIFFERENTIAL', initialize => false)",
+        )
+        .expect("create stream table");
+        Spi::run("RESET pg_trickle.cdc_mode").expect("reset CDC mode");
+        Spi::run("SELECT pgtrickle.refresh_stream_table('public.cdc_reinit_frontier_st')")
+            .expect("establish initial baseline");
+
+        let pgt_id = Spi::get_one::<i64>(
+            "SELECT pgt_id FROM pgtrickle.pgt_stream_tables WHERE pgt_name = 'cdc_reinit_frontier_st'",
+        )
+        .expect("read stream table ID")
+        .expect("stream table exists");
+        let source_xid =
+            Spi::get_one::<String>("SELECT pg_catalog.pg_current_xact_id()::xid::text")
+                .expect("read current transaction ID")
+                .expect("transaction ID exists");
+        let source_oids = StDependency::get_for_st(pgt_id)
+            .expect("load dependencies")
+            .into_iter()
+            .filter(|dependency| dependency.source_type == "TABLE")
+            .map(|dependency| dependency.source_relid)
+            .collect::<Vec<_>>();
+        assert_eq!(source_oids.len(), 2, "both base sources must be tracked");
+
+        let change_schema = crate::config::pg_trickle_change_buffer_schema();
+        let legacy_buffers = source_oids
+            .iter()
+            .map(|source_oid| {
+                let tracked_buffer = buffer_qualified_name_for_oid(&change_schema, *source_oid);
+                let legacy_buffer = crate::sql_builder::qualified(
+                    &change_schema,
+                    &format!("changes_{}", source_oid.to_u32()),
+                );
+                // nosemgrep: rust.spi.run.dynamic-format — both relation names are quoted by sql_builder::qualified; the legacy name includes only a numeric OID.
+                Spi::run(&format!(
+                    "CREATE TABLE {legacy_buffer} (LIKE {tracked_buffer} INCLUDING ALL)"
+                ))
+                .expect("create legacy OID-named change buffer");
+                // nosemgrep: rust.spi.run.dynamic-format — both buffer identifiers are quoted by sql_builder::qualified.
+                Spi::run(&format!(
+                    "INSERT INTO {legacy_buffer} SELECT * FROM {tracked_buffer}"
+                ))
+                .expect("copy CDC rows into legacy buffer");
+                legacy_buffer
+            })
+            .collect::<Vec<_>>();
+        Spi::run_with_args(
+            "CREATE TEMP TABLE pg_temp.cdc_reinit_frontier_tracking ON COMMIT DROP AS \
+             SELECT * FROM pgtrickle.pgt_change_tracking \
+             WHERE source_relid IN (SELECT source_relid FROM pgtrickle.pgt_dependencies \
+                                   WHERE pgt_id = $1)",
+            &[pgt_id.into()],
+        )
+        .expect("save source tracking rows");
+        for source_oid in &source_oids {
+            Spi::run_with_args(
+                "UPDATE pgtrickle.pgt_change_buffers SET buffer_key = $1 \
+                 WHERE source_kind = 'BASE' AND source_id = $2",
+                &[
+                    format!("changes_{}", source_oid.to_u32()).into(),
+                    (source_oid.to_u32() as i64).into(),
+                ],
+            )
+            .expect("model legacy OID-based buffer registry");
+        }
+        Spi::run_with_args(
+            "DELETE FROM pgtrickle.pgt_change_tracking \
+             WHERE source_relid IN (SELECT source_relid FROM pgtrickle.pgt_dependencies \
+                                   WHERE pgt_id = $1)",
+            &[pgt_id.into()],
+        )
+        .expect("model legacy sources without tracking rows");
+        let tracking_absent = Spi::get_one_with_args::<bool>(
+            "SELECT NOT EXISTS(SELECT 1 FROM pgtrickle.pgt_change_tracking \
+             WHERE source_relid IN (SELECT source_relid FROM pgtrickle.pgt_dependencies \
+                                   WHERE pgt_id = $1))",
+            &[pgt_id.into()],
+        )
+        .expect("inspect legacy tracking state")
+        .expect("tracking state exists");
+        assert!(tracking_absent, "legacy tracking rows must remain absent");
+
+        // Legacy installs used OID-named buffers and trigger functions.
+        for source_oid in &source_oids {
+            crate::cdc::rebuild::rebuild_cdc_trigger(*source_oid, &change_schema)
+                .expect("rebuild legacy OID-named capture");
+            let stable_name = Spi::get_one_with_args::<String>(
+                "SELECT source_stable_name FROM pg_temp.cdc_reinit_frontier_tracking \
+                 WHERE source_relid = $1",
+                &[(*source_oid).into()],
+            )
+            .expect("read prior stable CDC name")
+            .expect("prior stable CDC name exists");
+            let source_table = resolve_relation_name(*source_oid)
+                .expect("resolve legacy source")
+                .expect("legacy source exists");
+            Spi::run(&format!(
+                "DROP TRIGGER IF EXISTS {} ON {source_table}",
+                crate::api::helpers::quote_identifier(&format!(
+                    "pg_trickle_cdc_truncate_{stable_name}"
+                ))
+            ))
+            .expect("drop stable-name TRUNCATE trigger");
+            let truncate_function = crate::api::helpers::quote_identifier(&format!(
+                "pg_trickle_cdc_truncate_fn_{}",
+                source_oid.to_u32()
+            ));
+            Spi::run(&format!(
+                "CREATE TRIGGER pg_trickle_cdc_truncate_{} \
+                 AFTER TRUNCATE ON {source_table} FOR EACH STATEMENT \
+                 EXECUTE FUNCTION {}.{truncate_function}()",
+                source_oid.to_u32(),
+                crate::api::helpers::quote_identifier(&change_schema)
+            ))
+            .expect("create legacy OID-named TRUNCATE trigger");
+            assert!(
+                source_capture_triggers_healthy(*source_oid)
+                    .expect("inspect legacy OID-named capture"),
+                "legacy OID-named CDC triggers must be healthy"
+            );
+        }
+
+        // Model a graph cut already fixed at 0/1, then emit recovery's T row
+        // in that same transaction before the protected FULL refresh runs.
+        let stale_bound = "0/1";
+        for (source_oid, buffer) in source_oids.iter().zip(&legacy_buffers) {
+            // nosemgrep: rust.spi.run.dynamic-format — buffer is quoted by sql_builder::qualified from the CDC schema and numeric source OID.
+            Spi::run(&format!("DELETE FROM {buffer} WHERE action <> 'S'"))
+                .expect("retain only the valid legacy buffer sentinel");
+            // nosemgrep: rust.spi.query.dynamic-format — buffer is quoted by sql_builder::qualified from the CDC schema and numeric source OID.
+            let count = Spi::get_one::<i64>(&format!("SELECT count(*) FROM {buffer}"))
+                .expect("count sentinel-only legacy buffer")
+                .expect("buffer row count exists");
+            assert_eq!(count, 1, "source {source_oid} has its sentinel");
+        }
+        let sentinel_only_positions = get_slot_positions_at_bound(&source_oids, stale_bound, true)
+            .expect("sentinel-only legacy buffers preserve the safe bound");
+        for source_oid in &source_oids {
+            assert_eq!(
+                sentinel_only_positions
+                    .get(&source_oid.to_u32())
+                    .map(String::as_str),
+                Some(stale_bound),
+                "sentinel-only buffer for source {source_oid} does not advance its frontier"
+            );
+        }
+        let unrelated_xid = if source_xid == "1" { "2" } else { "1" };
+        let mut barriers = Vec::with_capacity(source_oids.len());
+        for (source_oid, buffer) in source_oids.iter().zip(&legacy_buffers) {
+            mark_source_capture_discontinuity(*source_oid).expect("append capture barrier");
+            // nosemgrep: rust.spi.query.dynamic-format — buffer is quoted by sql_builder::qualified from the CDC schema and numeric source OID.
+            let (barrier_lsn, barrier_xid) = Spi::get_two::<String, String>(&format!(
+                "SELECT lsn::text, source_xid::text FROM {buffer} \
+                 WHERE action = 'T' ORDER BY change_id DESC LIMIT 1"
+            ))
+            .expect("read same-transaction capture barrier");
+            let barrier_lsn = barrier_lsn.expect("barrier LSN exists");
+            assert_eq!(barrier_xid.as_deref(), Some(source_xid.as_str()));
+            assert!(
+                crate::lsn::Lsn::parse(&barrier_lsn).expect("valid barrier LSN")
+                    > crate::lsn::Lsn::parse(stale_bound).expect("valid stale LSN")
+            );
+            // Keep a later, unrelated T marker and ordinary captured row in
+            // the legacy buffer. Neither may extend the protected baseline.
+            // nosemgrep: rust.spi.run_with_args.dynamic-format — buffer is quoted from the CDC schema and numeric source OID; values are bound.
+            Spi::run_with_args(
+                &format!(
+                    "INSERT INTO {buffer} (lsn, action, __pgt_row_id, source_xid) \
+                     VALUES ($1::pg_lsn + 10000::bigint, 'T', \
+                             pgtrickle.encode_row_id_v3('SYNTHETIC', ROW($2::int8)), $3::xid)"
+                ),
+                &[
+                    barrier_lsn.as_str().into(),
+                    (source_oid.to_u32() as i64).into(),
+                    unrelated_xid.into(),
+                ],
+            )
+            .expect("append unrelated transaction barrier above safe bound");
+            // nosemgrep: rust.spi.run_with_args.dynamic-format — buffer is quoted from the CDC schema and numeric source OID; values are bound.
+            Spi::run_with_args(
+                &format!(
+                    "INSERT INTO {buffer} \
+                         (lsn, action, __pgt_row_id, source_xid, id, value) \
+                     VALUES ($1::pg_lsn + 20000::bigint, 'I', \
+                             pgtrickle.encode_row_id_v3('SYNTHETIC', ROW($2::int8)), $3::xid, \
+                             99, 'unrelated-buffer-row')"
+                ),
+                &[
+                    barrier_lsn.as_str().into(),
+                    (source_oid.to_u32() as i64).into(),
+                    unrelated_xid.into(),
+                ],
+            )
+            .expect("append ordinary captured row above safe bound");
+            let (unrelated_barrier_lsn, ordinary_change_lsn) = Spi::get_two_with_args::<
+                String,
+                String,
+            >(
+                &format!(
+                    "SELECT MAX(lsn) FILTER (WHERE action = 'T' AND source_xid = $1::xid)::text, \
+                            MAX(lsn) FILTER (WHERE action = 'I' AND id = 99)::text \
+                     FROM {buffer}"
+                ),
+                &[unrelated_xid.into()],
+            )
+            .expect("read independent above-bound buffer evidence");
+            let unrelated_barrier_lsn = unrelated_barrier_lsn.expect("unrelated marker exists");
+            let ordinary_change_lsn = ordinary_change_lsn.expect("ordinary CDC row exists");
+            assert!(
+                crate::lsn::Lsn::parse(&unrelated_barrier_lsn).expect("valid unrelated LSN")
+                    > crate::lsn::Lsn::parse(&barrier_lsn).expect("valid own marker LSN")
+            );
+            assert!(
+                crate::lsn::Lsn::parse(&ordinary_change_lsn).expect("valid DML LSN")
+                    > crate::lsn::Lsn::parse(&unrelated_barrier_lsn).expect("valid unrelated LSN")
+            );
+            barriers.push((
+                *source_oid,
+                barrier_lsn,
+                unrelated_barrier_lsn,
+                ordinary_change_lsn,
+            ));
+        }
+
+        StreamTableMeta::mark_for_reinitialize(pgt_id).expect("request protected reinitialization");
+        let st = StreamTableMeta::get_by_id(pgt_id)
+            .expect("load stream table")
+            .expect("stream table exists");
+        let result = crate::refresh::with_refresh_context(
+            crate::refresh::RefreshContext::graph(stale_bound, crate::refresh::FullPolicy::Allow),
+            || {
+                crate::api::refresh_ops::execute_manual_refresh(
+                    &st,
+                    "public",
+                    "cdc_reinit_frontier_st",
+                    &source_oids,
+                )
+            },
+        );
+        result.expect("protected reinitialization must complete");
+
+        for (source_oid, barrier_lsn, unrelated_barrier_lsn, ordinary_change_lsn) in &barriers {
+            let frontier_disposition = Spi::get_one_with_args::<bool>(
+                "SELECT h.action = 'REINITIALIZE' AND h.xmin::text = $1 \
+                        AND (s.frontier->'sources'->($2::oid::text)->>'lsn')::pg_lsn = $3::pg_lsn \
+                        AND (s.frontier->'sources'->($2::oid::text)->>'lsn')::pg_lsn < $4::pg_lsn \
+                        AND (s.frontier->'sources'->($2::oid::text)->>'lsn')::pg_lsn < $5::pg_lsn \
+                 FROM pgtrickle.pgt_refresh_history h \
+                 JOIN pgtrickle.pgt_stream_tables s USING (pgt_id) \
+                 WHERE s.pgt_id = $6 ORDER BY h.refresh_id DESC LIMIT 1",
+                &[
+                    source_xid.as_str().into(),
+                    (*source_oid).into(),
+                    barrier_lsn.as_str().into(),
+                    unrelated_barrier_lsn.as_str().into(),
+                    ordinary_change_lsn.as_str().into(),
+                    pgt_id.into(),
+                ],
+            )
+            .expect("verify protected frontier discrimination")
+            .expect("reinitialization history exists");
+            assert!(
+                frontier_disposition,
+                "protected frontier must include only its own marker, excluding later unrelated T and DML for OID {}",
+                source_oid.to_u32()
+            );
+        }
+
+        for (source_oid, barrier_lsn, _, _) in &barriers {
+            let buffer = legacy_buffers
+                .iter()
+                .zip(&source_oids)
+                .find_map(|(buffer, oid)| (oid == source_oid).then_some(buffer))
+                .expect("legacy buffer exists for each source");
+            // nosemgrep: rust.spi.run_with_args.dynamic-format — legacy buffer is quoted by sql_builder::qualified from the CDC schema and numeric source OID; both values are bound.
+            Spi::run_with_args(
+                &format!("DELETE FROM {buffer} WHERE source_xid = $1::xid AND lsn > $2::pg_lsn"),
+                &[unrelated_xid.into(), barrier_lsn.as_str().into()],
+            )
+            .expect("remove synthetic above-bound rows before ordinary maintenance");
+        }
+
+        let exact_sql = "WITH expected AS (\
+                SELECT id, value FROM public.cdc_reinit_frontier_left \
+                UNION ALL \
+                SELECT id, value FROM public.cdc_reinit_frontier_right\
+            ), differences AS (\
+                (SELECT id, value FROM public.cdc_reinit_frontier_st EXCEPT ALL SELECT id, value FROM expected) \
+                UNION ALL \
+                (SELECT id, value FROM expected EXCEPT ALL SELECT id, value FROM public.cdc_reinit_frontier_st)\
+            ) SELECT NOT EXISTS (SELECT 1 FROM differences)";
+        let exact_after_reinitialize = Spi::get_one::<bool>(exact_sql)
+            .expect("compare reinitialized stream table")
+            .expect("comparison result exists");
+        assert!(
+            exact_after_reinitialize,
+            "reinitialize must match both sources"
+        );
+
+        Spi::run("UPDATE public.cdc_reinit_frontier_left SET value = 'left-after' WHERE id = 1")
+            .expect("mutate left source after recovery");
+        Spi::run("UPDATE public.cdc_reinit_frontier_right SET value = 'right-after' WHERE id = 2")
+            .expect("mutate right source after recovery");
+        let st = StreamTableMeta::get_by_id(pgt_id)
+            .expect("reload stream table")
+            .expect("stream table exists");
+        crate::refresh::with_refresh_context(crate::refresh::RefreshContext::manual(), || {
+            crate::api::refresh_ops::execute_manual_refresh(
+                &st,
+                "public",
+                "cdc_reinit_frontier_st",
+                &source_oids,
+            )
+        })
+        .expect("differential maintenance after recovery");
+
+        let differential_completed = Spi::get_one_with_args::<bool>(
+            "SELECT action = 'DIFFERENTIAL' AND status = 'COMPLETED' AND NOT was_full_fallback \
+             FROM pgtrickle.pgt_refresh_history WHERE pgt_id = $1 \
+             ORDER BY refresh_id DESC LIMIT 1",
+            &[pgt_id.into()],
+        )
+        .expect("inspect differential history")
+        .expect("differential history exists");
+        assert!(
+            differential_completed,
+            "ordinary maintenance after recovery must stay differential"
+        );
+        let exact_after_differential = Spi::get_one::<bool>(exact_sql)
+            .expect("compare stream table with source")
+            .expect("comparison result exists");
+        assert!(
+            exact_after_differential,
+            "differential follow-up must preserve exact source rows"
+        );
+    }
+
+    #[pg_test]
+    fn immediate_full_baseline_without_change_buffer_uses_safe_bound() {
+        Spi::run("CREATE TABLE public.cdc_reinit_immediate_source (id INT PRIMARY KEY)")
+            .expect("create immediate source");
+        Spi::run(
+            "SELECT pgtrickle.create_stream_table(\
+                name => 'public.cdc_reinit_immediate_st',\
+                query => 'SELECT id FROM public.cdc_reinit_immediate_source',\
+                schedule => '1h', refresh_mode => 'IMMEDIATE', initialize => false)",
+        )
+        .expect("create IMMEDIATE stream table");
+
+        let source_oid = Spi::get_one::<pg_sys::Oid>(
+            "SELECT source_relid FROM pgtrickle.pgt_dependencies \
+             WHERE pgt_id = (SELECT pgt_id FROM pgtrickle.pgt_stream_tables \
+                            WHERE pgt_name = 'cdc_reinit_immediate_st')",
+        )
+        .expect("read immediate source dependency")
+        .expect("immediate source dependency exists");
+        let tracking_absent = Spi::get_one_with_args::<bool>(
+            "SELECT NOT EXISTS(SELECT 1 FROM pgtrickle.pgt_change_tracking WHERE source_relid = $1)",
+            &[source_oid.into()],
+        )
+        .expect("inspect immediate source tracking")
+        .expect("tracking inspection result exists");
+        let buffer = buffer_qualified_name_for_oid(
+            &crate::config::pg_trickle_change_buffer_schema(),
+            source_oid,
+        );
+        let buffer_absent = Spi::get_one_with_args::<bool>(
+            "SELECT pg_catalog.to_regclass($1) IS NULL",
+            &[buffer.as_str().into()],
+        )
+        .expect("inspect immediate source buffer")
+        .expect("buffer inspection result exists");
+        assert!(tracking_absent, "IMMEDIATE source has no CDC tracking row");
+        assert!(buffer_absent, "IMMEDIATE source has no CDC buffer");
+        let positions = get_slot_positions_at_bound(&[source_oid], "0/1", true)
+            .expect("untracked IMMEDIATE source has no CDC buffer")
+            .get(&source_oid.to_u32())
+            .cloned();
+        assert_eq!(positions.as_deref(), Some("0/1"));
     }
 }

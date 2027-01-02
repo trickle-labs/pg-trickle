@@ -1855,6 +1855,76 @@ async fn test_cdc_hold_pause_preserves_dml_until_resume() {
         .await;
 }
 
+#[tokio::test]
+async fn test_scheduler_balanced_refresh_does_not_dispatch_calculated_child() {
+    let db = E2eDb::new_on_postgres_db().await.with_extension().await;
+    configure_fast_scheduler(&db).await;
+    db.alter_system_set_and_wait("pg_trickle.enable_fused_refresh", "off", "off")
+        .await;
+    db.alter_system_set_and_wait("pg_trickle.parallel_refresh_mode", "off", "off")
+        .await;
+    db.alter_system_set_and_wait("pg_trickle.cdc_mode", "trigger", "trigger")
+        .await;
+    db.alter_system_set_and_wait(
+        "pg_trickle.refresh_strategy",
+        "differential",
+        "differential",
+    )
+    .await;
+    db.execute("CREATE TABLE amounts (id int PRIMARY KEY, g int, v int)")
+        .await;
+    db.execute("INSERT INTO amounts SELECT i, i / 10, i FROM generate_series(1, 1000) i")
+        .await;
+    let query = "SELECT g, count(*) AS n, sum(v) AS total FROM amounts GROUP BY g";
+    db.create_st("totals", query, "1h", "DIFFERENTIAL").await;
+    let child = "SELECT g, n, total FROM totals";
+    db.create_st("copy_totals", child, "calculated", "DIFFERENTIAL")
+        .await;
+    db.refresh_st("copy_totals").await;
+    let child_runs = "SELECT count(*) FROM pgtrickle.pgt_refresh_history h \
+                      JOIN pgtrickle.pgt_stream_tables t USING (pgt_id) \
+                      WHERE t.pgt_name = 'copy_totals' AND h.initiated_by = 'SCHEDULER'";
+    let before: i64 = db.query_scalar(child_runs).await;
+    let due = "UPDATE pgtrickle.pgt_stream_tables SET last_refresh_at = now() - interval '2 days' \
+               WHERE pgt_name = 'totals'";
+    db.execute("UPDATE amounts SET v = v + CASE id WHEN 1 THEN 1 ELSE -1 END WHERE id IN (1, 2)")
+        .await;
+    db.execute(due).await;
+    let consumed = "SELECT EXISTS (SELECT 1 FROM pgtrickle.pgt_refresh_history h \
+                    JOIN pgtrickle.pgt_stream_tables t USING (pgt_id) \
+                    WHERE t.pgt_name = 'totals' AND h.initiated_by = 'SCHEDULER' \
+                    AND h.status = 'COMPLETED' AND h.action = 'DIFFERENTIAL' \
+                    AND h.delta_row_count > 0 AND h.rows_inserted + h.rows_updated + h.rows_deleted = 0 \
+                    AND t.last_refresh_at > t.data_timestamp)";
+    assert!(
+        db.wait_for_condition(
+            "balanced scheduled refresh",
+            consumed,
+            Duration::from_secs(60),
+            Duration::from_millis(100),
+        )
+        .await
+    );
+    // Allow several scheduler ticks to observe the empty upstream buffer.
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert_eq!(db.query_scalar::<i64>(child_runs).await, before);
+
+    db.execute("UPDATE amounts SET v = v + 1 WHERE id = 1")
+        .await;
+    db.execute(due).await;
+    assert!(
+        db.wait_for_condition(
+            "real change reaches the calculated child",
+            "SELECT total = 46 FROM copy_totals WHERE g = 0",
+            Duration::from_secs(60),
+            Duration::from_millis(100),
+        )
+        .await
+    );
+    assert!(db.query_scalar::<i64>(child_runs).await > before);
+    db.assert_st_matches_query("copy_totals", child).await;
+}
+
 /// Wait until `pgt_name` has at least `min_count` COMPLETED refresh records.
 async fn wait_for_n_refreshes(
     db: &E2eDb,
@@ -2679,23 +2749,42 @@ async fn assert_fused_chain_consumes_complete_cdc_windows(
         "the test must accumulate more than one upstream refresh"
     );
 
-    // The oracle for each tick is the upstream's state BEFORE that tick's
-    // new writes. In the ordinary scheduler its publication LSN is above
-    // the immutable tick watermark, so its new delta must wait for the
-    // following window. After the final quiet tick the live query is exact.
-    db.execute(&format!("CREATE TABLE fused_expected AS {aggregate_query}"))
-        .await;
+    // On each active tick (0 and 1), a multi-LSN upstream backlog already
+    // exists before the tick's new writes arrive. A single fused-chain job
+    // must consume BOTH the pre-existing backlog and the fresh same-job
+    // upstream publication (#1488 + #1637). Tick 2 is a quiet drain tick.
     for tick in 0..3 {
-        db.execute("TRUNCATE fused_expected").await;
-        db.execute(&format!("INSERT INTO fused_expected {aggregate_query}"))
-            .await;
+        if tick == 1 {
+            db.execute("UPDATE fused_a SET v = v + 1 WHERE id = 1001")
+                .await;
+            db.refresh_st_with_retry("fused_up").await;
+            db.execute("UPDATE fused_a SET v = v + 2 WHERE id = 1002")
+                .await;
+            db.refresh_st_with_retry("fused_up").await;
+        }
+
         let eligible_lsn: String = db
             .query_scalar(&format!("SELECT MAX(lsn)::text FROM {buffer}"))
             .await;
-        assert!(db.query_scalar::<bool>(&format!(
-            "SELECT COALESCE((frontier #>> '{{sources,pgt_{up_id},lsn}}')::pg_lsn, '0/0'::pg_lsn) \
-                 < '{eligible_lsn}'::pg_lsn FROM pgtrickle.pgt_stream_tables WHERE pgt_id = {down_id}"
-        )).await, "tick {tick}: a real unconsumed backlog must exist");
+        if tick < 2 {
+            assert!(
+                db.query_scalar::<bool>(&format!(
+                    "SELECT COALESCE((frontier #>> '{{sources,pgt_{up_id},lsn}}')::pg_lsn, '0/0'::pg_lsn) \
+                         < '{eligible_lsn}'::pg_lsn FROM pgtrickle.pgt_stream_tables WHERE pgt_id = {down_id}"
+                ))
+                .await,
+                "tick {tick}: a real unconsumed backlog must exist"
+            );
+            assert!(
+                db.query_scalar::<bool>(&format!(
+                    "SELECT COUNT(DISTINCT lsn) >= 2 FROM {buffer} \
+                     WHERE lsn > COALESCE((SELECT (frontier #>> '{{sources,pgt_{up_id},lsn}}')::pg_lsn \
+                                          FROM pgtrickle.pgt_stream_tables WHERE pgt_id = {down_id}), '0/0'::pg_lsn)"
+                ))
+                .await,
+                "tick {tick}: backlog must span at least two distinct upstream refreshes"
+            );
+        }
 
         if tick == 0 {
             db.execute("INSERT INTO fused_a VALUES (1003, 1, 100000), (1004, 2, 12)")
@@ -2808,27 +2897,10 @@ async fn assert_fused_chain_consumes_complete_cdc_windows(
                    AND merge_strategy_used <> 'FULL'"
             ))
             .await;
-        // The upstream can legitimately run a zero-delta differential pass
-        // on the quiet tick if already-consumed source CDC has not been
-        // cleaned up yet. Only the downstream differential pass is mandatory
-        // on that tick.
         if tick < 2 {
             assert_eq!(
                 differential_count, 2,
-                "tick {tick}: both members must apply deltas"
-            );
-        } else {
-            assert!(
-                db.query_scalar::<bool>(&format!(
-                    "SELECT EXISTS (SELECT 1 FROM pgtrickle.pgt_refresh_history \
-                 WHERE refresh_id > {before_refresh} AND pgt_id = {down_id} \
-                   AND tick_watermark_lsn = '{watermark}'::pg_lsn \
-                   AND initiated_by = 'SCHEDULER' AND status = 'COMPLETED' \
-                   AND action = 'DIFFERENTIAL' AND NOT was_full_fallback \
-                   AND merge_strategy_used <> 'FULL')"
-                ))
-                .await,
-                "the final backlog must be consumed differentially"
+                "tick {tick}: both members must apply deltas in the same job"
             );
         }
         assert!(
@@ -2841,27 +2913,29 @@ async fn assert_fused_chain_consumes_complete_cdc_windows(
             "tick {tick}: no full refresh may repair the result"
         );
 
-        assert!(
-            db.query_scalar::<bool>(&format!(
-                "SELECT (frontier #>> '{{sources,pgt_{up_id},lsn}}')::pg_lsn \
-                 BETWEEN '{eligible_lsn}'::pg_lsn AND '{watermark}'::pg_lsn \
-             FROM pgtrickle.pgt_stream_tables WHERE pgt_id = {down_id}"
-            ))
-            .await,
-            "tick {tick}: frontier must acknowledge the backlog but not cross the tick bound"
-        );
+        let buffer_max_lsn: String = db
+            .query_scalar(&format!("SELECT MAX(lsn)::text FROM {buffer}"))
+            .await;
         if tick < 2 {
             assert!(
                 db.query_scalar::<bool>(&format!(
-                    "SELECT COALESCE(MAX(lsn) > '{watermark}'::pg_lsn, false) FROM {buffer}"
+                    "SELECT '{buffer_max_lsn}'::pg_lsn > '{watermark}'::pg_lsn"
                 ))
                 .await,
-                "tick {tick}: fresh same-tick upstream publication must remain above the watermark"
+                "tick {tick}: fresh same-job upstream publication ({buffer_max_lsn}) must be above watermark ({watermark})"
+            );
+            assert!(
+                db.query_scalar::<bool>(&format!(
+                    "SELECT (frontier #>> '{{sources,pgt_{up_id},lsn}}')::pg_lsn = '{buffer_max_lsn}'::pg_lsn \
+                     FROM pgtrickle.pgt_stream_tables WHERE pgt_id = {down_id}"
+                ))
+                .await,
+                "tick {tick}: consumer frontier must advance past the backlog and consume the same-job publication ({buffer_max_lsn})"
             );
         }
 
         db.assert_st_matches_query("fused_up", upstream_query).await;
-        db.assert_st_matches_query("fused_down", "SELECT * FROM fused_expected")
+        db.assert_st_matches_query("fused_down", aggregate_query)
             .await;
     }
 
@@ -2901,6 +2975,479 @@ async fn test_scheduler_legacy_cte_fusion_setting_preserves_cdc() {
         true,
     )
     .await;
+}
+
+/// #1637: In a fused chain s1 (periodic) -> g (CALCULATED), a single fused job
+/// must propagate s1's fresh delta to g in the same transaction without a
+/// 1-tick lag, and must not trigger a follow-up job that records NO_DATA on s1
+/// and shifts s1's schedule.
+#[tokio::test]
+async fn test_scheduler_fused_chain_same_job_propagation_calculated_consumer() {
+    let db = E2eDb::new_on_postgres_db().await.with_extension().await;
+    configure_fast_scheduler(&db).await;
+    db.alter_system_set_and_wait("pg_trickle.parallel_refresh_mode", "'on'", "on")
+        .await;
+    db.alter_system_set_and_wait(
+        "pg_trickle.refresh_strategy",
+        "differential",
+        "differential",
+    )
+    .await;
+
+    db.execute("CREATE TABLE fc1637_src (id INT PRIMARY KEY, k INT NOT NULL, v INT NOT NULL)")
+        .await;
+    db.execute("INSERT INTO fc1637_src SELECT g, g % 4, g FROM generate_series(1, 20) g")
+        .await;
+
+    let s1_query = "SELECT id, k, v FROM fc1637_src";
+    let g_query = "SELECT u.k, SUM(u.v) AS total, COUNT(*) AS n \
+                   FROM (SELECT k, v FROM fc1637_s1) u GROUP BY u.k";
+    let g_base_query = "SELECT k, SUM(v) AS total, COUNT(*) AS n FROM fc1637_src GROUP BY k";
+
+    db.create_st("fc1637_s1", s1_query, "10m", "DIFFERENTIAL")
+        .await;
+    db.create_st("fc1637_g", g_query, "calculated", "DIFFERENTIAL")
+        .await;
+    db.execute("SELECT pgtrickle.pause_scheduler(ARRAY['fc1637_s1', 'fc1637_g'])")
+        .await;
+
+    let s1_id: i64 = db
+        .query_scalar("SELECT pgt_id FROM pgtrickle.pgt_stream_tables WHERE pgt_name = 'fc1637_s1'")
+        .await;
+    let g_id: i64 = db
+        .query_scalar("SELECT pgt_id FROM pgtrickle.pgt_stream_tables WHERE pgt_name = 'fc1637_g'")
+        .await;
+    let members = format!("ARRAY[{s1_id}, {g_id}]::bigint[]");
+
+    // Independent probe to ensure the coordinator's safe watermark covers our insert.
+    db.execute("CREATE TABLE fc1637_probe_src (id INT PRIMARY KEY, v INT NOT NULL)")
+        .await;
+    db.execute("INSERT INTO fc1637_probe_src VALUES (1, 0)")
+        .await;
+    db.create_st(
+        "fc1637_probe",
+        "SELECT id, v FROM fc1637_probe_src",
+        "1s",
+        "DIFFERENTIAL",
+    )
+    .await;
+    db.execute("SELECT pgtrickle.pause_scheduler(ARRAY['fc1637_probe'])")
+        .await;
+    let probe_id: i64 = db
+        .query_scalar(
+            "SELECT pgt_id FROM pgtrickle.pgt_stream_tables WHERE pgt_name = 'fc1637_probe'",
+        )
+        .await;
+
+    db.execute("INSERT INTO fc1637_src VALUES (21, 1, 100)")
+        .await;
+    let required_cut: String = db
+        .query_scalar("SELECT pg_current_wal_insert_lsn()::text")
+        .await;
+    db.execute("UPDATE fc1637_probe_src SET v = v + 1 WHERE id = 1")
+        .await;
+    let before_probe: i64 = db
+        .query_scalar("SELECT COALESCE(MAX(job_id), 0) FROM pgtrickle.pgt_scheduler_jobs")
+        .await;
+    db.execute("SELECT pgtrickle.resume_scheduler(ARRAY['fc1637_probe'])")
+        .await;
+    assert!(
+        db.wait_for_condition(
+            "probe reaches safe cut",
+            &format!(
+                "SELECT EXISTS (SELECT 1 FROM pgtrickle.pgt_scheduler_jobs \
+                 WHERE job_id > {before_probe} AND member_pgt_ids = ARRAY[{probe_id}]::bigint[] \
+                   AND status = 'SUCCEEDED' AND tick_watermark_lsn >= '{required_cut}'::pg_lsn)"
+            ),
+            Duration::from_secs(30),
+            Duration::from_millis(50),
+        )
+        .await
+    );
+    db.execute("SELECT pgtrickle.pause_scheduler(ARRAY['fc1637_probe'])")
+        .await;
+
+    let before_job: i64 = db
+        .query_scalar("SELECT COALESCE(MAX(job_id), 0) FROM pgtrickle.pgt_scheduler_jobs")
+        .await;
+    let before_refresh: i64 = db
+        .query_scalar("SELECT COALESCE(MAX(refresh_id), 0) FROM pgtrickle.pgt_refresh_history")
+        .await;
+
+    // Make ONLY s1 due; g is CALCULATED.
+    db.execute(
+        "UPDATE pgtrickle.pgt_stream_tables SET last_refresh_at = now() - interval '20 minutes' \
+         WHERE pgt_name = 'fc1637_s1'",
+    )
+    .await;
+    db.execute("SELECT pgtrickle.resume_scheduler(ARRAY['fc1637_s1', 'fc1637_g'])")
+        .await;
+
+    assert!(
+        db.wait_for_condition(
+            "single fused-chain job completes",
+            &format!(
+                "SELECT EXISTS (SELECT 1 FROM pgtrickle.pgt_scheduler_jobs \
+                 WHERE job_id > {before_job} AND unit_kind = 'fused_chain' \
+                   AND member_pgt_ids = {members} AND status = 'SUCCEEDED')"
+            ),
+            Duration::from_secs(30),
+            Duration::from_millis(50),
+        )
+        .await
+    );
+
+    // Wait until g actually converges (which must happen in that same job).
+    assert!(
+        db.wait_for_condition(
+            "g reflects insert in same job",
+            "SELECT total = 145 FROM fc1637_g WHERE k = 1",
+            Duration::from_secs(10),
+            Duration::from_millis(50),
+        )
+        .await
+    );
+    db.assert_st_matches_query("fc1637_s1", s1_query).await;
+    db.assert_st_matches_query("fc1637_g", g_base_query).await;
+
+    let s1_last_refresh: String = db
+        .query_scalar(&format!(
+            "SELECT last_refresh_at::text FROM pgtrickle.pgt_stream_tables WHERE pgt_id = {s1_id}"
+        ))
+        .await;
+
+    // Let several scheduler intervals pass (configure_fast_scheduler uses 100ms).
+    // No extra re-run of the fused chain and no NO_DATA shift on s1 may occur.
+    tokio::time::sleep(Duration::from_millis(1200)).await;
+
+    let job_count: i64 = db
+        .query_scalar(&format!(
+            "SELECT COUNT(*) FROM pgtrickle.pgt_scheduler_jobs \
+             WHERE job_id > {before_job} AND unit_kind = 'fused_chain' \
+               AND member_pgt_ids = {members}"
+        ))
+        .await;
+    assert_eq!(
+        job_count, 1,
+        "CALCULATED consumer must not trigger a second fused-chain job"
+    );
+
+    let history_rows: i64 = db
+        .query_scalar(&format!(
+            "SELECT COUNT(*) FROM pgtrickle.pgt_refresh_history \
+             WHERE refresh_id > {before_refresh} AND pgt_id = ANY({members}) \
+               AND action = 'DIFFERENTIAL' AND status = 'COMPLETED' AND delta_row_count > 0"
+        ))
+        .await;
+    assert_eq!(
+        history_rows, 2,
+        "both s1 and g must run DIFFERENTIAL with delta_row_count > 0 in the single job"
+    );
+
+    let extra_no_data: i64 = db
+        .query_scalar(&format!(
+            "SELECT COUNT(*) FROM pgtrickle.pgt_refresh_history \
+             WHERE refresh_id > {before_refresh} AND pgt_id = ANY({members}) \
+               AND action = 'NO_DATA'"
+        ))
+        .await;
+    assert_eq!(extra_no_data, 0, "no extra NO_DATA runs may occur");
+
+    let s1_last_refresh_later: String = db
+        .query_scalar(&format!(
+            "SELECT last_refresh_at::text FROM pgtrickle.pgt_stream_tables WHERE pgt_id = {s1_id}"
+        ))
+        .await;
+    assert_eq!(
+        s1_last_refresh, s1_last_refresh_later,
+        "s1.last_refresh_at must not be shifted by follow-up jobs"
+    );
+}
+
+/// #1637: In a fused chain where the consumer has a shorter schedule than the
+/// producer (s1=1h -> g=1s), running g on its 1s cadence must skip s1 instead
+/// of recording NO_DATA (which would reset s1.last_refresh_at and starve s1)
+/// or pulling s1's refresh off its 1h schedule.
+#[tokio::test]
+async fn test_scheduler_fused_chain_shorter_consumer_preserves_producer_schedule() {
+    let db = E2eDb::new_on_postgres_db().await.with_extension().await;
+    configure_fast_scheduler(&db).await;
+    db.alter_system_set_and_wait("pg_trickle.parallel_refresh_mode", "'on'", "on")
+        .await;
+
+    db.execute("CREATE TABLE fc1637_short_src (id INT PRIMARY KEY, v INT NOT NULL)")
+        .await;
+    db.execute("INSERT INTO fc1637_short_src VALUES (1, 10)")
+        .await;
+
+    db.create_st(
+        "fc1637_slow_s1",
+        "SELECT id, v FROM fc1637_short_src",
+        "1h",
+        "DIFFERENTIAL",
+    )
+    .await;
+    db.create_st(
+        "fc1637_fast_g",
+        "SELECT COUNT(*) AS n, COALESCE(SUM(v), 0) AS total FROM fc1637_slow_s1",
+        "1s",
+        "DIFFERENTIAL",
+    )
+    .await;
+
+    let s1_id: i64 = db
+        .query_scalar(
+            "SELECT pgt_id FROM pgtrickle.pgt_stream_tables WHERE pgt_name = 'fc1637_slow_s1'",
+        )
+        .await;
+    let g_id: i64 = db
+        .query_scalar(
+            "SELECT pgt_id FROM pgtrickle.pgt_stream_tables WHERE pgt_name = 'fc1637_fast_g'",
+        )
+        .await;
+    let members = format!("ARRAY[{s1_id}, {g_id}]::bigint[]");
+
+    let initial_s1_refresh_at: String = db
+        .query_scalar(&format!(
+            "SELECT last_refresh_at::text FROM pgtrickle.pgt_stream_tables WHERE pgt_id = {s1_id}"
+        ))
+        .await;
+    let before_refresh: i64 = db
+        .query_scalar("SELECT COALESCE(MAX(refresh_id), 0) FROM pgtrickle.pgt_refresh_history")
+        .await;
+    let before_job: i64 = db
+        .query_scalar("SELECT COALESCE(MAX(job_id), 0) FROM pgtrickle.pgt_scheduler_jobs")
+        .await;
+
+    // Even when the base table has pending changes, s1 (1h) must not run off-schedule.
+    db.execute("INSERT INTO fc1637_short_src VALUES (2, 20)")
+        .await;
+
+    assert!(
+        db.wait_for_condition(
+            "fast consumer executes multiple fused-chain jobs",
+            &format!(
+                "SELECT (SELECT COUNT(*) FROM pgtrickle.pgt_scheduler_jobs \
+                  WHERE job_id > {before_job} AND unit_kind = 'fused_chain' \
+                    AND member_pgt_ids = {members} AND status = 'SUCCEEDED') >= 3 \
+                 AND (SELECT COUNT(*) FROM pgtrickle.pgt_refresh_history \
+                  WHERE refresh_id > {before_refresh} AND pgt_id = {g_id} \
+                    AND status = 'COMPLETED') >= 3"
+            ),
+            Duration::from_secs(30),
+            Duration::from_millis(100),
+        )
+        .await
+    );
+
+    let s1_history_after: i64 = db
+        .query_scalar(&format!(
+            "SELECT COUNT(*) FROM pgtrickle.pgt_refresh_history \
+             WHERE refresh_id > {before_refresh} AND pgt_id = {s1_id}"
+        ))
+        .await;
+    assert_eq!(
+        s1_history_after, 0,
+        "producer on 1h schedule must be skipped when shorter-schedule consumer triggers the fused chain"
+    );
+
+    let later_s1_refresh_at: String = db
+        .query_scalar(&format!(
+            "SELECT last_refresh_at::text FROM pgtrickle.pgt_stream_tables WHERE pgt_id = {s1_id}"
+        ))
+        .await;
+    assert_eq!(
+        initial_s1_refresh_at, later_s1_refresh_at,
+        "producer last_refresh_at must remain unchanged"
+    );
+    assert_eq!(
+        db.count("fc1637_slow_s1").await,
+        1,
+        "producer must not pull unscheduled source changes"
+    );
+}
+
+/// #1637: Equal-schedule fused chains (s1=10m -> g=10m) must propagate s1's
+/// delta to g in the same job, while a longer-schedule consumer (s1=1s -> g=1h)
+/// must not be forced to refresh on s1's faster cadence.
+#[tokio::test]
+async fn test_scheduler_fused_chain_equal_and_longer_consumer_schedules() {
+    let db = E2eDb::new_on_postgres_db().await.with_extension().await;
+    configure_fast_scheduler(&db).await;
+    db.alter_system_set_and_wait("pg_trickle.parallel_refresh_mode", "'on'", "on")
+        .await;
+    db.alter_system_set_and_wait(
+        "pg_trickle.refresh_strategy",
+        "differential",
+        "differential",
+    )
+    .await;
+
+    // Part 1: Equal schedules (10m -> 10m) propagate in one job.
+    db.execute("CREATE TABLE fc1637_eq_src (id INT PRIMARY KEY, v INT NOT NULL)")
+        .await;
+    db.execute("INSERT INTO fc1637_eq_src VALUES (1, 10)").await;
+    db.create_st(
+        "fc1637_eq_s1",
+        "SELECT id, v FROM fc1637_eq_src",
+        "10m",
+        "DIFFERENTIAL",
+    )
+    .await;
+    db.create_st(
+        "fc1637_eq_g",
+        "SELECT COUNT(*) AS n, COALESCE(SUM(v), 0) AS total FROM fc1637_eq_s1",
+        "10m",
+        "DIFFERENTIAL",
+    )
+    .await;
+    db.execute("SELECT pgtrickle.pause_scheduler(ARRAY['fc1637_eq_s1', 'fc1637_eq_g'])")
+        .await;
+
+    let eq_s1_id: i64 = db
+        .query_scalar(
+            "SELECT pgt_id FROM pgtrickle.pgt_stream_tables WHERE pgt_name = 'fc1637_eq_s1'",
+        )
+        .await;
+    let eq_g_id: i64 = db
+        .query_scalar(
+            "SELECT pgt_id FROM pgtrickle.pgt_stream_tables WHERE pgt_name = 'fc1637_eq_g'",
+        )
+        .await;
+    let eq_members = format!("ARRAY[{eq_s1_id}, {eq_g_id}]::bigint[]");
+
+    // Part 2: Longer consumer (1s -> 1h) is not pulled by faster producer.
+    db.execute("CREATE TABLE fc1637_long_src (id INT PRIMARY KEY, v INT NOT NULL)")
+        .await;
+    db.execute("INSERT INTO fc1637_long_src VALUES (1, 5)")
+        .await;
+    db.create_st(
+        "fc1637_fast_s1",
+        "SELECT id, v FROM fc1637_long_src",
+        "1s",
+        "DIFFERENTIAL",
+    )
+    .await;
+    db.create_st(
+        "fc1637_slow_g",
+        "SELECT COUNT(*) AS n, COALESCE(SUM(v), 0) AS total FROM fc1637_fast_s1",
+        "1h",
+        "DIFFERENTIAL",
+    )
+    .await;
+    let long_s1_id: i64 = db
+        .query_scalar(
+            "SELECT pgt_id FROM pgtrickle.pgt_stream_tables WHERE pgt_name = 'fc1637_fast_s1'",
+        )
+        .await;
+    let long_g_id: i64 = db
+        .query_scalar(
+            "SELECT pgt_id FROM pgtrickle.pgt_stream_tables WHERE pgt_name = 'fc1637_slow_g'",
+        )
+        .await;
+
+    let before_long_refresh: i64 = db
+        .query_scalar("SELECT COALESCE(MAX(refresh_id), 0) FROM pgtrickle.pgt_refresh_history")
+        .await;
+    db.execute("INSERT INTO fc1637_long_src VALUES (2, 15)")
+        .await;
+    assert!(
+        db.wait_for_condition(
+            "fast producer refreshes on its 1s schedule",
+            &format!(
+                "SELECT (SELECT count(*) = 2 FROM fc1637_fast_s1) \
+                 AND EXISTS (SELECT 1 FROM pgtrickle.pgt_refresh_history \
+                   WHERE refresh_id > {before_long_refresh} AND pgt_id = {long_s1_id} \
+                     AND action = 'DIFFERENTIAL' AND status = 'COMPLETED')"
+            ),
+            Duration::from_secs(30),
+            Duration::from_millis(50),
+        )
+        .await
+    );
+    let slow_g_runs: i64 = db
+        .query_scalar(&format!(
+            "SELECT COUNT(*) FROM pgtrickle.pgt_refresh_history \
+             WHERE refresh_id > {before_long_refresh} AND pgt_id = {long_g_id}"
+        ))
+        .await;
+    assert_eq!(
+        slow_g_runs, 0,
+        "1h consumer must not run when 1s producer refreshes"
+    );
+
+    // Complete Part 1 after watermark covers the insert into fc1637_eq_src.
+    db.execute("INSERT INTO fc1637_eq_src VALUES (2, 25)").await;
+    let required_cut: String = db
+        .query_scalar("SELECT pg_current_wal_insert_lsn()::text")
+        .await;
+    // Wait until the active fast_s1 job witnesses a watermark >= required_cut.
+    assert!(
+        db.wait_for_condition(
+            "watermark passes eq insert",
+            &format!(
+                "SELECT EXISTS (SELECT 1 FROM pgtrickle.pgt_scheduler_jobs \
+                 WHERE status = 'SUCCEEDED' AND tick_watermark_lsn >= '{required_cut}'::pg_lsn)"
+            ),
+            Duration::from_secs(30),
+            Duration::from_millis(50),
+        )
+        .await
+    );
+    let before_eq_job: i64 = db
+        .query_scalar("SELECT COALESCE(MAX(job_id), 0) FROM pgtrickle.pgt_scheduler_jobs")
+        .await;
+    let before_eq_refresh: i64 = db
+        .query_scalar("SELECT COALESCE(MAX(refresh_id), 0) FROM pgtrickle.pgt_refresh_history")
+        .await;
+    // Make ONLY eq_s1 due (20 minutes > 10m) while eq_g was refreshed 5 minutes ago
+    // (still < 10m, simulating creation/jitter offset), wait: eq_g is 10m <= 10m
+    // and s1 publishes a fresh delta, so eq_g must still consume it in the same job!
+    db.execute(
+        "UPDATE pgtrickle.pgt_stream_tables SET last_refresh_at = now() - interval '20 minutes' \
+         WHERE pgt_name = 'fc1637_eq_s1'",
+    )
+    .await;
+    db.execute(
+        "UPDATE pgtrickle.pgt_stream_tables SET last_refresh_at = now() - interval '5 minutes' \
+         WHERE pgt_name = 'fc1637_eq_g'",
+    )
+    .await;
+    db.execute("SELECT pgtrickle.resume_scheduler(ARRAY['fc1637_eq_s1', 'fc1637_eq_g'])")
+        .await;
+    assert!(
+        db.wait_for_condition(
+            "equal-schedule fused job completes",
+            &format!(
+                "SELECT EXISTS (SELECT 1 FROM pgtrickle.pgt_scheduler_jobs \
+                 WHERE job_id > {before_eq_job} AND unit_kind = 'fused_chain' \
+                   AND member_pgt_ids = {eq_members} AND status = 'SUCCEEDED')"
+            ),
+            Duration::from_secs(30),
+            Duration::from_millis(50),
+        )
+        .await
+    );
+    assert!(
+        db.wait_for_condition(
+            "equal-schedule consumer converges in same job",
+            "SELECT total = 35 AND n = 2 FROM fc1637_eq_g",
+            Duration::from_secs(10),
+            Duration::from_millis(50),
+        )
+        .await
+    );
+    let eq_diff_count: i64 = db
+        .query_scalar(&format!(
+            "SELECT COUNT(DISTINCT pgt_id) FROM pgtrickle.pgt_refresh_history \
+             WHERE refresh_id > {before_eq_refresh} AND pgt_id = ANY({eq_members}) \
+               AND action = 'DIFFERENTIAL' AND status = 'COMPLETED' AND delta_row_count > 0"
+        ))
+        .await;
+    assert_eq!(
+        eq_diff_count, 2,
+        "equal-schedule fused chain must run DIFFERENTIAL on both members in one job"
+    );
 }
 
 #[tokio::test]
@@ -3229,5 +3776,245 @@ async fn test_adaptive_workers_scales_up_when_long_refresh_blocks_unrelated_unit
             Duration::from_millis(100),
         )
         .await
+    );
+}
+
+#[tokio::test]
+async fn test_scheduler_reinitializes_on_inner_nested_view_replace() {
+    let db = E2eDb::new_on_postgres_db().await.with_extension().await;
+    configure_fast_scheduler(&db).await;
+
+    db.execute_seq(&[
+        "CREATE SCHEMA r_sched",
+        "CREATE TABLE r_sched.a (id INT PRIMARY KEY, k INT NOT NULL, menge BIGINT NOT NULL)",
+        "INSERT INTO r_sched.a SELECT g, g % 10, 1000 FROM generate_series(1, 100) g",
+        "CREATE VIEW r_sched.innen AS SELECT id, k, CAST(menge AS numeric) / 1000 AS menge FROM r_sched.a",
+        "CREATE VIEW r_sched.aussen AS SELECT id, k, menge FROM r_sched.innen",
+    ])
+    .await;
+
+    let query = "SELECT k, sum(menge) AS summe, count(*) AS n FROM r_sched.aussen GROUP BY k";
+    db.create_st("r_sched.g", query, "1s", "DIFFERENTIAL").await;
+    db.assert_st_matches_query("r_sched.g", query).await;
+
+    let baseline_reinit: i64 = db
+        .query_scalar(
+            "SELECT COALESCE(MAX(h.refresh_id), 0) FROM pgtrickle.pgt_refresh_history h \
+             JOIN pgtrickle.pgt_stream_tables s USING (pgt_id) \
+             WHERE s.pgt_schema = 'r_sched' AND s.pgt_name = 'g'",
+        )
+        .await;
+
+    // Replace only the inner view with changed logic (same columns and types).
+    db.execute(
+        "CREATE OR REPLACE VIEW r_sched.innen AS \
+         SELECT id, k, CAST(menge AS numeric) / 100 AS menge FROM r_sched.a",
+    )
+    .await;
+
+    assert!(
+        db.wait_for_condition(
+            "scheduler automatically reinitializes r_sched.g after inner view replace",
+            &format!(
+                "SELECT EXISTS ( \
+                    SELECT 1 FROM pgtrickle.pgt_refresh_history h \
+                    JOIN pgtrickle.pgt_stream_tables s USING (pgt_id) \
+                    WHERE s.pgt_schema = 'r_sched' AND s.pgt_name = 'g' \
+                      AND h.refresh_id > {baseline_reinit} \
+                      AND h.action = 'REINITIALIZE' AND h.status = 'COMPLETED' \
+                      AND h.initiated_by = 'SCHEDULER' \
+                      AND NOT s.needs_reinit \
+                )"
+            ),
+            Duration::from_secs(30),
+            Duration::from_millis(100),
+        )
+        .await,
+        "Scheduler should automatically reinitialize r_sched.g after inner view replacement"
+    );
+
+    db.assert_st_matches_query("r_sched.g", query).await;
+
+    let post_reinit_id: i64 = db
+        .query_scalar(
+            "SELECT COALESCE(MAX(h.refresh_id), 0) FROM pgtrickle.pgt_refresh_history h \
+             JOIN pgtrickle.pgt_stream_tables s USING (pgt_id) \
+             WHERE s.pgt_schema = 'r_sched' AND s.pgt_name = 'g'",
+        )
+        .await;
+
+    // Subsequent base table insert must be processed differentially with the new inner view logic
+    db.execute("INSERT INTO r_sched.a VALUES (101, 0, 1000)")
+        .await;
+    assert!(
+        db.wait_for_condition(
+            "scheduler applies post-reinit insert differentially",
+            &format!(
+                "SELECT EXISTS ( \
+                    SELECT 1 FROM pgtrickle.pgt_refresh_history h \
+                    JOIN pgtrickle.pgt_stream_tables s USING (pgt_id) \
+                    WHERE s.pgt_schema = 'r_sched' AND s.pgt_name = 'g' \
+                      AND h.refresh_id > {post_reinit_id} \
+                      AND h.action = 'DIFFERENTIAL' AND h.status = 'COMPLETED' \
+                      AND NOT h.was_full_fallback \
+                )"
+            ),
+            Duration::from_secs(30),
+            Duration::from_millis(100),
+        )
+        .await,
+        "Post-reinit insert should be refreshed differentially by scheduler"
+    );
+    db.assert_st_matches_query("r_sched.g", query).await;
+}
+
+#[tokio::test]
+async fn test_scheduler_reinitializes_non_superuser_view_without_crash_loop() {
+    let db = E2eDb::new_dedicated_instance().await.with_extension().await;
+    configure_fast_scheduler(&db).await;
+
+    let start_time_before: String = db
+        .query_scalar("SELECT pg_postmaster_start_time()::text")
+        .await;
+
+    db.execute_seq(&[
+        "CREATE ROLE app_owner NOSUPERUSER NOBYPASSRLS NOLOGIN",
+        "CREATE SCHEMA s AUTHORIZATION app_owner",
+        "GRANT USAGE ON SCHEMA pgtrickle TO app_owner",
+        "GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA pgtrickle TO app_owner",
+    ])
+    .await;
+
+    let has_catalog_select: bool = db
+        .query_scalar(
+            "SELECT has_table_privilege('app_owner', 'pgtrickle.pgt_stream_tables', 'SELECT')",
+        )
+        .await;
+    assert!(
+        !has_catalog_select,
+        "app_owner must not have SELECT on pgtrickle.pgt_stream_tables"
+    );
+
+    let query = "SELECT x.id, x.w FROM (SELECT id, w FROM s.v1) x";
+
+    {
+        let mut conn = db.pool.acquire().await.expect("acquire connection");
+        for stmt in [
+            "SET ROLE app_owner",
+            "CREATE TABLE s.t1 (id int PRIMARY KEY, v int NOT NULL)",
+            "INSERT INTO s.t1 SELECT g, g FROM generate_series(1, 50) g",
+            "CREATE VIEW s.v1 AS SELECT id, v * 1 AS w FROM s.t1",
+            "SELECT pgtrickle.create_stream_table(name => 's.st', \
+             query => 'SELECT x.id, x.w FROM (SELECT id, w FROM s.v1) x', \
+             schedule => '1s', refresh_mode => 'DIFFERENTIAL')",
+            "RESET ROLE",
+        ] {
+            sqlx::query(stmt)
+                .execute(&mut *conn)
+                .await
+                .unwrap_or_else(|e| panic!("statement failed ({stmt}): {e}"));
+        }
+    }
+    db.assert_st_matches_query("s.st", query).await;
+
+    let baseline_reinit: i64 = db
+        .query_scalar(
+            "SELECT COALESCE(MAX(h.refresh_id), 0) FROM pgtrickle.pgt_refresh_history h \
+             JOIN pgtrickle.pgt_stream_tables s USING (pgt_id) \
+             WHERE s.pgt_schema = 's' AND s.pgt_name = 'st'",
+        )
+        .await;
+
+    {
+        let mut conn = db.pool.acquire().await.expect("acquire connection");
+        sqlx::query("SET ROLE app_owner")
+            .execute(&mut *conn)
+            .await
+            .expect("SET ROLE app_owner");
+        sqlx::query("CREATE OR REPLACE VIEW s.v1 AS SELECT id, v * 2 AS w FROM s.t1")
+            .execute(&mut *conn)
+            .await
+            .expect("replace s.v1 as app_owner");
+        sqlx::query("RESET ROLE")
+            .execute(&mut *conn)
+            .await
+            .expect("RESET ROLE");
+    }
+
+    assert!(
+        db.wait_for_condition(
+            "scheduler automatically reinitializes non-superuser s.st after view replace",
+            &format!(
+                "SELECT EXISTS ( \
+                    SELECT 1 FROM pgtrickle.pgt_refresh_history h \
+                    JOIN pgtrickle.pgt_stream_tables s USING (pgt_id) \
+                    WHERE s.pgt_schema = 's' AND s.pgt_name = 'st' \
+                      AND h.refresh_id > {baseline_reinit} \
+                      AND h.action = 'REINITIALIZE' AND h.status = 'COMPLETED' \
+                      AND h.initiated_by = 'SCHEDULER' \
+                      AND NOT s.needs_reinit \
+                )"
+            ),
+            Duration::from_secs(30),
+            Duration::from_millis(100),
+        )
+        .await,
+        "Scheduler must reinitialize non-superuser view stream table without aborting"
+    );
+
+    db.assert_st_matches_query("s.st", query).await;
+
+    let post_reinit_id: i64 = db
+        .query_scalar(
+            "SELECT COALESCE(MAX(h.refresh_id), 0) FROM pgtrickle.pgt_refresh_history h \
+             JOIN pgtrickle.pgt_stream_tables s USING (pgt_id) \
+             WHERE s.pgt_schema = 's' AND s.pgt_name = 'st'",
+        )
+        .await;
+
+    db.execute("INSERT INTO s.t1 VALUES (51, 51)").await;
+    assert!(
+        db.wait_for_condition(
+            "scheduler applies post-reinit insert differentially",
+            &format!(
+                "SELECT EXISTS ( \
+                    SELECT 1 FROM pgtrickle.pgt_refresh_history h \
+                    JOIN pgtrickle.pgt_stream_tables s USING (pgt_id) \
+                    WHERE s.pgt_schema = 's' AND s.pgt_name = 'st' \
+                      AND h.refresh_id > {post_reinit_id} \
+                      AND h.action = 'DIFFERENTIAL' AND h.status = 'COMPLETED' \
+                      AND NOT h.was_full_fallback \
+                )"
+            ),
+            Duration::from_secs(30),
+            Duration::from_millis(100),
+        )
+        .await,
+        "Subsequent write must refresh differentially after scheduled non-superuser reinit"
+    );
+    db.assert_st_matches_query("s.st", query).await;
+
+    let start_time_after: String = db
+        .query_scalar("SELECT pg_postmaster_start_time()::text")
+        .await;
+    assert_eq!(
+        start_time_before, start_time_after,
+        "PostgreSQL postmaster must not restart during non-superuser view reinitialization"
+    );
+
+    let logs_out = std::process::Command::new("docker")
+        .args(["logs", db.container_id()])
+        .output()
+        .expect("inspect dedicated PostgreSQL container logs");
+    let logs = format!(
+        "{}\n{}",
+        String::from_utf8_lossy(&logs_out.stdout),
+        String::from_utf8_lossy(&logs_out.stderr)
+    );
+    assert!(
+        !logs.contains("non-unwinding panic")
+            && !logs.contains("terminated by signal 6")
+            && !logs.contains("terminating any other active server processes"),
+        "PostgreSQL logs must show no backend crash loop:\n{logs}"
     );
 }

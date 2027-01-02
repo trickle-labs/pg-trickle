@@ -717,7 +717,7 @@ fn validate_recovery_impl() -> Result<serde_json::Value, PgTrickleError> {
                 ))
             })?;
             let mut ahead = false;
-            for source in frontier.sources.values() {
+            for source in frontier.source_versions() {
                 let is_ahead = crate::version::lsn_gt(&source.lsn, &current_lsn).map_err(|e| {
                     PgTrickleError::InvalidArgument(format!(
                         "frontier for pgt_id={pgt_id} has invalid LSN '{}': {e}",

@@ -9,6 +9,469 @@ mod e2e;
 
 use e2e::E2eDb;
 
+#[derive(serde::Serialize)]
+struct WindowPartitionMatchSample {
+    changed_partitions: i64,
+    partition_index: bool,
+    repetition: usize,
+    elapsed_ms: f64,
+    wal_bytes: i64,
+    temp_bytes: i64,
+    action: String,
+    was_full_fallback: bool,
+    rows_inserted: i64,
+    rows_deleted: i64,
+}
+
+async fn measure_window_partition_match(
+    db: &E2eDb,
+    st_name: &str,
+    pgt_id: i64,
+    changed_partitions: i64,
+    repetition: usize,
+) -> WindowPartitionMatchSample {
+    db.execute(&format!(
+        "UPDATE wm1676_source SET val = -val WHERE id <= {changed_partitions}"
+    ))
+    .await;
+    let before_lsn: String = db
+        .query_scalar("SELECT pg_current_wal_insert_lsn()::text")
+        .await;
+    let before_temp_bytes: i64 = db
+        .query_scalar("SELECT temp_bytes FROM pg_stat_database WHERE datname = current_database()")
+        .await;
+    let mut tx = db.pool.begin().await.expect("begin profiled refresh");
+    for statement in [
+        "SET LOCAL pg_trickle.refresh_strategy = 'differential'",
+        "LOAD 'auto_explain'",
+        "SET LOCAL auto_explain.log_min_duration = 0",
+        "SET LOCAL auto_explain.log_analyze = on",
+        "SET LOCAL auto_explain.log_buffers = on",
+        "SET LOCAL auto_explain.log_timing = off",
+        "SET LOCAL auto_explain.log_nested_statements = on",
+        "SET LOCAL auto_explain.log_format = 'text'",
+    ] {
+        sqlx::query(statement)
+            .execute(&mut *tx)
+            .await
+            .expect("enable nested execution plans");
+    }
+    let started = std::time::Instant::now();
+    sqlx::query("SELECT pgtrickle.refresh_stream_table($1)")
+        .bind(st_name)
+        .execute(&mut *tx)
+        .await
+        .expect("refresh 1676 benchmark stream table");
+    let elapsed_ms = started.elapsed().as_secs_f64() * 1000.0;
+    let (action, was_full_fallback, rows_inserted, rows_deleted): (String, bool, i64, i64) =
+        sqlx::query_as(
+            "SELECT action, was_full_fallback, COALESCE(rows_inserted, 0), \
+                    COALESCE(rows_deleted, 0) \
+             FROM pgtrickle.pgt_refresh_history \
+             WHERE pgt_id = $1 AND status = 'COMPLETED' \
+             ORDER BY refresh_id DESC LIMIT 1",
+        )
+        .bind(pgt_id)
+        .fetch_one(&mut *tx)
+        .await
+        .expect("read refresh mode and delta row counts");
+    let wal_bytes: i64 = sqlx::query_scalar(
+        "SELECT pg_wal_lsn_diff(pg_current_wal_insert_lsn(), $1::pg_lsn)::bigint",
+    )
+    .bind(before_lsn)
+    .fetch_one(&mut *tx)
+    .await
+    .expect("measure refresh WAL");
+    tx.commit().await.expect("commit profiled refresh");
+    let temp_bytes: i64 = sqlx::query_scalar(
+        "SELECT temp_bytes FROM pg_stat_database WHERE datname = current_database()",
+    )
+    .fetch_one(&db.pool)
+    .await
+    .expect("read temporary I/O counter");
+    WindowPartitionMatchSample {
+        changed_partitions,
+        partition_index: db
+            .query_scalar("SELECT to_regclass('public.wm1676_st_grp_idx') IS NOT NULL")
+            .await,
+        repetition,
+        elapsed_ms,
+        wal_bytes,
+        temp_bytes: temp_bytes - before_temp_bytes,
+        action,
+        was_full_fallback,
+        rows_inserted,
+        rows_deleted,
+    }
+}
+
+async fn refresh_window_st_differential(db: &E2eDb, st_name: &str) {
+    let refresh_sql = format!("SELECT pgtrickle.refresh_stream_table('{st_name}')");
+    db.try_execute_with_config(
+        &["SET pg_trickle.refresh_strategy = 'differential'"],
+        &refresh_sql,
+    )
+    .await
+    .expect("refresh stream table differentially");
+}
+
+fn window_partition_match_logs(db: &E2eDb, st_name: &str) -> String {
+    let logs = std::process::Command::new("docker")
+        .args(["logs", db.container_id()])
+        .output()
+        .expect("read benchmark PostgreSQL logs");
+    assert!(logs.status.success(), "docker logs failed");
+    let logs = format!(
+        "{}\n{}",
+        String::from_utf8_lossy(&logs.stdout),
+        String::from_utf8_lossy(&logs.stderr)
+    );
+    logs.split("Query Text: ")
+        .filter(|plan| plan.contains(st_name) && plan.contains("__pgt_cte_win_old"))
+        .last()
+        .unwrap_or_else(|| panic!("no nested old-partition plan found for {st_name}"))
+        .to_string()
+}
+
+fn window_partition_match_profile_lines(db: &E2eDb, st_name: &str) -> Vec<String> {
+    let logs = std::process::Command::new("docker")
+        .args(["logs", db.container_id()])
+        .output()
+        .expect("read benchmark PostgreSQL profile logs");
+    assert!(logs.status.success(), "docker logs failed");
+    format!(
+        "{}\n{}",
+        String::from_utf8_lossy(&logs.stdout),
+        String::from_utf8_lossy(&logs.stderr)
+    )
+    .lines()
+    .filter(|line| {
+        line.contains("[PGS_PROFILE]")
+            && line.contains("materialize=")
+            && line.contains(&format!("for public.{st_name}"))
+    })
+    .map(str::to_owned)
+    .collect()
+}
+
+/// Reproduces issue #1676 and records the 100k-row partition matching matrix.
+#[tokio::test]
+#[ignore = "explicit 100k-row installed-extension performance matrix"]
+async fn bench_window_partition_matching_1676() {
+    let db = E2eDb::new_bench().await.with_extension().await;
+    let mut configurations = Vec::new();
+    for partition_index in [false, true] {
+        for changed_partitions in [1_i64, 16, 128, 512] {
+            db.execute("CREATE TABLE wm1676_source (id bigint PRIMARY KEY, grp int, val bigint)")
+                .await;
+            db.execute(
+                "INSERT INTO wm1676_source \
+                 SELECT id, id % 10000, id FROM generate_series(1, 100000) AS id",
+            )
+            .await;
+            db.create_st(
+                "wm1676_st",
+                "SELECT id, grp, val, row_number() OVER (PARTITION BY grp ORDER BY val, id) AS rn FROM public.wm1676_source",
+                "1h",
+                "DIFFERENTIAL",
+            )
+            .await;
+            db.execute("CREATE INDEX wm1676_st_grp_idx ON wm1676_st(grp)")
+                .await;
+            db.execute("ANALYZE wm1676_source").await;
+            db.execute("ANALYZE wm1676_st").await;
+            if !partition_index {
+                db.execute("DROP INDEX wm1676_st_grp_idx").await;
+            }
+            let pgt_id: i64 = db
+                .query_scalar(
+                    "SELECT pgt_id FROM pgtrickle.pgt_stream_tables WHERE pgt_name = 'wm1676_st'",
+                )
+                .await;
+            let profile_line_start = window_partition_match_profile_lines(&db, "wm1676_st").len();
+            let _ = measure_window_partition_match(&db, "wm1676_st", pgt_id, changed_partitions, 0)
+                .await;
+            let mut samples = Vec::new();
+            for repetition in 1..=3 {
+                let sample = measure_window_partition_match(
+                    &db,
+                    "wm1676_st",
+                    pgt_id,
+                    changed_partitions,
+                    repetition,
+                )
+                .await;
+                assert_eq!(sample.action, "DIFFERENTIAL");
+                assert!(!sample.was_full_fallback);
+                samples.push(sample);
+            }
+            db.assert_st_matches_query(
+                "public.wm1676_st",
+                "SELECT id, grp, val, row_number() OVER (PARTITION BY grp ORDER BY val, id) AS rn FROM public.wm1676_source",
+            )
+            .await;
+            let plan = window_partition_match_logs(&db, "wm1676_st");
+            let profile_lines = window_partition_match_profile_lines(&db, "wm1676_st")
+                .into_iter()
+                .skip(profile_line_start)
+                .collect::<Vec<_>>();
+            let materialization_profile_note = if profile_lines.is_empty() {
+                "No separate materialization profile was emitted for this configuration; total refresh latency is recorded in each sample."
+            } else {
+                "Per-refresh materialization profile lines are scoped to this configuration."
+            };
+            configurations.push(serde_json::json!({
+                "changed_partitions": changed_partitions,
+                "partition_index": partition_index,
+                "samples": samples,
+                "last_actual_nested_plan": plan,
+                "materialization_profile_lines": profile_lines,
+                "materialization_profile_note": materialization_profile_note,
+                "correctness": "two-way EXCEPT ALL passed",
+            }));
+            db.drop_st("wm1676_st").await;
+            db.execute("DROP TABLE wm1676_source").await;
+        }
+    }
+    let evidence = serde_json::json!({
+        "e2e_image": std::env::var("PGS_E2E_IMAGE").expect("set installed image tag"),
+        "image_digest": std::env::var("PGT_WINDOW_MATCH_IMAGE_ID").ok(),
+        "package_source_commit": std::env::var("PGT_WINDOW_MATCH_PACKAGE_COMMIT")
+            .or_else(|_| std::env::var("PGT_RELEASE_CANDIDATE_COMMIT")).unwrap_or_default(),
+        "installed_extension_sha256": std::env::var("PGT_WINDOW_MATCH_SO_SHA256").ok(),
+        "candidate_archive_sha256": std::env::var("PGT_RELEASE_ARTIFACT_SHA256").ok(),
+        "server_version": db.query_scalar::<String>("SELECT version()").await,
+        "extension_version": db.query_scalar::<String>("SELECT extversion FROM pg_extension WHERE extname = 'pg_trickle'").await,
+        "postgres_settings": sqlx::query_as::<_, (String, String, String, String, String, String)>(
+            "SELECT current_setting('shared_buffers'), current_setting('work_mem'), \
+                    current_setting('enable_nestloop'), current_setting('enable_hashjoin'), \
+                    current_setting('enable_mergejoin'), current_setting('random_page_cost')"
+        ).fetch_one(&db.pool).await.expect("record planner and memory settings"),
+        "git_head": std::process::Command::new("git").args(["rev-parse", "HEAD"]).output().ok().map(|out| String::from_utf8_lossy(&out.stdout).trim().to_string()),
+        "matrix": configurations,
+    });
+    let path = std::env::var("PGT_WINDOW_MATCH_EVIDENCE")
+        .or_else(|_| std::env::var("PGS_RELEASE_MEASUREMENT_JSON"))
+        .expect("set a release measurement path to preserve matrix evidence");
+    std::fs::write(&path, serde_json::to_vec_pretty(&evidence).unwrap())
+        .expect("write window partition matching evidence");
+    println!("WINDOW_PARTITION_MATCH_EVIDENCE={path}");
+}
+
+async fn assert_window_refresh_was_differential(db: &E2eDb, st_name: &str) {
+    let (action, was_full_fallback, reason, detail, configured_mode, effective_mode): (
+        String,
+        bool,
+        Option<String>,
+        Option<String>,
+        String,
+        String,
+    ) = sqlx::query_as(
+        "SELECT h.action, h.was_full_fallback, h.refresh_reason, h.refresh_reason_detail, \
+                t.refresh_mode::text, t.effective_refresh_mode::text \
+         FROM pgtrickle.pgt_refresh_history h \
+         JOIN pgtrickle.pgt_stream_tables t USING (pgt_id) \
+         WHERE t.pgt_name = $1 AND h.status = 'COMPLETED' \
+         ORDER BY h.refresh_id DESC LIMIT 1",
+    )
+    .bind(st_name)
+    .fetch_one(&db.pool)
+    .await
+    .expect("read completed window refresh");
+    assert_eq!(
+        action, "DIFFERENTIAL",
+        "full_fallback={was_full_fallback}, reason={reason:?}, detail={detail:?}, configured_mode={configured_mode}, effective_mode={effective_mode}"
+    );
+    assert!(!was_full_fallback, "reason={reason:?}, detail={detail:?}");
+}
+
+#[tokio::test]
+async fn test_window_differential_1676_nullable_composite_moves_identity_and_downstream() {
+    let db = E2eDb::new_dedicated().await.with_extension().await;
+    let defining_query = "SELECT id, grp, segment, val, \
+        row_number() OVER (PARTITION BY grp, segment ORDER BY val, id) AS rn \
+        FROM public.w1676_moves_source";
+    db.execute(
+        "CREATE TABLE w1676_moves_source \
+         (id bigint PRIMARY KEY, grp int, segment int, val int NOT NULL)",
+    )
+    .await;
+    db.execute(
+        "INSERT INTO w1676_moves_source VALUES \
+         (1, 1, 10, 10), (2, NULL, 10, 20), (3, NULL, 10, 20), \
+         (4, 2, NULL, 30), (5, 2, 20, 40), (6, 8, 80, 50), \
+         (7, 3, 30, 10), (8, 3, 30, 20)",
+    )
+    .await;
+    db.create_st("w1676_moves_st", defining_query, "1m", "DIFFERENTIAL")
+        .await;
+    db.create_st(
+        "w1676_moves_downstream_st",
+        "SELECT id, grp, segment, val, rn FROM public.w1676_moves_st",
+        "1m",
+        "DIFFERENTIAL",
+    )
+    .await;
+    e2e::disable_scheduler(&db).await;
+    let original_unaffected_ids: Vec<String> = sqlx::query_scalar(
+        "SELECT __pgt_row_id::text FROM public.w1676_moves_st \
+         WHERE grp = 8 AND segment = 80 ORDER BY id",
+    )
+    .fetch_all(&db.pool)
+    .await
+    .expect("read stable identities before refresh");
+
+    db.execute("UPDATE w1676_moves_source SET grp = NULL, segment = 20, val = 25 WHERE id = 1")
+        .await;
+    refresh_window_st_differential(&db, "w1676_moves_st").await;
+    assert_window_refresh_was_differential(&db, "w1676_moves_st").await;
+    db.assert_st_matches_query("public.w1676_moves_st", defining_query)
+        .await;
+    db.execute("UPDATE w1676_moves_source SET grp = 1 WHERE id = 2")
+        .await;
+    refresh_window_st_differential(&db, "w1676_moves_st").await;
+    assert_window_refresh_was_differential(&db, "w1676_moves_st").await;
+    db.assert_st_matches_query("public.w1676_moves_st", defining_query)
+        .await;
+    db.execute("DELETE FROM w1676_moves_source WHERE id = 3")
+        .await;
+    refresh_window_st_differential(&db, "w1676_moves_st").await;
+    assert_window_refresh_was_differential(&db, "w1676_moves_st").await;
+    db.assert_st_matches_query("public.w1676_moves_st", defining_query)
+        .await;
+    db.execute("INSERT INTO w1676_moves_source VALUES (9, 2, NULL, 30)")
+        .await;
+    refresh_window_st_differential(&db, "w1676_moves_st").await;
+    assert_window_refresh_was_differential(&db, "w1676_moves_st").await;
+    db.assert_st_matches_query("public.w1676_moves_st", defining_query)
+        .await;
+    let current_unaffected_ids: Vec<String> = sqlx::query_scalar(
+        "SELECT __pgt_row_id::text FROM public.w1676_moves_st \
+         WHERE grp = 8 AND segment = 80 ORDER BY id",
+    )
+    .fetch_all(&db.pool)
+    .await
+    .expect("read stable identities after refresh");
+    assert_eq!(current_unaffected_ids, original_unaffected_ids);
+
+    let root_pgt_id: i64 = sqlx::query_scalar(
+        "SELECT pgt_id FROM pgtrickle.pgt_stream_tables WHERE pgt_name = 'w1676_moves_st'",
+    )
+    .fetch_one(&db.pool)
+    .await
+    .expect("read root stream-table ID");
+    let signed_events_sql = format!(
+        "SELECT COUNT(*) FILTER (WHERE action = 'D'), \
+                COUNT(*) FILTER (WHERE action = 'I') \
+         FROM pgtrickle_changes.changes_pgt_{root_pgt_id}"
+    );
+    let signed_events: (i64, i64) = sqlx::query_as(sqlx::AssertSqlSafe(signed_events_sql))
+        .fetch_one(&db.pool)
+        .await
+        .expect("read signed downstream CDC events");
+    assert!(
+        signed_events.0 > 0 && signed_events.1 > 0,
+        "expected signed DELETE/INSERT CDC events, got {signed_events:?}"
+    );
+    refresh_window_st_differential(&db, "w1676_moves_downstream_st").await;
+    db.assert_st_matches_query(
+        "public.w1676_moves_downstream_st",
+        "SELECT id, grp, segment, val, rn FROM public.w1676_moves_st",
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn test_window_differential_1676_duplicate_rows_ties_and_aggregate_child() {
+    let db = E2eDb::new().await.with_extension().await;
+    let duplicate_query = "SELECT grp, val, \
+        rank() OVER (PARTITION BY grp ORDER BY val) AS rnk, \
+        row_number() OVER (PARTITION BY grp ORDER BY val) AS rn \
+        FROM public.w1676_duplicates_source";
+    db.execute(
+        "CREATE TABLE w1676_duplicates_source \
+         (id bigint PRIMARY KEY, grp int, val int NOT NULL)",
+    )
+    .await;
+    db.execute(
+        "INSERT INTO w1676_duplicates_source VALUES \
+         (1, 1, 5), (2, 1, 5), (3, 1, 8), (4, 2, 5), (5, 2, 5)",
+    )
+    .await;
+    db.create_st("w1676_duplicates_st", duplicate_query, "1m", "DIFFERENTIAL")
+        .await;
+    e2e::disable_scheduler(&db).await;
+    db.execute("UPDATE w1676_duplicates_source SET grp = 2 WHERE id = 1")
+        .await;
+    db.execute("DELETE FROM w1676_duplicates_source WHERE id = 2")
+        .await;
+    db.execute("INSERT INTO w1676_duplicates_source VALUES (6, 2, 5)")
+        .await;
+    refresh_window_st_differential(&db, "w1676_duplicates_st").await;
+    assert_window_refresh_was_differential(&db, "w1676_duplicates_st").await;
+    db.assert_st_matches_query("public.w1676_duplicates_st", duplicate_query)
+        .await;
+
+    let aggregate_query = "SELECT grp, sum(val) AS total, \
+        rank() OVER (PARTITION BY grp ORDER BY sum(val) DESC) AS rnk \
+        FROM public.w1676_duplicates_source GROUP BY grp";
+    db.create_st("w1676_aggregate_st", aggregate_query, "1m", "DIFFERENTIAL")
+        .await;
+    db.execute("UPDATE w1676_duplicates_source SET val = 12 WHERE id = 3")
+        .await;
+    db.execute("INSERT INTO w1676_duplicates_source VALUES (7, 1, 7)")
+        .await;
+    refresh_window_st_differential(&db, "w1676_aggregate_st").await;
+    assert_window_refresh_was_differential(&db, "w1676_aggregate_st").await;
+    db.assert_st_matches_query("public.w1676_aggregate_st", aggregate_query)
+        .await;
+}
+
+#[tokio::test]
+async fn test_window_differential_1676_collated_partition_falls_back_safely() {
+    let db = E2eDb::new().await.with_extension().await;
+    db.execute(
+        "CREATE TABLE w1676_collated_source \
+         (id bigint PRIMARY KEY, grp text COLLATE \"C\", val int)",
+    )
+    .await;
+    let defining_query = "SELECT grp, val, \
+        rank() OVER (PARTITION BY grp ORDER BY val) AS rnk \
+        FROM public.w1676_collated_source";
+    db.execute("INSERT INTO w1676_collated_source VALUES (1, 'a', 10), (2, 'A', 10), (3, 'b', 20)")
+        .await;
+    db.create_st("w1676_collated_st", defining_query, "1m", "DIFFERENTIAL")
+        .await;
+    e2e::disable_scheduler(&db).await;
+    db.execute("UPDATE w1676_collated_source SET grp = 'B' WHERE id = 1")
+        .await;
+    db.execute("INSERT INTO w1676_collated_source VALUES (4, 'a', 5)")
+        .await;
+    refresh_window_st_differential(&db, "w1676_collated_st").await;
+    assert_window_refresh_was_differential(&db, "w1676_collated_st").await;
+    let differences: i64 = db
+        .query_scalar(
+            "WITH expected AS ( \
+                 SELECT grp::text COLLATE \"C\" AS grp, val, \
+                        rank() OVER (PARTITION BY grp ORDER BY val) AS rnk \
+                 FROM public.w1676_collated_source \
+             ), actual AS ( \
+                 SELECT grp::text COLLATE \"C\" AS grp, val, rnk \
+                 FROM public.w1676_collated_st \
+             ) \
+             SELECT count(*) FROM ( \
+                 (SELECT * FROM actual EXCEPT ALL SELECT * FROM expected) \
+                 UNION ALL \
+                 (SELECT * FROM expected EXCEPT ALL SELECT * FROM actual) \
+             ) differences",
+        )
+        .await;
+    assert_eq!(
+        differences, 0,
+        "collated window result differs: {defining_query}"
+    );
+}
+
 // ── FULL refresh with window functions ────────────────────────────────
 
 #[tokio::test]
@@ -777,6 +1240,99 @@ async fn test_ec03_coalesce_window_data_correctness() {
 }
 
 // ── G1.2: Partition key change tests ─────────────────────────────────
+
+#[tokio::test]
+async fn test_window_differential_renamed_group_key_preserves_rank() {
+    let db = E2eDb::new().await.with_extension().await;
+    e2e::disable_scheduler(&db).await;
+    db.execute("CREATE TABLE ranked_products (id int PRIMARY KEY, category text, name text)")
+        .await;
+    db.execute("CREATE TABLE ranked_orders (id int PRIMARY KEY, product_id int, qty int)")
+        .await;
+    db.execute("INSERT INTO ranked_products VALUES (1,'A','a'),(2,'A','b'),(3,'B','c')")
+        .await;
+    db.execute("INSERT INTO ranked_orders VALUES (1,1,1),(2,2,3),(3,3,1)")
+        .await;
+    let query = "SELECT p.category, p.name AS product_name, sum(o.qty) AS sold, \
+                 rank() OVER (PARTITION BY category ORDER BY sum(o.qty) DESC) AS rnk \
+                 FROM ranked_orders o JOIN ranked_products p ON p.id=o.product_id \
+                 GROUP BY p.category,p.name";
+    db.create_st("ranked", query, "1h", "DIFFERENTIAL").await;
+    for change in [
+        "INSERT INTO ranked_orders VALUES (4,1,2)",
+        "UPDATE ranked_products SET name='new',category='B' WHERE id=1",
+        "DELETE FROM ranked_orders WHERE id=3",
+    ] {
+        db.execute(change).await;
+        refresh_window_st_differential(&db, "ranked").await;
+        assert_window_refresh_was_differential(&db, "ranked").await;
+        db.assert_st_matches_query("ranked", query).await;
+    }
+}
+
+#[tokio::test]
+async fn test_window_grouped_projection_preserves_partition_changes() {
+    let db = E2eDb::new().await.with_extension().await;
+    e2e::disable_scheduler(&db).await;
+    db.execute("CREATE TABLE ranked_keys(id int PRIMARY KEY, grp text, k text, v int, \"V\" int)")
+        .await;
+    db.execute(
+        "INSERT INTO ranked_keys VALUES (1,'A','p',3,1),(2,'A','q',3,5),(3,NULL,'p',2,8),(4,'B','q',4,1)",
+    )
+    .await;
+    let queries = [
+        ("swapped", "grp AS k,k AS grp", "grp", "k"),
+        ("shadowed", "grp,upper(k) AS k", "grp", "upper(k)"),
+        ("quoted_key", "grp,k AS \"K\",k", "grp", "k"),
+        ("aggregate_partition", "grp,k", "sum(v)", "k,grp"),
+        ("repeated", "grp AS h,k AS j,k AS n", "grp", "k"),
+        ("duplicate_key", "grp,k,k AS n", "grp", "k"),
+        ("ordered", "grp AS h,k AS j", "grp", "lower(k)"),
+        ("scalar_key", "grp,upper(k) AS j", "grp", "upper(k)"),
+        ("nested_sum", "grp AS h,k AS j", "grp", "sum(v)+1"),
+        ("computed_partition", "grp,k", "lower(grp)", "k"),
+    ]
+    .map(|(name, keys, partition, order)| {
+        (
+            name,
+            format!(
+                "SELECT {keys},sum(v) AS total,rank() OVER (PARTITION BY {partition} \
+                 ORDER BY sum(v) DESC,{order}) AS r FROM ranked_keys GROUP BY grp,k"
+            ),
+        )
+    });
+    let mut queries = Vec::from(queries);
+    queries.extend([
+        ("case_sensitive", "SELECT grp,k,sum(v) AS s,sum(\"V\") AS y, \
+            rank() OVER(PARTITION BY grp ORDER BY sum(v) DESC,k) AS r FROM ranked_keys GROUP BY grp,k".into()),
+        ("quoted_input", "SELECT grp,abs(\"V\") AS magnitude,sum(v) AS total, \
+            rank() OVER(PARTITION BY grp ORDER BY sum(v) DESC,abs(\"V\")) AS r FROM ranked_keys GROUP BY grp,\"V\"".into()),
+        ("mixed_case", "SELECT grp,abs(\"V\") AS magnitude,v,sum(id) AS total, \
+            rank() OVER(PARTITION BY grp ORDER BY sum(id) DESC,abs(\"V\")) AS r FROM ranked_keys GROUP BY grp,\"V\",v".into()),
+    ]);
+    for (name, query) in &queries {
+        db.create_st(name, query, "1h", "DIFFERENTIAL").await;
+    }
+    for change in [
+        "UPDATE ranked_keys SET grp=NULL WHERE id=2",
+        "UPDATE ranked_keys SET k='z' WHERE id=3",
+        "UPDATE ranked_keys SET v=v+1 WHERE id=2",
+        "DELETE FROM ranked_keys WHERE id=1",
+    ] {
+        db.execute(change).await;
+        for (name, query) in &queries {
+            refresh_window_st_differential(&db, name).await;
+            let evidence =
+                e2e::timescaledb::assert_differential_refresh(&db, name, "DIFFERENTIAL").await;
+            assert_eq!(
+                evidence.strategy.as_deref(),
+                Some("explicit_dml"),
+                "{name}: {evidence:?}"
+            );
+            db.assert_st_matches_query(name, query).await;
+        }
+    }
+}
 
 /// Test that UPDATE on a PARTITION BY key column correctly moves a row
 /// between partitions and recomputes both old and new partitions.

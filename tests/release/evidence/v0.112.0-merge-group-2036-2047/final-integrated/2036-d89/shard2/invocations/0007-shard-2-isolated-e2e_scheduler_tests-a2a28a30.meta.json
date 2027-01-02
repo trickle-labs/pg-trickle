@@ -1,0 +1,428 @@
+{
+  "schema": "pg-trickle-test-invocation-v1",
+  "invocation_id": "0007-shard-2-isolated-e2e_scheduler_tests-a2a28a30",
+  "seq": 7,
+  "label": "shard-2-isolated-e2e_scheduler_tests",
+  "runner": "nextest",
+  "run_id": "53295572780",
+  "run_attempt": "1",
+  "commit_sha": "d89cc40980d09176017375eb5b99ece5aa36113e",
+  "job_name": "e2e-sensitive-gate",
+  "command": [
+    "cargo",
+    "nextest",
+    "run",
+    "--profile",
+    "ci",
+    "--test",
+    "e2e_scheduler_tests",
+    "--test-threads",
+    "1",
+    "--retries",
+    "0",
+    "-E",
+    "not test(/^e2e::oracle::/) & not test(/^dvm_fuzz::/)"
+  ],
+  "exit_code": 0,
+  "status": "ok",
+  "error": null,
+  "expected_targets": [],
+  "expected_cases": [],
+  "missing_expected_cases": [],
+  "allow_zero_tests": false,
+  "attempt": 1,
+  "junit_file": "0007-shard-2-isolated-e2e_scheduler_tests-a2a28a30.junit.xml",
+  "junit_sha256": "b2a8f79a70453979a245f202acb224c1468b4623641e656ad70f365c70de8229",
+  "counts": {
+    "tests": 38,
+    "passed": 38,
+    "failed": 0,
+    "errors": 0,
+    "skipped": 0,
+    "flaky_reruns": 0
+  },
+  "observed_cases": [
+    {
+      "id": "e2e_scheduler_tests::test_adaptive_workers_scales_up_when_long_refresh_blocks_unrelated_unit",
+      "classname": "pg_trickle::e2e_scheduler_tests",
+      "name": "test_adaptive_workers_scales_up_when_long_refresh_blocks_unrelated_unit",
+      "status": "passed",
+      "time": 19.892,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_scheduler_tests::test_cdc_hold_pause_preserves_dml_until_resume",
+      "classname": "pg_trickle::e2e_scheduler_tests",
+      "name": "test_cdc_hold_pause_preserves_dml_until_resume",
+      "status": "passed",
+      "time": 5.445,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_scheduler_tests::test_manual_full_fallback_after_new_commit_does_not_replay",
+      "classname": "pg_trickle::e2e_scheduler_tests",
+      "name": "test_manual_full_fallback_after_new_commit_does_not_replay",
+      "status": "passed",
+      "time": 4.576,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_scheduler_tests::test_parallel_long_refresh_does_not_stall_unrelated_stream_table",
+      "classname": "pg_trickle::e2e_scheduler_tests",
+      "name": "test_parallel_long_refresh_does_not_stall_unrelated_stream_table",
+      "status": "passed",
+      "time": 18.251,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_scheduler_tests::test_pause_resume_scheduler_basic",
+      "classname": "pg_trickle::e2e_scheduler_tests",
+      "name": "test_pause_resume_scheduler_basic",
+      "status": "passed",
+      "time": 4.349,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_scheduler_tests::test_pause_scheduler_drain_timeout",
+      "classname": "pg_trickle::e2e_scheduler_tests",
+      "name": "test_pause_scheduler_drain_timeout",
+      "status": "passed",
+      "time": 6.986,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_scheduler_tests::test_scheduled_reinitialize_arms_automatic_partition_retention",
+      "classname": "pg_trickle::e2e_scheduler_tests",
+      "name": "test_scheduled_reinitialize_arms_automatic_partition_retention",
+      "status": "passed",
+      "time": 8.697,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_scheduler_tests::test_scheduler_balanced_refresh_does_not_dispatch_calculated_child",
+      "classname": "pg_trickle::e2e_scheduler_tests",
+      "name": "test_scheduler_balanced_refresh_does_not_dispatch_calculated_child",
+      "status": "passed",
+      "time": 6.421,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_scheduler_tests::test_scheduler_clock_auto_cron_expires_without_writes",
+      "classname": "pg_trickle::e2e_scheduler_tests",
+      "name": "test_scheduler_clock_auto_cron_expires_without_writes",
+      "status": "passed",
+      "time": 8.721,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_scheduler_tests::test_scheduler_clock_auto_duration_expires_without_writes",
+      "classname": "pg_trickle::e2e_scheduler_tests",
+      "name": "test_scheduler_clock_auto_duration_expires_without_writes",
+      "status": "passed",
+      "time": 8.642,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_scheduler_tests::test_scheduler_clock_auto_interval_expires_without_writes",
+      "classname": "pg_trickle::e2e_scheduler_tests",
+      "name": "test_scheduler_clock_auto_interval_expires_without_writes",
+      "status": "passed",
+      "time": 8.761,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_scheduler_tests::test_scheduler_clock_full_duration_expires_without_writes",
+      "classname": "pg_trickle::e2e_scheduler_tests",
+      "name": "test_scheduler_clock_full_duration_expires_without_writes",
+      "status": "passed",
+      "time": 8.747,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_scheduler_tests::test_scheduler_fallback_baseline_does_not_replay_upstream_changes",
+      "classname": "pg_trickle::e2e_scheduler_tests",
+      "name": "test_scheduler_fallback_baseline_does_not_replay_upstream_changes",
+      "status": "passed",
+      "time": 5.097,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_scheduler_tests::test_scheduler_fanout_deduplicates_buffer_scan",
+      "classname": "pg_trickle::e2e_scheduler_tests",
+      "name": "test_scheduler_fanout_deduplicates_buffer_scan",
+      "status": "passed",
+      "time": 4.904,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_scheduler_tests::test_scheduler_fanout_shared_matview_changes_refresh_both_consumers",
+      "classname": "pg_trickle::e2e_scheduler_tests",
+      "name": "test_scheduler_fanout_shared_matview_changes_refresh_both_consumers",
+      "status": "passed",
+      "time": 6.493,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_scheduler_tests::test_scheduler_full_baseline_does_not_replay_upstream_changes",
+      "classname": "pg_trickle::e2e_scheduler_tests",
+      "name": "test_scheduler_full_baseline_does_not_replay_upstream_changes",
+      "status": "passed",
+      "time": 5.096,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_scheduler_tests::test_scheduler_full_fallback_after_blocked_writer_does_not_replay",
+      "classname": "pg_trickle::e2e_scheduler_tests",
+      "name": "test_scheduler_full_fallback_after_blocked_writer_does_not_replay",
+      "status": "passed",
+      "time": 4.202,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_scheduler_tests::test_scheduler_fused_chain_equal_and_longer_consumer_schedules",
+      "classname": "pg_trickle::e2e_scheduler_tests",
+      "name": "test_scheduler_fused_chain_equal_and_longer_consumer_schedules",
+      "status": "passed",
+      "time": 6.399,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_scheduler_tests::test_scheduler_fused_chain_preserves_backlog_and_frontier",
+      "classname": "pg_trickle::e2e_scheduler_tests",
+      "name": "test_scheduler_fused_chain_preserves_backlog_and_frontier",
+      "status": "passed",
+      "time": 8.051,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_scheduler_tests::test_scheduler_fused_chain_rescans_use_complete_bounded_history",
+      "classname": "pg_trickle::e2e_scheduler_tests",
+      "name": "test_scheduler_fused_chain_rescans_use_complete_bounded_history",
+      "status": "passed",
+      "time": 8.113,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_scheduler_tests::test_scheduler_fused_chain_same_job_propagation_calculated_consumer",
+      "classname": "pg_trickle::e2e_scheduler_tests",
+      "name": "test_scheduler_fused_chain_same_job_propagation_calculated_consumer",
+      "status": "passed",
+      "time": 6.638,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_scheduler_tests::test_scheduler_fused_chain_shorter_consumer_preserves_producer_schedule",
+      "classname": "pg_trickle::e2e_scheduler_tests",
+      "name": "test_scheduler_fused_chain_shorter_consumer_preserves_producer_schedule",
+      "status": "passed",
+      "time": 8.643,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_scheduler_tests::test_scheduler_idle_polling_clients_do_not_trigger_load_shedding",
+      "classname": "pg_trickle::e2e_scheduler_tests",
+      "name": "test_scheduler_idle_polling_clients_do_not_trigger_load_shedding",
+      "status": "passed",
+      "time": 9.93,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_scheduler_tests::test_scheduler_inline_full_refresh_insert_error_rolls_back_partial_refresh",
+      "classname": "pg_trickle::e2e_scheduler_tests",
+      "name": "test_scheduler_inline_full_refresh_insert_error_rolls_back_partial_refresh",
+      "status": "passed",
+      "time": 5.096,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_scheduler_tests::test_scheduler_inline_full_refresh_lock_timeout_does_not_crash_server",
+      "classname": "pg_trickle::e2e_scheduler_tests",
+      "name": "test_scheduler_inline_full_refresh_lock_timeout_does_not_crash_server",
+      "status": "passed",
+      "time": 5.503,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_scheduler_tests::test_scheduler_legacy_cte_fusion_setting_preserves_cdc",
+      "classname": "pg_trickle::e2e_scheduler_tests",
+      "name": "test_scheduler_legacy_cte_fusion_setting_preserves_cdc",
+      "status": "passed",
+      "time": 8.12,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_scheduler_tests::test_scheduler_missing_frontier_baseline_does_not_replay_upstream_changes",
+      "classname": "pg_trickle::e2e_scheduler_tests",
+      "name": "test_scheduler_missing_frontier_baseline_does_not_replay_upstream_changes",
+      "status": "passed",
+      "time": 4.899,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_scheduler_tests::test_scheduler_nonfanout_snapshot_poll_failure_isolated",
+      "classname": "pg_trickle::e2e_scheduler_tests",
+      "name": "test_scheduler_nonfanout_snapshot_poll_failure_isolated",
+      "status": "passed",
+      "time": 6.481,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_scheduler_tests::test_scheduler_paused_atomic_member_stays_stale_until_resume",
+      "classname": "pg_trickle::e2e_scheduler_tests",
+      "name": "test_scheduler_paused_atomic_member_stays_stale_until_resume",
+      "status": "passed",
+      "time": 10.685,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_scheduler_tests::test_scheduler_prunes_expired_jobs_during_runtime",
+      "classname": "pg_trickle::e2e_scheduler_tests",
+      "name": "test_scheduler_prunes_expired_jobs_during_runtime",
+      "status": "passed",
+      "time": 3.484,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_scheduler_tests::test_scheduler_records_and_cleans_up_effective_full_fallback",
+      "classname": "pg_trickle::e2e_scheduler_tests",
+      "name": "test_scheduler_records_and_cleans_up_effective_full_fallback",
+      "status": "passed",
+      "time": 5.742,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_scheduler_tests::test_scheduler_reinitialize_after_blocked_writer_does_not_replay",
+      "classname": "pg_trickle::e2e_scheduler_tests",
+      "name": "test_scheduler_reinitialize_after_blocked_writer_does_not_replay",
+      "status": "passed",
+      "time": 4.089,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_scheduler_tests::test_scheduler_reinitialize_baseline_does_not_replay_upstream_changes",
+      "classname": "pg_trickle::e2e_scheduler_tests",
+      "name": "test_scheduler_reinitialize_baseline_does_not_replay_upstream_changes",
+      "status": "passed",
+      "time": 4.761,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_scheduler_tests::test_scheduler_reinitialize_partitioned_multistatement_writer_exact",
+      "classname": "pg_trickle::e2e_scheduler_tests",
+      "name": "test_scheduler_reinitialize_partitioned_multistatement_writer_exact",
+      "status": "passed",
+      "time": 4.015,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_scheduler_tests::test_scheduler_reinitializes_non_superuser_view_without_crash_loop",
+      "classname": "pg_trickle::e2e_scheduler_tests",
+      "name": "test_scheduler_reinitializes_non_superuser_view_without_crash_loop",
+      "status": "passed",
+      "time": 3.928,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_scheduler_tests::test_scheduler_reinitializes_on_inner_nested_view_replace",
+      "classname": "pg_trickle::e2e_scheduler_tests",
+      "name": "test_scheduler_reinitializes_on_inner_nested_view_replace",
+      "status": "passed",
+      "time": 4.857,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_scheduler_tests::test_scheduler_retries_full_when_upstream_is_locked",
+      "classname": "pg_trickle::e2e_scheduler_tests",
+      "name": "test_scheduler_retries_full_when_upstream_is_locked",
+      "status": "passed",
+      "time": 4.955,
+      "attempts": [
+        "passed"
+      ]
+    },
+    {
+      "id": "e2e_scheduler_tests::test_scheduler_unchanged_upstream_baseline_preserves_counts",
+      "classname": "pg_trickle::e2e_scheduler_tests",
+      "name": "test_scheduler_unchanged_upstream_baseline_preserves_counts",
+      "status": "passed",
+      "time": 5.046,
+      "attempts": [
+        "passed"
+      ]
+    }
+  ],
+  "started_at": "2027-01-02T12:49:21.469195+00:00",
+  "completed_at": "2027-01-02T12:53:50.618272+00:00"
+}

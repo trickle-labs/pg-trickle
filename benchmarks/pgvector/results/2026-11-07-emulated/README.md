@@ -20,9 +20,9 @@ filtering after ANN candidate selection can return fewer than ten neighbors.
 
 | Dimensions | HNSW mean recall@10 | IVFFlat mean recall@10 | HNSW p50 / p95 ms | IVFFlat p50 / p95 ms |
 | --- | ---: | ---: | ---: | ---: |
-| [384](384.json) | 0.505 | 0.205 | 3.71 / 13.41 | 3.50 / 14.28 |
-| [768](768.json) | 0.455 | 0.190 | 3.07 / 13.86 | 2.78 / 7.62 |
-| [1536](1536.json) | 0.430 | 0.225 | 6.33 / 12.61 | 6.68 / 16.58 |
+| [384](../../../EVIDENCE_ARCHIVE.md) | 0.505 | 0.205 | 3.71 / 13.41 | 3.50 / 14.28 |
+| [768](../../../EVIDENCE_ARCHIVE.md) | 0.455 | 0.190 | 3.07 / 13.86 | 2.78 / 7.62 |
+| [1536](../../../EVIDENCE_ARCHIVE.md) | 0.430 | 0.225 | 6.33 / 12.61 | 6.68 / 16.58 |
 
 Each JSON file also contains per-sample recall and latency, p99, index and
 corpus sizes, the actual retrieval plan, refresh latency and cluster-wide WAL,

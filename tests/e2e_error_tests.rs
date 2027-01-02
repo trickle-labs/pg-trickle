@@ -9,6 +9,59 @@ mod e2e;
 
 use e2e::E2eDb;
 
+#[tokio::test]
+async fn test_native_constraint_details_survive_loaded_extension() {
+    let db = E2eDb::new().await.with_extension().await;
+    #[cfg(feature = "light-e2e")]
+    assert_eq!(
+        db.query_scalar::<i32>("SELECT current_setting('server_version_num')::int")
+            .await,
+        180006
+    );
+    db.execute("CREATE TABLE issue1761_light (id int PRIMARY KEY)")
+        .await;
+    db.execute("INSERT INTO issue1761_light VALUES (1)").await;
+    db.execute(
+        "CREATE FUNCTION issue1761_light_diagnostics() RETURNS text[] LANGUAGE plpgsql AS $$ \
+         DECLARE code text; schema_name text; table_name text; constraint_name text; \
+         BEGIN INSERT INTO issue1761_light VALUES (1); \
+         EXCEPTION WHEN OTHERS THEN GET STACKED DIAGNOSTICS code = RETURNED_SQLSTATE, \
+           schema_name = SCHEMA_NAME, table_name = TABLE_NAME, constraint_name = CONSTRAINT_NAME; \
+         RETURN ARRAY[code, schema_name, table_name, constraint_name]; END $$",
+    )
+    .await;
+    for tracked in [false, true] {
+        if tracked {
+            db.create_st(
+                "issue1761_light_st",
+                "SELECT id FROM issue1761_light",
+                "1h",
+                "DIFFERENTIAL",
+            )
+            .await;
+        }
+        let error = sqlx::query("INSERT INTO issue1761_light VALUES (1)")
+            .execute(&db.pool)
+            .await
+            .unwrap_err();
+        let error = error
+            .as_database_error()
+            .unwrap()
+            .downcast_ref::<sqlx::postgres::PgDatabaseError>();
+        assert_eq!(error.code(), "23505");
+        assert_eq!(error.schema(), Some("public"));
+        assert_eq!(error.table(), Some("issue1761_light"));
+        assert_eq!(error.constraint(), Some("issue1761_light_pkey"));
+        let diagnostics: Vec<String> = db
+            .query_scalar("SELECT issue1761_light_diagnostics()")
+            .await;
+        assert_eq!(
+            diagnostics,
+            ["23505", "public", "issue1761_light", "issue1761_light_pkey"]
+        );
+    }
+}
+
 // ── Invalid SQL ────────────────────────────────────────────────────────
 
 #[tokio::test]

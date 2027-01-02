@@ -1,9 +1,9 @@
 # Batched workload smoke test
 
 The initial end-to-end test failed because its exact comparison included the
-stream table's internal columns; see [initial-failure.log](initial-failure.log).
+stream table's internal columns; see [initial-failure.log](../../../EVIDENCE_ARCHIVE.md).
 The comparison and documented example were corrected to select the public
-corpus columns. The [retry](retry-smoke.log) passed three update cycles on a
+corpus columns. The [retry](../../../EVIDENCE_ARCHIVE.md) passed three update cycles on a
 four-row corpus using PostgreSQL 18.6, pgvector 0.8.7 and the ARM64 development
 image `sha256:bc4a6094c8c84a38acb7c56ef4663be620067cedccd4f6fc5bbf67efbcb6ff8c`.
 The test checks rotation, successful generation, exact corpora, retrieval,
@@ -37,8 +37,8 @@ general ranking or SLA.
 The normal planner did not choose an ANN index in any of the recorded vector
 queries. The seed produces repeated vectors and the exact top-10 boundary had
 three tied rows, so the reported recall of 1.0 does not establish ANN quality.
-See the [compressed JSON](10k-384.json.gz) for samples, timings, WAL movement,
-sizes and plans, and the [log](10k-384.log) for fallback and refresh messages.
+See the [compressed JSON](../../../EVIDENCE_ARCHIVE.md) for samples, timings, WAL movement,
+sizes and plans, and the [log](../../../EVIDENCE_ARCHIVE.md) for fallback and refresh messages.
 This single update-only scenario has no concurrent writers, delay distribution,
 or CPU measurements and uses administrative current views. It is not final
 candidate qualification.
@@ -46,11 +46,11 @@ candidate qualification.
 After that rehearsal, the seed was changed to use a deterministic per-dimension
 hash instead of the repeated-vector formula, and refresh reason and merge
 strategy were added to subsequent reports. The four-row smoke test passed
-with pgvector [0.8.1](hash-smoke-081.log) and [0.8.7](hash-smoke-087.log).
+with pgvector [0.8.1](../../../EVIDENCE_ARCHIVE.md) and [0.8.7](../../../EVIDENCE_ARCHIVE.md).
 The 10,000-row results above use the earlier seed and report format.
 
 The later mixed-churn mode passed its two-cycle, eight-row guarded-availability
-test on pgvector [0.8.1](mixed-smoke-081.log) and [0.8.7](mixed-smoke-087.log).
+test on pgvector [0.8.1](../../../EVIDENCE_ARCHIVE.md) and [0.8.7](../../../EVIDENCE_ARCHIVE.md).
 Each four-slot batch covers an update, visibility change, deletion and
 insertion. The test checks that the affected rows are withheld before the
 new embeddings and refresh, and that each maintained corpus matches its
@@ -80,8 +80,8 @@ setup took 104.674 s. These times include `psql` startup and are not a general
 ranking or SLA. The normal planner did not choose an ANN index for any of the
 three corpora; the forced plan used the differential ANN index but did not
 choose the application or full index. Recall of 1.0 therefore does not measure
-normal-path ANN quality. The [compressed report](mixed-10k-384.json.gz) has the
+normal-path ANN quality. The [compressed report](../../../EVIDENCE_ARCHIVE.md) has the
 samples, plans, WAL movement and guarded availability counts; the
-[log](mixed-10k-384.log) retains refresh messages. This remains a single
+[log](../../../EVIDENCE_ARCHIVE.md) retains refresh messages. This remains a single
 serial scenario on an earlier artifact, without concurrent writers or final
 package attestation.

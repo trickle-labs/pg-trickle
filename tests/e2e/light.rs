@@ -39,7 +39,7 @@ use std::sync::{
 };
 use testcontainers::{
     ContainerAsync, GenericImage, ImageExt,
-    core::{ExecCommand, IntoContainerPort, Mount, WaitFor},
+    core::{ExecCommand, IntoContainerPort, Mount},
     runners::AsyncRunner,
 };
 
@@ -206,11 +206,7 @@ async fn create_extension_template(admin_connection_string: &str, port: u16) -> 
     // CREATE EXTENSION also creates cluster-wide predefined roles.  The
     // light-E2E shards share one PostgreSQL instance, so serialize template
     // installation across test-binary processes.
-    let lock_pool = PgPoolOptions::new()
-        .max_connections(1)
-        .connect(admin_connection_string)
-        .await
-        .unwrap_or_else(|e| panic!("Failed to connect for template lock: {e}"));
+    let lock_pool = E2eDb::connect_with_retry(admin_connection_string, 15).await;
     let mut template_lock = lock_pool
         .acquire()
         .await
@@ -230,11 +226,8 @@ async fn create_extension_template(admin_connection_string: &str, port: u16) -> 
 
     create_database(admin_connection_string, template_name).await;
 
-    let template_pool = PgPoolOptions::new()
-        .max_connections(1)
-        .connect(&connection_string(port, template_name))
-        .await
-        .unwrap_or_else(|e| panic!("Failed to connect to template DB for extension init: {e}"));
+    let template_pool =
+        E2eDb::connect_with_retry(&connection_string(port, template_name), 15).await;
 
     sqlx::query("CREATE EXTENSION pg_trickle CASCADE")
         .execute(&template_pool)
@@ -287,9 +280,7 @@ async fn shared_container() -> &'static SharedContainer {
 
             let mut image = GenericImage::new("postgres", "18.6")
                 .with_exposed_port(5432_u16.tcp())
-                .with_wait_for(WaitFor::message_on_stderr(
-                    "database system is ready to accept connections",
-                ))
+                .with_wait_for(super::postgres_ready_wait())
                 .with_env_var("POSTGRES_PASSWORD", "postgres")
                 .with_env_var("POSTGRES_DB", "postgres")
                 .with_cmd(["postgres", "-c", "track_commit_timestamp=on"])
@@ -302,10 +293,13 @@ async fn shared_container() -> &'static SharedContainer {
                 image = image.with_label("com.pgtrickle.run-id", run_id);
             }
 
-            let container = image.start().await.expect(
-                "Failed to start shared light-e2e container.\n\
-                     Ensure Docker is running and postgres:18.6 is available.",
-            );
+            let container = image.start().await.unwrap_or_else(|error| {
+                let detail = format!("{error:?}");
+                panic!(
+                    "{}",
+                    super::container_start_error("shared light-e2e", &detail)
+                )
+            });
 
             container
                 .exec(ExecCommand::new(vec![
@@ -323,6 +317,7 @@ async fn shared_container() -> &'static SharedContainer {
                 .get_host_port_ipv4(5432)
                 .await
                 .expect("Failed to get mapped port");
+            super::wait_for_postgres_host_port(port).await;
             let admin_connection_string = connection_string(port, "postgres");
 
             // Pre-seed a template database with the extension installed once.
@@ -352,6 +347,7 @@ pub struct E2eDb {
     admin_connection_string: String,
     db_name: String,
     container_id: String,
+    pool_preloads_extension: bool,
     _container: ContainerLease,
 }
 
@@ -403,6 +399,7 @@ impl E2eDb {
             admin_connection_string: shared.admin_connection_string.clone(),
             db_name: db_name.clone(),
             container_id: shared.container_id.clone(),
+            pool_preloads_extension: true,
             _container: ContainerLease::Shared { _shared: shared },
         }
     }
@@ -433,7 +430,7 @@ impl E2eDb {
         let db_name = shared_db_name("pgt_upgrade_light_e2e");
         create_database(&shared.admin_connection_string, &db_name).await;
         let connection_string = connection_string(shared.port, &db_name);
-        let pool = Self::connect_with_retry(&connection_string, 15).await;
+        let pool = Self::connect_with_retry_with_preload(&connection_string, 15, false).await;
 
         E2eDb {
             pool,
@@ -441,6 +438,7 @@ impl E2eDb {
             admin_connection_string: shared.admin_connection_string.clone(),
             db_name: db_name.clone(),
             container_id: shared.container_id.clone(),
+            pool_preloads_extension: false,
             _container: ContainerLease::Shared { _shared: shared },
         }
     }
@@ -472,10 +470,34 @@ impl E2eDb {
         &self.connection_string
     }
 
-    /// Retry connection with backoff.
+    /// Retry connection with backoff, preloading `pg_trickle.so` on every
+    /// newly opened pooled connection so `light-e2e` matches `shared_preload_libraries`.
     pub(super) async fn connect_with_retry(url: &str, max_attempts: u32) -> PgPool {
+        Self::connect_with_retry_with_preload(url, max_attempts, true).await
+    }
+
+    async fn connect_with_retry_with_preload(
+        url: &str,
+        max_attempts: u32,
+        preload_extension: bool,
+    ) -> PgPool {
         for attempt in 1..=max_attempts {
-            match PgPool::connect(url).await {
+            let mut opts = PgPoolOptions::new();
+            if preload_extension {
+                opts = opts.after_connect(|conn, _| {
+                    Box::pin(async move {
+                        // In light-e2e there is no shared_preload_libraries, so each new
+                        // pooled backend loads pg_trickle.so lazily on its first C-function
+                        // call. Preload outside any transaction so pooled connections do not
+                        // load pg_trickle.so mid-transaction after acquiring an XID.
+                        let _ = sqlx::query("SELECT pgtrickle.version()")
+                            .execute(&mut *conn)
+                            .await;
+                        Ok(())
+                    })
+                });
+            }
+            match opts.connect(url).await {
                 Ok(pool) => match sqlx::query("SELECT 1").execute(&pool).await {
                     Ok(_) => return pool,
                     Err(e) if attempt < max_attempts => {
@@ -510,11 +532,16 @@ impl E2eDb {
     }
 
     /// Install the extension (`CREATE EXTENSION pg_trickle`).
-    pub async fn with_extension(self) -> Self {
+    pub async fn with_extension(mut self) -> Self {
         sqlx::query("CREATE EXTENSION IF NOT EXISTS pg_trickle CASCADE")
             .execute(&self.pool)
             .await
             .expect("Failed to CREATE EXTENSION pg_trickle");
+        if !self.pool_preloads_extension {
+            self.pool.close().await;
+            self.pool = Self::connect_with_retry(&self.connection_string, 15).await;
+            self.pool_preloads_extension = true;
+        }
         self
     }
 

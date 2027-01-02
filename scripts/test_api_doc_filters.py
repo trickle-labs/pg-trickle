@@ -5,6 +5,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
+import check_pg_extern_docs
 import gen_catalogs
 import gen_sql_reference
 
@@ -19,14 +20,27 @@ PHASE0_TEST_FUNCTIONS = {
 
 
 class ApiDocFilterTests(unittest.TestCase):
-    def test_catalog_covers_api_omitted_from_versioned_reference(self) -> None:
+    def test_worker_error_probes_are_not_public_api(self) -> None:
+        names = {
+            "e2e_rethrow_handled_error",
+            "e2e_run_sql_off_thread",
+            "e2e_worker_error_recovery",
+        }
+        source = gen_catalogs.extract_sql_functions(gen_catalogs.SRC_DIR)
+        self.assertTrue(names.isdisjoint({f["fn_name"] for f in source}))
+        self.assertTrue(names <= gen_sql_reference.KNOWN_INTERNAL)
+
+    def test_deferred_preflight_is_not_in_the_public_catalog(self) -> None:
         function = "would_replace_stream_table_storage"
 
+        exported = dict(check_pg_extern_docs.extract_pg_extern_names(gen_catalogs.SRC_DIR))
+        self.assertNotIn(function, exported)
+        self.assertIn("create_or_replace_stream_table", exported)
         self.assertNotIn(
             function,
             gen_sql_reference.discover_doc_names(gen_sql_reference.SQL_REF),
         )
-        self.assertIn(
+        self.assertNotIn(
             function,
             gen_sql_reference.discover_catalog_names(
                 gen_sql_reference.SQL_API_CATALOG

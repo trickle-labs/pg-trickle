@@ -165,14 +165,14 @@ fn active_search_path_or_pinned() -> String {
 pub(super) fn install_dml_guard_trigger(
     schema: &str,
     table_name: &str,
+    relid: pg_sys::Oid,
 ) -> Result<(), PgTrickleError> {
     let qualified = format!(
         "{}.{}",
         quote_identifier(schema),
         quote_identifier(table_name),
     );
-    let digest = crate::integration_contract::sha256_hex(table_name.as_bytes());
-    let guard_name = format!("_pgt_guard_{}", &digest[..32]);
+    let guard_name = format!("_pgt_guard_{}", relid.to_u32());
     let trigger_func_name = format!(
         "{}.{}",
         quote_identifier(schema),
@@ -186,15 +186,8 @@ pub(super) fn install_dml_guard_trigger(
     // operation. We must return OLD for DELETE and NEW for INSERT/UPDATE
     // to allow the managed refresh executor to proceed.
     let create_func_sql = format!(
-        "CREATE OR REPLACE FUNCTION {}() RETURNS trigger \
-         LANGUAGE plpgsql AS $$ \
-         BEGIN \
-           IF current_setting('pg_trickle.internal_refresh', true) IS DISTINCT FROM 'true' THEN \
-             RAISE EXCEPTION 'Direct DML on stream table % is not allowed. \
-             Stream tables are maintained automatically by pg_trickle.', TG_TABLE_NAME; \
-           END IF; \
-           IF TG_OP = 'DELETE' THEN RETURN OLD; ELSE RETURN NEW; END IF; \
-         END; $$",
+        "CREATE FUNCTION {}() RETURNS trigger \
+         LANGUAGE plpgsql AS $guard${DML_GUARD_BODY}$guard$",
         trigger_func_name,
     );
     Spi::run(&create_func_sql).map_err(|e| {
@@ -223,124 +216,171 @@ pub(super) fn install_dml_guard_trigger(
         PgTrickleError::SpiError(format!("Failed to create TRUNCATE guard trigger: {}", e))
     })?;
 
+    let guard = guard_binding(relid, false)?
+        .filter(|g| g.name == guard_name)
+        .ok_or_else(|| {
+            PgTrickleError::InternalError("cannot bind newly created DML guard".into())
+        })?;
+    mark_guard(&guard)
+}
+
+#[derive(PartialEq)]
+pub(crate) struct GuardBinding {
+    oid: pg_sys::Oid,
+    name: String,
+    marker: String,
+}
+
+// Bind the function tuple as well as the two attachments. CREATE OR
+// REPLACE keeps the OID and comment, but changes the tuple generation.
+fn guard_binding(
+    relid: pg_sys::Oid,
+    registered: bool,
+) -> Result<Option<GuardBinding>, PgTrickleError> {
+    Spi::connect_mut(|client|{
+        let rows=client.update(
+        "SELECT p.oid,p.proname::text,m.marker
+           FROM pg_catalog.pg_class c
+           JOIN pg_catalog.pg_trigger d ON d.tgrelid=c.oid AND d.tgname='pgt_dml_guard'
+           JOIN pg_catalog.pg_trigger t ON t.tgrelid=c.oid AND t.tgname='pgt_truncate_guard'
+           JOIN pg_catalog.pg_proc p ON p.oid=d.tgfoid AND p.oid=t.tgfoid
+             AND p.pronamespace=c.relnamespace
+           CROSS JOIN LATERAL (SELECT pg_catalog.format(
+             'pg_trickle guard v1 %s/%s/%s/%s/%s/%s/%s/%s',
+             c.oid,c.reltype,d.oid,t.oid,p.oid,p.proowner,p.xmin,p.ctid) AS marker) m
+          WHERE c.oid=$1 AND p.proname::text=('_pgt_guard_'||c.oid::text) AND p.prosrc=$3 AND p.pronargs=0 AND p.prorettype='pg_catalog.trigger'::regtype
+            AND d.tgtype=31 AND t.tgtype=34 AND d.tgqual IS NULL AND t.tgqual IS NULL
+            AND NOT d.tgisinternal AND NOT t.tgisinternal
+            AND pg_catalog.pg_has_role(p.proowner,'USAGE')
+            AND (NOT $2 OR (pg_catalog.current_setting('transaction_isolation') IN ('read committed','read uncommitted')
+                AND pg_catalog.obj_description(p.oid,'pg_proc')=m.marker))",
+        None,&[relid.into(),registered.into(),DML_GUARD_BODY.into()]
+        )?;
+        if rows.is_empty(){return Ok(None);}
+        let (oid,name,marker)=rows.first().get_three::<pg_sys::Oid,String,String>()?;
+        Ok(match (oid, name, marker) {
+            (Some(oid), Some(name), Some(marker)) => Some(GuardBinding { oid, name, marker }),
+            _ => None,
+        })
+    }).map_err(|e:pgrx::spi::Error|PgTrickleError::SpiError(e.to_string()))
+}
+
+fn mark_guard(guard: &GuardBinding) -> Result<(), PgTrickleError> {
+    let marker = std::ffi::CString::new(guard.marker.as_str())
+        .map_err(|e| PgTrickleError::InternalError(e.to_string()))?;
+    // SAFETY: The function was just created or transferred under lock.
+    unsafe {
+        pg_sys::CreateComments(guard.oid, pg_sys::ProcedureRelationId, 0, marker.as_ptr());
+        pg_sys::CommandCounterIncrement();
+    }
     Ok(())
 }
 
-/// Find pg_trickle's guard functions attached to a storage relation.
-///
-/// Guard functions are named from the relation name at creation time, which
-/// can differ from its current name after a protected shadow-table swap.
+/// Capture under lock before dropping storage. Legacy and altered functions
+/// stay in place. Never infer ownership from a name or absence of users.
 pub(crate) fn dml_guard_function_identities(
     relid: pg_sys::Oid,
-) -> Result<Vec<String>, PgTrickleError> {
-    Spi::connect(|client| {
-        let rows = client.select(
-            "SELECT DISTINCT pn.nspname::text, p.proname::text
-               FROM pg_catalog.pg_trigger t
-               JOIN pg_catalog.pg_class r ON r.oid = t.tgrelid
-               JOIN pg_catalog.pg_namespace rn ON rn.oid = r.relnamespace
-               JOIN pg_catalog.pg_proc p ON p.oid = t.tgfoid
-               JOIN pg_catalog.pg_namespace pn ON pn.oid = p.pronamespace
-              WHERE t.tgrelid = $1
-                AND t.tgname::text IN ('pgt_dml_guard', 'pgt_truncate_guard')
-                AND pn.oid = rn.oid
-                AND pg_catalog.starts_with(p.proname::text, '_pgt_guard_')
-              ORDER BY pn.nspname::text, p.proname::text",
+) -> Result<Option<GuardBinding>, PgTrickleError> {
+    // SAFETY: Retain a DDL lock on this exact relation until transaction end.
+    // Wait normally (respecting lock_timeout and autovacuum yield) rather than
+    // failing with an internal error on transient SHARE UPDATE EXCLUSIVE holds;
+    // shadow_lifecycle callers already acquire AccessExclusiveLock conditionally.
+    unsafe {
+        pg_sys::LockRelationOid(relid, pg_sys::ShareUpdateExclusiveLock as i32);
+    }
+    let Some(guard) = guard_binding(relid, true)? else {
+        pgrx::warning!(
+            "no verified guard for storage {:?}, preserving any functions",
+            relid
+        );
+        return Ok(None);
+    };
+    // SAFETY: Serialize DROP/ALTER by OID, then pin the catalog tuple too
+    // because CREATE OR REPLACE can update it without an object lock.
+    if !unsafe {
+        pg_sys::ConditionalLockDatabaseObject(
+            pg_sys::ProcedureRelationId,
+            guard.oid,
+            0,
+            pg_sys::AccessExclusiveLock as i32,
+        )
+    } {
+        pgrx::warning!("guard {:?} is busy, preserving it", guard.oid);
+        return Ok(None);
+    }
+    Spi::connect_mut(|c| {
+        c.update(
+            "SELECT oid FROM pg_catalog.pg_proc WHERE oid=$1 FOR UPDATE NOWAIT",
             None,
-            &[relid.into()],
-        )?;
-        let mut identities = Vec::new();
-        for row in rows {
-            let schema = row.get::<String>(1)?.unwrap_or_default();
-            let name = row.get::<String>(2)?.unwrap_or_default();
-            identities.push(format!(
-                "{}.{}()",
-                quote_identifier(&schema),
-                quote_identifier(&name)
-            ));
-        }
-        Ok(identities)
+            &[guard.oid.into()],
+        )
+        .map(|_| ())
     })
-    .map_err(|e: pgrx::spi::Error| PgTrickleError::SpiError(e.to_string()))
+    .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
+    if guard_binding(relid, true)?.as_ref() != Some(&guard) {
+        pgrx::warning!("guard changed on storage {:?}, preserving it", relid);
+        return Ok(None);
+    }
+    Ok(Some(guard))
 }
 
-/// Drop guard functions after their storage relation has removed its triggers.
-pub(crate) fn cleanup_dml_guard_functions(
+pub(crate) fn transfer_guard_owner(
+    relid: pg_sys::Oid,
     schema: &str,
-    identities: &[String],
+    owner: &str,
 ) -> Result<(), PgTrickleError> {
-    for identity in identities {
-        let unused = Spi::get_one_with_args::<bool>(
-            "SELECT pg_catalog.to_regprocedure($1) IS NULL OR (
-                     NOT EXISTS (
-                         SELECT 1 FROM pg_catalog.pg_trigger t
-                          WHERE t.tgfoid = pg_catalog.to_regprocedure($1)::oid
-                     )
-                 AND NOT EXISTS (
-                         SELECT 1 FROM pg_catalog.pg_depend d
-                          WHERE d.refclassid = 'pg_catalog.pg_proc'::pg_catalog.regclass
-                            AND d.refobjid = pg_catalog.to_regprocedure($1)::oid
-                            AND d.deptype <> 'i'
-                     )
-                 )",
-            &[identity.as_str().into()],
-        )
-        .map_err(|e| PgTrickleError::SpiError(e.to_string()))?
-        .unwrap_or(false);
-        if !unused {
-            continue;
-        }
-        // nosemgrep: rust.spi.run.dynamic-format — identity was built from catalog names quoted by quote_identifier.
-        Spi::run(&format!("DROP FUNCTION IF EXISTS {identity}")).map_err(|e| {
-            PgTrickleError::SpiError(format!("Failed to drop DML guard function {identity}: {e}"))
-        })?;
-    }
+    let err = || PgTrickleError::InternalError(format!("cannot verify guard for {relid:?}"));
+    let old = dml_guard_function_identities(relid)?.ok_or_else(err)?;
+    let name = quote_identifier(&old.name);
+    // nosemgrep: rust.spi.run.dynamic-format — schema and role quoted by caller, function from locked catalog.
+    Spi::run(&format!(
+        "ALTER FUNCTION {schema}.{name}() OWNER TO {owner}"
+    ))
+    .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
+    let new = guard_binding(relid, false)?
+        .filter(|g| g.oid == old.oid)
+        .ok_or_else(err)?;
+    mark_guard(&new)
+}
 
-    // Remove guard functions orphaned by older pg_trickle versions. Restrict
-    // this cleanup to unreferenced functions with the reserved guard prefix.
-    let orphaned = Spi::connect(|client| {
-        let rows = client.select(
-            "SELECT p.proname::text
-               FROM pg_catalog.pg_proc p
-               JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
-              WHERE n.nspname = $1
-                AND p.pronargs = 0
-                AND p.prokind = 'f'
-                AND p.proowner = (
-                    SELECT e.extowner FROM pg_catalog.pg_extension e
-                     WHERE e.extname = 'pg_trickle'
-                )
-                AND pg_catalog.starts_with(p.proname::text, '_pgt_guard_')
-                AND NOT EXISTS (
-                    SELECT 1 FROM pg_catalog.pg_trigger t WHERE t.tgfoid = p.oid
-                )
-                AND NOT EXISTS (
-                    SELECT 1 FROM pg_catalog.pg_depend d
-                     WHERE d.refclassid = 'pg_catalog.pg_proc'::pg_catalog.regclass
-                       AND d.refobjid = p.oid AND d.deptype <> 'i'
-                )
-              ORDER BY p.proname::text",
-            None,
-            &[schema.into()],
-        )?;
-        let mut names = Vec::new();
-        for row in rows {
-            names.push(row.get::<String>(1)?.unwrap_or_default());
-        }
-        Ok(names)
-    })
-    .map_err(|e: pgrx::spi::Error| PgTrickleError::SpiError(e.to_string()))?;
-    for name in orphaned {
-        let identity = format!("{}.{}()", quote_identifier(schema), quote_identifier(&name));
-        // nosemgrep: rust.spi.run.dynamic-format — identity is built from the target schema and catalog function names quoted by quote_identifier.
-        Spi::run(&format!("DROP FUNCTION IF EXISTS {identity}")).map_err(|e| {
-            PgTrickleError::SpiError(format!(
-                "Failed to drop orphaned DML guard function {identity}: {e}"
-            ))
-        })?;
+pub(crate) fn cleanup_dml_guard_functions(
+    guard: Option<GuardBinding>,
+) -> Result<(), PgTrickleError> {
+    let Some(guard) = guard else { return Ok(()) };
+    // Recheck even under lock. Event triggers can change the object in this transaction.
+    if Spi::get_one_with_args::<bool>(
+        "SELECT EXISTS(SELECT FROM pg_catalog.pg_proc p
+          WHERE p.oid=$1 AND pg_catalog.obj_description(p.oid,'pg_proc')=$2
+            AND $2 LIKE pg_catalog.format('%%/%s/%s/%s/%s',p.oid,p.proowner,p.xmin,p.ctid)
+            AND NOT EXISTS(SELECT FROM pg_catalog.pg_trigger WHERE tgfoid=p.oid)
+            AND NOT EXISTS(SELECT FROM pg_catalog.pg_depend WHERE refclassid='pg_catalog.pg_proc'::regclass AND refobjid=p.oid)
+            AND NOT EXISTS(SELECT FROM pg_catalog.pg_depend WHERE classid='pg_catalog.pg_proc'::regclass AND objid=p.oid AND deptype IN ('e','i')))",
+        &[guard.oid.into(),guard.marker.as_str().into()]
+    ).map_err(|e|PgTrickleError::SpiError(e.to_string()))? !=Some(true) {
+        pgrx::warning!("cannot retire changed or referenced guard {:?}",guard.oid);
+        return Ok(());
+    }
+    let address = pg_sys::ObjectAddress {
+        classId: pg_sys::ProcedureRelationId,
+        objectId: guard.oid,
+        objectSubId: 0,
+    };
+    // SAFETY: This exact generation remains locked, authorized and unused.
+    unsafe {
+        pg_sys::performDeletion(&address, pg_sys::DropBehavior::DROP_RESTRICT, 0);
+        pg_sys::CommandCounterIncrement();
     }
     Ok(())
 }
+
+const DML_GUARD_BODY: &str = " \
+         BEGIN \
+           IF current_setting('pg_trickle.internal_refresh', true) IS DISTINCT FROM 'true' THEN \
+             RAISE EXCEPTION 'Direct DML on stream table % is not allowed. \
+             Stream tables are maintained automatically by pg_trickle.', TG_TABLE_NAME; \
+           END IF; \
+           IF TG_OP = 'DELETE' THEN RETURN OLD; ELSE RETURN NEW; END IF; \
+         END; ";
 
 /// Set up CDC tracking for a base table source.
 ///
@@ -1198,16 +1238,22 @@ pub struct ColumnDef {
     pub typmod: i32,
 }
 
-/// Return whether a complete typed identity is safe as a direct B-tree key.
-/// Unknown, typmod-dependent, and unbounded fields deliberately choose the
-/// probe index; false is the safe answer because PostgreSQL's index tuple
-/// limit is fixed by BLCKSZ.
-pub(crate) fn row_identity_is_bounded(columns: &[ColumnDef]) -> bool {
-    let block_size = Spi::get_one::<i32>("SELECT current_setting('block_size', true)::int")
+pub(crate) const COVERING_INDEX_MAX_COLUMNS: usize = 8;
+
+/// Return the PostgreSQL `block_size` setting in bytes, falling back to 8192.
+pub(crate) fn current_block_size() -> usize {
+    Spi::get_one::<i32>("SELECT current_setting('block_size', true)::int")
         .ok()
         .flatten()
         .filter(|size| *size > 0)
-        .map_or(8192usize, |size| size as usize);
+        .map_or(8192usize, |size| size as usize)
+}
+
+/// Pure boundedness check parameterized by PostgreSQL `block_size`.
+pub(crate) fn row_identity_is_bounded_for_block_size(
+    columns: &[ColumnDef],
+    block_size: usize,
+) -> bool {
     // BTMaxItemSize is roughly one third of a page. Leave a conservative
     // margin for page and index-tuple headers; unknown page sizes are never
     // allowed to make a direct identity index look safe.
@@ -1224,6 +1270,127 @@ pub(crate) fn row_identity_is_bounded(columns: &[ColumnDef]) -> bool {
         Some(size.saturating_add(width.saturating_add(12)))
     });
     payload.is_some_and(|size| size <= btree_item_limit)
+}
+
+/// Return whether a complete typed identity is safe as a direct B-tree key.
+/// Unknown, typmod-dependent, and unbounded fields deliberately choose the
+/// probe index; false is the safe answer because PostgreSQL's index tuple
+/// limit is fixed by BLCKSZ.
+pub(crate) fn row_identity_is_bounded(columns: &[ColumnDef]) -> bool {
+    row_identity_is_bounded_for_block_size(columns, current_block_size())
+}
+
+/// Tri-state safety classification for an existing covering `__pgt_row_id` index.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CoveringIndexSafety {
+    Safe,
+    Unsafe,
+    NeedsIdentityColumns,
+}
+
+/// Classify whether a covering row-identity index is safe using the same
+/// conservative column-count and B-tree payload limits as fresh creation.
+pub(crate) fn classify_covering_index_safety(
+    output_columns: &[ColumnDef],
+    included_columns: &[ColumnDef],
+    block_size: usize,
+) -> CoveringIndexSafety {
+    if included_columns.is_empty()
+        || included_columns.len() > COVERING_INDEX_MAX_COLUMNS
+        || output_columns.len() > COVERING_INDEX_MAX_COLUMNS
+        || !row_identity_is_bounded_for_block_size(included_columns, block_size)
+    {
+        return CoveringIndexSafety::Unsafe;
+    }
+
+    let conservative = [output_columns, included_columns].concat();
+    if row_identity_is_bounded_for_block_size(&conservative, block_size) {
+        CoveringIndexSafety::Safe
+    } else {
+        CoveringIndexSafety::NeedsIdentityColumns
+    }
+}
+
+/// Evaluate covering-index safety once the exact identity columns are known.
+pub(crate) fn covering_index_is_safe_with_block_size(
+    output_columns: &[ColumnDef],
+    included_columns: &[ColumnDef],
+    identity_columns: &[ColumnDef],
+    block_size: usize,
+) -> bool {
+    !included_columns.is_empty()
+        && included_columns.len() <= COVERING_INDEX_MAX_COLUMNS
+        && output_columns.len() <= COVERING_INDEX_MAX_COLUMNS
+        && row_identity_is_bounded_for_block_size(included_columns, block_size)
+        && row_identity_is_bounded_for_block_size(
+            &[identity_columns, included_columns].concat(),
+            block_size,
+        )
+}
+
+/// Parameters for building the transactional DDL statements that replace an
+/// unsafe extension-managed covering index without altering key expression,
+/// uniqueness, or replica identity.
+#[derive(Debug, Clone)]
+pub(crate) struct ReplacementIndexSpec<'a> {
+    pub table_schema: &'a str,
+    pub table_name: &'a str,
+    pub index_schema: &'a str,
+    pub index_name: &'a str,
+    pub tmp_index_name: &'a str,
+    pub is_unique: bool,
+    pub is_replident: bool,
+    pub is_probe_expr: bool,
+    pub with_clause: Option<&'a str>,
+    pub tablespace: Option<&'a str>,
+}
+
+/// Build the ordered DDL statements to replace an unsafe covering index in-place
+/// within a transaction.
+pub(crate) fn build_replacement_row_id_index_statements(
+    spec: &ReplacementIndexSpec<'_>,
+) -> Vec<String> {
+    let q_table = format!(
+        "{}.{}",
+        quote_identifier(spec.table_schema),
+        quote_identifier(spec.table_name),
+    );
+    let q_idx_schema = quote_identifier(spec.index_schema);
+    let q_old_name = quote_identifier(spec.index_name);
+    let q_tmp_name = quote_identifier(spec.tmp_index_name);
+    let unique_kw = if spec.is_unique { "UNIQUE " } else { "" };
+    let key_expr = if spec.is_probe_expr {
+        "pgtrickle.row_probe_v1(__pgt_row_id)"
+    } else {
+        "__pgt_row_id"
+    };
+    let with_part = spec
+        .with_clause
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| format!(" WITH ({s})"))
+        .unwrap_or_default();
+    let tablespace_part = spec
+        .tablespace
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|ts| format!(" TABLESPACE {}", quote_identifier(ts)))
+        .unwrap_or_default();
+
+    let mut stmts = Vec::with_capacity(4);
+    stmts.push(format!(
+        "CREATE {unique_kw}INDEX {q_tmp_name} ON {q_table} USING btree ({key_expr}){with_part}{tablespace_part}"
+    ));
+    if spec.is_replident {
+        stmts.push(format!(
+            "ALTER TABLE {q_table} REPLICA IDENTITY USING INDEX {q_tmp_name}"
+        ));
+    }
+    stmts.push(format!("DROP INDEX {q_idx_schema}.{q_old_name}"));
+    stmts.push(format!(
+        "ALTER INDEX {q_idx_schema}.{q_tmp_name} RENAME TO {q_old_name}"
+    ));
+    stmts
 }
 
 pub(crate) fn row_identity_columns(
@@ -1256,6 +1423,7 @@ struct VolatilityCollector {
     enum_io_function_oids: Vec<pg_sys::Oid>,
     worst: char,
     reject_sublinks: bool,
+    unsafe_histogram: bool,
 }
 
 #[cfg(not(test))]
@@ -1322,6 +1490,7 @@ fn analyzed_query_volatility(
         enum_io_function_oids: Vec::new(),
         worst: 'i',
         reject_sublinks,
+        unsafe_histogram: false,
     };
 
     // SAFETY: query_node is a valid analyzed Query allocated by PostgreSQL's
@@ -1336,6 +1505,14 @@ fn analyzed_query_volatility(
     }
 
     collect_default_argument_volatility(&mut collector)?;
+    if collector.unsafe_histogram {
+        return Err(PgTrickleError::InvalidArgument(
+            "TimescaleDB histogram can count NULL inputs differently across scan orders. \
+             Use histogram(value, min, max, buckets) FILTER (WHERE value IS NOT NULL) \
+             with a simple numeric column. Windowed histograms are unsupported."
+                .into(),
+        ));
+    }
 
     collector
         .function_oids
@@ -1509,7 +1686,41 @@ unsafe extern "C-unwind" fn collect_volatility_nodes(
             return false;
         }
 
+        // Only analyze real catalog OIDs from Aggref and WindowFunc nodes.
+        let is_timescale_histogram = |oid: pg_sys::Oid| {
+            if oid.to_u32() < pg_sys::FirstNormalObjectId {
+                return false;
+            }
+            let name = pg_sys::get_func_name(oid);
+            if name.is_null() || std::ffi::CStr::from_ptr(name) != c"histogram" {
+                return false;
+            }
+            let extension = pg_sys::getExtensionOfObject(pg_sys::ProcedureRelationId, oid);
+            extension != pg_sys::InvalidOid
+                && extension == pg_sys::get_extension_oid(c"timescaledb".as_ptr(), true)
+        };
         let collector = &mut *(context as *mut VolatilityCollector);
+        if pgrx::is_a(node, pg_sys::NodeTag::T_Aggref) {
+            let agg = &*node.cast::<pg_sys::Aggref>();
+            if is_timescale_histogram(agg.aggfnoid) {
+                let args = pgrx::PgList::<pg_sys::TargetEntry>::from_pg(agg.args);
+                collector.unsafe_histogram |= !args.head().is_some_and(|arg| {
+                    let value = pg_sys::strip_implicit_coercions((*arg).expr.cast());
+                    if agg.aggfilter.is_null()
+                        || !pgrx::is_a(
+                            agg.aggfilter.cast::<pg_sys::Node>(),
+                            pg_sys::NodeTag::T_NullTest,
+                        )
+                        || !pgrx::is_a(value, pg_sys::NodeTag::T_Var)
+                    {
+                        return false;
+                    }
+                    let test = &*agg.aggfilter.cast::<pg_sys::NullTest>();
+                    test.nulltesttype == pg_sys::NullTestType::IS_NOT_NULL
+                        && pg_sys::equal(value.cast(), test.arg.cast())
+                });
+            }
+        }
         if collector.reject_sublinks && pgrx::is_a(node, pg_sys::NodeTag::T_SubLink) {
             collector.worst = 'v';
         }
@@ -1519,7 +1730,9 @@ unsafe extern "C-unwind" fn collect_volatility_nodes(
             record_function_call(function.funcid, &args, collector);
         } else if pgrx::is_a(node, pg_sys::NodeTag::T_WindowFunc) {
             let window = &*(node as *const pg_sys::WindowFunc);
-            if !window.winagg {
+            if window.winagg {
+                collector.unsafe_histogram |= is_timescale_histogram(window.winfnoid);
+            } else {
                 let args = pgrx::PgList::<pg_sys::Node>::from_pg(window.args);
                 record_function_call(window.winfnoid, &args, collector);
             }
@@ -1620,7 +1833,7 @@ fn analyzed_query_volatility(
     Ok('i')
 }
 
-fn analyze_query_tree(query: &str) -> Result<*mut pg_sys::Query, PgTrickleError> {
+pub(crate) fn analyze_query_tree(query: &str) -> Result<*mut pg_sys::Query, PgTrickleError> {
     use pgrx::PgList;
     use std::ffi::CString;
 
@@ -1692,6 +1905,26 @@ pub(super) fn validate_helper_projection(query: &str) -> Result<(), PgTrickleErr
 /// Inspect resolved expression volatility without executing the defining query.
 pub(crate) fn defining_query_volatility(query: &str) -> Result<char, PgTrickleError> {
     analyzed_query_volatility(analyze_query_tree(query)?, false)
+}
+
+/// Call under the stored owner before materializing or compiling a cached IVM plan.
+/// Pre-upgrade definitions can bypass creation and incremental admission.
+pub(crate) fn validate_stored_aggregate_admission(
+    st: &StreamTableMeta,
+) -> Result<(), PgTrickleError> {
+    if Spi::get_one::<bool>(
+        "SELECT EXISTS (SELECT FROM pg_catalog.pg_extension WHERE extname = 'timescaledb')",
+    )
+    .map_err(|e| {
+        PgTrickleError::SpiError(format!(
+            "checking installed extensions for {}.{}: {e}",
+            st.pgt_schema, st.pgt_name
+        ))
+    })? == Some(true)
+    {
+        defining_query_volatility(st.materialization_query())?;
+    }
+    Ok(())
 }
 
 pub(crate) fn defining_query_is_immutable_without_sublinks(
@@ -2007,6 +2240,15 @@ pub(super) fn validate_cron(expr: &str) -> Result<(), PgTrickleError> {
 /// Returns `true` if `now >= next_occurrence(last_refresh_at, cron_expr)`.
 /// If `last_refresh_at` is `None`, always returns `true` (never refreshed).
 pub(crate) fn cron_is_due(cron_expr: &str, last_refresh_epoch: Option<i64>) -> bool {
+    cron_is_due_at(cron_expr, last_refresh_epoch, jiff::Timestamp::now())
+}
+
+/// Evaluate against an explicit UTC instant so schedule boundaries are testable.
+pub(crate) fn cron_is_due_at(
+    cron_expr: &str,
+    last_refresh_epoch: Option<i64>,
+    now: jiff::Timestamp,
+) -> bool {
     use std::str::FromStr;
 
     let cron = match croner::Cron::from_str(cron_expr) {
@@ -2014,13 +2256,13 @@ pub(crate) fn cron_is_due(cron_expr: &str, last_refresh_epoch: Option<i64>) -> b
         Err(_) => return false,
     };
 
-    let now = jiff::Timestamp::now().to_zoned(jiff::tz::TimeZone::UTC);
+    let now = now.to_zoned_datetime(jiff::tz::TimeZone::UTC);
 
     match last_refresh_epoch {
         None => true, // never refreshed → always due
         Some(epoch) => {
             let last = match jiff::Timestamp::from_second(epoch) {
-                Ok(timestamp) => timestamp.to_zoned(jiff::tz::TimeZone::UTC),
+                Ok(timestamp) => timestamp.to_zoned_datetime(jiff::tz::TimeZone::UTC),
                 Err(_) => return true,
             };
             // Find the next occurrence after the last refresh
@@ -2035,10 +2277,11 @@ pub(crate) fn cron_is_due(cron_expr: &str, last_refresh_epoch: Option<i64>) -> b
 /// Extract source relation OIDs from a defining query using PostgreSQL's parser/analyzer.
 ///
 /// Uses `pg_sys::raw_parser()` + `pg_sys::parse_analyze_fixedparams()` to get
-/// fully resolved table OIDs from the query's range table entries.
-pub(crate) fn extract_source_relations(
+/// fully resolved table/view OIDs from the query's range table entries without
+/// executing any SPI catalog queries.
+pub(crate) fn extract_source_relation_oids(
     query: &str,
-) -> Result<Vec<(pg_sys::Oid, String)>, PgTrickleError> {
+) -> Result<Vec<pg_sys::Oid>, PgTrickleError> {
     use pgrx::PgList;
     use std::ffi::CString;
 
@@ -2077,25 +2320,39 @@ pub(crate) fn extract_source_relations(
         // The top-level rtable may NOT contain base tables referenced
         // inside CTEs — those live in the CTE's own sub-Query rtable.
         // Similarly, subqueries in FROM (RTE_SUBQUERY) have their own
-        // rtables. We walk the full tree recursively.
-        let mut relations = Vec::new();
+        // rtables. We walk the full tree recursively without SPI calls.
+        let mut oids = Vec::new();
         let mut seen_oids = std::collections::HashSet::new();
 
-        collect_relation_oids(query_node, &mut relations, &mut seen_oids);
+        collect_relation_oids(query_node, &mut oids, &mut seen_oids);
 
-        if relations.is_empty() {
+        if oids.is_empty() {
             return Err(PgTrickleError::QueryParseError(
                 "Defining query references no tables".into(),
             ));
         }
 
-        Ok(relations)
+        Ok(oids)
     }
 }
 
-/// Context for [`relation_oid_walker`] — collects `(Oid, source_type)` pairs.
+/// Extract source relation OIDs and classify them from a defining query.
+///
+/// Catalog classification runs after the C query-tree walk completes so no SPI
+/// queries execute inside [`relation_oid_walker`].
+pub(crate) fn extract_source_relations(
+    query: &str,
+) -> Result<Vec<(pg_sys::Oid, String)>, PgTrickleError> {
+    let oids = extract_source_relation_oids(query)?;
+    Ok(oids
+        .into_iter()
+        .map(|oid| (oid, classify_source_relation(oid)))
+        .collect())
+}
+
+/// Context for [`relation_oid_walker`] — collects deduplicated relation OIDs.
 pub(super) struct RelationCollectorCtx {
-    relations: *mut Vec<(pg_sys::Oid, String)>,
+    oids: *mut Vec<pg_sys::Oid>,
     seen_oids: *mut std::collections::HashSet<pg_sys::Oid>,
 }
 
@@ -2116,7 +2373,7 @@ pub(super) struct RelationCollectorCtx {
 /// Caller must ensure `query_node` points to a valid analyzed `Query`.
 unsafe fn collect_relation_oids(
     query_node: *mut pg_sys::Query,
-    relations: &mut Vec<(pg_sys::Oid, String)>,
+    oids: &mut Vec<pg_sys::Oid>,
     seen_oids: &mut std::collections::HashSet<pg_sys::Oid>,
 ) {
     if query_node.is_null() {
@@ -2124,12 +2381,12 @@ unsafe fn collect_relation_oids(
     }
 
     let mut ctx = RelationCollectorCtx {
-        relations: relations as *mut _,
+        oids: oids as *mut _,
         seen_oids: seen_oids as *mut _,
     };
 
-    // SAFETY: query_node is a valid analyzed Query; the walker callback
-    // only reads RTE fields and calls classify_source_relation (SPI).
+    // SAFETY: query_node is a valid analyzed Query; the walker callback only
+    // reads RTE fields and collects OIDs in memory without SPI calls or PG errors.
     // QTW_EXAMINE_RTES_BEFORE = 16: the walker calls our callback for
     // each RangeTblEntry *before* recursing into subqueries / CTEs.
     unsafe {
@@ -2170,9 +2427,8 @@ unsafe extern "C-unwind" fn relation_oid_walker(
             let ctx = unsafe { &mut *(context as *mut RelationCollectorCtx) };
             let seen = unsafe { &mut *ctx.seen_oids };
             if seen.insert(rte.relid) {
-                let source_type = classify_source_relation(rte.relid);
-                let rels = unsafe { &mut *ctx.relations };
-                rels.push((rte.relid, source_type));
+                let oids = unsafe { &mut *ctx.oids };
+                oids.push(rte.relid);
             }
         }
         return false; // continue walking
@@ -2485,6 +2741,180 @@ pub(super) fn normalize_source_relations(
         .into_iter()
         .map(|(oid, _)| (oid, classify_source_relation(oid)))
         .collect()
+}
+
+/// Expand a list of direct view OIDs into the full transitive closure of
+/// referenced views (`relkind = 'v'`) via `pg_rewrite` and `pg_depend`.
+pub(crate) fn expand_view_dependencies(
+    seed_view_oids: &[pg_sys::Oid],
+) -> Result<Vec<pg_sys::Oid>, PgTrickleError> {
+    if seed_view_oids.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    Spi::connect(|client| {
+        let rows = client
+            .select(
+                "WITH RECURSIVE view_closure(view_oid) AS (
+                     SELECT unnest($1::oid[])
+                     UNION
+                     SELECT d.refobjid
+                     FROM view_closure vc
+                     JOIN pg_catalog.pg_rewrite rw
+                       ON rw.ev_class = vc.view_oid
+                      AND rw.ev_type = '1'
+                     JOIN pg_catalog.pg_depend d
+                       ON d.classid = 'pg_catalog.pg_rewrite'::regclass
+                      AND d.objid = rw.oid
+                      AND d.refclassid = 'pg_catalog.pg_class'::regclass
+                      AND d.refobjid <> vc.view_oid
+                     JOIN pg_catalog.pg_class c
+                       ON c.oid = d.refobjid
+                      AND c.relkind = 'v'
+                 )
+                 SELECT view_oid
+                 FROM view_closure
+                 ORDER BY view_oid",
+                None,
+                &[seed_view_oids.to_vec().into()],
+            )
+            .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
+
+        let mut view_oids = Vec::new();
+        for row in rows {
+            if let Some(oid) = row
+                .get::<pg_sys::Oid>(1)
+                .map_err(|e| PgTrickleError::SpiError(e.to_string()))?
+            {
+                view_oids.push(oid);
+            }
+        }
+        Ok(view_oids)
+    })
+}
+
+/// Collect all `VIEW` OIDs referenced directly or transitively by `base_sources`
+/// and `candidate_oids`, expanding nested views via `pg_rewrite` and `pg_depend`.
+///
+/// Must run in a privileged security context where `pgtrickle.pgt_stream_tables`
+/// can be read by [`classify_source_relation`].
+pub(crate) fn collect_transitive_view_oids_from_oids(
+    base_sources: &[(pg_sys::Oid, String)],
+    candidate_oids: &[pg_sys::Oid],
+) -> Result<Vec<pg_sys::Oid>, PgTrickleError> {
+    let mut seed_set = std::collections::BTreeSet::new();
+    for (oid, source_type) in base_sources {
+        if source_type == "VIEW" {
+            seed_set.insert(oid.to_u32());
+        }
+    }
+    for &oid in candidate_oids {
+        if seed_set.contains(&oid.to_u32()) {
+            continue;
+        }
+        if classify_source_relation(oid) == "VIEW" {
+            seed_set.insert(oid.to_u32());
+        }
+    }
+    if seed_set.is_empty() {
+        return Ok(Vec::new());
+    }
+    let seeds: Vec<pg_sys::Oid> = seed_set.into_iter().map(pg_sys::Oid::from).collect();
+    expand_view_dependencies(&seeds)
+}
+
+/// Collect all `VIEW` OIDs referenced directly or transitively by `base_sources`
+/// and `queries`, expanding nested views via `pg_rewrite` and `pg_depend`.
+pub(crate) fn collect_transitive_view_oids(
+    base_sources: &[(pg_sys::Oid, String)],
+    queries: &[&str],
+) -> Result<Vec<pg_sys::Oid>, PgTrickleError> {
+    let mut candidate_oids = Vec::new();
+    for query in queries {
+        if let Ok(oids) = extract_source_relation_oids(query) {
+            candidate_oids.extend(oids);
+        }
+    }
+    collect_transitive_view_oids_from_oids(base_sources, &candidate_oids)
+}
+
+/// Insert `VIEW` soft-dependency rows for every transitive view OID not already
+/// present in `existing_sources`.
+pub(crate) fn register_transitive_view_dependencies(
+    pgt_id: i64,
+    existing_sources: &[(pg_sys::Oid, String)],
+    view_oids: &[pg_sys::Oid],
+) -> Result<(), PgTrickleError> {
+    for &view_oid in view_oids {
+        let already_registered = existing_sources.iter().any(|(o, _)| *o == view_oid);
+        if !already_registered {
+            StDependency::insert_with_snapshot(pgt_id, view_oid, "VIEW", None, None, None)?;
+        }
+    }
+    Ok(())
+}
+
+/// Reconcile `VIEW` soft-dependency rows for `pgt_id` against `view_oids`.
+pub(crate) fn sync_view_dependencies(
+    pgt_id: i64,
+    view_oids: &[pg_sys::Oid],
+) -> Result<(), PgTrickleError> {
+    let existing = Spi::connect(|client| {
+        let rows = client
+            .select(
+                "SELECT source_relid, source_type::text \
+                 FROM pgtrickle.pgt_dependencies \
+                 WHERE pgt_id = $1",
+                None,
+                &[pgt_id.into()],
+            )
+            .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
+
+        let mut deps = Vec::new();
+        for row in rows {
+            let relid = row
+                .get::<pg_sys::Oid>(1)
+                .map_err(|e| PgTrickleError::SpiError(e.to_string()))?
+                .ok_or_else(|| {
+                    PgTrickleError::InternalError("dependency source_relid is null".into())
+                })?;
+            let source_type = row
+                .get::<String>(2)
+                .map_err(|e| PgTrickleError::SpiError(e.to_string()))?
+                .unwrap_or_default();
+            deps.push((relid, source_type));
+        }
+        Ok::<_, PgTrickleError>(deps)
+    })?;
+
+    let desired: std::collections::BTreeSet<u32> = view_oids.iter().map(|o| o.to_u32()).collect();
+    let mut existing_all = std::collections::HashSet::new();
+    for (relid, source_type) in &existing {
+        existing_all.insert(relid.to_u32());
+        if source_type == "VIEW" && !desired.contains(&relid.to_u32()) {
+            Spi::run_with_args(
+                "DELETE FROM pgtrickle.pgt_dependencies \
+                 WHERE pgt_id = $1 AND source_relid = $2 AND source_type = 'VIEW'",
+                &[pgt_id.into(), (*relid).into()],
+            )
+            .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
+        }
+    }
+
+    for view_oid_raw in desired {
+        if !existing_all.contains(&view_oid_raw) {
+            StDependency::insert_with_snapshot(
+                pgt_id,
+                pg_sys::Oid::from(view_oid_raw),
+                "VIEW",
+                None,
+                None,
+                None,
+            )?;
+        }
+    }
+
+    Ok(())
 }
 
 /// DIAG-2: Estimate the GROUP BY cardinality from pg_stats.n_distinct.
@@ -3061,7 +3491,7 @@ pub(crate) fn normalize_full_set_operation_storage(
         let identity_bounded = column_defs.as_deref().is_some_and(row_identity_is_bounded);
         let include_clause = if crate::config::pg_trickle_auto_index()
             && !user_columns.is_empty()
-            && user_columns.len() <= 8
+            && user_columns.len() <= COVERING_INDEX_MAX_COLUMNS
             && column_defs.as_ref().is_some_and(|columns| {
                 row_identity_is_bounded(&[columns.as_slice(), columns.as_slice()].concat())
             }) {
@@ -3247,13 +3677,13 @@ pub(super) fn initialize_st(
                      FROM ({query}) sub",
                 )
             }
-        } else if let Some(ua_sql) = crate::dvm::try_union_all_refresh_sql(query) {
-            ua_sql
         } else if st.topk_limit.is_some() {
             crate::dvm::direct_full_refresh_insert_body(
                 &st.defining_query,
                 st.materialization_query(),
             )
+        } else if let Some(ua_sql) = crate::dvm::try_union_all_refresh_sql(query) {
+            ua_sql
         } else {
             let row_id_expr = crate::dvm::row_id_expr_for_query(query);
             format!("SELECT {row_id_expr} AS __pgt_row_id, sub.* FROM ({effective_query}) sub",)
@@ -3273,7 +3703,11 @@ pub(super) fn initialize_st(
 
     // Initial population bypasses the normal FULL-refresh orchestrator, so
     // build the durable private branch-multiplicity state explicitly here.
-    if crate::dvm::query_needs_dual_count(query) {
+    let builds_setop_state = needs_dual_count
+        || crate::refresh::with_stream_owner(&st, || {
+            Ok(crate::dvm::query_needs_dual_count(query))
+        })?;
+    if builds_setop_state {
         crate::setop_state::rebuild_for_full_refresh(&st)?;
     }
 
@@ -3292,7 +3726,7 @@ pub(super) fn initialize_st(
     let data_ts = get_data_timestamp_str();
     let mut frontier = version::compute_initial_frontier(&slot_positions, &data_ts);
     for (upstream_pgt_id, lsn) in st_source_lsn_snapshot {
-        frontier.set_st_source(upstream_pgt_id, lsn, data_ts.clone());
+        frontier.set_stream_source(upstream_pgt_id, lsn, data_ts.clone());
     }
     StreamTableMeta::store_frontier_and_complete_refresh(pgt_id, &frontier, 0, false)?;
 
@@ -3674,7 +4108,7 @@ pub(super) fn detect_and_strip_distinct(query: &str) -> Option<DistinctStripped>
     let after_distinct = &trimmed[8..]; // len("DISTINCT") == 8
     if !after_distinct.is_empty() {
         let next_byte = after_distinct.as_bytes()[0];
-        if next_byte.is_ascii_alphanumeric() || next_byte == b'_' {
+        if identifier_byte(next_byte) {
             return None; // e.g., DISTINCTLY or DISTINCT_SOMETHING
         }
     }
@@ -3694,61 +4128,72 @@ pub(super) fn detect_and_strip_distinct(query: &str) -> Option<DistinctStripped>
     Some(DistinctStripped { stripped, columns })
 }
 
-/// Split a string on top-level commas (not inside parentheses or string literals).
-/// Returns trimmed column expressions.
-pub(super) fn split_top_level_commas(s: &str) -> Vec<String> {
+/// Split the SELECT list using the same SQL boundaries as the FROM lookup.
+pub(super) fn split_top_level_commas(mut s: &str) -> Vec<String> {
     let mut result = Vec::new();
-    let mut depth: i32 = 0;
-    let mut in_string = false;
-    let mut start = 0;
-    let bytes = s.as_bytes();
-
-    for i in 0..bytes.len() {
-        if in_string {
-            if bytes[i] == b'\'' {
-                if i + 1 < bytes.len() && bytes[i + 1] == b'\'' {
-                    // skip escaped quote
-                    continue;
-                }
-                in_string = false;
-            }
-            continue;
+    while let Some(i) = find_top_level(s, |i| s.as_bytes()[i] == b',') {
+        let col = s[..i].trim();
+        if !col.is_empty() {
+            result.push(col.to_string());
         }
-        match bytes[i] {
-            b'\'' => in_string = true,
-            b'(' => depth += 1,
-            b')' => depth -= 1,
-            b',' if depth == 0 => {
-                let col = s[start..i].trim().to_string();
-                if !col.is_empty() {
-                    result.push(col);
-                }
-                start = i + 1;
-            }
-            _ => {}
-        }
+        s = &s[i + 1..];
     }
-    // Last segment
-    let col = s[start..].trim().to_string();
-    if !col.is_empty() {
-        result.push(col);
+    if !s.trim().is_empty() {
+        result.push(s.trim().to_string());
     }
     result
 }
 
-/// Find the byte offset of the first top-level occurrence of a SQL keyword
-/// (outside parentheses, quoted identifiers, single-quoted strings, and comments).
+fn identifier_byte(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b == b'_' || b == b'$' || b >= 0x80
+}
+
+/// Find the byte offset of the first top-level occurrence of a SQL keyword.
 pub(crate) fn find_top_level_keyword(sql: &str, keyword: &str) -> Option<usize> {
-    let kw_len = keyword.len();
     let bytes = sql.as_bytes();
-    let kw_upper = keyword.to_ascii_uppercase();
-    let kw_bytes = kw_upper.as_bytes();
+    find_top_level(sql, |i| {
+        let end = i + keyword.len();
+        end <= bytes.len()
+            && bytes[i..end].eq_ignore_ascii_case(keyword.as_bytes())
+            && (i == 0 || !identifier_byte(bytes[i - 1]))
+            && (end == bytes.len() || !identifier_byte(bytes[end]))
+    })
+}
+
+/// Recognize $$ or a PostgreSQL dollar tag at a token boundary.
+fn dollar_quoted_end(sql: &str, start: usize) -> Option<usize> {
+    let bytes = sql.as_bytes();
+    if start > 0 && identifier_byte(bytes[start - 1]) {
+        return None;
+    }
+    let mut end = start + 1;
+    while let Some(&b) = bytes.get(end) {
+        if b == b'$' {
+            let tag = &sql[start..=end];
+            let rest = &sql[end + 1..];
+            let offset = rest.find(tag).map(|i| end + 1 + i + tag.len());
+            return Some(offset.unwrap_or(sql.len()));
+        }
+        if !identifier_byte(b) || (end == start + 1 && b.is_ascii_digit()) {
+            break;
+        }
+        end += 1;
+    }
+    None
+}
+
+/// Visit candidate byte offsets outside nested expressions, quotes and comments.
+fn find_top_level(sql: &str, matches: impl Fn(usize) -> bool) -> Option<usize> {
+    let bytes = sql.as_bytes();
     let mut depth: i32 = 0;
     let mut in_string = false;
+    let mut escape_string = false;
     let mut i = 0;
     while i < bytes.len() {
         if in_string {
-            if bytes[i] == b'\'' {
+            if escape_string && bytes[i] == b'\\' {
+                i += 2;
+            } else if bytes[i] == b'\'' {
                 // Check for escaped quote ''
                 if i + 1 < bytes.len() && bytes[i + 1] == b'\'' {
                     i += 2;
@@ -3759,6 +4204,12 @@ pub(crate) fn find_top_level_keyword(sql: &str, keyword: &str) -> Option<usize> 
             } else {
                 i += 1;
             }
+            continue;
+        }
+        if bytes[i] == b'$'
+            && let Some(end) = dollar_quoted_end(sql, i)
+        {
+            i = end;
             continue;
         }
         match bytes[i] {
@@ -3778,13 +4229,16 @@ pub(crate) fn find_top_level_keyword(sql: &str, keyword: &str) -> Option<usize> 
                 }
             }
             b'\'' => {
+                escape_string = i > 0
+                    && matches!(bytes[i - 1], b'e' | b'E')
+                    && (i == 1 || !identifier_byte(bytes[i - 2]));
                 in_string = true;
                 i += 1;
             }
             // Skip single-line comments: -- until end of line
             b'-' if i + 1 < bytes.len() && bytes[i + 1] == b'-' => {
                 i += 2;
-                while i < bytes.len() && bytes[i] != b'\n' {
+                while i < bytes.len() && !matches!(bytes[i], b'\n' | b'\r') {
                     i += 1;
                 }
                 if i < bytes.len() {
@@ -3807,33 +4261,15 @@ pub(crate) fn find_top_level_keyword(sql: &str, keyword: &str) -> Option<usize> 
                     }
                 }
             }
-            b'(' => {
+            b'(' | b'[' => {
                 depth += 1;
                 i += 1;
             }
-            b')' => {
+            b')' | b']' => {
                 depth -= 1;
                 i += 1;
             }
-            _ if depth == 0 && i + kw_len <= bytes.len() => {
-                // Check if this position matches the keyword (case-insensitive)
-                let candidate = &bytes[i..i + kw_len];
-                if candidate
-                    .iter()
-                    .zip(kw_bytes.iter())
-                    .all(|(a, b)| a.to_ascii_uppercase() == *b)
-                {
-                    // Verify word boundaries
-                    let identifier_byte =
-                        |b: u8| b.is_ascii_alphanumeric() || b == b'_' || b == b'$' || b >= 0x80;
-                    let before_ok = i == 0 || !identifier_byte(bytes[i - 1]);
-                    let after_ok = i + kw_len >= bytes.len() || !identifier_byte(bytes[i + kw_len]);
-                    if before_ok && after_ok {
-                        return Some(i);
-                    }
-                }
-                i += 1;
-            }
+            _ if depth == 0 && matches(i) => return Some(i),
             _ => {
                 i += 1;
             }
@@ -4116,7 +4552,10 @@ fn dollar_quote_tag(content: &str, default_empty: bool, base_tag: &str) -> Strin
 }
 
 /// Format a stream table's configuration as an executable PostgreSQL DDL script.
-pub(super) fn format_export_definition(st: &StreamTableMeta) -> String {
+pub(super) fn format_export_definition(
+    st: &StreamTableMeta,
+    requested_refresh_mode: &str,
+) -> String {
     let qualified = format!(
         "{}.{}",
         quote_ident(&st.pgt_schema),
@@ -4134,66 +4573,73 @@ pub(super) fn format_export_definition(st: &StreamTableMeta) -> String {
 
     let mut ddl = format!("DO {drop_tag}{drop_body}{drop_tag};\n");
 
-    ddl.push_str(&format!(
-        "SELECT pgtrickle.create_stream_table(\n  '{}'::text,\n  {query_tag}{}{query_tag}::text",
+    let mut create_call = format!(
+        "pgtrickle.create_stream_table(\n  '{}'::text,\n  {query_tag}{}{query_tag}::text",
         escaped_qualified, query,
-    ));
+    );
 
     // Optional parameters
     if let Some(ref schedule) = st.schedule {
-        ddl.push_str(&format!(
+        create_call.push_str(&format!(
             ",\n  schedule => '{}'",
             schedule.replace('\'', "''")
         ));
     }
 
-    ddl.push_str(&format!(
+    create_call.push_str(&format!(
         ",\n  refresh_mode => '{}'",
-        st.refresh_mode.as_str()
+        requested_refresh_mode
     ));
-    ddl.push_str(&format!(
+    create_call.push_str(&format!(
         ",\n  orchestration_mode => '{}'",
         st.orchestration_mode.replace('\'', "''")
     ));
 
     if let Some(ref cdc) = st.requested_cdc_mode {
-        ddl.push_str(&format!(",\n  cdc_mode => '{}'", cdc));
+        create_call.push_str(&format!(",\n  cdc_mode => '{}'", cdc));
     }
 
     if st.is_append_only {
-        ddl.push_str(",\n  append_only => true");
+        create_call.push_str(",\n  append_only => true");
     }
 
     if st.pooler_compatibility_mode {
-        ddl.push_str(",\n  pooler_compatibility_mode => true");
+        create_call.push_str(",\n  pooler_compatibility_mode => true");
     }
 
     if let Some(ref pk) = st.st_partition_key {
-        ddl.push_str(&format!(
+        create_call.push_str(&format!(
             ",\n  partition_by => '{}'",
             pk.replace('\'', "''")
         ));
     }
 
     if let Some(mdj) = st.max_differential_joins {
-        ddl.push_str(&format!(",\n  max_differential_joins => {}", mdj));
+        create_call.push_str(&format!(",\n  max_differential_joins => {}", mdj));
     }
 
     if let Some(mdf) = st.max_delta_fraction {
-        ddl.push_str(&format!(",\n  max_delta_fraction => {}", mdf));
+        create_call.push_str(&format!(",\n  max_delta_fraction => {}", mdf));
     }
 
-    let dc = st.diamond_consistency.as_str();
-    if dc != "none" {
-        ddl.push_str(&format!(",\n  diamond_consistency => '{}'", dc));
-    }
+    create_call.push_str(&format!(
+        ",\n  diamond_consistency => '{}'",
+        st.diamond_consistency.as_str()
+    ));
 
     let dsp = st.diamond_schedule_policy.as_str();
     if dsp != "fastest" {
-        ddl.push_str(&format!(",\n  diamond_schedule_policy => '{}'", dsp));
+        create_call.push_str(&format!(",\n  diamond_schedule_policy => '{}'", dsp));
     }
 
-    ddl.push_str("\n);\n");
+    create_call.push_str("\n)");
+    let search_path_tag = dollar_quote_tag(&st.defining_search_path, false, "pgt_path");
+    let create_body = format!(
+        " DECLARE prior_search_path text := pg_catalog.current_setting('search_path'); BEGIN PERFORM pg_catalog.set_config('search_path', {search_path_tag}{}{search_path_tag}, true); PERFORM {create_call}; PERFORM pg_catalog.set_config('search_path', prior_search_path, true); END ",
+        st.defining_search_path,
+    );
+    let create_tag = dollar_quote_tag(&create_body, false, "pgt_create");
+    ddl.push_str(&format!("DO {create_tag}{create_body}{create_tag};\n"));
 
     // Post-creation settings via ALTER
     let mut alters = Vec::new();
@@ -4234,7 +4680,13 @@ pub(super) fn format_export_definition(st: &StreamTableMeta) -> String {
 pub(super) fn export_definition(st_name: &str) -> Result<String, PgTrickleError> {
     let (schema, table) = parse_qualified_name(st_name)?;
     let st = StreamTableMeta::get_by_name(&schema, &table)?;
-    Ok(format_export_definition(&st))
+    let requested_refresh_mode = Spi::get_one_with_args::<String>(
+        "SELECT requested_refresh_mode FROM pgtrickle.pgt_stream_tables WHERE pgt_id = $1",
+        &[st.pgt_id.into()],
+    )
+    .map_err(|e| PgTrickleError::SpiError(e.to_string()))?
+    .ok_or_else(|| PgTrickleError::NotFound(format!("Stream table {st_name} not found")))?;
+    Ok(format_export_definition(&st, &requested_refresh_mode))
 }
 
 /// Quote an identifier for safe use in SQL.
@@ -4278,6 +4730,34 @@ fn restore_stream_tables_blocked_error() -> PgTrickleError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_distinct_count_groups_only_real_select_items() {
+        for expr in [
+            r#""a""b,c""#,
+            "'it''s, fine'",
+            r"E'it\'s, FROM here'",
+            "ARRAY[a, b]",
+            "a /* outer, /* FROM */ inner */",
+            "a -- comma, FROM\n AS label",
+            "$tag$comma, FROM here$tag$",
+            "$$comma, FROM here$$",
+        ] {
+            let sql = format!("SELECT DISTINCT {expr}, b FROM src");
+            let expected =
+                format!("SELECT {expr}, b, COUNT(*) AS __pgt_count FROM src GROUP BY 1, 2");
+            assert_eq!(inject_pgt_count(&sql), expected);
+        }
+    }
+
+    #[test]
+    fn test_distinct_prefix_and_dollar_signs_in_identifiers() {
+        for name in ["distinct$tag$", "distincté", "price$usd"] {
+            let sql = format!("SELECT {name}, count(*) FROM src GROUP BY 1");
+            assert!(detect_and_strip_distinct(&sql).is_none());
+            assert_eq!(find_top_level_keyword(&sql, "FROM"), sql.find("FROM"));
+        }
+    }
 
     #[test]
     fn test_statistical_auxiliary_products_cast_to_numeric() {
@@ -4601,6 +5081,37 @@ mod tests {
         assert!(cron_is_due("0 * * * *", Some(0)));
     }
 
+    #[test]
+    fn test_cron_is_due_at_utc_boundaries() {
+        // A refresh at a scheduled instant must wait for the next occurrence.
+        // Include a leap day, month rollover, and European DST transitions:
+        // cron schedules use UTC, not the host's local time zone.
+        let cases = [
+            ("*/5 * * * *", "2024-02-29T12:00:00Z", 300),
+            ("*/10 * * * * *", "2024-02-29T12:00:00Z", 10),
+            ("@monthly", "2024-02-01T00:00:00Z", 29 * 86_400),
+            ("0 0 29 2 *", "2024-02-28T00:00:00Z", 86_400),
+            ("@hourly", "2026-03-29T00:00:00Z", 3600),
+            ("@hourly", "2026-10-25T00:00:00Z", 3600),
+        ];
+        for (expr, last, seconds) in cases {
+            let last = last.parse::<jiff::Timestamp>().unwrap().as_second();
+            let next = jiff::Timestamp::from_second(last + seconds).unwrap();
+            let before = jiff::Timestamp::new(next.as_second() - 1, 999_999_999).unwrap();
+            assert!(!cron_is_due_at(expr, Some(last), before), "{expr}: before");
+            assert!(cron_is_due_at(expr, Some(last), next), "{expr}: at");
+        }
+    }
+
+    #[test]
+    fn test_cron_is_due_at_missing_and_invalid_refresh() {
+        let now = jiff::Timestamp::from_second(0).unwrap();
+        assert!(cron_is_due_at("@hourly", None, now));
+        assert!(cron_is_due_at("@hourly", Some(i64::MIN), now));
+        assert!(!cron_is_due_at("invalid cron", None, now));
+        assert!(!cron_is_due_at("@hourly", Some(0), now));
+    }
+
     // ── validate_cron ──────────────────────────────────────────────────
 
     #[test]
@@ -4616,6 +5127,19 @@ mod tests {
     #[test]
     fn test_validate_cron_invalid_expression() {
         assert!(validate_cron("not-a-cron").is_err());
+    }
+
+    #[test]
+    fn test_validate_cron_standard_formats_and_strict_fields() {
+        assert!(validate_cron("0 */5 * * * *").is_ok());
+        assert!(validate_cron("0 6 * * MON-FRI").is_ok());
+        assert!(validate_cron("0 0 1 JAN,FEB *").is_ok());
+        // Croner 5 rejects malformed patterns rather than scheduling them
+        // at an unintended time or accepting a schedule that never fires.
+        assert!(validate_cron("MON * * * *").is_err());
+        assert!(validate_cron("0 0 * * SUN6").is_err());
+        assert!(validate_cron("0 0 5, * *").is_err());
+        assert!(validate_cron("0 0 * * L").is_err());
     }
 
     // ── format_export_definition ────────────────────────────────────────
@@ -4694,9 +5218,10 @@ mod tests {
     #[test]
     fn test_format_export_definition_topk_and_valid_drop() {
         let meta = sample_export_meta();
-        let ddl = format_export_definition(&meta);
+        let ddl = format_export_definition(&meta, "FULL");
 
         assert!(!ddl.contains("DROP STREAM TABLE"));
+        assert!(ddl.contains("diamond_consistency => 'none'"));
         assert!(ddl.starts_with(
             "DO $$ BEGIN PERFORM pgtrickle.drop_stream_table('public.audit_top'); EXCEPTION WHEN undefined_table THEN NULL; END $$;\n"
         ));
@@ -4706,7 +5231,9 @@ mod tests {
 
         let parts: Vec<&str> = ddl.split(";\n").collect();
         assert_eq!(parts.len(), 3);
-        assert!(parts[1].starts_with("SELECT pgtrickle.create_stream_table("));
+        assert!(parts[1].starts_with("DO $pgt_create$ DECLARE prior_search_path"));
+        assert!(parts[1].contains("PERFORM pgtrickle.create_stream_table("));
+        assert!(parts[1].contains("set_config('search_path', $pgt_path$public$pgt_path$, true)"));
     }
 
     #[test]
@@ -4717,7 +5244,7 @@ mod tests {
         meta.topk_order_by = Some("score DESC".to_string());
         meta.topk_offset = Some(1);
 
-        let ddl = format_export_definition(&meta);
+        let ddl = format_export_definition(&meta, "FULL");
         assert!(ddl.contains(
             "$pgt$SELECT id FROM public.audit_src ORDER BY score DESC LIMIT 2 OFFSET 1$pgt$::text"
         ));
@@ -4731,12 +5258,16 @@ mod tests {
         meta.original_query = Some("SELECT $pgt$hi$pgt$ AS label FROM src".to_string());
         meta.topk_limit = None;
         meta.topk_order_by = None;
+        meta.defining_search_path = "\"owner's $pgt_path$ schema\", pg_catalog".to_string();
 
-        let ddl = format_export_definition(&meta);
+        let ddl = format_export_definition(&meta, "FULL");
         assert!(ddl.starts_with(
             "DO $pgt_drop$ BEGIN PERFORM pgtrickle.drop_stream_table('\"MySchema\".\"a''b$$c\"'); EXCEPTION WHEN undefined_table THEN NULL; END $pgt_drop$;\n"
         ));
         assert!(ddl.contains("$pgt_1$SELECT $pgt$hi$pgt$ AS label FROM src$pgt_1$::text"));
+        assert!(ddl.contains(
+            "set_config('search_path', $pgt_path_1$\"owner's $pgt_path$ schema\", pg_catalog$pgt_path_1$, true)"
+        ));
     }
 
     #[test]
@@ -4750,10 +5281,131 @@ mod tests {
         meta.fuse_ceiling = Some(1000);
         meta.fuse_sensitivity = Some(3);
 
-        let ddl = format_export_definition(&meta);
+        let ddl = format_export_definition(&meta, "FULL");
         assert!(ddl.contains("diamond_consistency => 'atomic'"));
         assert!(ddl.contains(
             "SELECT pgtrickle.alter_stream_table('public.audit_top', tier => 'warm', fuse => 'on', fuse_ceiling => 1000, fuse_sensitivity => 3);"
         ));
+    }
+
+    #[test]
+    fn test_format_export_definition_preserves_auto_mode() {
+        let ddl = format_export_definition(&sample_export_meta(), "AUTO");
+        assert!(ddl.contains("refresh_mode => 'AUTO'"));
+    }
+
+    fn col(name: &str, oid: u32) -> ColumnDef {
+        ColumnDef {
+            name: name.to_string(),
+            type_oid: PgOid::from(pg_sys::Oid::from(oid)),
+            typmod: -1,
+        }
+    }
+
+    #[test]
+    fn test_covering_index_boundedness_and_classification() {
+        let int4_col = col("id", 23);
+        let val_col = col("val", 23);
+        let text_col = col("payload", 25);
+        let numeric_col = col("amt", 1700);
+        let bytea_col = col("raw", 17);
+        let unknown_vector_col = col("emb", 16390);
+
+        // Safe bounded covering index
+        let safe_cols = vec![int4_col.clone(), val_col.clone()];
+        assert!(row_identity_is_bounded_for_block_size(&safe_cols, 8192));
+        assert_eq!(
+            classify_covering_index_safety(&safe_cols, &safe_cols, 8192),
+            CoveringIndexSafety::Safe
+        );
+
+        // Unbounded types (text, numeric, bytea, unknown/vector) are rejected
+        for bad in [&text_col, &numeric_col, &bytea_col, &unknown_vector_col] {
+            let cols = vec![int4_col.clone(), bad.clone()];
+            assert!(!row_identity_is_bounded_for_block_size(&cols, 8192));
+            assert_eq!(
+                classify_covering_index_safety(&cols, &cols, 8192),
+                CoveringIndexSafety::Unsafe
+            );
+        }
+
+        // More than COVERING_INDEX_MAX_COLUMNS is unsafe
+        let nine_cols: Vec<ColumnDef> = (0..=COVERING_INDEX_MAX_COLUMNS)
+            .map(|i| col(&format!("c{i}"), 23))
+            .collect();
+        assert_eq!(
+            classify_covering_index_safety(&nine_cols, &nine_cols, 8192),
+            CoveringIndexSafety::Unsafe
+        );
+
+        // Boundary case: included columns fit alone, combined with all output columns exceeds tiny block limit,
+        // so exact identity columns determine safety.
+        let eight_uuid_cols: Vec<ColumnDef> = (0..8).map(|i| col(&format!("u{i}"), 2950)).collect();
+        // With 1024-byte blocks: btree_item_limit = (1024 / 3) - 64 = 277.
+        // 8 uuids = 32 + 8*(16+12) = 256 <= 277; 16 uuids = 32 + 16*28 = 480 > 277.
+        assert_eq!(
+            classify_covering_index_safety(&eight_uuid_cols, &eight_uuid_cols, 1024),
+            CoveringIndexSafety::NeedsIdentityColumns
+        );
+        // If identity is only 1 int4 (16 bytes), 256 + 16 = 272 <= 277 -> Safe!
+        assert!(covering_index_is_safe_with_block_size(
+            &eight_uuid_cols,
+            &eight_uuid_cols,
+            &[int4_col],
+            1024
+        ));
+        // If identity is all 8 uuids, 480 > 277 -> Unsafe!
+        assert!(!covering_index_is_safe_with_block_size(
+            &eight_uuid_cols,
+            &eight_uuid_cols,
+            &eight_uuid_cols,
+            1024
+        ));
+    }
+
+    #[test]
+    fn test_build_replacement_row_id_index_statements() {
+        let repl_stmts = build_replacement_row_id_index_statements(&ReplacementIndexSpec {
+            table_schema: "public",
+            table_name: "my_st",
+            index_schema: "public",
+            index_name: "my_st_row_id_idx",
+            tmp_index_name: "__pgt_mig_rid_1_100",
+            is_unique: true,
+            is_replident: true,
+            is_probe_expr: false,
+            with_clause: Some("fillfactor = '90'"),
+            tablespace: Some("fast_ssd"),
+        });
+        assert_eq!(
+            repl_stmts,
+            vec![
+                "CREATE UNIQUE INDEX \"__pgt_mig_rid_1_100\" ON \"public\".\"my_st\" USING btree (__pgt_row_id) WITH (fillfactor = '90') TABLESPACE \"fast_ssd\"",
+                "ALTER TABLE \"public\".\"my_st\" REPLICA IDENTITY USING INDEX \"__pgt_mig_rid_1_100\"",
+                "DROP INDEX \"public\".\"my_st_row_id_idx\"",
+                "ALTER INDEX \"public\".\"__pgt_mig_rid_1_100\" RENAME TO \"my_st_row_id_idx\"",
+            ]
+        );
+
+        let probe_stmts = build_replacement_row_id_index_statements(&ReplacementIndexSpec {
+            table_schema: "App\"Schema",
+            table_name: "part_st",
+            index_schema: "App\"Schema",
+            index_name: "part_st_row_id_idx",
+            tmp_index_name: "__pgt_mig_rid_2_200",
+            is_unique: false,
+            is_replident: false,
+            is_probe_expr: true,
+            with_clause: None,
+            tablespace: None,
+        });
+        assert_eq!(
+            probe_stmts,
+            vec![
+                "CREATE INDEX \"__pgt_mig_rid_2_200\" ON \"App\"\"Schema\".\"part_st\" USING btree (pgtrickle.row_probe_v1(__pgt_row_id))",
+                "DROP INDEX \"App\"\"Schema\".\"part_st_row_id_idx\"",
+                "ALTER INDEX \"App\"\"Schema\".\"__pgt_mig_rid_2_200\" RENAME TO \"part_st_row_id_idx\"",
+            ]
+        );
     }
 }

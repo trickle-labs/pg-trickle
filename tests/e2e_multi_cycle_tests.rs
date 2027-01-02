@@ -578,6 +578,25 @@ async fn test_ec16_function_change_full_refresh_recovery() {
         "After full reinit with new function: 205+210+220+201 = 836"
     );
 
+    // A successful FULL has already incorporated the changed function body;
+    // the next CDC batch must not be skipped as a second EC-16 change.
+    db.execute("INSERT INTO ec16r_src VALUES (5, 2)").await;
+    db.refresh_st("ec16r_fn_st").await;
+    let refresh_result: String = db
+        .query_scalar(
+            "SELECT h.action || '|' || h.status FROM pgtrickle.pgt_refresh_history h
+             JOIN pgtrickle.pgt_stream_tables st USING (pgt_id)
+             WHERE st.pgt_name = 'ec16r_fn_st'
+             ORDER BY h.refresh_id DESC LIMIT 1",
+        )
+        .await;
+    assert_eq!(refresh_result, "DIFFERENTIAL|COMPLETED");
+    db.assert_st_matches_query(
+        "ec16r_fn_st",
+        "SELECT id, ec16r_calc(val) AS computed FROM ec16r_src",
+    )
+    .await;
+
     // needs_reinit should be cleared after the successful reinit
     let reinit: bool = db
         .query_scalar(
@@ -1082,4 +1101,56 @@ async fn test_multi_cycle_recursive_cte_differential() {
     db.execute("DELETE FROM rc_org WHERE eid = 7").await;
     db.refresh_st("rc_st").await;
     db.assert_st_matches_query("rc_st", q).await;
+}
+
+// The cache gauge is shared across backends. Isolate it and pin one session.
+#[cfg(not(feature = "light-e2e"))]
+#[tokio::test]
+async fn test_merge_cache_byte_budget_on_prewarm_and_miss() {
+    let db = E2eDb::new_dedicated_instance().await.with_extension().await;
+    e2e::disable_scheduler(&db).await;
+    let mut conn = db.pool.acquire().await.unwrap();
+    let bytes = "SELECT l1_bytes FROM pgtrickle.cache_stats()";
+    for sql in [
+        "SET pg_trickle.template_cache_max_bytes = 1",
+        "CREATE TABLE budget_src (id int PRIMARY KEY, val int)",
+        "INSERT INTO budget_src SELECT n, n FROM generate_series(1, 1000) n",
+        "SELECT pgtrickle.create_stream_table('budget_st',
+             'SELECT id, val FROM budget_src', '1h', 'DIFFERENTIAL')",
+    ] {
+        sqlx::query(sql).execute(&mut *conn).await.unwrap();
+    }
+    let prewarm: i64 = sqlx::query_scalar(bytes)
+        .fetch_one(&mut *conn)
+        .await
+        .unwrap();
+    assert_eq!(prewarm, 0);
+
+    for (setting, admitted) in [
+        ("SET pg_trickle.template_cache_max_bytes = 0", true),
+        ("SET pg_trickle.template_cache_max_bytes = 1", false),
+    ] {
+        sqlx::query("SELECT pgtrickle.clear_caches()")
+            .execute(&mut *conn)
+            .await
+            .unwrap();
+        sqlx::query(setting).execute(&mut *conn).await.unwrap();
+        for _ in 0..2 {
+            sqlx::query("UPDATE budget_src SET val = val + 1 WHERE id = 42")
+                .execute(&mut *conn)
+                .await
+                .unwrap();
+            sqlx::query("SELECT pgtrickle.refresh_stream_table('budget_st')")
+                .execute(&mut *conn)
+                .await
+                .unwrap();
+            let used: i64 = sqlx::query_scalar(bytes)
+                .fetch_one(&mut *conn)
+                .await
+                .unwrap();
+            assert_eq!(used > 0, admitted, "{setting}, used={used}");
+            db.assert_st_matches_query("budget_st", "SELECT id, val FROM budget_src")
+                .await;
+        }
+    }
 }

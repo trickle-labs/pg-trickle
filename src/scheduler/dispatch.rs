@@ -14,7 +14,7 @@ use std::panic::AssertUnwindSafe;
 use pgrx::bgworkers::*;
 use pgrx::prelude::*;
 
-use crate::catalog::{JobStatus, SchedulerJob, StreamTableMeta};
+use crate::catalog::{JobStatus, SchedulerJob, StreamTableEligibility, StreamTableMeta};
 use crate::config;
 use crate::dag::{ExecutionUnit, ExecutionUnitDag, ExecutionUnitId, StDag, StStatus};
 use crate::error::{RetryPolicy, RetryState};
@@ -25,9 +25,11 @@ use crate::shmem;
 use super::cost::compute_per_db_quota;
 use super::tier::RefreshTier;
 use super::{
-    RefreshOutcome, check_schedule, emit_stale_alert_if_needed, execute_worker_atomic_group,
-    execute_worker_cyclic_scc, execute_worker_fused_chain, execute_worker_immediate_closure,
-    execute_worker_singleton, is_load_shed_exempt, load_st_by_id,
+    EligibilityDecision, RefreshOutcome, check_schedule_with_jitter, emit_stale_alert_if_needed,
+    evaluate_eligibility, execute_worker_atomic_group, execute_worker_cyclic_scc,
+    execute_worker_fused_chain, execute_worker_immediate_closure, execute_worker_singleton,
+    is_eligibility_load_shed_exempt, is_load_shed_exempt, load_st_by_id,
+    load_st_eligibilities_by_ids,
 };
 
 // Register PostgreSQL's native handler rather than pg_sys::die: pgrx
@@ -104,6 +106,13 @@ pub(crate) fn spawn_manual_shadow_worker(
     pgt_id: i64,
     build_id: i64,
 ) -> Result<(), crate::error::PgTrickleError> {
+    if crate::config::shadow_full_execution_contained() {
+        return Err(crate::error::PgTrickleError::ShadowBuildAborted {
+            code: "SHADOW_FULL_CONTAINED".to_string(),
+            detail: "shadow FULL worker spawning is disabled in v0.109.0 release packages (#1519)"
+                .to_string(),
+        });
+    }
     let extra = format!("{db_name}|{pgt_id}|{build_id}");
     if extra.len() > 128 {
         return Err(crate::error::PgTrickleError::InternalError(
@@ -131,6 +140,12 @@ pub(crate) fn spawn_manual_shadow_worker(
 pub extern "C-unwind" fn pg_trickle_manual_shadow_worker_main(_arg: pg_sys::Datum) {
     install_postgres_sigterm_handler();
     BackgroundWorker::attach_signal_handlers(SignalWakeFlags::SIGHUP);
+    if crate::config::shadow_full_execution_contained() {
+        warning!(
+            "pg_trickle manual shadow worker: Shadow FULL execution is contained in v0.109.0 (#1519); exiting"
+        );
+        return;
+    }
     let extra = BackgroundWorker::get_extra();
     let mut fields = extra.split('|');
     let (Some(db_name), Some(pgt_id), Some(build_id), None) =
@@ -215,7 +230,7 @@ pub extern "C-unwind" fn pg_trickle_manual_shadow_worker_main(_arg: pg_sys::Datu
         );
         return;
     };
-    let pipeline = std::panic::catch_unwind(AssertUnwindSafe(|| {
+    let pipeline = crate::scheduler::catch_worker_error(AssertUnwindSafe(|| {
         crate::refresh::shadow_build::execute_snapshot_fencing_and_bulk_build(&mut ctx, &st)?;
         crate::refresh::shadow_build::execute_shadow_indexing(&mut ctx, &st)?;
         crate::refresh::shadow_catchup::execute_shadow_catchup(&mut ctx, &st)?;
@@ -429,8 +444,10 @@ pub extern "C-unwind" fn pg_trickle_refresh_worker_main(_arg: pg_sys::Datum) {
     // worker exits — leaving the job stuck in RUNNING and the ST never
     // transitioning to ERROR.
     let mut shadow_defer_detail: Option<(String, String)> = None;
-    let outcome = std::panic::catch_unwind(AssertUnwindSafe(|| {
+    let _ = super::take_last_attempted_refresh();
+    let outcome = crate::scheduler::catch_worker_error(AssertUnwindSafe(|| {
         if job.unit_kind == "singleton"
+            && !config::shadow_full_execution_contained()
             && config::pg_trickle_full_refresh_strategy() != config::FullRefreshStrategy::Locked
         {
             let (out, detail) = execute_worker_singleton_with_shadow_support(&job);
@@ -518,66 +535,11 @@ pub extern "C-unwind" fn pg_trickle_refresh_worker_main(_arg: pg_sys::Datum) {
             };
             // Publish the error and terminal job together, so a resume cannot
             // be overwritten by later reconciliation of the same failure.
+            let attempted_refresh = super::take_last_attempted_refresh();
             let recorded = BackgroundWorker::transaction(AssertUnwindSafe(|| {
                 let subtxn = super::SubTransaction::begin();
-                let result = (|| -> Result<(), crate::error::PgTrickleError> {
-                    for &pgt_id in &job.member_pgt_ids {
-                        let Some(member_generation) = job.generation_for_member(pgt_id) else {
-                            warning!(
-                                "pg_trickle: job {} has no recovery fence for member {}, skipping stale failure",
-                                job_id,
-                                pgt_id,
-                            );
-                            continue;
-                        };
-                        match StreamTableMeta::lock_for_scheduled_failure(pgt_id, member_generation)
-                        {
-                            Ok(true) => {}
-                            Ok(false) => continue,
-                            Err(error) => return Err(error),
-                        }
-                        if failure.retryable && failure.counts_toward_suspension {
-                            let tuning = load_st_by_id(pgt_id)
-                                .map(|st| st.runtime_tuning())
-                                .unwrap_or_else(|| crate::catalog::RefreshRuntimeTuning {
-                                    merge_work_mem_mb: 0,
-                                    delta_work_mem_mb: 0,
-                                    delta_work_mem_cap_mb: 0,
-                                    lock_backoff_exponent: 0,
-                                });
-                            StreamTableMeta::record_scheduled_failure(
-                                pgt_id,
-                                failure.kind.code(),
-                                true,
-                                failure.kind == crate::error::RefreshFailureKind::OutOfMemory
-                                    && config::pg_trickle_self_heal_oom()
-                                    && tuning.merge_work_mem_mb > 0,
-                                failure.kind == crate::error::RefreshFailureKind::LockTimeout
-                                    && config::pg_trickle_self_heal_lock_timeout(),
-                            )?;
-                        } else {
-                            StreamTableMeta::set_typed_error(
-                                pgt_id,
-                                &failure.message,
-                                failure.kind.code(),
-                                failure.retryable,
-                            )?;
-                        }
-                    }
-                    SchedulerJob::complete_typed(
-                        job_id,
-                        status,
-                        Some(&error_msg),
-                        Some(failure.retryable),
-                        Some(failure.kind.code()),
-                        failure.sqlstate.as_deref(),
-                    )?;
-                    Spi::run_with_args(
-                        "UPDATE pgtrickle.pgt_scheduler_jobs SET member_failure_recorded = true WHERE job_id = $1",
-                        &[job_id.into()],
-                    )
-                    .map_err(|e| crate::error::PgTrickleError::SpiError(e.to_string()))
-                })();
+                let result =
+                    record_worker_panic_failure(&job, job_id, status, &failure, attempted_refresh);
                 match result {
                     Ok(()) => {
                         subtxn.commit();
@@ -653,6 +615,153 @@ pub extern "C-unwind" fn pg_trickle_refresh_worker_main(_arg: pg_sys::Datum) {
     shmem::release_worker_slot(database_oid, job_id, generation);
 }
 
+/// Derive the refresh action to log in `pgt_refresh_history` when a worker panics.
+fn resolve_panic_refresh_action(
+    job: &SchedulerJob,
+    pgt_id: i64,
+    st_opt: Option<&StreamTableMeta>,
+    attempted: Option<(i64, super::RefreshAction)>,
+) -> &'static str {
+    if let Some((attempted_id, action)) = attempted
+        && attempted_id == pgt_id
+    {
+        return action.as_str();
+    }
+    if job.unit_kind == "cyclic_scc" {
+        return "FULL";
+    }
+    match st_opt {
+        Some(st) if st.needs_reinit => "REINITIALIZE",
+        Some(st) if st.refresh_mode == crate::dag::RefreshMode::Full => "FULL",
+        _ => "DIFFERENTIAL",
+    }
+}
+
+/// Record a worker panic failure across `pgt_refresh_history`, `pgt_stream_tables`,
+/// monitoring alerts, and `pgt_scheduler_jobs`.
+fn record_worker_panic_failure(
+    job: &SchedulerJob,
+    job_id: i64,
+    status: JobStatus,
+    failure: &crate::error::RefreshFailure,
+    attempted_refresh: Option<(i64, super::RefreshAction)>,
+) -> Result<(), crate::error::PgTrickleError> {
+    let now = Spi::get_one::<TimestampWithTimeZone>("SELECT now()")
+        .ok()
+        .flatten();
+    for &pgt_id in &job.member_pgt_ids {
+        let Some(member_generation) = job.generation_for_member(pgt_id) else {
+            warning!(
+                "pg_trickle: job {} has no recovery fence for member {}, skipping stale failure",
+                job_id,
+                pgt_id,
+            );
+            continue;
+        };
+        match StreamTableMeta::lock_for_scheduled_failure(pgt_id, member_generation) {
+            Ok(true) => {}
+            Ok(false) => continue,
+            Err(error) => return Err(error),
+        }
+        let st_opt = load_st_by_id(pgt_id);
+        let action_str =
+            resolve_panic_refresh_action(job, pgt_id, st_opt.as_ref(), attempted_refresh);
+        if let Some(now) = now
+            && let Ok(refresh_id) = crate::catalog::RefreshRecord::insert(
+                pgt_id,
+                now,
+                action_str,
+                "RUNNING",
+                0,
+                0,
+                None,
+                Some("SCHEDULER"),
+                None,
+                0,
+                None,
+                false,
+                job.tick_watermark_lsn.as_deref(),
+            )
+        {
+            let _ = crate::catalog::RefreshRecord::complete_with_failure(
+                refresh_id,
+                "FAILED",
+                &failure.message,
+                failure.kind.code(),
+                failure.sqlstate.as_deref(),
+                failure.retryable,
+            );
+        }
+        if let Some(ref st) = st_opt {
+            crate::monitor::alert_refresh_failed(
+                &st.pgt_schema,
+                &st.pgt_name,
+                action_str,
+                &failure.message,
+                st.pooler_compatibility_mode,
+            );
+        }
+        if failure.retryable && failure.counts_toward_suspension {
+            let tuning = st_opt
+                .as_ref()
+                .map(|st| st.runtime_tuning())
+                .unwrap_or_else(|| crate::catalog::RefreshRuntimeTuning {
+                    merge_work_mem_mb: 0,
+                    delta_work_mem_mb: 0,
+                    delta_work_mem_cap_mb: 0,
+                    lock_backoff_exponent: 0,
+                });
+            let count = StreamTableMeta::record_scheduled_failure(
+                pgt_id,
+                failure.kind.code(),
+                &failure.message,
+                true,
+                failure.kind == crate::error::RefreshFailureKind::OutOfMemory
+                    && config::pg_trickle_self_heal_oom()
+                    && tuning.merge_work_mem_mb > 0,
+                false,
+            )?;
+            if count >= config::pg_trickle_max_consecutive_errors() {
+                StreamTableMeta::update_status(pgt_id, StStatus::Suspended)?;
+                if let Some(ref st) = st_opt {
+                    crate::monitor::alert_auto_suspended(
+                        &st.pgt_schema,
+                        &st.pgt_name,
+                        count,
+                        st.pooler_compatibility_mode,
+                    );
+                    log!(
+                        "pg_trickle: suspended {}.{} after {} consecutive errors",
+                        st.pgt_schema,
+                        st.pgt_name,
+                        count,
+                    );
+                }
+            }
+        } else {
+            StreamTableMeta::set_typed_error(
+                pgt_id,
+                &failure.message,
+                failure.kind.code(),
+                failure.retryable,
+            )?;
+        }
+    }
+    SchedulerJob::complete_typed(
+        job_id,
+        status,
+        Some(&failure.message),
+        Some(failure.retryable),
+        Some(failure.kind.code()),
+        failure.sqlstate.as_deref(),
+    )?;
+    Spi::run_with_args(
+        "UPDATE pgtrickle.pgt_scheduler_jobs SET member_failure_recorded = true WHERE job_id = $1",
+        &[job_id.into()],
+    )
+    .map_err(|e| crate::error::PgTrickleError::SpiError(e.to_string()))
+}
+
 /// Try running differential refresh with elective FULL fallbacks suppressed.
 /// Returns `Ok(outcome)` if execution finished without needing a non-elective FULL,
 /// or `Err(())` if it redirected to FULL anyway.
@@ -708,6 +817,15 @@ fn resolve_shadow_defer_or_elective(
 fn execute_worker_singleton_with_shadow_support(
     job: &SchedulerJob,
 ) -> (RefreshOutcome, Option<(String, String)>) {
+    if config::shadow_full_execution_contained() {
+        let out = BackgroundWorker::transaction(AssertUnwindSafe(|| -> RefreshOutcome {
+            if !crate::api::scheduler_control::admit_scheduler_targets(&job.member_pgt_ids) {
+                return RefreshOutcome::RetryableFailure;
+            }
+            execute_worker_singleton(job)
+        }));
+        return (out, None);
+    }
     use crate::refresh::shadow_build::{
         abort_current_transaction_cleanly, abort_shadow_build_cleanly, execute_shadow_indexing,
         execute_snapshot_fencing_and_bulk_build, prepare_shadow_build,
@@ -884,7 +1002,7 @@ fn execute_worker_singleton_with_shadow_support(
 
     // Phases 1–4 + Phase 6: Run with panic safety so any unexpected PG ERROR
     // rolls back cleanly and cleans up the shadow build + owner lock before returning.
-    let pipeline_res = std::panic::catch_unwind(AssertUnwindSafe(|| {
+    let pipeline_res = crate::scheduler::catch_worker_error(AssertUnwindSafe(|| {
         execute_snapshot_fencing_and_bulk_build(&mut ctx, &st)?;
         execute_shadow_indexing(&mut ctx, &st)?;
         execute_shadow_catchup(&mut ctx, &st)?;
@@ -972,12 +1090,17 @@ pub(crate) fn extract_panic_details(
         return match caught {
             CaughtError::PostgresError(ereport)
             | CaughtError::ErrorReport(ereport)
-            | CaughtError::RustPanic { ereport, .. } => (
-                format!("{:?}", ereport),
-                Some(crate::error::sqlstate_to_string(
-                    ereport.sql_error_code() as isize as u32,
-                )),
-            ),
+            | CaughtError::RustPanic { ereport, .. } => {
+                let msg = ereport.message();
+                let message = if msg.is_empty() {
+                    format!("{:?}", ereport)
+                } else {
+                    msg.to_owned()
+                };
+                let code = ereport.sql_error_code() as isize as u32;
+                let sqlstate = (code != 0).then(|| crate::error::sqlstate_to_string(code));
+                (message, sqlstate)
+            }
         };
     }
     if let Some(msg) = payload.downcast_ref::<&str>() {
@@ -1129,13 +1252,38 @@ impl ParallelDispatchState {
 
 /// Check if an execution unit is due for refresh.
 ///
+/// Uses a two-stage decision path (#1681):
+/// 1. When a per-tick `elig_map` snapshot is present, evaluate the narrow
+///    eligibility projection first and skip clearly `NotDue` (or non-active)
+///    members without loading full `StreamTableMeta`.
+/// 2. Whenever a member is `PotentiallyDue` or `NeedsFullCheck` (or when
+///    `elig_map` is unavailable), reload authoritative `StreamTableMeta` via
+///    `load_st_by_id()` and run the full `check_schedule_with_jitter` check.
+///
 /// A unit is due if any member ST is due (schedule or upstream changes).
-fn is_unit_due(unit: &ExecutionUnit, dag: &StDag) -> bool {
+fn is_unit_due(
+    unit: &ExecutionUnit,
+    dag: &StDag,
+    elig_map: Option<&HashMap<i64, StreamTableEligibility>>,
+    database_oid: u32,
+) -> bool {
+    let jitter_pgt_id =
+        (unit.kind == crate::dag::ExecutionUnitKind::FusedChain).then_some(unit.root_pgt_id);
     unit.member_pgt_ids.iter().any(|&pgt_id| {
+        if let Some(map) = elig_map {
+            let Some(elig) = map.get(&pgt_id) else {
+                return false;
+            };
+            if evaluate_eligibility(elig, database_oid, jitter_pgt_id)
+                == EligibilityDecision::NotDue
+            {
+                return false;
+            }
+        }
         load_st_by_id(pgt_id)
             .map(|st| {
                 (st.status == StStatus::Active || st.status == StStatus::Initializing)
-                    && (check_schedule(&st, dag) || st.needs_reinit)
+                    && (check_schedule_with_jitter(&st, dag, jitter_pgt_id) || st.needs_reinit)
             })
             .unwrap_or(false)
     })
@@ -1157,7 +1305,8 @@ fn is_unit_due(unit: &ExecutionUnit, dag: &StDag) -> bool {
 /// The secondary sort key is `tier_priority`: tier values should be
 /// `0 = Hot` (highest urgency), `1 = Warm`, `2 = Cold`.  Pass an empty map
 /// when tier information is unavailable (all units treated as Hot).
-pub(super) fn sort_ready_queue_by_priority(
+#[doc(hidden)]
+pub fn sort_ready_queue_by_priority(
     queue: VecDeque<ExecutionUnitId>,
     eu_dag: &ExecutionUnitDag,
     tier_priorities: &HashMap<ExecutionUnitId, u8>,
@@ -1179,8 +1328,7 @@ pub(super) fn sort_ready_queue_by_priority(
     // stable sort preserves topological order within each priority tier.
     items.sort_by_key(|&uid| {
         let (kind_prio, tier_prio) = eu_dag
-            .units()
-            .find(|u| u.id == uid)
+            .unit_by_id(uid)
             .map(|u| {
                 let kp = unit_priority(u.kind);
                 // ImmediateClosure ignores tier — it always wins.
@@ -1199,23 +1347,34 @@ pub(super) fn sort_ready_queue_by_priority(
 
 /// C3-1: Compute the "best" (most-urgent) tier priority for an execution unit.
 ///
-/// Iterates the unit's member STs, loads each, and returns the minimum tier
-/// priority value (Hot=0, Warm=1, Cold=2).  Returns `0` (Hot) for any unit
-/// whose members cannot be loaded so they are never accidentally deprioritised.
-///
-/// Pure logic in the sense that it only reads catalog data that has already
-/// been loaded; the `load_st_by_id` calls are cheap (SPI reads, already cached
-/// by the catalog layer during this same scheduler tick).
-fn compute_unit_tier_priority(member_pgt_ids: &[i64]) -> u8 {
+/// Iterates the unit's member STs, reads `refresh_tier` from the per-tick
+/// eligibility projection when available (falling back to `load_st_by_id`),
+/// and returns the minimum tier priority value (Hot=0, Warm=1, Cold=2).
+/// Returns `0` (Hot) for any unit whose members cannot be loaded so they are
+/// never accidentally deprioritised.
+fn compute_unit_tier_priority(
+    member_pgt_ids: &[i64],
+    elig_map: Option<&HashMap<i64, StreamTableEligibility>>,
+) -> u8 {
     let mut best: u8 = 2; // Cold — start at lowest urgency
     for &pgt_id in member_pgt_ids {
-        let tier_prio = match load_st_by_id(pgt_id) {
-            Some(st) => match RefreshTier::from_sql_str(&st.refresh_tier) {
-                RefreshTier::Hot => 0,
-                RefreshTier::Warm => 1,
-                RefreshTier::Cold | RefreshTier::Frozen => 2,
+        let tier_prio = match elig_map {
+            Some(map) => match map.get(&pgt_id) {
+                Some(elig) => match RefreshTier::from_sql_str(&elig.refresh_tier) {
+                    RefreshTier::Hot => 0,
+                    RefreshTier::Warm => 1,
+                    RefreshTier::Cold | RefreshTier::Frozen => 2,
+                },
+                None => 0,
             },
-            None => 0, // default to Hot urgency when ST cannot be loaded
+            None => match load_st_by_id(pgt_id) {
+                Some(st) => match RefreshTier::from_sql_str(&st.refresh_tier) {
+                    RefreshTier::Hot => 0,
+                    RefreshTier::Warm => 1,
+                    RefreshTier::Cold | RefreshTier::Frozen => 2,
+                },
+                None => 0, // default to Hot urgency when ST cannot be loaded
+            },
         };
         if tier_prio < best {
             best = tier_prio;
@@ -1340,28 +1499,28 @@ pub(super) fn parallel_dispatch_tick(
         .filter_map(|(&uid, us)| us.inflight_job_id.map(|jid| (uid, jid)))
         .collect();
 
+    // Decode the entire poll before changing any unit. A failed batch must
+    // never look like vanished jobs or release capacity for a partial result.
+    let ids = inflight_ids.iter().map(|&(_, id)| id).collect();
+    let jobs = match SchedulerJob::poll_by_ids(ids) {
+        Ok(jobs) => jobs,
+        Err(e) => {
+            warning!("pg_trickle: parallel dispatch — job poll failed: {}", e);
+            return;
+        }
+    };
+    // Preserve the original unit order independently of the database row order.
     for (unit_id, job_id) in inflight_ids {
-        let job = match SchedulerJob::get_by_id(job_id) {
-            Ok(Some(j)) => j,
-            Ok(None) => {
-                warning!(
-                    "pg_trickle: parallel dispatch — job {} vanished, treating as failure",
-                    job_id,
-                );
-                if let Some(us) = state.unit_states.get_mut(&unit_id) {
-                    us.inflight_job_id = None;
-                }
-                state.per_db_inflight = state.per_db_inflight.saturating_sub(1);
-                continue;
+        let Some(job) = jobs.get(&job_id) else {
+            warning!(
+                "pg_trickle: parallel dispatch — job {} vanished, treating as failure",
+                job_id,
+            );
+            if let Some(us) = state.unit_states.get_mut(&unit_id) {
+                us.inflight_job_id = None;
             }
-            Err(e) => {
-                warning!(
-                    "pg_trickle: parallel dispatch — error polling job {}: {}",
-                    job_id,
-                    e,
-                );
-                continue; // Try again next tick
-            }
+            state.per_db_inflight = state.per_db_inflight.saturating_sub(1);
+            continue;
         };
 
         if !job.status.is_terminal() {
@@ -1376,10 +1535,7 @@ pub(super) fn parallel_dispatch_tick(
         // DAG-2: Track completion for adaptive poll reset.
         state.completions_this_tick += 1;
 
-        let root_pgt_id = eu_dag
-            .units()
-            .find(|u| u.id == unit_id)
-            .map(|u| u.root_pgt_id);
+        let root_pgt_id = eu_dag.unit_by_id(unit_id).map(|u| u.root_pgt_id);
 
         match job.status {
             JobStatus::Succeeded => {
@@ -1407,21 +1563,36 @@ pub(super) fn parallel_dispatch_tick(
                 if let Some(rpid) = root_pgt_id {
                     let retry = retry_states.entry(rpid).or_default();
                     let will_retry = retry.record_failure(retry_policy, now_ms);
-                    if will_retry {
+                    let unit_suspended = eu_dag.unit_by_id(unit_id).is_some_and(|u| {
+                        u.member_pgt_ids.iter().all(|&pgt_id| {
+                            load_st_by_id(pgt_id).is_none_or(|st| {
+                                st.status != StStatus::Active && st.status != StStatus::Initializing
+                            })
+                        })
+                    });
+                    if will_retry && !unit_suspended {
                         warning!(
                             "pg_trickle: parallel dispatch — job {} failed (retryable), backoff {}ms",
                             job_id,
                             retry_policy.backoff_ms(retry.attempts - 1),
                         );
                     } else {
-                        // Retry budget exhausted — unblock downstream units
+                        if unit_suspended {
+                            retry.reset();
+                        }
+                        // Retry budget exhausted or unit suspended — unblock downstream units
                         // so the wave can complete. Without this, downstreams
                         // remain permanently blocked because the failed unit
                         // never sets succeeded=true and remaining_upstreams
                         // is never decremented.
                         warning!(
-                            "pg_trickle: parallel dispatch — job {} retries exhausted, unblocking downstreams",
+                            "pg_trickle: parallel dispatch — job {} {}, unblocking downstreams",
                             job_id,
+                            if unit_suspended {
+                                "suspended member(s)"
+                            } else {
+                                "retries exhausted"
+                            },
                         );
                         if let Some(us) = state.unit_states.get_mut(&unit_id) {
                             us.succeeded = true;
@@ -1446,16 +1617,16 @@ pub(super) fn parallel_dispatch_tick(
 
                 // Older jobs and other failure paths still need this safety net.
                 // An atomically recorded failure may already have been resumed.
-                if job.status == JobStatus::PermanentFailed && !job.member_failure_recorded {
+                if let Some(failure) = &job.failure {
                     // PERF-5: O(1) lookup via unit_by_id.
                     let unit = eu_dag.unit_by_id(unit_id);
                     if let Some(unit) = unit {
-                        let error_detail = job
+                        let error_detail = failure
                             .outcome_detail
                             .as_deref()
                             .unwrap_or("Refresh failed permanently");
                         for &pgt_id in &unit.member_pgt_ids {
-                            let Some(generation) = job.generation_for_member(pgt_id) else {
+                            let Some(generation) = failure.generation_for_member(pgt_id) else {
                                 warning!(
                                     "pg_trickle: failed job {} lacks recovery fence for member {}",
                                     job_id,
@@ -1511,6 +1682,40 @@ pub(super) fn parallel_dispatch_tick(
         }
     };
 
+    // #1681: Batch-load narrow eligibility projections once for this dispatch
+    // sweep so idle stream tables never trigger per-ID full metadata loads.
+    let mut candidate_pgt_ids: Vec<i64> = Vec::new();
+    for &uid in &topo_order {
+        let Some(us) = state.unit_states.get(&uid) else {
+            continue;
+        };
+        // Dependency-blocked units are included: an upstream found not due
+        // below releases them within this same sweep.
+        if us.succeeded || us.inflight_job_id.is_some() {
+            continue;
+        }
+        let Some(unit) = eu_dag.unit_by_id(uid) else {
+            continue;
+        };
+        if unit
+            .member_pgt_ids
+            .iter()
+            .any(|&pgt_id| shmem::is_node_paused_for_database(database_oid, pgt_id))
+        {
+            continue;
+        }
+        candidate_pgt_ids.extend_from_slice(&unit.member_pgt_ids);
+    }
+    candidate_pgt_ids.sort_unstable();
+    candidate_pgt_ids.dedup();
+    let elig_map = load_st_eligibilities_by_ids(&candidate_pgt_ids);
+
+    // Units with nothing to do in this sweep. They do not hold back their
+    // downstreams: otherwise sibling upstreams that fall due on different ticks
+    // are never both complete in one wave, starving the unit below them.
+    let mut not_due: HashSet<ExecutionUnitId> = HashSet::new();
+    // An upstream must not start underneath a refresh that is reading it.
+    let above_inflight = units_above_inflight(&topo_order, &state.unit_states, eu_dag);
     for &uid in &topo_order {
         let us = match state.unit_states.get(&uid) {
             Some(s) => s,
@@ -1518,7 +1723,15 @@ pub(super) fn parallel_dispatch_tick(
         };
 
         // Skip completed, in-flight, or dependency-blocked units.
-        if us.succeeded || us.inflight_job_id.is_some() || us.remaining_upstreams > 0 {
+        if us.succeeded
+            || us.inflight_job_id.is_some()
+            || above_inflight.contains(&uid)
+            || is_dependency_blocked(
+                us.remaining_upstreams,
+                &eu_dag.get_upstream_units(uid),
+                &not_due,
+            )
+        {
             continue;
         }
 
@@ -1552,9 +1765,12 @@ pub(super) fn parallel_dispatch_tick(
         // Load shedding applies equally to parallel and sequential paths.
         // Committed source changes remain buffered and drain after pressure falls.
         if load_deferred
-            && !unit.member_pgt_ids.iter().any(|&pgt_id| {
-                load_st_by_id(pgt_id)
-                    .is_none_or(|st| is_load_shed_exempt(&st, load_shed_buffer_guards))
+            && !unit.member_pgt_ids.iter().any(|&pgt_id| match &elig_map {
+                Some(map) => map
+                    .get(&pgt_id)
+                    .is_none_or(|e| is_eligibility_load_shed_exempt(e, load_shed_buffer_guards)),
+                None => load_st_by_id(pgt_id)
+                    .is_none_or(|st| is_load_shed_exempt(&st, load_shed_buffer_guards)),
             })
         {
             continue;
@@ -1562,11 +1778,28 @@ pub(super) fn parallel_dispatch_tick(
 
         // Check if unit is due for refresh only after admission. Schedule
         // discovery performs SPI reads that deferred work does not need.
-        if !is_unit_due(unit, dag) {
+        if !is_unit_due(unit, dag, elig_map.as_ref(), database_oid) {
+            // Only ACTIVE members are in the map. A suspended, errored or
+            // initializing upstream keeps blocking: its contents are not current.
+            if elig_map
+                .as_ref()
+                .is_some_and(|map| unit.member_pgt_ids.iter().all(|id| map.contains_key(id)))
+            {
+                not_due.insert(uid);
+            }
             continue;
         }
 
-        // Skip units with an active in-progress shadow build.
+        // Skip units with an active in-progress shadow build. Fast-skip via
+        // the sweep projection when already known; confirm live for due units
+        // so a shadow build started mid-tick is never missed.
+        if elig_map.as_ref().is_some_and(|map| {
+            unit.member_pgt_ids
+                .iter()
+                .any(|pgt_id| map.get(pgt_id).is_some_and(|e| e.in_shadow_build))
+        }) {
+            continue;
+        }
         let member_in_shadow = Spi::get_one_with_args::<bool>(
             "SELECT EXISTS (
                  SELECT 1 FROM pgtrickle.pgt_stream_tables
@@ -1605,9 +1838,12 @@ pub(super) fn parallel_dispatch_tick(
     let tier_map: HashMap<ExecutionUnitId, u8> = ready_queue
         .iter()
         .filter_map(|&uid| {
-            eu_dag
-                .unit_by_id(uid)
-                .map(|u| (uid, compute_unit_tier_priority(&u.member_pgt_ids)))
+            eu_dag.unit_by_id(uid).map(|u| {
+                (
+                    uid,
+                    compute_unit_tier_priority(&u.member_pgt_ids, elig_map.as_ref()),
+                )
+            })
         })
         .collect();
 
@@ -1734,6 +1970,36 @@ pub(super) fn parallel_dispatch_tick(
             reset_units
         );
     }
+}
+
+/// Whether an upstream still has to finish before this unit may be dispatched.
+/// `remaining` counts upstreams that have not completed in this wave.
+fn is_dependency_blocked(
+    remaining: usize,
+    upstreams: &[ExecutionUnitId],
+    not_due: &HashSet<ExecutionUnitId>,
+) -> bool {
+    remaining > upstreams.iter().filter(|id| not_due.contains(id)).count()
+}
+
+/// Units with a job in flight somewhere below them.
+fn units_above_inflight(
+    topo_order: &[ExecutionUnitId],
+    unit_states: &HashMap<ExecutionUnitId, UnitDispatchState>,
+    eu_dag: &ExecutionUnitDag,
+) -> HashSet<ExecutionUnitId> {
+    let mut above = HashSet::new();
+    for &uid in topo_order.iter().rev() {
+        if eu_dag.get_downstream_units(uid).iter().any(|id| {
+            above.contains(id)
+                || unit_states
+                    .get(id)
+                    .is_some_and(|us| us.inflight_job_id.is_some())
+        }) {
+            above.insert(uid);
+        }
+    }
+    above
 }
 
 /// Reset wave state (`succeeded = false`, `remaining_upstreams = indegree`) for
@@ -2076,6 +2342,63 @@ mod tests {
     }
 
     #[test]
+    fn test_parallel_rebuild_replaces_members_and_edges_even_at_same_version() {
+        use crate::dag::ExecutionUnitKind::{AtomicGroup, FusedChain};
+        let mut state = ParallelDispatchState::new();
+        let a = ExecutionUnitId(1);
+        let b = ExecutionUnitId(2);
+        for (units, edges, expected) in [
+            (vec![], vec![], vec![]),
+            (vec![make_test_unit(1, 1)], vec![], vec![a]),
+            (
+                vec![make_test_unit(1, 1), make_test_unit(2, 2)],
+                vec![(a, b)],
+                vec![a, b],
+            ),
+            (
+                vec![make_test_unit(1, 1), make_test_unit(2, 2)],
+                vec![(b, a)],
+                vec![b, a],
+            ),
+            (vec![make_test_unit(2, 2)], vec![], vec![b]),
+        ] {
+            state.rebuild(
+                ExecutionUnitDag::from_units_and_edges_for_test(units, edges),
+                1,
+            );
+            let dag = state.eu_dag.as_ref().unwrap();
+            assert_eq!(state.unit_states.len(), expected.len());
+            for _ in 0..2 {
+                assert_eq!(dag.topological_order().unwrap(), expected);
+            }
+            for (index, id) in expected.iter().enumerate() {
+                assert_eq!(state.unit_states[id].remaining_upstreams, index);
+            }
+        }
+        for (kind, member, absent) in [(AtomicGroup, 3, 2), (FusedChain, 4, 3)] {
+            let mut unit = make_test_unit(1, 1);
+            unit.kind = kind;
+            unit.member_pgt_ids.push(member);
+            state.rebuild(ExecutionUnitDag::from_units_for_test(vec![unit]), 2);
+            let dag = state.eu_dag.as_ref().unwrap();
+            assert_eq!(dag.unit_for_pgt(member).unwrap().kind, kind);
+            assert!(dag.unit_for_pgt(absent).is_none());
+            assert_eq!(dag.topological_order().unwrap(), [a]);
+        }
+        state.rebuild(
+            ExecutionUnitDag::from_units_and_edges_for_test(
+                vec![make_test_unit(1, 1), make_test_unit(2, 2)],
+                vec![(a, b), (b, a)],
+            ),
+            3,
+        );
+        assert!(matches!(
+            state.eu_dag.as_ref().unwrap().topological_order(),
+            Err(crate::error::PgTrickleError::CycleDetected(_))
+        ));
+    }
+
+    #[test]
     fn test_reset_completed_components_resets_idle_component_while_other_inflight() {
         // Component 1: sa(1) -> ga(2), sa is in-flight.
         // Component 2: st(3), st succeeded this wave and is idle.
@@ -2163,6 +2486,36 @@ mod tests {
     }
 
     #[test]
+    fn test_units_above_inflight_includes_every_ancestor_of_a_running_unit() {
+        // 1 -> 2 -> 3 (running), and 4 on its own.
+        let ids = [1, 2, 3, 4].map(ExecutionUnitId);
+        let eu_dag = ExecutionUnitDag::from_units_and_edges_for_test(
+            (1..=4).map(|id| make_test_unit(id, id as i64)).collect(),
+            vec![(ids[0], ids[1]), (ids[1], ids[2])],
+        );
+        let order = eu_dag.topological_order().unwrap();
+        let mut state = ParallelDispatchState::new();
+        state.rebuild(eu_dag, 1);
+        state.unit_states.get_mut(&ids[2]).unwrap().inflight_job_id = Some(7);
+
+        let above =
+            units_above_inflight(&order, &state.unit_states, state.eu_dag.as_ref().unwrap());
+        assert_eq!(above, HashSet::from([ids[0], ids[1]]));
+    }
+
+    #[test]
+    fn test_is_dependency_blocked_not_due_upstream_releases_downstream() {
+        let (due, idle) = (ExecutionUnitId(1), ExecutionUnitId(2));
+        let none = HashSet::new();
+        let idle_only = HashSet::from([idle]);
+        // One branch completed, the other has nothing to do.
+        assert!(!is_dependency_blocked(1, &[due, idle], &idle_only));
+        // The other branch is still running or waiting for a worker.
+        assert!(is_dependency_blocked(1, &[due, idle], &none));
+        assert!(is_dependency_blocked(2, &[due, idle], &idle_only));
+    }
+
+    #[test]
     fn test_reset_completed_components_preserves_diamond_with_one_branch_inflight() {
         // Diamond: A(1) -> B(2), A(1) -> C(3), B(2) -> D(4), C(3) -> D(4).
         // A and B succeeded, C is still in-flight, D waiting on C (remaining=1).
@@ -2232,5 +2585,60 @@ mod tests {
         assert_eq!(reset, 0);
         assert!(state.unit_states[&u1].succeeded);
         assert_eq!(state.unit_states[&u2].remaining_upstreams, 0);
+    }
+
+    #[test]
+    fn test_resolve_panic_refresh_action_prefers_attempted_and_falls_back() {
+        let now = TimestampWithTimeZone::try_from(0i64).unwrap();
+        let singleton_job = SchedulerJob {
+            job_id: 1,
+            dag_version: 1,
+            unit_key: "u1".to_string(),
+            unit_kind: "singleton".to_string(),
+            member_pgt_ids: vec![10],
+            member_recovery_generations: vec![0],
+            root_pgt_id: 10,
+            status: JobStatus::Running,
+            scheduler_pid: 1,
+            worker_pid: Some(2),
+            attempt_no: 1,
+            enqueued_at: now,
+            started_at: Some(now),
+            finished_at: None,
+            outcome_detail: None,
+            retryable: None,
+            dispatch_tick_id: Some(1),
+            tick_watermark_lsn: Some("0/10".to_string()),
+            outcome_code: None,
+            outcome_sqlstate: None,
+            worker_slot_generation: Some(1),
+            member_failure_recorded: false,
+        };
+        assert_eq!(
+            resolve_panic_refresh_action(
+                &singleton_job,
+                10,
+                None,
+                Some((10, super::super::RefreshAction::Reinitialize)),
+            ),
+            "REINITIALIZE"
+        );
+        assert_eq!(
+            resolve_panic_refresh_action(
+                &singleton_job,
+                10,
+                None,
+                Some((99, super::super::RefreshAction::Full)),
+            ),
+            "DIFFERENTIAL"
+        );
+        let scc_job = SchedulerJob {
+            unit_kind: "cyclic_scc".to_string(),
+            ..singleton_job
+        };
+        assert_eq!(
+            resolve_panic_refresh_action(&scc_job, 10, None, None),
+            "FULL"
+        );
     }
 }

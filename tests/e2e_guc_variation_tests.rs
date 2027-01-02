@@ -397,7 +397,35 @@ async fn test_guc_foreign_table_polling_on_allows_differential() {
         .await;
     db.assert_st_matches_query("ft_poll_st", query).await;
 
+    let snapshot_table: String = db
+        .query_scalar(
+            "SELECT format('%I.%I', current_setting('pg_trickle.change_buffer_schema'), \
+                            'snapshot_' || source_stable_name) \
+             FROM pgtrickle.pgt_change_tracking WHERE source_relid = 'ft_poll_remote'::regclass",
+        )
+        .await;
+    let snapshot_before: i64 =
+        sqlx::query_scalar("SELECT pg_relation_filenode($1::regclass)::bigint")
+            .bind(&snapshot_table)
+            .fetch_one(&db.pool)
+            .await
+            .expect("read foreign polling snapshot filenode");
+    db.refresh_st("ft_poll_st").await;
+    db.refresh_st("ft_poll_st").await;
+    let snapshot_after: i64 =
+        sqlx::query_scalar("SELECT pg_relation_filenode($1::regclass)::bigint")
+            .bind(&snapshot_table)
+            .fetch_one(&db.pool)
+            .await
+            .expect("read foreign polling snapshot filenode after no-op polls");
+    assert_eq!(
+        snapshot_after, snapshot_before,
+        "unchanged foreign-table polls must preserve the durable snapshot"
+    );
+
     // Mutate the underlying local table (which the foreign table points to).
+    db.execute("UPDATE ft_poll_src SET val = val + 1 WHERE grp = 'a'")
+        .await;
     db.execute("INSERT INTO ft_poll_src (grp, val) VALUES ('c', 50), ('a', 5)")
         .await;
     db.execute("DELETE FROM ft_poll_src WHERE grp = 'b'").await;

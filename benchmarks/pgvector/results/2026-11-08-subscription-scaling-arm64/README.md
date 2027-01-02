@@ -30,6 +30,6 @@ stream-table-sized set of sequential tuple returns per subscribed refresh and
 two such sets in the zero-subscription controls. That earlier harness did not
 record merge strategy or attach a listener, so the scans cannot be attributed
 to notification evaluation. This shows that a one-row snapshot alone does not
-prove the whole refresh avoids a scan. The [analyzed](analyzed.json) and
-[unanalysed](control.json) reports contain all samples; neither establishes a
+prove the whole refresh avoids a scan. The [analyzed](../../../EVIDENCE_ARCHIVE.md) and
+[unanalysed](../../../EVIDENCE_ARCHIVE.md) reports contain all samples; neither establishes a
 general latency, scaling or recall guarantee.

@@ -700,16 +700,12 @@ fn resume_or_rollback_shadow_build(pgt_id: i64, schema: &str) -> Result<(), PgTr
     .unwrap_or(false);
     if exists {
         let shadow_relid = get_table_oid(schema, &shadow_name)?;
-        let guard_functions = dml_guard_function_identities(shadow_relid)?;
-        let shadow = format!(
-            "{}.{}",
-            quote_identifier(schema),
-            quote_identifier(&shadow_name)
-        );
-        // nosemgrep: rust.spi.run.dynamic-format — shadow is a validated private identifier.
-        Spi::run(&format!("DROP TABLE {shadow} CASCADE"))
-            .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
-        cleanup_dml_guard_functions(schema, &guard_functions)?;
+        crate::refresh::shadow_lifecycle::verify_and_drop_private_relation(
+            schema,
+            &shadow_name,
+            shadow_relid,
+            false,
+        )?;
     }
     Spi::run_with_args(
         "UPDATE pgtrickle.pgt_stream_tables
@@ -1056,7 +1052,7 @@ fn atomic_swap_shadow_table(
     // nosemgrep: rust.spi.run.dynamic-format — backup is a quote_identifier-escaped private relation.
     Spi::run(&format!("DROP TABLE {backup} RESTRICT"))
         .map_err(|e| PgTrickleError::SpiError(format!("failed to remove old stream table: {e}")))?;
-    cleanup_dml_guard_functions(schema, &old_guard_functions)?;
+    cleanup_dml_guard_functions(old_guard_functions)?;
 
     let shadow_index = quote_identifier(&format!("{shadow_name}_row_id_idx"));
     let stream_index = quote_identifier(&format!("{table_name}_row_id_idx"));
@@ -1763,21 +1759,15 @@ fn alter_stream_table_query(
         }
     }
 
-    // Register view soft-dependencies if view inlining was applied
-    if original_query_opt.is_some()
-        && let Ok(original_sources) = extract_source_relations(&original_new_query)
-    {
-        for (src_oid, src_type) in &original_sources {
-            if src_type == "VIEW" {
-                let already_registered = vq.source_relids.iter().any(|(o, _)| o == src_oid);
-                if !already_registered {
-                    StDependency::insert_with_snapshot(
-                        st.pgt_id, *src_oid, src_type, None, None, None,
-                    )?;
-                }
-            }
+    // Register view soft-dependencies (including nested views) if views were referenced
+    let view_oids = with_invoker_search_path(caller_search_path, || {
+        if original_query_opt.is_some() {
+            collect_transitive_view_oids(&vq.source_relids, &[original_new_query.as_str()])
+        } else {
+            collect_transitive_view_oids(&vq.source_relids, &[])
         }
-    }
+    })?;
+    register_transitive_view_dependencies(st.pgt_id, &vq.source_relids, &view_oids)?;
 
     // Signal DAG rebuild and cache invalidation
     shmem::signal_dag_invalidation(st.pgt_id);
@@ -1972,7 +1962,7 @@ fn alter_stream_table_partition_key(
     );
     Spi::run(&drop_sql)
         .map_err(|e| PgTrickleError::SpiError(format!("Failed to drop storage table: {e}")))?;
-    cleanup_dml_guard_functions(schema, &old_guard_functions)?;
+    cleanup_dml_guard_functions(old_guard_functions)?;
 
     // Recompute auxiliary column needs from the defining query.
     let needs_pgt_count = crate::dvm::query_needs_pgt_count(&st.defining_query);
@@ -2143,6 +2133,7 @@ impl<'a> CreateStreamTableOptions<'a> {
 pub(crate) fn create_stream_table_impl(
     opts: CreateStreamTableOptions<'_>,
 ) -> Result<(), PgTrickleError> {
+    crate::cdc::window::require_complete()?;
     let CreateStreamTableOptions {
         name,
         query,
@@ -2652,23 +2643,15 @@ pub(crate) fn create_stream_table_impl(
         assign_scc_ids_from_dag()?;
     }
 
-    // ── Phase 2b: Register view soft-dependencies for DDL tracking ──
-    if original_query_opt.is_some()
-        && let Ok(original_sources) = with_invoker_search_path(&invoker_search_path, || {
-            extract_source_relations(&original_query)
-        })
-    {
-        for (src_oid, src_type) in &original_sources {
-            if src_type == "VIEW" {
-                let already_registered = vq.source_relids.iter().any(|(o, _)| o == src_oid);
-                if !already_registered {
-                    StDependency::insert_with_snapshot(
-                        pgt_id, *src_oid, src_type, None, None, None,
-                    )?;
-                }
-            }
+    // ── Phase 2b: Register view soft-dependencies (including nested views) for DDL tracking ──
+    let view_oids = with_invoker_search_path(&invoker_search_path, || {
+        if original_query_opt.is_some() {
+            collect_transitive_view_oids(&vq.source_relids, &[original_query.as_str()])
+        } else {
+            collect_transitive_view_oids(&vq.source_relids, &[])
         }
-    }
+    })?;
+    register_transitive_view_dependencies(pgt_id, &vq.source_relids, &view_oids)?;
 
     // Initialize if requested
     if should_initialize {
@@ -2854,6 +2837,7 @@ pub(crate) struct AlterStreamTableOptions<'a> {
 pub(crate) fn alter_stream_table_impl(
     opts: AlterStreamTableOptions<'_>,
 ) -> Result<(), PgTrickleError> {
+    crate::cdc::window::require_complete()?;
     let AlterStreamTableOptions {
         name,
         query,
@@ -3183,11 +3167,21 @@ pub(crate) fn alter_stream_table_impl(
 
                 // ── Update catalog ──────────────────────────────────────
                 Spi::run_with_args(
-                "UPDATE pgtrickle.pgt_stream_tables \
-                 SET refresh_mode = $1, requested_refresh_mode = $2, updated_at = now() WHERE pgt_id = $3",
-                &[new_mode.as_str().into(), mode_str.to_uppercase().into(), st.pgt_id.into()],
-            )
-            .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
+                    "UPDATE pgtrickle.pgt_stream_tables \
+                 SET refresh_mode = $1, requested_refresh_mode = $2, \
+                     target_freshness_mode = CASE \
+                         WHEN $1 <> 'IMMEDIATE' AND target_freshness_mode = 'ON_COMMIT' THEN NULL \
+                         ELSE target_freshness_mode \
+                     END, \
+                     updated_at = now() \
+                 WHERE pgt_id = $3",
+                    &[
+                        new_mode.as_str().into(),
+                        mode_str.to_uppercase().into(),
+                        st.pgt_id.into(),
+                    ],
+                )
+                .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
 
                 if old_mode != RefreshMode::Immediate && new_mode.is_immediate() {
                     for dep in deps.iter().filter(|dep| dep.source_type == "STREAM_TABLE") {
@@ -3361,7 +3355,21 @@ pub(crate) fn alter_stream_table_impl(
                         "append_only is not supported with IMMEDIATE refresh mode.".to_string(),
                     ));
                 }
-                if st.has_keyless_source {
+                let deps = StDependency::get_for_st(st.pgt_id)?;
+                if st.refresh_mode.is_immediate()
+                    && let Some(ht_source) = cdc::first_timescaledb_hypertable_for_st(st.pgt_id)?
+                {
+                    return Err(PgTrickleError::InvalidArgument(format!(
+                        "cannot resume IMMEDIATE stream table {schema}.{table_name}: source \"{ht_source}\" \
+             is a TimescaleDB hypertable; switch refresh_mode to 'DIFFERENTIAL', 'FULL', or 'AUTO' \
+             using pgtrickle.alter_stream_table('{schema}.{table_name}', refresh_mode => 'DIFFERENTIAL') \
+             before resuming"
+                    )));
+                }
+                if any_source_lacks_primary_key(
+                    deps.iter()
+                        .map(|dep| (dep.source_relid, dep.source_type.as_str())),
+                ) {
                     return Err(PgTrickleError::InvalidArgument(
                         "append_only is not supported for stream tables with keyless sources."
                             .to_string(),
@@ -3767,6 +3775,16 @@ pub(crate) fn lock_drop_stream_table_plan(names: &[String]) -> Result<(), PgTric
         let (schema, table_name) = parse_qualified_name(name)?;
         let st = StreamTableMeta::get_by_name(&schema, &table_name)?;
         let deps = StDependency::get_for_st(st.pgt_id)?;
+        if st.refresh_mode.is_immediate()
+            && let Some(ht_source) = cdc::first_timescaledb_hypertable_for_st(st.pgt_id)?
+        {
+            return Err(PgTrickleError::InvalidArgument(format!(
+                "cannot resume IMMEDIATE stream table {schema}.{table_name}: source \"{ht_source}\" \
+             is a TimescaleDB hypertable; switch refresh_mode to 'DIFFERENTIAL', 'FULL', or 'AUTO' \
+             using pgtrickle.alter_stream_table('{schema}.{table_name}', refresh_mode => 'DIFFERENTIAL') \
+             before resuming"
+            )));
+        }
         consumers.push((st.pgt_id, st.pgt_relid));
         observed_edges.push((st.pgt_id, name.clone(), dependency_edge_keys(&deps)));
         for dep in deps {
@@ -3856,6 +3874,16 @@ pub(crate) fn execute_drop_stream_table(qualified_name: &str) -> Result<(), PgTr
     let st = StreamTableMeta::get_by_id(st.pgt_id)?
         .ok_or_else(|| PgTrickleError::NotFound(qualified_name.to_string()))?;
     let deps = StDependency::get_for_st(st.pgt_id)?;
+    if st.refresh_mode.is_immediate()
+        && let Some(ht_source) = cdc::first_timescaledb_hypertable_for_st(st.pgt_id)?
+    {
+        return Err(PgTrickleError::InvalidArgument(format!(
+            "cannot resume IMMEDIATE stream table {schema}.{table_name}: source \"{ht_source}\" \
+             is a TimescaleDB hypertable; switch refresh_mode to 'DIFFERENTIAL', 'FULL', or 'AUTO' \
+             using pgtrickle.alter_stream_table('{schema}.{table_name}', refresh_mode => 'DIFFERENTIAL') \
+             before resuming"
+        )));
+    }
     let mut observed_edges = observed_deps
         .iter()
         .map(|dep| (dep.source_relid.to_u32(), dep.source_type.as_str()))
@@ -3936,7 +3964,7 @@ pub(crate) fn execute_drop_stream_table(qualified_name: &str) -> Result<(), PgTr
     );
     Spi::run(&drop_sql)
         .map_err(|e| PgTrickleError::SpiError(format!("Failed to drop storage table: {}", e)))?;
-    cleanup_dml_guard_functions(&schema, &guard_functions)?;
+    cleanup_dml_guard_functions(guard_functions)?;
 
     // Delete catalog entries (cascade handles pgt_dependencies)
     StreamTableMeta::delete(st.pgt_id)?;
@@ -4061,6 +4089,7 @@ fn resume_stream_table(name: &str) {
 }
 
 fn resume_stream_table_impl(name: &str) -> Result<(), PgTrickleError> {
+    crate::cdc::window::require_complete()?;
     crate::api::recovery::assert_capture_ready()?;
     let (schema, table_name, st) =
         resolve_owned_stream_table(name, security_context::EntryContext::SecurityDefiner)?;
@@ -4111,6 +4140,16 @@ fn resume_stream_table_impl(name: &str) -> Result<(), PgTrickleError> {
         )));
     }
     let deps = StDependency::get_for_st(st.pgt_id)?;
+    if st.refresh_mode.is_immediate()
+        && let Some(ht_source) = cdc::first_timescaledb_hypertable_for_st(st.pgt_id)?
+    {
+        return Err(PgTrickleError::InvalidArgument(format!(
+            "cannot resume IMMEDIATE stream table {schema}.{table_name}: source \"{ht_source}\" \
+             is a TimescaleDB hypertable; switch refresh_mode to 'DIFFERENTIAL', 'FULL', or 'AUTO' \
+             using pgtrickle.alter_stream_table('{schema}.{table_name}', refresh_mode => 'DIFFERENTIAL') \
+             before resuming"
+        )));
+    }
     let source_oids: Vec<_> = deps
         .iter()
         .filter(|dep| {
@@ -4206,6 +4245,12 @@ fn ensure_immediate_ivm_triggers(
     st: &StreamTableMeta,
     source_oid: pg_sys::Oid,
 ) -> Result<bool, PgTrickleError> {
+    if crate::cdc::is_timescaledb_hypertable_or_chunk(source_oid)? {
+        let source_name = crate::cdc::format_relation_name(source_oid);
+        return Err(crate::cdc::immediate_hypertable_rejection_error(
+            &source_name,
+        ));
+    }
     if crate::ivm::ivm_triggers_ready(source_oid, st.pgt_id)? {
         return Ok(false);
     }
@@ -4242,6 +4287,7 @@ fn repair_stream_table(name: &str) -> String {
 }
 
 fn repair_stream_table_impl(name: &str, refresh_immediate: bool) -> Result<String, PgTrickleError> {
+    crate::cdc::window::require_complete()?;
     crate::api::recovery::assert_capture_ready()?;
     let caller =
         security_context::capture_caller_context(security_context::EntryContext::SecurityDefiner)?;
@@ -4273,6 +4319,16 @@ fn repair_stream_table_impl(name: &str, refresh_immediate: bool) -> Result<Strin
     .ok_or_else(|| PgTrickleError::NotFound(format!("{}.{}", schema, table_name)))?;
     let st = StreamTableMeta::get_by_id(st.pgt_id)?
         .ok_or_else(|| PgTrickleError::NotFound(format!("{}.{}", schema, table_name)))?;
+
+    if st.refresh_mode.is_immediate()
+        && let Some(ht_source) = cdc::first_timescaledb_hypertable_for_st(st.pgt_id)?
+    {
+        return Err(PgTrickleError::InvalidArgument(format!(
+            "cannot repair IMMEDIATE stream table {schema}.{table_name}: source \"{ht_source}\" \
+             is a TimescaleDB hypertable; switch refresh_mode to 'DIFFERENTIAL', 'FULL', or 'AUTO' \
+             using pgtrickle.alter_stream_table('{schema}.{table_name}', refresh_mode => 'DIFFERENTIAL')"
+        )));
+    }
 
     // A repair may recreate storage and therefore must never proceed against
     // an unverified downstream publication binding.
@@ -4383,6 +4439,24 @@ fn repair_stream_table_impl(name: &str, refresh_immediate: bool) -> Result<Strin
         .unwrap_or(false);
 
         let mut buffer_rebuilt = false;
+        if buf_exists && cdc::incomplete_keyless_layout(source_oid, &change_schema, &buf_name)? {
+            cdc::rebuild::sync_change_buffer_columns(
+                source_oid,
+                &change_schema,
+                &cdc::resolve_source_column_defs(source_oid)?,
+            )?;
+            if cdc::incomplete_keyless_layout(source_oid, &change_schema, &buf_name)? {
+                return Err(PgTrickleError::InvalidArgument(format!(
+                    "cannot restore complete keyless capture for source {source_oid:?}"
+                )));
+            }
+            buffer_rebuilt = true;
+            cdc_rebuilt = true;
+            actions.push(format!(
+                "keyless capture descriptor restored for OID {}",
+                source_oid.to_u32()
+            ));
+        }
         if !buf_exists {
             let col_defs = cdc::resolve_referenced_column_defs(source_oid).unwrap_or_default();
             let stable_name = cdc::get_cdc_name_for_source(source_oid);
@@ -4653,6 +4727,16 @@ fn pause_stream_table_impl(name: &str) -> Result<(), PgTrickleError> {
     }
 
     let deps = StDependency::get_for_st(st.pgt_id)?;
+    if st.refresh_mode.is_immediate()
+        && let Some(ht_source) = cdc::first_timescaledb_hypertable_for_st(st.pgt_id)?
+    {
+        return Err(PgTrickleError::InvalidArgument(format!(
+            "cannot resume IMMEDIATE stream table {schema}.{table_name}: source \"{ht_source}\" \
+             is a TimescaleDB hypertable; switch refresh_mode to 'DIFFERENTIAL', 'FULL', or 'AUTO' \
+             using pgtrickle.alter_stream_table('{schema}.{table_name}', refresh_mode => 'DIFFERENTIAL') \
+             before resuming"
+        )));
+    }
     let source_oids: Vec<_> = deps
         .iter()
         .filter(|dep| {

@@ -14,7 +14,7 @@ use crate::refresh::codegen::{
 };
 use crate::refresh::delta_stage::DeltaStage;
 use crate::refresh::shadow_build::{
-    ShadowBuildContext, build_uniform_frontier, data_ts_frontier_now,
+    ShadowBuildContext, build_uniform_frontier, data_ts_frontier_now, shadow_transaction,
 };
 use crate::refresh::shadow_lifecycle::{ShadowBuildState, transition_shadow_build_state};
 use crate::version::{Frontier, lsn_to_u64};
@@ -116,7 +116,7 @@ pub(crate) fn execute_shadow_catchup(
     let baseline_lsn = ctx
         .frozen_sources
         .first()
-        .map(|s| ctx.baseline_frontier.get_lsn(s.source_oid))
+        .map(|s| ctx.baseline_frontier.get_base_lsn(s.source_oid))
         .unwrap_or_else(|| "0/0".to_string());
     let mut fences =
         WriterFences::seeded_from_fence(&baseline_lsn, &ctx.fenced_relation_oids_u32())?;
@@ -147,7 +147,7 @@ pub(crate) fn execute_shadow_catchup(
             });
         }
 
-        let round_outcome = BackgroundWorker::transaction(AssertUnwindSafe(
+        let round_outcome = shadow_transaction(AssertUnwindSafe(
             || -> Result<CatchupResult, PgTrickleError> {
                 crate::cdc::require_frontier_snapshot()?;
 
@@ -250,7 +250,7 @@ pub(crate) fn execute_shadow_catchup(
                 let current_shadow_lsn = ctx
                     .frozen_sources
                     .first()
-                    .map(|s| ctx.shadow_frontier.get_lsn(s.source_oid))
+                    .map(|s| ctx.shadow_frontier.get_base_lsn(s.source_oid))
                     .unwrap_or_else(|| "0/0".to_string());
                 let shadow_u64 = lsn_to_u64(&current_shadow_lsn).map_err(|e| {
                     PgTrickleError::InternalError(format!(
@@ -469,8 +469,8 @@ fn apply_shadow_catchup_window(
     // 1. Fail closed on TRUNCATE barrier ('T') and check whether any changes exist.
     let mut any_changes = false;
     for entry in &ctx.frozen_sources {
-        let prev_lsn = prev_frontier.get_lsn(entry.source_oid);
-        let new_lsn = new_frontier.get_lsn(entry.source_oid);
+        let prev_lsn = prev_frontier.get_base_lsn(entry.source_oid);
+        let new_lsn = new_frontier.get_base_lsn(entry.source_oid);
         let buf_name = buffer_base_name_for_oid(pg_sys::Oid::from(entry.source_oid));
         let qualified = crate::sql_builder::qualified(&change_schema, &buf_name);
 

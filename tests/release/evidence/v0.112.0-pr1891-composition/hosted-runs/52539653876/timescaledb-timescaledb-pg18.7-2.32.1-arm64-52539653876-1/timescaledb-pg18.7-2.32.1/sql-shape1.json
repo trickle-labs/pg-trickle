@@ -1,0 +1,14 @@
+{
+  "calls": [
+    {
+      "kind": "f",
+      "oid": "19419",
+      "owner": "timescaledb",
+      "return": "date",
+      "signature": "time_bucket(interval,date)",
+      "volatility": "i"
+    }
+  ],
+  "query": "SELECT time_bucket(interval '1 month',d) AS bucket,count(*) AS n FROM events GROUP BY bucket",
+  "requested": "DIFFERENTIAL"
+}

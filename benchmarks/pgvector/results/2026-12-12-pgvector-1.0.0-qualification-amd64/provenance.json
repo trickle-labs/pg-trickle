@@ -1,0 +1,43 @@
+{
+  "date_utc": "2026-12-12",
+  "issue": "https://github.com/trickle-labs/pg-trickle/issues/1621",
+  "base_commit": "cdbb6f9f3a31ee93d058a3886983b08e9ffedc64",
+  "pg_trickle_version": "0.109.0",
+  "postgres_version": "18.7 (Debian 18.7-1.pgdg12+2)",
+  "host": {
+    "os": "macOS (Apple Silicon aarch64)",
+    "docker_engine": "29.10.1",
+    "docker_cpus": 10,
+    "docker_memory_bytes": 16787615744,
+    "container_platform": "linux/amd64"
+  },
+  "images": {
+    "0.8.7": {
+      "tag": "pg_trickle_e2e_pgvector:0.8.7",
+      "upstream_base": "pgvector/pgvector:0.8.7-pg18@sha256:c29f30688a9ad961691bdf0ec1650717cc132a5814619d80f80463d6e4c42e47",
+      "image_id": "sha256:33e81ad7cb460641b3d60ba783adac0a160ee6529cc34507375d05e1d68c14d3",
+      "pg_trickle_so_sha256": "84387b27ed0ea441abb96a7f7b01daaddf3396c81e4531765536da9c8a9e9749",
+      "vector_so_sha256": "a353ad1c0b2b4cf8ef4668683ec4c42e18fd65e4c612d476573e87746c236cfe"
+    },
+    "1.0.0": {
+      "tag": "pg_trickle_e2e_pgvector:1.0.0",
+      "upstream_base": "pgvector/pgvector:1.0.0-pg18-bookworm@sha256:a4ef0e037c156e06c65a59e5633ef42cb70bf7c4008a48b2d36ebad76aa34784",
+      "image_id": "sha256:c6f7fe531bb7518e5f0aea8e990ab09ba3c1cdb1c9c5ae3489cd3316540b2484",
+      "pg_trickle_so_sha256": "84387b27ed0ea441abb96a7f7b01daaddf3396c81e4531765536da9c8a9e9749",
+      "vector_so_sha256": "ddcb46f33ea927aa871d55878744d5ae51cb52d89a9070cd314b13b4b95f74de"
+    }
+  },
+  "runtime_guc_diff": {
+    "hnsw.iterative_scan": {"0.8.7": "off", "1.0.0": "strict_order"},
+    "ivfflat.probes": {"0.8.7": "1", "1.0.0": "-1"},
+    "ivfflat.iterative_scan": {"0.8.7": "off", "1.0.0": "off"},
+    "effective_io_concurrency": {"0.8.7": "16", "1.0.0": "16"},
+    "io_method": {"0.8.7": "worker", "1.0.0": "worker"},
+    "io_workers": {"0.8.7": "3", "1.0.0": "3"},
+    "vector_dims_overloads": {
+      "0.8.7": ["vector", "halfvec"],
+      "1.0.0": ["vector", "halfvec", "sparsevec"]
+    },
+    "explain_settings_includes_pgvector_gucs": {"0.8.7": false, "1.0.0": true}
+  }
+}

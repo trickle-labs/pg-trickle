@@ -217,6 +217,47 @@ pub fn ann_maintenance_request(request_id: i64) -> pgrx::JsonB {
 }
 
 fn ann_maintenance_request_impl(request_id: i64) -> Result<pgrx::JsonB, PgTrickleError> {
+    // REINDEX CONCURRENTLY can drop the old index between the catalog
+    // snapshot and pg_get_indexdef's relcache lookup. Isolate the read so
+    // that the status remains observable even if that lookup fails.
+    let subtxn = crate::scheduler::SubTransaction::begin();
+    let result = pgrx::PgTryBuilder::new(std::panic::AssertUnwindSafe(|| {
+        Some(ann_maintenance_request_status(request_id, true))
+    }))
+    .catch_when(pgrx::PgSqlErrorCode::ERRCODE_INTERNAL_ERROR, |error| {
+        use pgrx::pg_sys::panic::CaughtError;
+        if matches!(
+            &error,
+            CaughtError::PostgresError(report) | CaughtError::ErrorReport(report)
+                if report.message().starts_with("cache lookup failed for relation ")
+        ) {
+            return None;
+        }
+        error.rethrow()
+    })
+    .execute();
+    match result {
+        Some(Ok(status)) => {
+            subtxn.commit();
+            Ok(status)
+        }
+        Some(Err(error)) => {
+            subtxn.rollback();
+            Err(error)
+        }
+        None => {
+            subtxn.rollback();
+            // An unprovable identity must never authorize a claim or DDL.
+            // Repeat the authorized status read without deparsing the index.
+            ann_maintenance_request_status(request_id, false)
+        }
+    }
+}
+
+fn ann_maintenance_request_status(
+    request_id: i64,
+    check_index_identity: bool,
+) -> Result<pgrx::JsonB, PgTrickleError> {
     let caller = super::helpers::outer_user_id();
     Spi::connect_mut(|client| {
         let rows = client.update(
@@ -259,7 +300,7 @@ fn ann_maintenance_request_impl(request_id: i64) -> Result<pgrx::JsonB, PgTrickl
                SELECT s.pgt_relid UNION ALL SELECT h.inhrelid FROM pg_catalog.pg_inherits h \
                JOIN storage parent ON parent.relid = h.inhparent) \
                SELECT 1 FROM storage WHERE relid = r.leaf_relid) \
-             AND EXISTS (\
+             AND CASE WHEN $3 THEN EXISTS (\
                SELECT 1 FROM pg_catalog.pg_index i \
                JOIN pg_catalog.pg_class idx ON idx.oid = i.indexrelid \
                JOIN pg_catalog.pg_am am ON am.oid = idx.relam \
@@ -267,7 +308,7 @@ fn ann_maintenance_request_impl(request_id: i64) -> Result<pgrx::JsonB, PgTrickl
                  AND idx.relkind = 'i' AND am.amname IN ('hnsw', 'ivfflat') \
                  AND i.indisvalid AND i.indisready AND i.indislive \
                  AND CASE WHEN pg_catalog.pg_relation_filenode(idx.oid) = r.index_filenode \
-                   THEN pg_catalog.pg_get_indexdef(idx.oid) = r.index_definition ELSE false END)) \
+                   THEN pg_catalog.pg_get_indexdef(idx.oid) = r.index_definition ELSE false END) ELSE false END) \
          FROM pgtrickle.pgt_ann_maintenance_requests r \
          JOIN pgtrickle.pgt_stream_tables s ON s.pgt_id = r.pgt_id \
          JOIN pg_catalog.pg_class root ON root.oid = s.pgt_relid \
@@ -282,7 +323,7 @@ fn ann_maintenance_request_impl(request_id: i64) -> Result<pgrx::JsonB, PgTrickl
                     ELSE pg_catalog.has_schema_privilege($2, leaf.relnamespace, 'USAGE') \
                      AND pg_catalog.has_table_privilege($2, leaf.oid, 'MAINTAIN') END)",
         None,
-        &[request_id.into(), caller.into()],
+        &[request_id.into(), caller.into(), check_index_identity.into()],
         )?;
         rows.first().get::<pgrx::JsonB>(1)
     })

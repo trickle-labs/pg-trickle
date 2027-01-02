@@ -20,6 +20,8 @@ COPY .cargo/config.toml .cargo/config.toml
 RUN --mount=type=cache,id=s1-${TARGETARCH}-registry-trickle,sharing=locked,target=/usr/local/cargo/registry \
     --mount=type=cache,id=s1-${TARGETARCH}-git-trickle,sharing=locked,target=/usr/local/cargo/git \
     --mount=type=cache,id=s1-${TARGETARCH}-trickle,target=/build/target \
+    --mount=type=bind,source=${TRICKLE_SOURCE},target=/s1-source,ro \
+    if [ -d /s1-source/vendor ]; then cp -a /s1-source/vendor /build/vendor; fi && \
     sha256sum Cargo.lock > /tmp/lock.sha256 && \
     cargo clean -p pg_trickle --release && \
     CARGO_BUILD_JOBS=${S1_CARGO_BUILD_JOBS} cargo pgrx package --pg-config /usr/bin/pg_config --out-dir /package && \
@@ -58,7 +60,7 @@ COPY _s1/mdm/sql/configure_helper.sql /sql/configure_helper.sql
 COPY _s1/react/bin/pg-reactd /usr/local/bin/pg-reactd
 COPY _s1/react/docker/00-pg-trickle.sql /docker-entrypoint-initdb.d/10-pg-react.sql
 # Reconstruct the R53 stack's exact patch-version admission; keep every runtime/capability check.
-ARG S1_PG_TRICKLE_PIN=0.109.0
+ARG S1_PG_TRICKLE_PIN=0.111.0
 RUN grep -Fx "default_version = '${S1_PG_TRICKLE_PIN}'" /usr/share/postgresql/18/extension/pg_trickle.control && \
     sed -i "s/0\.108\.0/${S1_PG_TRICKLE_PIN}/g" \
     /usr/share/postgresql/18/extension/pg_react--0.46.0.sql \

@@ -5,6 +5,8 @@ import json
 import re
 
 import check_ann_release_payload
+import release_qualification_plan
+import timescaledb_compatibility
 import v0_108_3_release_gate as prior
 
 
@@ -102,15 +104,31 @@ RETENTION_CASES = {
     "e2e_partition_tests::test_retention_concurrent_detach_preserves_retained_history",
 }
 
+TIMESCALEDB_CASES = {
+    "e2e_hypertable_tests::test_timescaledb_hypertable_wal_admission_blocked_and_conversion_recovers",
+    "e2e_hypertable_tests::test_timescaledb_hypertable_immediate_rejected_and_conversion_contained",
+    "e2e_timescaledb_tests::test_timescaledb_repro_1656_auto_row_cdc_rebuild_columnstore_and_heap_control",
+    "e2e_timescaledb_tests::test_timescaledb_repro_1657_drop_detach_zero_dml_and_detached_write_isolation",
+    "e2e_timescaledb_tests::test_timescaledb_scheduled_zero_dml_drop_detach_and_concurrency",
+    "e2e_timescaledb_tests::test_timescaledb_chunk_rollover_differential_vs_uncertain_recovery",
+    "e2e_timescaledb_tests::test_timescaledb_columnstore_mixed_joins_keyless_bulk_and_cascades",
+    "e2e_timescaledb_tests::test_timescaledb_trusted_classification_roles_and_negative_controls",
+    "e2e_timescaledb_tests::test_timescaledb_rollback_concurrency_restart_and_extension_order",
+    "e2e_timescaledb_tests::test_timescaledb_chunk_rollover_ingest_refresh_smoke",
+}
+
 
 def check_pgvector_contract(contract: dict) -> None:
     suites = {suite["id"]: suite for suite in contract["required_suites"]}
     workflow = (prior.ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8")
-    for version in ("0.8.1", "0.8.7"):
-        suite = suites[f"pgvector-{version}"]
+    prior.shared.require("pgvector-0.8.1" not in suites, "pgvector 0.8.1 is no longer an active qualification target")
+    for version in ("0.8.7", "1.0.0"):
+        suite = suites.get(f"pgvector-{version}", {})
         cases = suite.get("required_cases", [])
+        expected_cases = PGVECTOR_CASES | ({"e2e_pgvector_upgrade_tests::test_pgvector_upgrade_087_to_100"} if version == "1.0.0" else set())
         prior.shared.require(
-            set(cases) == PGVECTOR_CASES and len(cases) == len(PGVECTOR_CASES)
+            set(cases) == expected_cases and len(cases) == len(expected_cases)
+            and suite.get("required") is True and suite.get("kind") == "test"
             and suite.get("command_argv") == ["python3", "scripts/run_release_pgvector_suite.py", version]
             and suite.get("e2e_image") == f"pg_trickle_e2e_pgvector:{version}"
             and suite.get("runtime") is True and suite.get("requires_postgresql") is True
@@ -118,7 +136,11 @@ def check_pgvector_contract(contract: dict) -> None:
             f"pgvector {version} must run every required case against the candidate package",
         )
         prior.shared.require(
-            f"PGS_E2E_BASE_IMAGE=pg_trickle_release_candidate:local tests/build_e2e_pgvector_image.sh {version}" in workflow,
+            f"PGS_E2E_BASE_IMAGE=pg_trickle_release_candidate:local tests/build_e2e_pgvector_image.sh {version}" in workflow
+            or (
+                "PGS_E2E_BASE_IMAGE=pg_trickle_release_candidate:local tests/build_e2e_pgvector_image.sh" in workflow
+                and f'pgvector_version: "{version}"' in workflow
+            ),
             f"pgvector {version} image must derive from the candidate package",
         )
     upgrade = suites["pgvector-catalog-upgrade"]
@@ -139,7 +161,7 @@ def check_pgvector_contract(contract: dict) -> None:
         and centroid_cost.get("upgrade") is False
         and centroid_cost.get("requires_postgresql") is True
         and centroid_cost.get("suite_version") == "0.109.0"
-        and centroid_cost.get("e2e_image") == "pg_trickle_e2e_pgvector:0.8.7"
+        and centroid_cost.get("e2e_image") == "pg_trickle_e2e_pgvector:1.0.0"
         and centroid_cost.get("command_argv") == ["python3", "scripts/run_release_centroid_cost.py"]
         and centroid_cost.get("measurement_file") == "qualification-logs/raw/centroid-cost-matrix.json"
         and centroid_cost.get("nextest_retries") == 0
@@ -172,7 +194,7 @@ def check_live_rag_contract(contract: dict) -> None:
             "--rows", "10000", "100000", "--dimensions", "384", "768", "1536",
         ]
         and suite.get("measurement_file") == "qualification-logs/raw/live-rag-100k.json"
-        and suite.get("e2e_image") == "pg_trickle_e2e_pgvector:0.8.7"
+        and suite.get("e2e_image") == "pg_trickle_e2e_pgvector:1.0.0"
         and not suite.get("required_cases")
         and all(marker in runner for marker in (
             "live-rag-100k-decision-table.md",
@@ -180,9 +202,19 @@ def check_live_rag_contract(contract: dict) -> None:
             "live-rag-100k-hybrid-recall.svg",
             '"raw_evidence_files"',
         ))
-        and "timeout-minutes: 360" in workflow,
+        and (
+            "timeout-minutes: 360" in workflow
+            or "timeout-minutes: 180" in prior.shared.job_block(workflow, "qualification-heavy")
+        ),
         "release qualification must measure the exact package at 10,000 and 100,000 RAG documents, retain the decision table and plots, and omit a 1M case",
     )
+
+
+def check_parallel_qualification_dag(contract: dict, workflow: str) -> None:
+    try:
+        release_qualification_plan.validate_workflow_dag(contract, workflow)
+    except ValueError as error:
+        prior.shared.require(False, str(error))
 
 
 def check_pgvector_upgrade_script(script: str) -> None:
@@ -275,7 +307,7 @@ def check_subscription_scale_contract(contract: dict) -> None:
         and suite.get("suite_version") == "0.109.0"
         and suite.get("command_argv") == ["python3", "scripts/run_release_subscription_scale.py"]
         and suite.get("measurement_file") == "qualification-logs/raw/subscription-scale-100k.json"
-        and suite.get("e2e_image") == "pg_trickle_e2e_pgvector:0.8.7"
+        and suite.get("e2e_image") == "pg_trickle_e2e_pgvector:1.0.0"
         and suite.get("nextest_retries") == 0
         and suite.get("workload")
         == "exact-package 384-dimensional 1k/10k/100k source-row subscription matrix plus 100k-row analyzed trigger-free controls at 384/768 dimensions; not a RAG benchmark",
@@ -357,17 +389,20 @@ def main() -> None:
     prior.REQUIRED_CASES = prior.REQUIRED_CASES | CASES | PAUSE_CASES
     prior.REQUIRED_SHARDS = prior.REQUIRED_SHARDS | {"wal-retirement"}
     prior.EXPECTED_SUITES = prior.EXPECTED_SUITES | {
-        "wal-retirement", "wal-retirement-upgrade", "pgvector-0.8.1", "pgvector-0.8.7",
-        "pgvector-catalog-upgrade", "live-rag-100k", "subscription-scale-100k",
-        "centroid-cost-matrix", "partition-retention", "retention-upgrade-1084",
-        "field-regressions",
+        "wal-retirement", "wal-retirement-upgrade", "pgvector-0.8.7", "pgvector-1.0.0",
+        "timescaledb-2.32.3", "pgvector-catalog-upgrade", "live-rag-100k",
+        "subscription-scale-100k", "centroid-cost-matrix", "partition-retention",
+        "retention-upgrade-1084", "field-regressions",
     }
     contract = json.loads((prior.ROOT / "tests/release/v0.109.0-qualification.json").read_text())
     check_retirement_contract(contract)
     check_retention_contract(contract)
     check_pgvector_contract(contract)
+    check_timescaledb_contract(contract)
     check_field_regressions_contract(contract)
-    check_ann_packaging_workflow((prior.ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8"))
+    workflow_text = (prior.ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8")
+    check_ann_packaging_workflow(workflow_text)
+    check_parallel_qualification_dag(contract, workflow_text)
     prior.shared.require(
         "would_replace_stream_table_storage" not in
         (prior.ROOT / "sql/archive/pg_trickle--0.109.0.sql").read_text(encoding="utf-8"),
@@ -414,6 +449,50 @@ def check_field_regressions_contract(contract: dict) -> None:
         and "--suite field-regressions" in workflow
         and "needs.qualification-field-regressions.result" in workflow,
         "release qualification must run all required field regressions against the exact release candidate package",
+    )
+
+
+def check_timescaledb_contract(contract: dict) -> None:
+    suites = {suite["id"]: suite for suite in contract["required_suites"]}
+    workflow = (prior.ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8")
+    dockerfile = (prior.ROOT / "tests/Dockerfile.release-e2e").read_text(encoding="utf-8")
+    version = "2.32.3"
+    configuration_id = "timescaledb-pg18.7-2.32.3"
+    suite = suites.get(f"timescaledb-{version}", {})
+    cases = suite.get("required_cases", [])
+    prior.shared.require(
+        set(cases) == TIMESCALEDB_CASES
+        and len(cases) == len(TIMESCALEDB_CASES)
+        and suite.get("required") is True
+        and suite.get("kind") == "test"
+        and suite.get("command_argv")
+        == ["python3", "scripts/run_release_timescaledb_suite.py", version]
+        and suite.get("e2e_image") == f"pg_trickle_e2e_timescaledb:{version}"
+        and suite.get("runtime") is True
+        and suite.get("upgrade") is False
+        and suite.get("requires_postgresql") is True
+        and suite.get("nextest_retries") == 0,
+        f"timescaledb {version} must run every required safety case against the candidate package",
+    )
+    prior.shared.require(
+        f"compatibility_configuration_id: {configuration_id}" in workflow
+        and 'PGS_E2E_BASE_IMAGE=pg_trickle_release_candidate:local tests/build_e2e_timescaledb_image.sh \\\n              "${{ matrix.compatibility_configuration_id }}"' in workflow,
+        f"timescaledb {version} image must derive from the candidate package",
+    )
+    check_timescaledb_runtime_base(workflow, dockerfile)
+
+
+def check_timescaledb_runtime_base(workflow: str, dockerfile: str) -> None:
+    configuration = timescaledb_compatibility.configuration(
+        timescaledb_compatibility.load_matrix(), "timescaledb-pg18.7-2.32.3"
+    )
+    prior.shared.require(
+        configuration["postgres_version"] == "18.7"
+        and configuration["timescaledb_version"] == "2.32.3"
+        and 'POSTGRES_BASE_IMAGE="$(python3 scripts/timescaledb_compatibility.py show \\\n              "${{ matrix.compatibility_configuration_id }}" base_image)"' in workflow
+        and '--build-arg "POSTGRES_BASE_IMAGE=${POSTGRES_BASE_IMAGE}"' in workflow
+        and "ARG POSTGRES_BASE_IMAGE=postgres:18.6\nFROM ${POSTGRES_BASE_IMAGE}" in dockerfile,
+        "TimescaleDB qualification must use a PostgreSQL 18.7 candidate image",
     )
 
 

@@ -359,12 +359,14 @@ pub(crate) fn try_lock_shadow_build_reaper(owner_lock_key: i64) -> Result<bool, 
 /// Must be called *after* acquiring `(RETENTION_LOCK_NS, source_oid)`.
 pub(crate) fn active_shadow_pins_for_source(
     source_oid: u32,
-    frontier_key: &str,
+    frontier_key: crate::version::FrontierSourceKey,
 ) -> Result<Vec<ActiveShadowPin>, PgTrickleError> {
     if !shadow_builds_table_exists()? {
         return Ok(Vec::new());
     }
-    let oid_key = source_oid.to_string();
+    let encoded_base_frontier_key =
+        crate::version::FrontierSourceKey::BaseRelation(source_oid).encoded();
+    let encoded_frontier_key = frontier_key.encoded();
     Spi::connect(|client| {
         let rows = client.select(
             "SELECT build_id, state,
@@ -383,8 +385,8 @@ pub(crate) fn active_shadow_pins_for_source(
             None,
             &[
                 i64::from(source_oid).into(),
-                frontier_key.into(),
-                oid_key.as_str().into(),
+                encoded_frontier_key.as_str().into(),
+                encoded_base_frontier_key.as_str().into(),
             ],
         )?;
         let mut pins = Vec::new();
@@ -412,8 +414,10 @@ pub(crate) fn active_shadow_pins_for_source(
 
 /// Return `true` if any active shadow build pins `source_oid` for retention.
 pub(crate) fn is_source_pinned_by_shadow_build(source_oid: u32) -> Result<bool, PgTrickleError> {
-    let oid_key = source_oid.to_string();
-    let pins = active_shadow_pins_for_source(source_oid, &oid_key)?;
+    let pins = active_shadow_pins_for_source(
+        source_oid,
+        crate::version::FrontierSourceKey::BaseRelation(source_oid),
+    )?;
     Ok(shadow_pin_blocks_compaction(&pins))
 }
 
@@ -423,11 +427,12 @@ pub(crate) fn is_source_pinned_by_shadow_build(source_oid: u32) -> Result<bool, 
 /// Caller MUST already hold `(RETENTION_LOCK_NS, source_oid)` in `READ COMMITTED`.
 pub(crate) fn compute_locked_source_safe_gc_lsn(
     source_oid: u32,
-    frontier_key: &str,
+    frontier_key: crate::version::FrontierSourceKey,
     source_types: &[&str],
     require_all_consumers_initialized: bool,
 ) -> Result<Option<String>, PgTrickleError> {
     let types: Vec<String> = source_types.iter().map(|s| (*s).to_string()).collect();
+    let encoded_frontier_key = frontier_key.encoded();
     let consumer_lsns: Vec<Option<String>> = Spi::connect(|client| {
         let rows = client.select(
             "SELECT st.frontier->'sources'->($2::text)->>'lsn'
@@ -438,7 +443,7 @@ pub(crate) fn compute_locked_source_safe_gc_lsn(
             None,
             &[
                 pg_sys::Oid::from(source_oid).into(),
-                frontier_key.into(),
+                encoded_frontier_key.as_str().into(),
                 types.into(),
             ],
         )?;
@@ -636,50 +641,38 @@ pub(crate) fn transition_shadow_build_state(
     })
 }
 
-/// OID+name-verified `DROP TABLE ... RESTRICT` for private shadow/diff/retired
-/// relations. Never performs `DROP ... CASCADE` and refuses to drop any relation
-/// whose OID or schema/name does not match the recorded inventory.
+/// OID+name-verified deletion for private shadow/diff/retired relations.
+///
+/// Acquires `AccessExclusiveLock` by recorded `expected_relid` BEFORE reading
+/// catalog metadata, verifies OID/schema/name/persistence/non-live/dependents
+/// and optional generation tag under that lock, and deletes strictly by OID via
+/// `performDeletion(..., DROP_RESTRICT, 0)` so concurrent DDL replacement under
+/// the same relation name can never cause committed replacement data to be dropped.
 pub(crate) fn verify_and_drop_private_relation(
     expected_schema: &str,
     expected_name: &str,
     expected_relid: pg_sys::Oid,
     check_access_share_holders: bool,
 ) -> Result<DropPrivateResult, PgTrickleError> {
+    verify_and_drop_private_relation_tagged(
+        expected_schema,
+        expected_name,
+        expected_relid,
+        check_access_share_holders,
+        None,
+    )
+}
+
+pub(crate) fn verify_and_drop_private_relation_tagged(
+    expected_schema: &str,
+    expected_name: &str,
+    expected_relid: pg_sys::Oid,
+    check_access_share_holders: bool,
+    expected_comment_tag: Option<&str>,
+) -> Result<DropPrivateResult, PgTrickleError> {
     validate_private_relation_name(expected_name)?;
-
-    let found: Option<(String, String)> = Spi::connect(|client| {
-        let mut rows = client.select(
-            "SELECT n.nspname::text, c.relname::text
-               FROM pg_catalog.pg_class c
-               JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
-              WHERE c.oid = $1",
-            None,
-            &[expected_relid.into()],
-        )?;
-        if let Some(row) = rows.next() {
-            Ok(Some((
-                row.get::<String>(1)?.unwrap_or_default(),
-                row.get::<String>(2)?.unwrap_or_default(),
-            )))
-        } else {
-            Ok(None)
-        }
-    })
-    .map_err(|e: pgrx::spi::Error| PgTrickleError::SpiError(e.to_string()))?;
-
-    let Some((actual_schema, actual_name)) = found else {
+    if expected_relid == pg_sys::InvalidOid {
         return Ok(DropPrivateResult::AlreadyGone);
-    };
-
-    if actual_schema != expected_schema || actual_name != expected_name {
-        return Err(PgTrickleError::InternalError(format!(
-            "private relation OID {} mismatch: expected {}.{}, found {}.{}",
-            expected_relid.to_u32(),
-            expected_schema,
-            expected_name,
-            actual_schema,
-            actual_name
-        )));
     }
 
     if check_access_share_holders {
@@ -698,53 +691,191 @@ pub(crate) fn verify_and_drop_private_relation(
         if has_holders {
             return Ok(DropPrivateResult::DeferredHoldersActive);
         }
-
-        let quoted = crate::sql_builder::qualified(expected_schema, expected_name);
-        // Subtransaction guard: if a reader grabbed AccessShareLock after the
-        // pg_locks check, fail cleanly as DeferredHoldersActive rather than
-        // aborting the reaper transaction.
-        let lock_acquired = Spi::get_one_with_args::<bool>(
-            "SELECT pg_catalog.pg_try_advisory_xact_lock(0, 0) IS NOT NULL",
-            &[],
-        )
-        .unwrap_or(Some(true))
-        .unwrap_or(true);
-        let _ = lock_acquired;
-        // nosemgrep: rust.spi.run.dynamic-format — quoted is built from OID-verified schema/name validated by validate_private_relation_name.
-        Spi::run(&format!(
-            "DO $lock_guard$ BEGIN
-                 EXECUTE 'LOCK TABLE {quoted} IN ACCESS EXCLUSIVE MODE NOWAIT';
-             EXCEPTION WHEN lock_not_available THEN
-                 PERFORM pg_catalog.set_config('pg_trickle._shadow_drop_busy', '1', true);
-             END $lock_guard$"
-        ))
-        .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
-        let busy = Spi::get_one::<String>(
-            "SELECT pg_catalog.current_setting('pg_trickle._shadow_drop_busy', true)",
-        )
-        .map_err(|e| PgTrickleError::SpiError(e.to_string()))?
-        .as_deref()
-            == Some("1");
-        if busy {
-            let _ =
-                Spi::run("SELECT pg_catalog.set_config('pg_trickle._shadow_drop_busy', '', true)");
-            return Ok(DropPrivateResult::DeferredHoldersActive);
-        }
     }
 
-    let quoted = crate::sql_builder::qualified(expected_schema, expected_name);
-    let guard_functions = crate::api::dml_guard_function_identities(expected_relid)?;
-    // nosemgrep: rust.spi.run.dynamic-format — quoted is OID+name-verified and restricted to private shadow/diff/retired prefixes.
-    Spi::run(&format!("DROP TABLE {quoted} RESTRICT"))
-        .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
-    crate::api::cleanup_dml_guard_functions(expected_schema, &guard_functions)?;
+    // SAFETY: Lock strictly by recorded OID before verifying catalogs so a
+    // concurrent DDL replacement with the same name cannot be targeted.
+    let locked = unsafe {
+        pg_sys::ConditionalLockRelationOid(expected_relid, pg_sys::AccessExclusiveLock as i32)
+    };
+    if !locked {
+        if check_access_share_holders {
+            return Ok(DropPrivateResult::DeferredHoldersActive);
+        }
+        return Err(PgTrickleError::InternalError(format!(
+            "could not acquire exclusive lock on private relation OID {} ({}.{})",
+            expected_relid.to_u32(),
+            expected_schema,
+            expected_name,
+        )));
+    }
+
+    let found: Option<(String, String, bool, Option<String>)> = Spi::connect(|client| {
+        let mut rows = client.select(
+            "SELECT n.nspname::text, c.relname::text,
+                    (pg_catalog.current_setting('transaction_isolation') IN ('read committed', 'read uncommitted')
+                     AND c.relkind = 'r'
+                     AND c.relpersistence = 'p'
+                     AND NOT EXISTS (SELECT 1 FROM pgtrickle.pgt_stream_tables WHERE pgt_relid = c.oid)
+                     AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_inherits WHERE inhparent = c.oid OR inhrelid = c.oid)
+                     AND NOT EXISTS (
+                         SELECT 1 FROM pg_catalog.pg_depend d
+                         JOIN pg_catalog.pg_class child ON child.oid = d.objid
+                         WHERE d.refclassid = 'pg_catalog.pg_class'::regclass
+                           AND d.refobjid = c.oid
+                           AND d.classid = d.refclassid
+                           AND d.deptype IN ('a', 'i')
+                           AND child.relkind NOT IN ('i', 't')
+                     )),
+                    pg_catalog.obj_description(c.oid, 'pg_class')
+               FROM pg_catalog.pg_class c
+               JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+              WHERE c.oid = $1",
+            None,
+            &[expected_relid.into()],
+        )?;
+        if let Some(row) = rows.next() {
+            Ok(Some((
+                row.get::<String>(1)?.unwrap_or_default(),
+                row.get::<String>(2)?.unwrap_or_default(),
+                row.get::<bool>(3)?.unwrap_or(false),
+                row.get::<String>(4)?,
+            )))
+        } else {
+            Ok(None)
+        }
+    })
+    .map_err(|e: pgrx::spi::Error| PgTrickleError::SpiError(e.to_string()))?;
+
+    let Some((actual_schema, actual_name, invariants_ok, actual_comment)) = found else {
+        return Ok(DropPrivateResult::AlreadyGone);
+    };
+
+    if actual_schema != expected_schema || actual_name != expected_name {
+        return Err(PgTrickleError::InternalError(format!(
+            "private relation OID {} mismatch: expected {}.{}, found {}.{}",
+            expected_relid.to_u32(),
+            expected_schema,
+            expected_name,
+            actual_schema,
+            actual_name
+        )));
+    }
+    if !invariants_ok {
+        return Err(PgTrickleError::InternalError(format!(
+            "private relation {}.{} (OID {}) failed storage/dependency verification",
+            expected_schema,
+            expected_name,
+            expected_relid.to_u32()
+        )));
+    }
+    if let Some(expected_tag) = expected_comment_tag {
+        if let Some(actual_tag) = actual_comment.as_deref()
+            && actual_tag != expected_tag
+        {
+            return Err(PgTrickleError::InternalError(format!(
+                "private relation {}.{} (OID {}) comment tag mismatch: expected {:?}, found {:?}",
+                expected_schema,
+                expected_name,
+                expected_relid.to_u32(),
+                expected_tag,
+                actual_tag
+            )));
+        }
+    } else if let Some(actual_tag) = actual_comment.as_deref()
+        && actual_tag.starts_with("pg_trickle:")
+        && !actual_tag.ends_with(&format!(":{}", expected_relid.to_u32()))
+    {
+        return Err(PgTrickleError::InternalError(format!(
+            "private relation {}.{} (OID {}) failed pg_trickle attestation tag check: {:?}",
+            expected_schema,
+            expected_name,
+            expected_relid.to_u32(),
+            actual_tag
+        )));
+    }
+
+    let guard_functions = if expected_name.starts_with("__pgt_shadow_diff_") {
+        None
+    } else {
+        crate::api::dml_guard_function_identities(expected_relid)?
+    };
+    let target = pg_sys::ObjectAddress {
+        classId: pg_sys::RelationRelationId,
+        objectId: expected_relid,
+        objectSubId: 0,
+    };
+    // SAFETY: Delete only the attested, still exclusively locked relation OID.
+    unsafe {
+        pg_sys::performDeletion(&target, pg_sys::DropBehavior::DROP_RESTRICT, 0);
+        pg_sys::CommandCounterIncrement();
+    }
+    crate::api::cleanup_dml_guard_functions(guard_functions)?;
     Ok(DropPrivateResult::Dropped)
+}
+
+// An aborted swap restores the stage and its registration. Clean up only
+// the exact heap created for this generation. Stages never own guard functions.
+pub(super) fn retire_aborted_diff(build_id: i64, generation: i64) -> Result<(), PgTrickleError> {
+    let args = &[build_id.into(), generation.into()];
+    // ABORTING cannot resume consumption. Release the retention pin even
+    // when a conflicting relation makes destruction unsafe.
+    let Some(oid) = Spi::get_one_with_args::<pg_sys::Oid>(
+        "WITH released AS (UPDATE pgtrickle.pgt_shadow_builds SET pin_frontier=NULL
+          WHERE build_id=$1 AND generation=$2 AND state='ABORTING' RETURNING diff_relid) SELECT diff_relid FROM released",
+        args,
+    )
+    .map_err(|e| PgTrickleError::SpiError(e.to_string()))?
+    else {
+        return Ok(());
+    };
+    // SAFETY: Take the transaction lock by recorded OID before checking
+    // catalogs. A conflict leaves ABORTING inventory for the reaper.
+    let locked =
+        unsafe { pg_sys::ConditionalLockRelationOid(oid, pg_sys::AccessExclusiveLock as i32) };
+    let schema = crate::config::pg_trickle_change_buffer_schema();
+    if !locked || Spi::get_one_with_args::<bool>(
+        "SELECT EXISTS (SELECT FROM pgtrickle.pgt_shadow_builds b
+           JOIN pg_catalog.pg_class c ON c.oid=b.diff_relid
+           JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace
+         WHERE b.build_id=$1 AND b.generation=$2 AND b.diff_relid=$3
+           AND pg_catalog.current_setting('transaction_isolation') IN ('read committed','read uncommitted')
+           AND c.relkind='r' AND c.relpersistence='p' AND n.nspname=$4
+           AND c.relname=b.diff_table_name
+           AND c.relname=pg_catalog.format('__pgt_shadow_diff_%s_%s',b.pgt_id,b.generation)
+           AND pg_catalog.obj_description(c.oid,'pg_class')=
+               pg_catalog.format('pg_trickle:diff:%s:%s:%s',b.build_id,b.generation,c.oid)
+           AND NOT EXISTS (SELECT FROM pgtrickle.pgt_stream_tables WHERE pgt_relid=c.oid)
+           AND NOT EXISTS (SELECT FROM pg_catalog.pg_depend d JOIN pg_catalog.pg_class child ON child.oid=d.objid
+              WHERE d.refclassid='pg_class'::regclass AND d.refobjid=c.oid AND d.classid=d.refclassid
+                AND d.deptype IN ('a','i') AND child.relkind NOT IN ('i','t'))
+           AND NOT EXISTS (SELECT FROM pg_catalog.pg_inherits WHERE inhparent=c.oid OR inhrelid=c.oid))",
+        &[build_id.into(),generation.into(),oid.into(),schema.as_str().into()]
+    ).map_err(|e|PgTrickleError::SpiError(e.to_string()))? != Some(true) {
+        return Err(PgTrickleError::InternalError(format!("cannot verify staged diff for build {}",build_id)));
+    }
+    let target = pg_sys::ObjectAddress {
+        classId: pg_sys::RelationRelationId,
+        objectId: oid,
+        objectSubId: 0,
+    };
+    // SAFETY: Drop only the attested, still exclusively locked relation.
+    unsafe {
+        pg_sys::performDeletion(&target, pg_sys::DropBehavior::DROP_RESTRICT, 0);
+        pg_sys::CommandCounterIncrement();
+    }
+    Spi::run_with_args(
+        "UPDATE pgtrickle.pgt_shadow_builds SET diff_relid=NULL, diff_table_name=NULL
+         WHERE build_id=$1 AND generation=$2 AND state='ABORTING'",
+        args,
+    )
+    .map_err(|e| PgTrickleError::SpiError(e.to_string()))
 }
 
 fn cleanup_pre_cutover_build(
     build: &ShadowBuildRow,
     error_code: &str,
-) -> Result<(), PgTrickleError> {
+) -> Result<bool, PgTrickleError> {
     if build.state != ShadowBuildState::Aborting
         && !transition_shadow_build_state(
             build.build_id,
@@ -755,24 +886,39 @@ fn cleanup_pre_cutover_build(
             None,
         )?
     {
-        return Ok(());
+        return Ok(false);
     }
 
+    if let Err(e) = retire_aborted_diff(build.build_id, build.generation) {
+        pgrx::warning!("pg_trickle: deferring diff cleanup after rollback: {}", e);
+        return Ok(false);
+    }
     if let Some(shadow_relid) = build.shadow_relid {
-        verify_and_drop_private_relation(
+        let shadow_tag = format!(
+            "pg_trickle:shadow:{}:{}:{}",
+            build.build_id,
+            build.generation,
+            shadow_relid.to_u32()
+        );
+        match verify_and_drop_private_relation_tagged(
             &build.pgt_schema,
             &build.shadow_table_name,
             shadow_relid,
             false,
-        )?;
+            Some(&shadow_tag),
+        ) {
+            Ok(DropPrivateResult::DeferredHoldersActive) => return Ok(false),
+            Ok(DropPrivateResult::Dropped | DropPrivateResult::AlreadyGone) => {}
+            Err(e) => {
+                pgrx::warning!(
+                    "pg_trickle: deferring shadow cleanup for build {}: {}",
+                    build.build_id,
+                    e
+                );
+                return Ok(false);
+            }
+        }
     }
-    if let (Some(diff_relid), Some(diff_name)) =
-        (build.diff_relid, build.diff_table_name.as_deref())
-    {
-        let change_schema = crate::config::pg_trickle_change_buffer_schema();
-        verify_and_drop_private_relation(&change_schema, diff_name, diff_relid, false)?;
-    }
-
     // Stream table may already be dropped (`drop_stream_table` leaves the
     // non-cascading `pgt_shadow_builds` cleanup inventory intact).
     Spi::run_with_args(
@@ -794,7 +940,133 @@ fn cleanup_pre_cutover_build(
         Some(error_code),
         None,
     )?;
-    Ok(())
+    Ok(true)
+}
+
+fn reap_single_shadow_build_in_subtxn(build_id: i64) -> bool {
+    let subtxn = crate::scheduler::SubTransaction::begin();
+    let result = pgrx::PgTryBuilder::new(std::panic::AssertUnwindSafe(|| {
+        reap_single_shadow_build_inner(build_id).map_err(|e| e.to_string())
+    }))
+    .catch_others(|err| Err(format!("{err:?}")))
+    .execute();
+
+    match result {
+        Ok(reaped) => {
+            subtxn.commit();
+            reaped
+        }
+        Err(err) => {
+            subtxn.rollback();
+            pgrx::warning!(
+                "pg_trickle: isolated reaper failure for shadow build {}: {}",
+                build_id,
+                err
+            );
+            false
+        }
+    }
+}
+
+fn reap_single_shadow_build_inner(build_id: i64) -> Result<bool, PgTrickleError> {
+    let row: Option<ShadowBuildRow> = Spi::connect_mut(|client| {
+        let sql = format!(
+            "SELECT {SHADOW_BUILD_SELECT_COLS}
+               FROM pgtrickle.pgt_shadow_builds
+              WHERE build_id = $1
+              FOR UPDATE"
+        );
+        let mut rows = client
+            .update(&sql, None, &[build_id.into()])
+            .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
+        if let Some(r) = rows.next() {
+            Ok(Some(read_shadow_build_row(&r)?))
+        } else {
+            Ok(None)
+        }
+    })?;
+
+    let Some(build) = row else {
+        return Ok(false);
+    };
+    if build.state.is_terminal() {
+        return Ok(false);
+    }
+
+    if build.state == ShadowBuildState::RetiredPendingDrop {
+        let retired_ready = if let (Some(retired_relid), Some(retired_name)) =
+            (build.retired_relid, build.retired_table_name.as_deref())
+        {
+            let retired_tag = format!(
+                "pg_trickle:retired:{}:{}:{}",
+                build.build_id,
+                build.generation,
+                retired_relid.to_u32()
+            );
+            match verify_and_drop_private_relation_tagged(
+                &build.pgt_schema,
+                retired_name,
+                retired_relid,
+                true,
+                Some(&retired_tag),
+            ) {
+                Ok(DropPrivateResult::DeferredHoldersActive) => false,
+                Ok(DropPrivateResult::Dropped | DropPrivateResult::AlreadyGone) => true,
+                Err(e) => {
+                    pgrx::warning!(
+                        "pg_trickle: deferring retired relation cleanup for build {}: {}",
+                        build.build_id,
+                        e
+                    );
+                    false
+                }
+            }
+        } else {
+            true
+        };
+        if !retired_ready {
+            return Ok(false);
+        }
+        if let (Some(diff_relid), Some(diff_name)) =
+            (build.diff_relid, build.diff_table_name.as_deref())
+        {
+            let change_schema = crate::config::pg_trickle_change_buffer_schema();
+            let diff_tag = format!(
+                "pg_trickle:diff:{}:{}:{}",
+                build.build_id,
+                build.generation,
+                diff_relid.to_u32()
+            );
+            match verify_and_drop_private_relation_tagged(
+                &change_schema,
+                diff_name,
+                diff_relid,
+                false,
+                Some(&diff_tag),
+            ) {
+                Ok(DropPrivateResult::DeferredHoldersActive) => return Ok(false),
+                Ok(DropPrivateResult::Dropped | DropPrivateResult::AlreadyGone) => {}
+                Err(e) => {
+                    pgrx::warning!(
+                        "pg_trickle: deferring diff relation cleanup for build {}: {}",
+                        build.build_id,
+                        e
+                    );
+                    return Ok(false);
+                }
+            }
+        }
+        return transition_shadow_build_state(
+            build.build_id,
+            build.generation,
+            ShadowBuildState::RetiredPendingDrop,
+            ShadowBuildState::Completed,
+            None,
+            None,
+        );
+    }
+
+    cleanup_pre_cutover_build(&build, "SHADOW_WORKER_CRASHED")
 }
 
 /// Reap abandoned or post-cutover-pending-drop shadow builds using the session
@@ -840,64 +1112,7 @@ pub(crate) fn reap_abandoned_shadow_builds() -> Result<usize, PgTrickleError> {
             continue;
         }
 
-        let row: Option<ShadowBuildRow> = Spi::connect(|client| {
-            let sql = format!(
-                "SELECT {SHADOW_BUILD_SELECT_COLS}
-                   FROM pgtrickle.pgt_shadow_builds
-                  WHERE build_id = $1
-                  FOR UPDATE"
-            );
-            let mut rows = client
-                .select(&sql, None, &[build_id.into()])
-                .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
-            if let Some(r) = rows.next() {
-                Ok(Some(read_shadow_build_row(&r)?))
-            } else {
-                Ok(None)
-            }
-        })?;
-
-        let Some(build) = row else {
-            continue;
-        };
-        if build.state.is_terminal() {
-            continue;
-        }
-
-        if build.state == ShadowBuildState::RetiredPendingDrop {
-            let retired_ready = if let (Some(retired_relid), Some(retired_name)) =
-                (build.retired_relid, build.retired_table_name.as_deref())
-            {
-                verify_and_drop_private_relation(
-                    &build.pgt_schema,
-                    retired_name,
-                    retired_relid,
-                    true,
-                )? != DropPrivateResult::DeferredHoldersActive
-            } else {
-                true
-            };
-            if !retired_ready {
-                continue;
-            }
-            if let (Some(diff_relid), Some(diff_name)) =
-                (build.diff_relid, build.diff_table_name.as_deref())
-            {
-                let change_schema = crate::config::pg_trickle_change_buffer_schema();
-                verify_and_drop_private_relation(&change_schema, diff_name, diff_relid, false)?;
-            }
-            if transition_shadow_build_state(
-                build.build_id,
-                build.generation,
-                ShadowBuildState::RetiredPendingDrop,
-                ShadowBuildState::Completed,
-                None,
-                None,
-            )? {
-                reaped += 1;
-            }
-        } else {
-            cleanup_pre_cutover_build(&build, "SHADOW_WORKER_CRASHED")?;
+        if reap_single_shadow_build_in_subtxn(build_id) {
             reaped += 1;
         }
     }

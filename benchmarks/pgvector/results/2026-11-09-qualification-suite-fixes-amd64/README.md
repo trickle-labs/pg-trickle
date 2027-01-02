@@ -8,10 +8,10 @@ The temporary local contract differed only in its Docker image tag, which
 pointed to the image built from that archive. Both suites ran concurrently;
 their durations are not performance measurements.
 
-The [recovery suite](recovery.json.gz) passed all 17 required cases, including
+The [recovery suite](../../../EVIDENCE_ARCHIVE.md) passed all 17 required cases, including
 the four scheduler cases omitted in the failed hosted run. All 17 recorded
 installation observations matched the candidate payload. The
-[WAL-retirement suite](wal-retirement.json.gz) passed all eight required cases
+[WAL-retirement suite](../../../EVIDENCE_ARCHIVE.md) passed all eight required cases
 using the full isolated-container harness; all nine observations matched the
 candidate payload. The full machine-readable case events are in the compressed
 logs. These runs validate the corrected selection and harness against an

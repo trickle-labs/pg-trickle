@@ -1095,6 +1095,7 @@ pub fn restore_from_snapshot(p_name: &str, p_source: &str) {
 }
 
 fn restore_from_snapshot_impl(name: &str, source: &str) -> Result<(), PgTrickleError> {
+    crate::cdc::window::require_complete()?;
     let caller = security_context::capture_caller_context(EntryContext::SecurityDefiner)?;
     let stream_name = resolve_name_as_caller(name, &caller.search_path)?;
     let meta = lock_snapshot_stream(&stream_name, SnapshotStreamLockMode::Update)?;

@@ -20,6 +20,7 @@
 #   BENCH_QUICK=1    — Use 100 samples, a 5s measurement, and a 1s warm-up for CI.
 #   BENCH_FEATURES   — Cargo features (default: pg18)
 #   BENCH_PROJECT_DIR — Project checkout to benchmark (default: this script's repo)
+#   BENCH_EXEC_DIR    — Stable directory for running built binaries across source checkouts.
 
 set -euo pipefail
 
@@ -129,6 +130,64 @@ if [[ "$CARGO_STATUS" != 0 ]]; then
     exit "$CARGO_STATUS"
 fi
 
+if [[ -n "${BENCH_BINARY_MANIFEST:-}" ]]; then
+python3 -c 'import hashlib, json, pathlib, sys, tomllib
+messages = pathlib.Path(sys.argv[1])
+project = pathlib.Path(sys.argv[2]).resolve()
+output = pathlib.Path(sys.argv[3])
+stub = pathlib.Path(sys.argv[4]).resolve()
+requested = set(sys.argv[5:])
+def file_identity(path):
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return {
+        "path": path.relative_to(project).as_posix() if path.is_relative_to(project) else path.name,
+        "size_bytes": path.stat().st_size,
+        "sha256": digest.hexdigest(),
+    }
+binaries = {}
+for line in messages.read_text(encoding="utf-8").splitlines():
+    message = json.loads(line)
+    if message.get("reason") != "compiler-artifact" or "bench" not in message.get("target", {}).get("kind", []):
+        continue
+    executable = message.get("executable")
+    if executable and message["target"]["name"] in requested:
+        binary = pathlib.Path(executable).resolve()
+        binaries[message["target"]["name"]] = file_identity(binary)
+if not binaries:
+    raise SystemExit("no Criterion benchmark binaries found for manifest")
+lock = tomllib.loads((project / "Cargo.lock").read_text(encoding="utf-8"))
+criterion_version = next((package["version"] for package in lock["package"] if package["name"] == "criterion"), None)
+cargo_manifest = tomllib.loads((project / "Cargo.toml").read_text(encoding="utf-8"))
+project_config = project / ".cargo/config.toml"
+rustflags = __import__("os").environ.get("RUSTFLAGS", "")
+encoded_flags = __import__("os").environ.get("CARGO_ENCODED_RUSTFLAGS", "")
+output.parent.mkdir(parents=True, exist_ok=True)
+output.write_text(json.dumps({
+    "profile": "bench",
+    "features": __import__("os").environ.get("BENCH_FEATURES", "pg18"),
+    "rustflags": rustflags,
+    "cargo_encoded_rustflags": encoded_flags,
+    "target": __import__("os").environ.get("CARGO_BUILD_TARGET"),
+    "preload_library": file_identity(stub),
+    "profile_configuration": {
+        "bench": cargo_manifest.get("profile", {}).get("bench", {}),
+        "release_inherited_by_bench": cargo_manifest.get("profile", {}).get("release", {}),
+        "environment_overrides": {
+            key: value for key, value in __import__("os").environ.items()
+            if key.startswith(("CARGO_PROFILE_BENCH_", "CARGO_PROFILE_RELEASE_"))
+        },
+    },
+    "project_cargo_config_sha256": hashlib.sha256(project_config.read_bytes()).hexdigest() if project_config.is_file() else None,
+    "cargo_lock_sha256": hashlib.sha256((project / "Cargo.lock").read_bytes()).hexdigest(),
+    "criterion_version": criterion_version,
+    "binaries": binaries,
+}, indent=2) + "\n", encoding="utf-8")' \
+        "$CARGO_MESSAGES" "$PROJECT_DIR" "$BENCH_BINARY_MANIFEST" "$STUB_LIB" "${BENCH_FILTER[@]}"
+fi
+
 # Run each benchmark binary with the stub preloaded
 EXIT_CODE=0
 for bench in "${BENCH_FILTER[@]}"; do
@@ -141,9 +200,40 @@ for bench in "${BENCH_FILTER[@]}"; do
 
     echo ""
     echo "Running: $(basename "$BENCH_BIN") (with $(basename "$STUB_LIB"))"
-    export "$PRELOAD_VAR"="$STUB_LIB"
-    if ! "$BENCH_BIN" --bench "${CRITERION_ARGS[@]+"${CRITERION_ARGS[@]}"}"; then
-        EXIT_CODE=1
+    if [[ -n "${BENCH_EXEC_DIR:-}" ]]; then
+        mkdir -p "$BENCH_EXEC_DIR"
+        BENCH_EXEC_DIR="$(cd "$BENCH_EXEC_DIR" && pwd)"
+        EXEC_BINARY="$BENCH_EXEC_DIR/$bench"
+        EXEC_STUB="$BENCH_EXEC_DIR/$(basename "$STUB_LIB")"
+        cp "$BENCH_BIN" "$EXEC_BINARY"
+        cp "$STUB_LIB" "$EXEC_STUB"
+        cmp -s "$BENCH_BIN" "$EXEC_BINARY" || { echo "ERROR: benchmark copy changed: $BENCH_BIN" >&2; exit 1; }
+        cmp -s "$STUB_LIB" "$EXEC_STUB" || { echo "ERROR: preload library copy changed: $STUB_LIB" >&2; exit 1; }
+        echo "Stable execution path: $EXEC_BINARY (cwd $BENCH_EXEC_DIR, preload $EXEC_STUB)"
+        if [[ -n "${BENCH_CPU_AFFINITY:-}" ]]; then
+            if [[ "$OS" != "Linux" || ! "${BENCH_CPU_AFFINITY}" =~ ^[0-9]+$ ]] || ! command -v taskset >/dev/null 2>&1; then
+                echo "ERROR: BENCH_CPU_AFFINITY requires a Linux CPU ID and taskset" >&2
+                exit 1
+            fi
+            echo "Pinning benchmark process to logical CPU $BENCH_CPU_AFFINITY"
+        fi
+        if ! (
+            cd "$BENCH_EXEC_DIR"
+            unset BENCH_PROJECT_DIR BENCH_BINARY_MANIFEST
+            export "$PRELOAD_VAR"="$EXEC_STUB"
+            if [[ -n "${BENCH_CPU_AFFINITY:-}" ]]; then
+                taskset --cpu-list "$BENCH_CPU_AFFINITY" "./$bench" --bench "${CRITERION_ARGS[@]+"${CRITERION_ARGS[@]}"}"
+            else
+                "./$bench" --bench "${CRITERION_ARGS[@]+"${CRITERION_ARGS[@]}"}"
+            fi
+        ); then
+            EXIT_CODE=1
+        fi
+    else
+        export "$PRELOAD_VAR"="$STUB_LIB"
+        if ! "$BENCH_BIN" --bench "${CRITERION_ARGS[@]+"${CRITERION_ARGS[@]}"}"; then
+            EXIT_CODE=1
+        fi
     fi
 done
 

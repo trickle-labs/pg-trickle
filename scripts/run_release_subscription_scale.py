@@ -12,12 +12,14 @@ import re
 import shutil
 import subprocess
 import sys
+import tomllib
 from pathlib import Path
 
-from run_release_centroid_cost import DockerStatsSampler
+from run_release_centroid_cost import DockerStatsSampler, validate_resource_samples
 
 
 ROOT = Path(__file__).resolve().parents[1]
+PACKAGE_VERSION = tomllib.loads((ROOT / "Cargo.toml").read_text(encoding="utf-8"))["package"]["version"]
 ROW_COUNTS = (1_000, 10_000, 100_000)
 DIMENSIONS = (384, 768)
 SUBSCRIPTIONS = (0, 1, 10, 100, 1000)
@@ -40,6 +42,18 @@ PLAN_CASES = {
     ),
 }
 REPORT_MARKER = "PGVECTOR_SUBSCRIPTION_BENCHMARK_JSON="
+DEFAULT_PGVECTOR_VERSION = "1.0.0"
+SUPPORTED_PGVECTOR_VERSIONS = ("0.8.7", "1.0.0")
+
+
+def expected_pgvector_version() -> str:
+    version = os.environ.get("PGVECTOR_EXPECTED_VERSION", DEFAULT_PGVECTOR_VERSION)
+    if version not in SUPPORTED_PGVECTOR_VERSIONS:
+        raise ValueError(
+            f"unsupported PGVECTOR_EXPECTED_VERSION {version!r}; "
+            f"expected one of {', '.join(SUPPORTED_PGVECTOR_VERSIONS)}"
+        )
+    return version
 TEST_COMMAND = [
     "bash",
     "scripts/run_e2e_tests.sh",
@@ -103,7 +117,11 @@ def parse_case(
     force_explicit: bool = True,
     pivots: int = 1,
     mutation_shape: str = "single_update",
+    pgvector_version: str | None = None,
 ) -> dict:
+    expected_pgvector = pgvector_version or expected_pgvector_version()
+    if expected_pgvector not in SUPPORTED_PGVECTOR_VERSIONS:
+        raise ValueError(f"unsupported pgvector version {expected_pgvector!r}")
     reports = [line.removeprefix(REPORT_MARKER) for line in output.splitlines() if line.startswith(REPORT_MARKER)]
     if len(reports) != 1:
         raise ValueError("subscription benchmark must emit exactly one JSON result")
@@ -112,8 +130,8 @@ def parse_case(
         raise ValueError("subscription benchmark result must be a JSON object")
     postgres = report.get("postgres", "")
     if (
-        report.get("pg_trickle") != "0.109.0"
-        or report.get("pgvector") != "0.8.7"
+        report.get("pg_trickle") != PACKAGE_VERSION
+        or report.get("pgvector") != expected_pgvector
         or not isinstance(postgres, str)
         or not re.match(r"^PostgreSQL 18(?:\.|\s)", postgres)
         or report.get("dimensions") != dimensions
@@ -176,6 +194,19 @@ def parse_case(
     return report
 
 
+class SubscriptionStatsSampler(DockerStatsSampler):
+    def __init__(self, path: Path):
+        stem = path.name.removesuffix("-docker-stats.jsonl")
+        super().__init__(
+            path,
+            target_path=path.with_name(f"{stem}-resource-target.json"),
+            ready_path=path.with_name(f"{stem}-resource-ready.json"),
+            finish_path=path.with_name(f"{stem}-resource-finish.json"),
+            complete_path=path.with_name(f"{stem}-resource-complete.json"),
+            workload_id=stem,
+        )
+
+
 def run_case(
     dimensions: int,
     rows: int,
@@ -185,12 +216,15 @@ def run_case(
     pivots: int,
     plan_path: Path | None,
     mutation_shape: str = "single_update",
+    created_evidence: list[Path] | None = None,
 ) -> dict:
+    pgvector_version = expected_pgvector_version()
     environment = os.environ.copy()
     environment.update(
         {
             "PGT_RELEASE_MACHINE_FORMAT": "1",
-            "PGVECTOR_EXPECTED_VERSION": "0.8.7",
+            "PGT_RELEASE_NEXTEST_RETRIES": "0",
+            "PGVECTOR_EXPECTED_VERSION": pgvector_version,
             "PGVECTOR_SUB_ROWS": str(rows),
             "PGVECTOR_SUB_COUNTS": str(subscriptions),
             "PGVECTOR_SUB_DIM": str(dimensions),
@@ -198,6 +232,8 @@ def run_case(
             "PGVECTOR_SUB_STATISTICS": statistics,
             "PGVECTOR_SUB_FORCE_EXPLICIT": "1" if force_explicit else "0",
             "PGVECTOR_SUB_PIVOTS": str(pivots),
+            "PGVECTOR_SUB_PIVOT_LAYOUT": "legacy",
+            "PGVECTOR_SUB_BATCH_PROOF": "0",
             "PGVECTOR_SUB_MUTATION_SHAPE": mutation_shape,
             "PGVECTOR_SUB_BATCH_ROWS": str(BATCH_ROWS),
         }
@@ -205,37 +241,111 @@ def run_case(
     environment.pop("PGVECTOR_SUB_PLAN_LOG", None)
     if plan_path is not None:
         environment["PGVECTOR_SUB_PLAN_LOG"] = str(plan_path)
-    measurement_path = Path(environment["PGS_RELEASE_MEASUREMENT_JSON"]).resolve()
+    supplied_measurement_path = Path(environment["PGS_RELEASE_MEASUREMENT_JSON"])
+    if supplied_measurement_path.is_symlink():
+        raise FileExistsError(f"measurement evidence already exists: {supplied_measurement_path}")
+    measurement_path = supplied_measurement_path.resolve()
     stem = case_evidence_stem(dimensions, rows, subscriptions, statistics, force_explicit, mutation_shape)
     log_path = measurement_path.with_name(f"{stem}.log")
     stats_path = measurement_path.with_name(f"{stem}-docker-stats.jsonl")
-    log_path.unlink(missing_ok=True)
-    stats_path.unlink(missing_ok=True)
-    sampler = DockerStatsSampler(stats_path)
-    sampler.start()
-    try:
-        completed = subprocess.run(
-            TEST_COMMAND,
-            cwd=ROOT,
-            env=environment,
-            check=False,
-            text=True,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-        )
-    finally:
-        sampler.stop()
-    log_path.write_text(completed.stdout, encoding="utf-8")
-    if completed.returncode != 0:
+    control_paths = {
+        phase: measurement_path.with_name(f"{stem}-resource-{phase}.json")
+        for phase in ("target", "ready", "finish", "complete")
+    }
+    paths = [log_path, stats_path, *control_paths.values()]
+    if plan_path is not None:
+        paths.extend((plan_path, plan_path.with_suffix(plan_path.suffix + ".gz")))
+    for path in paths:
+        if path.exists() or path.is_symlink():
+            raise FileExistsError(f"evidence already exists: {path}; use a new attempt directory")
+    environment.update(
+        {
+            "PGT_RELEASE_RESOURCE_TARGET_FILE": str(control_paths["target"]),
+            "PGT_RELEASE_RESOURCE_READY_FILE": str(control_paths["ready"]),
+            "PGT_RELEASE_RESOURCE_FINISH_FILE": str(control_paths["finish"]),
+            "PGT_RELEASE_RESOURCE_COMPLETE_FILE": str(control_paths["complete"]),
+            "PGT_RELEASE_RESOURCE_WORKLOAD_ID": stem,
+        }
+    )
+    sampler = SubscriptionStatsSampler(stats_path)
+    with log_path.open("xb") as log:
+        if created_evidence is not None:
+            created_evidence.append(log_path)
+        try:
+            try:
+                sampler.start()
+            finally:
+                if created_evidence is not None and sampler.created:
+                    created_evidence.append(stats_path)
+        except BaseException:
+            try:
+                sampler.stop()
+            except BaseException:
+                pass
+            raise
+        try:
+            process = subprocess.Popen(
+                TEST_COMMAND, cwd=ROOT, env=environment,
+                stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+            )
+            try:
+                assert process.stdout is not None
+                while chunk := process.stdout.read1(65536):
+                    log.write(chunk)
+                    log.flush()
+                returncode = process.wait()
+            except BaseException:
+                if process.poll() is None:
+                    try:
+                        process.terminate()
+                        try:
+                            process.wait(timeout=10)
+                        except subprocess.TimeoutExpired:
+                            process.kill()
+                            process.wait(timeout=10)
+                    except (OSError, subprocess.SubprocessError):
+                        pass
+                raise
+        finally:
+            sampler.stop()
+            if created_evidence is not None:
+                created_evidence.extend(paths[2:6])
+    output = log_path.read_text(encoding="utf-8", errors="replace")
+    if returncode != 0:
         raise RuntimeError(
             f"subscription case {rows}/{statistics}/{subscriptions}/{mutation_shape} "
-            f"failed with exit {completed.returncode}; see {log_path}:\n{completed.stdout[-4000:]}"
+            f"failed with exit {returncode}; see {log_path}:\n{output[-4000:]}"
         )
-    validate_case_execution(completed.stdout)
-    if sampler.samples == 0:
-        raise RuntimeError(f"subscription case produced no Docker CPU/memory samples: {stats_path}")
+    validate_case_execution(output)
+    sampler.raise_if_failed()
+    try:
+        target = json.loads(control_paths["target"].read_text(encoding="utf-8"))
+        ready = json.loads(control_paths["ready"].read_text(encoding="utf-8"))
+        complete = json.loads(control_paths["complete"].read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as error:
+        raise ValueError(f"subscription resource handshake is incomplete: {error}") from error
+    if not isinstance(target, dict) or not isinstance(ready, dict) or not isinstance(complete, dict):
+        raise ValueError("subscription resource handshake is malformed")
+    if target.get("workload_id") != stem or not isinstance(target.get("container_id"), str):
+        raise ValueError("subscription resource target does not identify this workload")
+    attestation_path = Path(os.environ["PGT_RELEASE_ATTESTATION_PATH"])
+    observations = json.loads(attestation_path.read_text(encoding="utf-8"))
+    resource_samples = validate_resource_samples(
+        stats_path,
+        observations,
+        expected_container_id=target.get("container_id"),
+        expected_workload_id=stem,
+        target_path=control_paths["target"],
+        ready_path=control_paths["ready"],
+        finish_path=control_paths["finish"],
+        complete_path=control_paths["complete"],
+        sampler_started_at_utc=sampler.started_at_utc,
+        sampler_stopped_at_utc=sampler.stopped_at_utc,
+    )
+    if sampler.samples != len(resource_samples):
+        raise ValueError("Docker stats sampler count differs from validated resource observations")
     report = parse_case(
-        completed.stdout,
+        output,
         rows,
         subscriptions,
         statistics == "analyzed",
@@ -244,11 +354,31 @@ def run_case(
         force_explicit=force_explicit,
         pivots=pivots,
         mutation_shape=mutation_shape,
+        pgvector_version=pgvector_version,
     )
-    report["resource_samples"] = sampler.samples
+    report["resource_samples"] = len(resource_samples)
+    report["resource_cpu_percent_peak"] = max(sample["cpu_percent"] for sample in resource_samples)
+    report["resource_memory_bytes_peak"] = max(sample["memory_bytes"] for sample in resource_samples)
+    report["resource_measurement_started_at_utc"] = ready["sampled_at_utc"]
+    report["resource_measurement_ended_at_utc"] = complete["sampled_at_utc"]
     report["resource_file"] = stats_path.relative_to(ROOT).as_posix()
+    report["resource_control_files"] = [
+        path.relative_to(ROOT).as_posix() for path in control_paths.values()
+    ]
     report["log_file"] = log_path.relative_to(ROOT).as_posix()
     return report
+
+
+def run_case_with_failure_evidence(result: dict, *args, created_evidence: list[Path] | None = None) -> dict:
+    if created_evidence is None:
+        created_evidence = []
+    try:
+        return run_case(*args, created_evidence=created_evidence)
+    except (OSError, RuntimeError, ValueError, KeyboardInterrupt):
+        result["raw_evidence_files"].extend(
+            path.relative_to(ROOT).as_posix() for path in created_evidence if path.is_file()
+        )
+        raise
 
 
 def validate_plan_log(output: str, rows: int, subscriptions: int, statistics: str) -> None:
@@ -299,7 +429,7 @@ def archive_plan_log(path: Path, result: dict) -> str:
     if not path.is_file() or path.stat().st_size == 0:
         raise ValueError(f"subscription plan log was not written: {path.name}")
     compressed_path = path.with_suffix(path.suffix + ".gz")
-    with path.open("rb") as source, gzip.open(compressed_path, "wb") as target:
+    with path.open("rb") as source, gzip.open(compressed_path, "xb") as target:
         shutil.copyfileobj(source, target)
     path.unlink()
     relative_path = compressed_path.relative_to(ROOT).as_posix()
@@ -334,12 +464,17 @@ def host_info() -> dict:
 
 
 def main() -> int:
+    owns_measurement = False
     try:
-        measurement_path = Path(os.environ["PGS_RELEASE_MEASUREMENT_JSON"]).resolve()
+        supplied_measurement_path = Path(os.environ["PGS_RELEASE_MEASUREMENT_JSON"])
+        if supplied_measurement_path.is_symlink():
+            raise FileExistsError(f"measurement evidence already exists: {supplied_measurement_path}")
+        measurement_path = supplied_measurement_path.resolve()
         if not measurement_path.is_relative_to(ROOT):
             raise ValueError("measurement output must stay inside the repository workspace")
         result = {
             "status": "running",
+            "pgvector_version": expected_pgvector_version(),
             "candidate_commit": os.environ["PGT_RELEASE_CANDIDATE_COMMIT"],
             "package_sha256": os.environ["PGT_RELEASE_ARTIFACT_SHA256"],
             "workload": "distance-subscription scale; not a RAG benchmark",
@@ -362,7 +497,11 @@ def main() -> int:
             "cases": [],
             "raw_evidence_files": [],
         }
-        write_measurement(measurement_path, result)
+        measurement_path.parent.mkdir(parents=True, exist_ok=True)
+        with measurement_path.open("x", encoding="utf-8") as output:
+            owns_measurement = True
+            json.dump(result, output, indent=2, sort_keys=True)
+            output.write("\n")
         postgres_version = None
         for dimensions, row_counts, statistics_values, force_explicit, subscription_counts in CASE_GROUPS:
             for rows in row_counts:
@@ -378,15 +517,19 @@ def main() -> int:
                                 f"{statistics}-{mode}.log"
                             )
                             plan_path = measurement_path.parent / plan_name
-                            plan_path.unlink(missing_ok=True)
+                            for path in (plan_path, plan_path.with_suffix(plan_path.suffix + ".gz")):
+                                if path.exists() or path.is_symlink():
+                                    raise FileExistsError(f"evidence already exists: {path}; use a new attempt directory")
                         mode = "forced explicit control" if force_explicit else "trigger-free"
                         print(
                             f"=== Exact-package subscriptions: {rows} rows, {dimensions} dimensions, "
                             f"{subscriptions} subscriptions, {statistics}, {mode} ===",
                             flush=True,
                         )
+                        case_evidence: list[Path] = []
                         try:
-                            report = run_case(
+                            report = run_case_with_failure_evidence(
+                                result,
                                 dimensions,
                                 rows,
                                 subscriptions,
@@ -394,12 +537,19 @@ def main() -> int:
                                 force_explicit,
                                 pivots,
                                 plan_path,
+                                created_evidence=case_evidence,
                             )
-                        except (OSError, RuntimeError, ValueError):
-                            if plan_path is not None and plan_path.is_file():
+                        except (OSError, RuntimeError, ValueError, KeyboardInterrupt):
+                            if case_evidence and plan_path is not None and plan_path.is_file():
                                 try:
                                     archive_plan_log(plan_path, result)
-                                except (OSError, ValueError) as archive_error:
+                                except (OSError, ValueError, KeyboardInterrupt) as archive_error:
+                                    if plan_path.is_file():
+                                        result["raw_evidence_files"].append(
+                                            plan_path.relative_to(ROOT).as_posix()
+                                        )
+                                    if isinstance(archive_error, KeyboardInterrupt):
+                                        raise
                                     print(
                                         f"WARNING: could not retain partial plan log {plan_path.name}: {archive_error}",
                                         file=sys.stderr,
@@ -418,12 +568,24 @@ def main() -> int:
                             "report": report,
                         }
                         if plan_path is not None:
-                            plan_relative = attach_plan_log(
-                                plan_path, rows, subscriptions, statistics, result
-                            )
+                            try:
+                                plan_relative = attach_plan_log(
+                                    plan_path, rows, subscriptions, statistics, result
+                                )
+                            except (OSError, RuntimeError, ValueError, KeyboardInterrupt):
+                                result["raw_evidence_files"].extend(
+                                    [report["resource_file"], report["log_file"], *report["resource_control_files"]]
+                                )
+                                if plan_path.is_file():
+                                    result["raw_evidence_files"].append(
+                                        plan_path.relative_to(ROOT).as_posix()
+                                    )
+                                raise
                             case["plan_log"] = plan_relative
                         result["cases"].append(case)
-                        result["raw_evidence_files"].extend([report["resource_file"], report["log_file"]])
+                        result["raw_evidence_files"].extend(
+                            [report["resource_file"], report["log_file"], *report["resource_control_files"]]
+                        )
                         write_measurement(measurement_path, result)
         for mutation_shape in EXTRA_MUTATION_SHAPES:
             dimensions, rows, subscriptions, statistics = 384, 100_000, 10, "analyzed"
@@ -433,7 +595,8 @@ def main() -> int:
                 f"{subscriptions} subscriptions, {statistics}, {mutation_shape} ===",
                 flush=True,
             )
-            report = run_case(
+            report = run_case_with_failure_evidence(
+                result,
                 dimensions,
                 rows,
                 subscriptions,
@@ -455,7 +618,9 @@ def main() -> int:
                     "report": report,
                 }
             )
-            result["raw_evidence_files"].extend([report["resource_file"], report["log_file"]])
+            result["raw_evidence_files"].extend(
+                [report["resource_file"], report["log_file"], *report["resource_control_files"]]
+            )
             write_measurement(measurement_path, result)
         validate_trigger_free_strategies(result["cases"])
         match = re.match(r"^PostgreSQL (18(?:\.\d+){1,2})", postgres_version or "")
@@ -465,14 +630,16 @@ def main() -> int:
         write_measurement(measurement_path, result)
         print(f"PGT_ACTUAL_POSTGRESQL_VERSION={match.group(1)}", flush=True)
         return 0
-    except (OSError, KeyError, ValueError, RuntimeError, json.JSONDecodeError) as error:
+    except (OSError, KeyError, ValueError, RuntimeError, json.JSONDecodeError, KeyboardInterrupt) as error:
         try:
-            if "measurement_path" in locals() and "result" in locals():
+            if owns_measurement:
                 result["status"] = "failed"
                 result["error"] = f"{type(error).__name__}: {error}"
                 write_measurement(measurement_path, result)
         except OSError:
             pass
+        if isinstance(error, KeyboardInterrupt):
+            raise
         print(f"ERROR: {type(error).__name__}: {error}", file=sys.stderr, flush=True)
         return 1
 

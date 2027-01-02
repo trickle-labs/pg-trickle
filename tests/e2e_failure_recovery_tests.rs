@@ -1318,6 +1318,10 @@ async fn test_recovery_capture_instance_heartbeat_skips_locked_row_then_advances
 #[ignore = "v0.92 recovery matrix runs in the full E2E recovery job"]
 async fn test_recovery_quiesce_and_resume_boundary() {
     let db = E2eDb::new().await.with_extension().await;
+    assert!(
+        db.wait_for_scheduler(Duration::from_secs(90)).await,
+        "pg_trickle scheduler did not start before quiesce"
+    );
     let quiesced: bool = db.query_scalar("SELECT pgtrickle.quiesce(30)").await;
     assert!(quiesced);
 

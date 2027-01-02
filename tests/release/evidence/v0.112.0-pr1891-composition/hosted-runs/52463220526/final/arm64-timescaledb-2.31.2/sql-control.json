@@ -1,0 +1,5 @@
+{
+  "calls": [],
+  "query": "SELECT date_trunc('hour',ts AT TIME ZONE 'UTC') AS bucket,device,count(*) AS n,sum(v) AS total,avg(v) AS mean FROM readings GROUP BY 1,2",
+  "requested": "DIFFERENTIAL"
+}

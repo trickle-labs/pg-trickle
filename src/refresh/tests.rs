@@ -135,7 +135,7 @@ fn test_st(refresh_mode: RefreshMode, needs_reinit: bool) -> StreamTableMeta {
 fn make_frontier(entries: &[(u32, &str)]) -> Frontier {
     let mut f = Frontier::new();
     for &(oid, lsn) in entries {
-        f.set_source(oid, lsn.to_string(), "2025-01-01T00:00:00Z".to_string());
+        f.set_base_source(oid, lsn.to_string(), "2025-01-01T00:00:00Z".to_string());
     }
     f
 }
@@ -546,9 +546,9 @@ fn resolve_lsn_placeholders_test(
 #[test]
 fn test_resolve_lsn_single_oid() {
     let mut prev = Frontier::new();
-    prev.set_source(42, "0/1000".to_string(), "ts".to_string());
+    prev.set_base_source(42, "0/1000".to_string(), "ts".to_string());
     let mut new_f = Frontier::new();
-    new_f.set_source(42, "0/2000".to_string(), "ts".to_string());
+    new_f.set_base_source(42, "0/2000".to_string(), "ts".to_string());
 
     let template =
         "DELETE FROM changes_42 WHERE lsn > '__PGS_PREV_LSN_42__' AND lsn <= '__PGS_NEW_LSN_42__'";
@@ -561,11 +561,11 @@ fn test_resolve_lsn_single_oid() {
 #[test]
 fn test_resolve_lsn_multiple_oids() {
     let mut prev = Frontier::new();
-    prev.set_source(10, "0/AA".to_string(), "ts".to_string());
-    prev.set_source(20, "0/BB".to_string(), "ts".to_string());
+    prev.set_base_source(10, "0/AA".to_string(), "ts".to_string());
+    prev.set_base_source(20, "0/BB".to_string(), "ts".to_string());
     let mut new_f = Frontier::new();
-    new_f.set_source(10, "0/CC".to_string(), "ts".to_string());
-    new_f.set_source(20, "0/DD".to_string(), "ts".to_string());
+    new_f.set_base_source(10, "0/CC".to_string(), "ts".to_string());
+    new_f.set_base_source(20, "0/DD".to_string(), "ts".to_string());
 
     let template = "__PGS_PREV_LSN_10__ __PGS_NEW_LSN_10__ __PGS_PREV_LSN_20__ __PGS_NEW_LSN_20__";
     let resolved = resolve_lsn_placeholders_test(template, &[10, 20], &prev, &new_f);
@@ -593,9 +593,9 @@ fn test_resolve_lsn_missing_oid_defaults() {
 #[test]
 fn test_resolve_lsn_preserves_other_text() {
     let mut prev = Frontier::new();
-    prev.set_source(1, "0/10".to_string(), "ts".to_string());
+    prev.set_base_source(1, "0/10".to_string(), "ts".to_string());
     let mut new_f = Frontier::new();
-    new_f.set_source(1, "0/20".to_string(), "ts".to_string());
+    new_f.set_base_source(1, "0/20".to_string(), "ts".to_string());
 
     // C-2 requires both tokens present in template.
     let template = "SELECT * FROM t WHERE x = 42 AND lsn > '__PGS_PREV_LSN_1__'::pg_lsn AND lsn <= '__PGS_NEW_LSN_1__'::pg_lsn";
@@ -684,73 +684,190 @@ fn test_resolve_lsn_b3_1_partial_zero_change() {
     assert!(!result.contains("__PGS_"));
 }
 
-// ── CachedMergeTemplate tests ──────────────────────────────────────
-
 #[test]
-fn test_merge_template_cache_insert_and_retrieve() {
-    MERGE_TEMPLATE_CACHE.with(|cache| {
-        let mut map = cache.borrow_mut();
-        map.put(
-            42,
-            CachedMergeTemplate {
-                defining_query_hash: 12345,
-                statistics_epoch: "test".into(),
-                planning_version: crate::dvm::planner::TEMPLATE_FORMAT_VERSION,
-                merge_sql_template: "MERGE INTO t ...".into(),
-                source_oids: vec![100, 200],
-                required_bounded_sources: std::collections::HashSet::new(),
-                cleanup_sql_template: "DELETE FROM ...".into(),
-                parameterized_merge_sql: Arc::from(""),
-                trigger_delete_template: Arc::from(""),
-                trigger_update_template: Arc::from(""),
-                trigger_insert_template: Arc::from(""),
-                trigger_using_template: Arc::from(""),
-                delta_sql_template: Arc::from(""),
-                is_all_algebraic: false,
-                is_deduplicated: true,
-            },
+fn test_bind_mixed_frontiers_and_reuse_unbound_wrappers() {
+    let template = "SELECT '__PGS_PREV_LSN_1__', '__PGS_NEW_LSN_10__', '__PGS_NEW_LSN_1__', \
+                    '__PGS_PREV_LSN_10__', '__PGS_PREV_LSN_pgt_1__', '__PGS_NEW_LSN_pgt_1__', \
+                    '__PGS_NEW_LSN_1__'";
+    let using = format!("({template})");
+    let merge = format!("USING {using} AS d __PGT_PART_PRED__");
+    let mut prev = make_frontier(&[(1, "0/A"), (10, "0/B")]);
+    prev.set_stream_source(1, "0/C".into(), "ts".into());
+    for end in ["0/D", "0/E"] {
+        let mut next = make_frontier(&[(1, end), (10, "0/F")]);
+        next.set_stream_source(1, "0/10".into(), "ts".into());
+        let sql = resolve_lsn_placeholders_test(template, &[1, 10, 100], &prev, &next);
+        let expected = format!("SELECT '0/A', '0/F', '{end}', '0/B', '0/C', '0/10', '{end}'");
+        assert_eq!(sql, expected);
+        assert_eq!(
+            wrap_bound_delta(&using, template, &sql).unwrap(),
+            format!("({expected})")
         );
-    });
-
-    let entry = MERGE_TEMPLATE_CACHE.with(|cache| cache.borrow().peek(&42).cloned());
-    assert!(entry.is_some());
-    let entry = entry.unwrap(); // nosemgrep: semgrep.rust.panic-in-sql-path
-    assert_eq!(entry.defining_query_hash, 12345);
-    assert_eq!(entry.source_oids, vec![100, 200]);
-
-    // Cleanup
-    MERGE_TEMPLATE_CACHE.with(|cache| cache.borrow_mut().pop(&42));
+        assert_eq!(
+            wrap_bound_delta(&merge, template, &sql).unwrap(),
+            format!("USING ({expected}) AS d __PGT_PART_PRED__")
+        );
+    }
 }
 
 #[test]
-fn test_invalidate_merge_cache_removes_entry() {
+fn test_bind_rejects_incomplete_windows_and_unknown_sources() {
+    let f = Frontier::new();
+    for template in [
+        "__PGS_PREV_LSN_1__",
+        "__PGS_NEW_LSN_1__",
+        "__PGS_PREV_LSN_pgt_1__",
+        "__PGS_NEW_LSN_pgt_1__",
+        "__PGS_PREV_LSN_10__ __PGS_NEW_LSN_10__",
+        "__PGS_PREV_LSN_1__ __PGS_NEW_LSN_pgt_1__",
+    ] {
+        assert!(matches!(
+            resolve_lsn_placeholders(template, &[1], &f, &f, &Default::default()),
+            Err(PgTrickleError::UnresolvedPlaceholder { .. })
+        ));
+    }
+    assert!(wrap_bound_delta("SELECT 1", "SELECT 2", "SELECT 3").is_err());
+    assert!(wrap_bound_delta("(__PGS_BAD__ delta)", "delta", "SELECT 1").is_err());
+}
+
+#[test]
+fn test_bind_pruned_and_ordinary_references_to_same_source() {
+    let range = "c.lsn > '__PGS_PREV_LSN_1__'::pg_lsn AND c.lsn <= '__PGS_NEW_LSN_1__'::pg_lsn";
+    let template = format!("{range} OR {range} OR lsn > '__PGS_PREV_LSN_1__'");
+    let f = make_frontier(&[(1, "0/A")]);
+    let sql = resolve_lsn_placeholders(&template, &[1], &f, &f, &[1].into()).unwrap();
+    assert_eq!(sql.matches("FALSE").count(), 2);
+    assert!(sql.ends_with("lsn > '0/A'"));
+    assert!(!sql.contains("__PGS_"));
+}
+
+#[test]
+fn test_bind_union_widths_against_literal_sql() {
+    for width in [1, 8, 32, 128] {
+        let ids: Vec<u32> = (1..=width).collect();
+        let mut prev = Frontier::new();
+        let mut next = Frontier::new();
+        let mut branches = Vec::new();
+        for &id in &ids {
+            prev.set_base_source(id, format!("0/{id:X}"), "ts".into());
+            next.set_base_source(id, format!("1/{id:X}"), "ts".into());
+            branches.push(format!(
+                "SELECT {id} WHERE c.lsn > '__PGS_PREV_LSN_{id}__'::pg_lsn \
+                 AND c.lsn <= '__PGS_NEW_LSN_{id}__'::pg_lsn"
+            ));
+        }
+        let template = branches.join(" UNION ALL ");
+        for active in [1, width] {
+            let zero = ids.iter().copied().filter(|id| *id > active).collect();
+            let sql = resolve_lsn_placeholders(&template, &ids, &prev, &next, &zero).unwrap();
+            let mut expected = Vec::new();
+            for &id in &ids {
+                if id <= active {
+                    expected.push(format!(
+                        "SELECT {id} WHERE c.lsn > '0/{id:X}'::pg_lsn AND c.lsn <= '1/{id:X}'::pg_lsn"
+                    ));
+                } else {
+                    expected.push(format!(
+                        "SELECT {id} WHERE FALSE /* B3-1: zero-change source pruned */"
+                    ));
+                }
+            }
+            assert_eq!(sql, expected.join(" UNION ALL "));
+        }
+    }
+}
+
+// ── CachedMergeTemplate tests ──────────────────────────────────────
+
+fn merge_entry() -> CachedMergeTemplate {
+    CachedMergeTemplate {
+        defining_query_hash: 12345,
+        statistics_epoch: "test".into(),
+        planning_version: crate::dvm::planner::TEMPLATE_FORMAT_VERSION,
+        merge_sql_template: "MERGE INTO t ...".into(),
+        source_oids: vec![100, 200],
+        required_bounded_sources: std::collections::HashSet::new(),
+        cleanup_sql_template: "DELETE FROM ...".into(),
+        parameterized_merge_sql: Arc::from(""),
+        trigger_delete_template: Arc::from(""),
+        trigger_update_template: Arc::from(""),
+        trigger_insert_template: Arc::from(""),
+        trigger_using_template: Arc::from(""),
+        delta_sql_template: Arc::from(""),
+        is_all_algebraic: false,
+        is_deduplicated: true,
+    }
+}
+
+#[test]
+fn test_merge_template_cache_validated_hits_promote_only_current_entries() {
+    clear_merge_templates();
+    let put = |id| {
+        MERGE_TEMPLATE_CACHE.with(|cache| {
+            let mut cache = cache.borrow_mut();
+            assert!(cache.insert(id, merge_entry(), 2, 0));
+            cache.assert_bytes();
+        });
+    };
+    put(1);
+    put(2);
+    let hit = lookup_merge_template(1, 12345, |_| "test".into()).expect("valid cache hit");
+    assert_eq!(hit.source_oids, vec![100, 200]);
+    assert!(lookup_merge_template(2, 0, |_| unreachable!()).is_none());
+    assert!(lookup_merge_template(2, 12345, |_| "stale".into()).is_none());
+    MERGE_TEMPLATE_CACHE.with(|cache| assert!(cache.borrow().peek(&2).is_some()));
+    put(3);
     MERGE_TEMPLATE_CACHE.with(|cache| {
-        cache.borrow_mut().put(
-            99,
-            CachedMergeTemplate {
-                defining_query_hash: 0,
-                statistics_epoch: "test".into(),
-                planning_version: crate::dvm::planner::TEMPLATE_FORMAT_VERSION,
-                merge_sql_template: Arc::from(""),
-                source_oids: vec![],
-                required_bounded_sources: std::collections::HashSet::new(),
-                cleanup_sql_template: Arc::from(""),
-                parameterized_merge_sql: Arc::from(""),
-                trigger_delete_template: Arc::from(""),
-                trigger_update_template: Arc::from(""),
-                trigger_insert_template: Arc::from(""),
-                trigger_using_template: Arc::from(""),
-                delta_sql_template: Arc::from(""),
-                is_all_algebraic: false,
-                is_deduplicated: true,
-            },
-        );
+        let cache = cache.borrow();
+        assert!(cache.peek(&1).is_some());
+        assert!(cache.peek(&2).is_none());
+        assert!(cache.peek(&3).is_some());
     });
+    invalidate_merge_cache(1);
+    MERGE_TEMPLATE_CACHE.with(|cache| {
+        assert!(cache.borrow().peek(&1).is_none());
+        cache.borrow().assert_bytes();
+    });
+    clear_merge_templates();
+    MERGE_TEMPLATE_CACHE.with(|cache| cache.borrow().assert_bytes());
+}
 
-    invalidate_merge_cache(99);
-
-    let exists = MERGE_TEMPLATE_CACHE.with(|cache| cache.borrow().peek(&99).is_some());
-    assert!(!exists);
+#[test]
+fn test_merge_template_cache_limits_and_replacement() {
+    clear_merge_templates();
+    MERGE_TEMPLATE_CACHE.with(|cache| {
+        let mut cache = cache.borrow_mut();
+        let entry = merge_entry();
+        let size = super::codegen::estimate_cached_merge_template_bytes(&entry);
+        let sized = |extra| CachedMergeTemplate {
+            delta_sql_template: "x".repeat(extra).into(),
+            ..entry.clone()
+        };
+        for id in 1..=3 {
+            assert!(cache.insert(id, sized(0), 0, 0));
+            cache.assert_bytes();
+        }
+        // An equal-size replacement fits exactly, without evicting key 1.
+        assert!(cache.insert(2, sized(0), 0, 3 * size));
+        cache.assert_bytes();
+        assert!(cache.peek(&1).is_some());
+        assert!(!cache.insert(4, sized(3 * size), 0, 3 * size));
+        cache.assert_bytes();
+        assert!(cache.peek(&1).is_some());
+        assert!(cache.peek(&4).is_none());
+        // Evict 1 and 3 to make room. Key 2 is most recent.
+        assert!(cache.insert(4, sized(size), 0, 3 * size));
+        cache.assert_bytes();
+        assert!(cache.peek(&1).is_none());
+        assert!(cache.peek(&3).is_none());
+        assert!(cache.peek(&2).is_some());
+        assert!(cache.insert(4, sized(0), 1, 0));
+        cache.assert_bytes();
+        assert!(cache.peek(&2).is_none());
+        assert!(!cache.insert(4, sized(1), 0, size));
+        cache.assert_bytes();
+        assert!(cache.peek(&4).is_none());
+    });
 }
 
 #[test]
@@ -821,8 +938,8 @@ fn test_build_execute_params_single_source() {
     use crate::version::Frontier;
     let mut prev = Frontier::new();
     let mut next = Frontier::new();
-    prev.set_source(100, "0/1000".to_string(), String::new());
-    next.set_source(100, "0/2000".to_string(), String::new());
+    prev.set_base_source(100, "0/1000".to_string(), String::new());
+    next.set_base_source(100, "0/2000".to_string(), String::new());
     let result = build_execute_params(&[100], &prev, &next);
     assert_eq!(result, "'0/1000'::pg_lsn, '0/2000'::pg_lsn");
 }
@@ -832,10 +949,10 @@ fn test_build_execute_params_multiple_sources() {
     use crate::version::Frontier;
     let mut prev = Frontier::new();
     let mut next = Frontier::new();
-    prev.set_source(10, "0/A".to_string(), String::new());
-    prev.set_source(20, "0/B".to_string(), String::new());
-    next.set_source(10, "0/C".to_string(), String::new());
-    next.set_source(20, "0/D".to_string(), String::new());
+    prev.set_base_source(10, "0/A".to_string(), String::new());
+    prev.set_base_source(20, "0/B".to_string(), String::new());
+    next.set_base_source(10, "0/C".to_string(), String::new());
+    next.set_base_source(20, "0/D".to_string(), String::new());
     let result = build_execute_params(&[10, 20], &prev, &next);
     assert_eq!(
         result,
@@ -886,10 +1003,11 @@ fn test_extract_using_clause_complex_cte() {
 fn test_build_append_only_insert_sql_basic() {
     let merge_sql = r#"MERGE INTO "public"."test_st" AS st USING (SELECT * FROM delta) AS d ON st.__pgt_row_id = d.__pgt_row_id WHEN MATCHED AND d.__pgt_action = 'D' THEN DELETE WHEN MATCHED AND d.__pgt_action = 'I' AND (st."val"::text IS DISTINCT FROM d."val"::text) THEN UPDATE SET "val" = d."val" WHEN NOT MATCHED AND d.__pgt_action = 'I' THEN INSERT (__pgt_row_id, "val") VALUES (d.__pgt_row_id, d."val")"#;
 
-    let result = build_append_only_insert_sql("public", "test_st", merge_sql);
+    let result = build_append_only_insert_sql("public", "test_st", merge_sql, true);
     assert!(result.contains(r#"INSERT INTO "public"."test_st""#));
     assert!(result.contains("__pgt_row_id"));
     assert!(result.contains("WHERE d.__pgt_action = 'I'"));
+    assert!(result.contains("ON CONFLICT (__pgt_row_id) DO NOTHING"));
     assert!(!result.contains("MERGE"));
     assert!(!result.contains("DELETE"));
     assert!(!result.contains("UPDATE SET"));
@@ -899,10 +1017,26 @@ fn test_build_append_only_insert_sql_basic() {
 fn test_build_append_only_insert_sql_multi_column() {
     let merge_sql = r#"MERGE INTO "myschema"."events" AS st USING (SELECT * FROM changes) AS d ON st.__pgt_row_id = d.__pgt_row_id WHEN MATCHED AND d.__pgt_action = 'D' THEN DELETE WHEN NOT MATCHED AND d.__pgt_action = 'I' THEN INSERT (__pgt_row_id, "id", "type", "payload") VALUES (d.__pgt_row_id, d."id", d."type", d."payload")"#;
 
-    let result = build_append_only_insert_sql("myschema", "events", merge_sql);
+    let result = build_append_only_insert_sql("myschema", "events", merge_sql, true);
     assert!(result.contains(r#"INSERT INTO "myschema"."events""#));
     assert!(result.contains(r#"__pgt_row_id, "id", "type", "payload""#));
     assert!(result.contains(r#"d.__pgt_row_id, d."id", d."type", d."payload""#));
+    assert!(result.contains("ON CONFLICT (__pgt_row_id) DO NOTHING"));
+}
+
+#[test]
+fn test_build_append_only_insert_sql_without_unique_index() {
+    let merge_sql = r#"MERGE INTO "public"."usage_flat" AS st USING (SELECT * FROM delta) AS d ON pgtrickle.row_probe_v1(st.__pgt_row_id) = pgtrickle.row_probe_v1(d.__pgt_row_id) AND st.__pgt_row_id = d.__pgt_row_id WHEN MATCHED AND d.__pgt_action = 'D' THEN DELETE WHEN MATCHED AND d.__pgt_action = 'I' AND (st."value"::text IS DISTINCT FROM d."value"::text) THEN UPDATE SET "value" = d."value" WHEN NOT MATCHED AND d.__pgt_action = 'I' THEN INSERT (__pgt_row_id, "request_id", "meter", "event_day", "value") VALUES (d.__pgt_row_id, d."request_id", d."meter", d."event_day", d."value")"#;
+
+    let result = build_append_only_insert_sql("public", "usage_flat", merge_sql, false);
+    assert!(result.contains(r#"INSERT INTO "public"."usage_flat""#));
+    assert!(result.contains("SELECT DISTINCT ON (d.__pgt_row_id)"));
+    assert!(result.contains("ORDER BY d.__pgt_row_id"));
+    assert!(result.contains("AND NOT EXISTS (SELECT 1 FROM \"public\".\"usage_flat\" AS st WHERE pgtrickle.row_probe_v1(st.__pgt_row_id) = pgtrickle.row_probe_v1(d.__pgt_row_id) AND st.__pgt_row_id = d.__pgt_row_id)"));
+    assert!(!result.contains("ON CONFLICT"));
+    assert!(!result.contains("MERGE"));
+    assert!(!result.contains("DELETE"));
+    assert!(!result.contains("UPDATE SET"));
 }
 
 // ── DAG-3: compute_amplification_ratio tests ────────────────────
@@ -1083,14 +1217,38 @@ fn test_determine_refresh_action_immediate_falls_back_to_full() {
 
 #[test]
 fn test_build_is_distinct_clause_retains_every_column_at_any_width() {
-    for width in [1, 50, 51, 100, 188] {
+    for width in [1_usize, 4, 8, 9, 10, 32, 50, 51, 100, 128, 188] {
         let cols: Vec<String> = (0..width).map(|i| format!("col{i}")).collect();
         let sql = build_is_distinct_clause(&cols);
-        assert_eq!(sql.matches("pg_catalog.record_image_ne(").count(), width);
+        let comparisons = if width <= 8 {
+            width
+        } else {
+            1 + (width - 1).div_ceil(8)
+        };
+        assert_eq!(
+            sql.matches("pg_catalog.record_image_ne(").count(),
+            comparisons
+        );
+        assert_eq!(sql.matches("ELSE TRUE END").count(), comparisons);
+        for c in &cols {
+            let guard =
+                format!(r#"pg_catalog.pg_typeof(st."{c}") = pg_catalog.pg_typeof(d."{c}")"#);
+            assert_eq!(sql.matches(&guard).count(), 1);
+        }
         assert!(!sql.contains("pg_trickle_hash"));
         assert!(!sql.contains("COALESCE"));
         assert!(sql.contains(&format!("st.\"col{}\"", width - 1)));
     }
+}
+
+#[test]
+fn test_wide_guard_pairs_images_in_projection_order() {
+    let mut cols: Vec<_> = (0..10).map(|i| format!("c{i}")).collect();
+    cols[4] = "x\"y".into();
+    let sql = build_is_distinct_clause(&cols);
+    assert!(sql.starts_with(&observable_change_sql("st.\"c0\"", "d.\"c0\"")));
+    assert!(sql.contains(r#"record_image_ne(ROW(st."c1", st."c2", st."c3", st."x""y", st."c5", st."c6", st."c7", st."c8"), ROW(d."c1", d."c2", d."c3", d."x""y", d."c5", d."c6", d."c7", d."c8"))"#));
+    assert!(sql.ends_with(&observable_change_sql("st.\"c9\"", "d.\"c9\"")));
 }
 
 #[test]

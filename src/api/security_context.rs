@@ -903,6 +903,7 @@ mod tests {
                 // Deep-join hints do not consult the target relation.
                 assert!(!crate::refresh::apply_planner_hints(
                     1,
+                    0,
                     pg_sys::Oid::from(0u32),
                     5,
                     &tuning,

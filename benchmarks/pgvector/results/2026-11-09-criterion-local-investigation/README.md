@@ -70,27 +70,27 @@ see the [first](../2026-11-09-c138-qualification-failures/README.md) and
 [second](../2026-11-09-b7-qualification-failures/README.md) failure evidence.
 No release budget has been waived, and the regression cause remains open.
 
-A further isolated [direct-buffer experiment](direct-buffer-experiment.patch)
+A further isolated [direct-buffer experiment](../../../EVIDENCE_ARCHIVE.md)
 on integrated source `a6493ee8` replaced one intermediate joined SELECT string
 with direct writes into a pre-sized string. After compiling both binaries, the
 same host ran control, experiment, experiment, control in that order, with
 100 samples, five-second measurement and one-second warm-up per run. The
-[controls](direct-buffer-control-1.log) reported 5.1305–5.1370 µs and
-[5.1248–5.1323 µs](direct-buffer-control-2.log); the
-[experiments](direct-buffer-probe-1.log) reported 5.0172–5.0336 µs and
-[5.0169–5.0259 µs](direct-buffer-probe-2.log). The roughly 0.11 µs difference
+[controls](../../../EVIDENCE_ARCHIVE.md) reported 5.1305–5.1370 µs and
+[5.1248–5.1323 µs](../../../EVIDENCE_ARCHIVE.md); the
+[experiments](../../../EVIDENCE_ARCHIVE.md) reported 5.0172–5.0336 µs and
+[5.0169–5.0259 µs](../../../EVIDENCE_ARCHIVE.md). The roughly 0.11 µs difference
 is below the 0.25 µs materiality floor and does not explain the hosted
 slowdowns. The change was discarded. Formatting and lint passed on the probe;
 SQL behavior was not independently verified because the result was not
 material. These local sequential samples are not the release comparison.
 
-A second isolated [experiment](quote-fastpath-experiment.patch) added a fast
+A second isolated [experiment](../../../EVIDENCE_ARCHIVE.md) added a fast
 path for identifiers without embedded double quotes, keeping the existing
 escaping path for other names. The same host ran control, experiment,
 experiment, control with the same sample and timing settings. The
-[controls](quote-control-1.log) measured 5.1628–5.1752 µs and
-[5.1189–5.1273 µs](quote-control-2.log); the
-[experiments](quote-probe-1.log) measured 5.1087–5.1167 µs and
-[5.0746–5.0830 µs](quote-probe-2.log). The observed difference was about
+[controls](../../../EVIDENCE_ARCHIVE.md) measured 5.1628–5.1752 µs and
+[5.1189–5.1273 µs](../../../EVIDENCE_ARCHIVE.md); the
+[experiments](../../../EVIDENCE_ARCHIVE.md) measured 5.1087–5.1167 µs and
+[5.0746–5.0830 µs](../../../EVIDENCE_ARCHIVE.md). The observed difference was about
 0.04–0.09 µs, below the materiality floor. The experiment was discarded;
 formatting and lint passed, but SQL behavior was not independently verified.

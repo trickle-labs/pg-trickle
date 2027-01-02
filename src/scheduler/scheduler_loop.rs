@@ -31,17 +31,22 @@ use super::dispatch::{
 use super::tenancy::{LoadSnapshot, PressureState};
 use super::watermark::compute_coordinator_tick_watermark;
 use super::{
-    RefreshOutcome, SubTransaction, batched_has_source_changes, check_cdc_transition_health,
-    check_extension_version_match, check_schedule, check_skip_needed, check_upstream_changes,
-    current_epoch_ms, determine_scheduled_refresh_action, emit_stale_alert_if_needed,
+    EligibilityDecision, RefreshOutcome, SameTxRefreshedGuard, SubTransaction,
+    batched_has_source_changes, check_cdc_transition_health, check_extension_version_match,
+    check_schedule, check_skip_needed, check_upstream_changes, current_epoch_ms,
+    determine_scheduled_refresh_action, emit_stale_alert_if_needed, evaluate_eligibility,
     evaluate_fuse, execute_scheduled_refresh, group_schedule_policy, has_table_source_changes,
-    is_any_source_gated, is_group_due, is_load_shed_exempt, is_watermark_misaligned,
-    is_watermark_stuck, iterate_to_fixpoint, load_gated_source_oids, load_shed_buffer_guard_ids,
-    load_shed_buffer_guard_sample_due, load_st_by_id, log_gated_skip, log_watermark_skip,
-    recover_from_crash, refresh_single_st, self_monitoring_auto_apply_tick,
-    sla_tier_adjustment_tick, update_backoff_factor, upstream_change_state,
+    is_any_source_gated, is_eligibility_load_shed_exempt, is_group_due, is_load_shed_exempt,
+    is_watermark_misaligned, is_watermark_stuck, iterate_to_fixpoint, load_gated_source_oids,
+    load_shed_buffer_guard_ids, load_shed_buffer_guard_sample_due, load_st_by_id,
+    load_st_eligibilities_by_ids, log_gated_skip, log_watermark_skip, mark_same_tx_refreshed,
+    reconcile_active_immediate_topology, recover_from_crash, refresh_single_st,
+    self_monitoring_auto_apply_tick, sla_tier_adjustment_tick, update_backoff_factor,
+    upstream_change_state,
 };
-use crate::refresh::orchestrator::batch_update_cost_model_summary;
+use crate::refresh::orchestrator::{
+    backfill_cost_model_summary_nonblocking, update_cost_model_percentiles,
+};
 
 fn sample_load_snapshot() -> LoadSnapshot {
     let available_cpus = std::thread::available_parallelism()
@@ -528,7 +533,7 @@ pub extern "C-unwind" fn pg_trickle_scheduler_main(_arg: pg_sys::Datum) {
     // P3-5: Per-ST auto-backoff factors (multiplicative schedule stretch).
     // When auto_backoff is enabled and a ST is falling behind, the factor
     // doubles each consecutive cycle; resets to 1.0 on the first on-time cycle.
-    let mut backoff_factors: HashMap<i64, f64> = HashMap::new();
+    let mut backoff_factors: HashMap<i64, super::ScheduleBackoff> = HashMap::new();
 
     // PH-E2: Per-ST consecutive spill counters.
     // When a differential refresh writes temp blocks exceeding the threshold,
@@ -556,9 +561,11 @@ pub extern "C-unwind" fn pg_trickle_scheduler_main(_arg: pg_sys::Datum) {
     // previous hard-coded 24-hour constant.
     let mut last_history_cleanup_ms: u64 = 0;
     let mut last_scheduler_job_prune_ms: u64 = 0;
+    let mut last_buffer_alert_check_ms: u64 = 0;
     // DF-G2: Dog-feeding auto-apply — timestamp-gated, rate-limited.
     let mut last_auto_apply_ms: u64 = 0;
     const AUTO_APPLY_INTERVAL_MS: u64 = 10 * 60 * 1000; // 10 minutes
+    let mut cost_model_backfill_pending = false;
     let mut last_shadow_reaper_ms: u64 = 0;
     const SHADOW_REAPER_INTERVAL_MS: u64 = 5_000; // 5 seconds
 
@@ -610,8 +617,11 @@ pub extern "C-unwind" fn pg_trickle_scheduler_main(_arg: pg_sys::Datum) {
         // that resets to 20ms on worker completion, making parallel mode
         // competitive for cheap refreshes.
         let scheduler_interval_ms = config::pg_trickle_scheduler_interval_ms() as u64;
-        let mut base_interval_ms =
-            scheduler_interval_ms.saturating_mul(u64::from(pressure_state.deferral_factor()));
+        // PressureState::observe already spaces admissions via
+        // last_pressure_admission_ms. Keep coordinator wakeups at the base
+        // interval so writer fences keep advancing and recovery after a burst
+        // completes within two ticks rather than sleeping up to 16x longer.
+        let mut base_interval_ms = scheduler_interval_ms;
 
         // OPS-6: Workload-aware poll — if df_scheduling_interference detects
         // heavy overlap, slightly increase the base interval to reduce
@@ -789,13 +799,28 @@ pub extern "C-unwind" fn pg_trickle_scheduler_main(_arg: pg_sys::Datum) {
         // bounded SLA summaries. Missing commit timestamps remain NULL and
         // therefore cannot become fabricated freshness evidence.
         BackgroundWorker::transaction(AssertUnwindSafe(|| {
-            if let Err(error) = crate::catalog::RefreshRecord::settle_and_refresh_freshness() {
+            if let Err(error) = crate::catalog::RefreshRecord::settle_visibility_timestamps() {
+                pgrx::warning!("pg_trickle: visibility settlement failed: {}", error);
+            }
+        }));
+        BackgroundWorker::transaction(AssertUnwindSafe(|| {
+            if let Err(error) = crate::catalog::RefreshRecord::refresh_freshness_states() {
                 pgrx::warning!("pg_trickle: freshness maintenance failed: {}", error);
             }
         }));
+        BackgroundWorker::transaction(AssertUnwindSafe(|| {
+            if let Err(error) = crate::catalog::RefreshRecord::refresh_controller_advisories() {
+                pgrx::warning!(
+                    "pg_trickle: freshness advisory maintenance failed: {}",
+                    error
+                );
+            }
+        }));
 
-        let freshness_transitions = BackgroundWorker::transaction(AssertUnwindSafe(|| {
-            Spi::connect(|client| {
+        // The transition notification uses SPI too. Keep it in the read
+        // transaction, after releasing the SPI client used for the snapshot.
+        BackgroundWorker::transaction(AssertUnwindSafe(|| {
+            let freshness_transitions = Spi::connect(|client| {
                 client
                     .select(
                         "SELECT s.pgt_id, s.pgt_schema::text, s.pgt_name::text,
@@ -824,33 +849,22 @@ pub extern "C-unwind" fn pg_trickle_scheduler_main(_arg: pg_sys::Datum) {
                         .collect::<Vec<_>>()
                     })
                     .unwrap_or_default()
-            })
-        }));
-        for (pgt_id, schema, name, target_ms, p95_ms, status) in freshness_transitions {
-            let previous = freshness_statuses.insert(pgt_id, status.clone());
-            let event = match (previous.as_deref(), status.as_str()) {
-                (_, "BREACHING") if previous.as_deref() != Some("BREACHING") => {
-                    Some(monitor::AlertEvent::FreshnessBreach)
+            });
+            for (pgt_id, schema, name, target_ms, p95_ms, status) in freshness_transitions {
+                let previous = freshness_statuses.insert(pgt_id, status.clone());
+                let event = freshness_transition(previous.as_deref(), &status);
+                if let Some(event) = event {
+                    monitor::alert_freshness_transition(
+                        event,
+                        &schema,
+                        &name,
+                        target_ms,
+                        p95_ms,
+                        status.as_str(),
+                    );
                 }
-                (_, "INFEASIBLE") if previous.as_deref() != Some("INFEASIBLE") => {
-                    Some(monitor::AlertEvent::FreshnessInfeasible)
-                }
-                (Some("BREACHING" | "INFEASIBLE"), "MEETING") => {
-                    Some(monitor::AlertEvent::FreshnessRecovered)
-                }
-                _ => None,
-            };
-            if let Some(event) = event {
-                monitor::alert_freshness_transition(
-                    event,
-                    &schema,
-                    &name,
-                    target_ms,
-                    p95_ms,
-                    status.as_str(),
-                );
             }
-        }
+        }));
 
         let now_ms = current_epoch_ms();
         let load_snapshot = sample_load_snapshot();
@@ -952,57 +966,52 @@ pub extern "C-unwind" fn pg_trickle_scheduler_main(_arg: pg_sys::Datum) {
             // NOTE: check_slot_health_and_alert() is intentionally NOT called
             // here.  Phase 1's WAL poll for a missing/invalid replication slot
             // can abort the current SPI session (even when the Rust-level
-            // catch_unwind absorbs the panic), which silently breaks subsequent
+            // the worker catches the error), which silently breaks subsequent
             // SPI calls — including the EC-34 slot-existence check inside
             // check_slot_health_and_alert().  Running the health check in its
             // own transaction (below) guarantees a pristine SPI connection and
             // ensures reliable fallback-to-TRIGGER detection.
         }));
 
-        // Slot / buffer health check in its own pristine transaction.
+        // Slot health check in its own pristine transaction.
         // Must be separate from Phase 1 so that WAL poll errors (which can
         // corrupt the Phase 1 SPI session) do not prevent the EC-34 missing-
         // slot detection from running.  This is the primary path for automatic
         // fallback from WAL mode to TRIGGER mode when a replication slot is
         // externally dropped.
         BackgroundWorker::transaction(AssertUnwindSafe(|| {
-            monitor::check_slot_health_and_alert();
+            monitor::check_wal_slot_health_and_alert();
         }));
 
-        // SCAL-1 (v0.31.0): Back-pressure detection — check change buffer sizes
-        // and emit change_buffer_backpressure alerts when buffers are persistently
-        // large across multiple consecutive refresh cycles.
-        {
+        // SCAL-1 (v0.31.0): Periodic buffer-growth and back-pressure check.
+        // Guard against faster-than-interval adaptive polls (200ms while workers
+        // are active) so backpressure_consecutive_limit still counts once per
+        // scheduler_interval_ms cycle with the original ~3s detection contract.
+        let now_for_buffer_alert = current_epoch_ms();
+        if buffer_alert_scan_due(
+            last_buffer_alert_check_ms,
+            now_for_buffer_alert,
+            scheduler_interval_ms,
+        ) {
+            last_buffer_alert_check_ms = now_for_buffer_alert;
             let limit = config::pg_trickle_backpressure_consecutive_limit();
-            if limit > 0 {
+            let threshold = config::pg_trickle_buffer_alert_threshold();
+            if threshold > 0 {
                 BackgroundWorker::transaction(AssertUnwindSafe(|| {
-                    let threshold = config::pg_trickle_buffer_alert_threshold();
-                    let over = monitor::check_change_buffer_sizes();
-                    // Update consecutive-cycle counters for each source.
-                    let now_over: std::collections::HashSet<u32> =
-                        over.iter().map(|(oid, _)| *oid).collect();
-                    // Increment counters for sources over threshold.
-                    for (oid, pending) in &over {
-                        let cnt = backpressure_cycles
-                            .entry(*oid)
-                            .and_modify(|c| *c += 1)
-                            .or_insert(1);
-                        if *cnt >= limit {
-                            monitor::alert_change_buffer_backpressure(
-                                *oid, *pending, *cnt, threshold,
-                            );
-                            pgrx::info!(
-                                "[pg_trickle] SCAL-1: back-pressure alert for source OID {} \
-                                 — {} rows over threshold {} for {} consecutive cycles",
-                                oid,
-                                pending,
-                                threshold,
-                                cnt,
-                            );
-                        }
+                    let over = monitor::check_buffer_alerts_and_sizes();
+                    for (oid, pending, cnt) in
+                        update_backpressure_cycles(&mut backpressure_cycles, &over, limit)
+                    {
+                        monitor::alert_change_buffer_backpressure(oid, pending, cnt, threshold);
+                        pgrx::info!(
+                            "[pg_trickle] SCAL-1: back-pressure alert for source OID {} \
+                             — {} rows over threshold {} for {} consecutive cycles",
+                            oid,
+                            pending,
+                            threshold,
+                            cnt,
+                        );
                     }
-                    // Reset counters for sources that came back under threshold.
-                    backpressure_cycles.retain(|oid, _| now_over.contains(oid));
                 }));
             }
         }
@@ -1177,7 +1186,9 @@ pub extern "C-unwind" fn pg_trickle_scheduler_main(_arg: pg_sys::Datum) {
         // DF-G2: Dog-feeding auto-apply — read df_threshold_advice, apply changes.
         {
             let now_for_auto_apply = current_epoch_ms();
-            if now_for_auto_apply.saturating_sub(last_auto_apply_ms) >= AUTO_APPLY_INTERVAL_MS {
+            let auto_apply_due =
+                now_for_auto_apply.saturating_sub(last_auto_apply_ms) >= AUTO_APPLY_INTERVAL_MS;
+            if auto_apply_due {
                 let auto_apply_mode = config::pg_trickle_self_monitoring_auto_apply();
                 if auto_apply_mode != config::SelfMonitoringAutoApply::Off {
                     BackgroundWorker::transaction(AssertUnwindSafe(|| {
@@ -1191,16 +1202,34 @@ pub extern "C-unwind" fn pg_trickle_scheduler_main(_arg: pg_sys::Datum) {
                 BackgroundWorker::transaction(AssertUnwindSafe(|| {
                     sla_tier_adjustment_tick();
                 }));
+            }
 
-                // P-3 (v0.78.0): Batch-refresh the cost-model summary table.
-                // Replaces N per-ST history subqueries with a single grouped
-                // upsert. Runs once per auto-apply interval (same cadence as
-                // SLA tier adjustment — 10 minutes). Monitoring only; the refresh
-                // decision reads fresh size-comparable history.
-                BackgroundWorker::transaction(AssertUnwindSafe(|| {
-                    batch_update_cost_model_summary();
+            // P-3 (v0.78.0): Backfill missing cost-model summary rows non-blockingly
+            // and refresh historical percentiles in separate transactions so each
+            // summary row is modified at most once per transaction. If a stream-table
+            // row is locked by an active refresh, retry backfill on subsequent ticks
+            // until the lock clears.
+            if auto_apply_due || cost_model_backfill_pending {
+                let skipped_locked = BackgroundWorker::transaction(AssertUnwindSafe(|| {
+                    match backfill_cost_model_summary_nonblocking() {
+                        Ok(skipped) => skipped,
+                        Err(e) => {
+                            pgrx::warning!(
+                                "[pg_trickle] P-3: failed to backfill pgt_cost_model_summary: {e}"
+                            );
+                            false
+                        }
+                    }
                 }));
+                cost_model_backfill_pending = skipped_locked;
+                if auto_apply_due || !skipped_locked {
+                    BackgroundWorker::transaction(AssertUnwindSafe(|| {
+                        update_cost_model_percentiles();
+                    }));
+                }
+            }
 
+            if auto_apply_due {
                 // OPS-6: Refresh interference overlap count for workload-aware poll.
                 // Only reads if the DF ST exists (safe even without self-monitoring).
                 BackgroundWorker::transaction(AssertUnwindSafe(|| {
@@ -1298,6 +1327,15 @@ pub extern "C-unwind" fn pg_trickle_scheduler_main(_arg: pg_sys::Datum) {
             }
         }));
 
+        // #1661: Reconcile active IMMEDIATE stream tables against silent source
+        // topology changes (e.g., heap-to-hypertable conversion) before
+        // snapshotting the DAG version for this tick.
+        BackgroundWorker::transaction(AssertUnwindSafe(|| {
+            if let Err(e) = reconcile_active_immediate_topology() {
+                warning!("pg_trickle: IMMEDIATE topology reconciliation error: {}", e);
+            }
+        }));
+
         // Collect jobs to spawn (populated inside the transaction, spawned after).
         let mut pending_spawns: Vec<(String, i64, u64)> = Vec::new();
 
@@ -1307,6 +1345,7 @@ pub extern "C-unwind" fn pg_trickle_scheduler_main(_arg: pg_sys::Datum) {
         // so an older snapshot cannot consume the final committed graph version.
         let current_version = shmem::current_dag_version();
         BackgroundWorker::transaction(AssertUnwindSafe(|| {
+            let _same_tx_guard = SameTxRefreshedGuard::enter();
             // CSS1 / #536: Capture tick watermark for cross-source snapshot consistency
             // with frontier holdback to prevent silent data loss from long-running
             // transactions that span a tick boundary.
@@ -1576,11 +1615,31 @@ pub extern "C-unwind" fn pg_trickle_scheduler_main(_arg: pg_sys::Datum) {
 
             // Step C: Compute consistency groups and refresh group-by-group
             let groups = dag_ref.compute_consistency_groups();
+            // #1681: Batch-load narrow eligibility projections once for this
+            // sequential sweep so idle streams skip full metadata loads,
+            // gating/watermark SPI calls, and redundant schedule checks.
+            let mut seq_pgt_ids: Vec<i64> = groups
+                .iter()
+                .flat_map(|g| g.members.iter())
+                .filter_map(|m| match m {
+                    NodeId::StreamTable(id) => Some(*id),
+                    NodeId::BaseTable(_) => None,
+                })
+                .collect();
+            seq_pgt_ids.sort_unstable();
+            seq_pgt_ids.dedup();
+            let elig_map = load_st_eligibilities_by_ids(&seq_pgt_ids);
+
             let all_groups_load_deferred = load_deferred
                 && !groups.iter().any(|group| {
                     group.members.iter().any(|member| match member {
-                        NodeId::StreamTable(pgt_id) => load_st_by_id(*pgt_id)
-                            .is_none_or(|st| is_load_shed_exempt(&st, load_shed_buffer_guards)),
+                        NodeId::StreamTable(pgt_id) => match &elig_map {
+                            Some(map) => map.get(pgt_id).is_none_or(|e| {
+                                is_eligibility_load_shed_exempt(e, load_shed_buffer_guards)
+                            }),
+                            None => load_st_by_id(*pgt_id)
+                                .is_none_or(|st| is_load_shed_exempt(&st, load_shed_buffer_guards)),
+                        },
                         NodeId::BaseTable(_) => false,
                     })
                 });
@@ -1598,23 +1657,15 @@ pub extern "C-unwind" fn pg_trickle_scheduler_main(_arg: pg_sys::Datum) {
             let mut failed_poll_sts = HashSet::new();
             let fanout_cache: Option<HashMap<i64, bool>> =
                 if !all_groups_load_deferred && config::pg_trickle_enable_change_buffer_fanout() {
-                    // Collect all active STs referenced in the consistency groups.
-                    let all_pgt_ids: Vec<i64> = groups
+                    let sts: Vec<_> = seq_pgt_ids
                         .iter()
-                        .flat_map(|g| g.members.iter())
-                        .filter_map(|m| {
-                            if let NodeId::StreamTable(id) = m {
-                                Some(*id)
-                            } else {
-                                None
-                            }
+                        .filter(|&&id| match &elig_map {
+                            Some(map) => map.get(&id).is_some_and(|elig| {
+                                evaluate_eligibility(elig, database_oid, None)
+                                    != EligibilityDecision::NotDue
+                            }),
+                            None => true,
                         })
-                        .collect::<std::collections::HashSet<_>>()
-                        .into_iter()
-                        .collect();
-
-                    let sts: Vec<_> = all_pgt_ids
-                        .iter()
                         .filter_map(|&id| load_st_by_id(id))
                         .filter(|st| check_schedule(st, dag_ref) || st.needs_reinit)
                         .collect();
@@ -1650,8 +1701,13 @@ pub extern "C-unwind" fn pg_trickle_scheduler_main(_arg: pg_sys::Datum) {
                 // population, IMMEDIATE work, and full buffers bypass deferral.
                 if load_deferred
                     && !group.members.iter().any(|member| match member {
-                        NodeId::StreamTable(pgt_id) => load_st_by_id(*pgt_id)
-                            .is_none_or(|st| is_load_shed_exempt(&st, load_shed_buffer_guards)),
+                        NodeId::StreamTable(pgt_id) => match &elig_map {
+                            Some(map) => map.get(pgt_id).is_none_or(|e| {
+                                is_eligibility_load_shed_exempt(e, load_shed_buffer_guards)
+                            }),
+                            None => load_st_by_id(*pgt_id)
+                                .is_none_or(|st| is_load_shed_exempt(&st, load_shed_buffer_guards)),
+                        },
                         NodeId::BaseTable(_) => false,
                     })
                 {
@@ -1678,6 +1734,16 @@ pub extern "C-unwind" fn pg_trickle_scheduler_main(_arg: pg_sys::Datum) {
                             let NodeId::StreamTable(id) = member else {
                                 continue;
                             };
+                            if let Some(ref map) = elig_map {
+                                let Some(elig) = map.get(id) else {
+                                    continue;
+                                };
+                                if evaluate_eligibility(elig, database_oid, None)
+                                    == EligibilityDecision::NotDue
+                                {
+                                    continue;
+                                }
+                            }
                             let Some(st) = load_st_by_id(*id) else {
                                 continue;
                             };
@@ -1717,32 +1783,74 @@ pub extern "C-unwind" fn pg_trickle_scheduler_main(_arg: pg_sys::Datum) {
                         log!("pg_trickle scheduler: skipping {pgt_id} — node is paused");
                         continue;
                     }
+                    // #1681: Stage 1 eligibility guard. Skip clearly NotDue
+                    // (or non-active) streams without loading full metadata,
+                    // checking gates/watermarks, or locking inline refresh slots.
+                    // Streams in retry backoff still enter refresh_single_st so
+                    // stale alerts continue to be emitted.
+                    let in_retry_backoff = retry_states
+                        .get(&pgt_id)
+                        .is_some_and(|r| r.is_in_backoff(now_ms));
+                    if let Some(ref map) = elig_map {
+                        let Some(elig) = map.get(&pgt_id) else {
+                            continue;
+                        };
+                        if !in_retry_backoff
+                            && evaluate_eligibility(elig, database_oid, None)
+                                == EligibilityDecision::NotDue
+                        {
+                            continue;
+                        }
+                    }
                     // P3-5: Auto-backoff — skip this tick if the backoff
                     // factor indicates we should wait longer.
-                    let bf = backoff_factors.get(&pgt_id).copied().unwrap_or(1.0);
+                    let bf = backoff_factors
+                        .get(&pgt_id)
+                        .map_or(1.0, |state| state.factor);
                     if bf > 1.0 {
                         // Check if enough time has passed since last refresh
                         // (effective interval = schedule * backoff_factor).
-                        // NOTE: We are already inside the outer BackgroundWorker::transaction,
-                        // so we must NOT call BackgroundWorker::transaction here — PostgreSQL
-                        // does not allow StartTransactionCommand when already in TBLOCK_STARTED
-                        // state (causes elog(FATAL)). Use Spi directly instead.
-                        let should_skip = if let Some(st) = load_st_by_id(pgt_id)
-                            && let Some(ref schedule_str) = st.schedule
-                            && let Ok(max_secs) = crate::api::parse_duration(schedule_str)
-                        {
-                            let effective_secs: f64 = max_secs as f64 * bf;
-                            let stale = Spi::get_one_with_args::<bool>(
-                                "SELECT CASE WHEN last_refresh_at IS NULL THEN true \
-                                 ELSE EXTRACT(EPOCH FROM (now() - last_refresh_at)) > $2 END \
-                                 FROM pgtrickle.pgt_stream_tables WHERE pgt_id = $1",
-                                &[st.pgt_id.into(), effective_secs.into()],
-                            )
-                            .unwrap_or(Some(false))
-                            .unwrap_or(false);
-                            !stale // skip if not yet due under backoff schedule
-                        } else {
-                            false
+                        let should_skip = match &elig_map {
+                            Some(map) => match map.get(&pgt_id) {
+                                Some(elig) => {
+                                    if let Some(ref schedule_str) = elig.schedule
+                                        && let Ok(max_secs) =
+                                            crate::api::parse_duration(schedule_str)
+                                    {
+                                        let effective_secs: f64 = max_secs as f64 * bf;
+                                        let stale = elig
+                                            .last_refresh_age_secs
+                                            .is_none_or(|age| age > effective_secs);
+                                        !stale
+                                    } else {
+                                        false
+                                    }
+                                }
+                                None => true,
+                            },
+                            None => {
+                                // NOTE: We are already inside the outer BackgroundWorker::transaction,
+                                // so we must NOT call BackgroundWorker::transaction here — PostgreSQL
+                                // does not allow StartTransactionCommand when already in TBLOCK_STARTED
+                                // state (causes elog(FATAL)). Use Spi directly instead.
+                                if let Some(st) = load_st_by_id(pgt_id)
+                                    && let Some(ref schedule_str) = st.schedule
+                                    && let Ok(max_secs) = crate::api::parse_duration(schedule_str)
+                                {
+                                    let effective_secs: f64 = max_secs as f64 * bf;
+                                    let stale = Spi::get_one_with_args::<bool>(
+                                        "SELECT CASE WHEN last_refresh_at IS NULL THEN true \
+                                         ELSE EXTRACT(EPOCH FROM (now() - last_refresh_at)) > $2 END \
+                                         FROM pgtrickle.pgt_stream_tables WHERE pgt_id = $1",
+                                        &[st.pgt_id.into(), effective_secs.into()],
+                                    )
+                                    .unwrap_or(Some(false))
+                                    .unwrap_or(false);
+                                    !stale // skip if not yet due under backoff schedule
+                                } else {
+                                    false
+                                }
+                            }
                         };
                         if should_skip {
                             continue;
@@ -1795,9 +1903,14 @@ pub extern "C-unwind" fn pg_trickle_scheduler_main(_arg: pg_sys::Datum) {
                     == crate::dag::IsolationLevel::RepeatableRead
                     || group.members.iter().all(|m| {
                         if let NodeId::StreamTable(id) = m {
-                            load_st_by_id(*id)
-                                .map(|st| st.diamond_consistency == DiamondConsistency::Atomic)
-                                .unwrap_or(false)
+                            match &elig_map {
+                                Some(map) => map.get(id).is_some_and(|e| {
+                                    e.diamond_consistency == DiamondConsistency::Atomic
+                                }),
+                                None => load_st_by_id(*id)
+                                    .map(|st| st.diamond_consistency == DiamondConsistency::Atomic)
+                                    .unwrap_or(false),
+                            }
                         } else {
                             false
                         }
@@ -1816,6 +1929,20 @@ pub extern "C-unwind" fn pg_trickle_scheduler_main(_arg: pg_sys::Datum) {
                                 "pg_trickle scheduler: skipping {pgt_id} — node is paused (group)"
                             );
                             continue;
+                        }
+                        let in_retry_backoff = retry_states
+                            .get(&pgt_id)
+                            .is_some_and(|r| r.is_in_backoff(now_ms));
+                        if let Some(ref map) = elig_map {
+                            let Some(elig) = map.get(&pgt_id) else {
+                                continue;
+                            };
+                            if !in_retry_backoff
+                                && evaluate_eligibility(elig, database_oid, None)
+                                    == EligibilityDecision::NotDue
+                            {
+                                continue;
+                            }
                         }
                         if !crate::shmem::begin_inline_refreshes_for_database(
                             database_oid,
@@ -1843,8 +1970,8 @@ pub extern "C-unwind" fn pg_trickle_scheduler_main(_arg: pg_sys::Datum) {
                 }
 
                 // Atomic group: check group-level schedule policy.
-                let policy = group_schedule_policy(group);
-                if !is_group_due(group, policy, dag_ref) {
+                let policy = group_schedule_policy(group, elig_map.as_ref());
+                if !is_group_due(group, policy, dag_ref, elig_map.as_ref(), database_oid) {
                     // When the Slowest policy is active, the group waits for all
                     // members to be due simultaneously.  In asymmetric pipelines
                     // (e.g. a diamond where only one branch has CDC events on a
@@ -1917,6 +2044,7 @@ pub extern "C-unwind" fn pg_trickle_scheduler_main(_arg: pg_sys::Datum) {
                     continue;
                 }
                 let subtxn = SubTransaction::begin();
+                let group_same_tx_guard = SameTxRefreshedGuard::enter_nested();
 
                 let mut group_ok = true;
                 let mut refreshed_ids: Vec<i64> = Vec::new();
@@ -2015,6 +2143,7 @@ pub extern "C-unwind" fn pg_trickle_scheduler_main(_arg: pg_sys::Datum) {
                     match result {
                         RefreshOutcome::Success => {
                             refreshed_ids.push(pgt_id);
+                            mark_same_tx_refreshed(pgt_id);
                         }
                         RefreshOutcome::RetryableFailure
                         | RefreshOutcome::PermanentFailure
@@ -2032,6 +2161,7 @@ pub extern "C-unwind" fn pg_trickle_scheduler_main(_arg: pg_sys::Datum) {
 
                 if group_ok {
                     subtxn.commit();
+                    group_same_tx_guard.commit_to_parent();
                     // Reset retry states for all refreshed members
                     for id in &refreshed_ids {
                         retry_states.entry(*id).or_default().reset();
@@ -2093,10 +2223,124 @@ pub extern "C-unwind" fn pg_trickle_scheduler_main(_arg: pg_sys::Datum) {
     }
 }
 
+fn freshness_transition(previous: Option<&str>, status: &str) -> Option<monitor::AlertEvent> {
+    use monitor::AlertEvent::{FreshnessBreach, FreshnessInfeasible, FreshnessRecovered};
+
+    match (previous, status) {
+        (_, "BREACHING") if previous != Some("BREACHING") => Some(FreshnessBreach),
+        (_, "INFEASIBLE") if previous != Some("INFEASIBLE") => Some(FreshnessInfeasible),
+        (Some("BREACHING" | "INFEASIBLE"), "MEETING") => Some(FreshnessRecovered),
+        _ => None,
+    }
+}
+
+fn buffer_alert_scan_due(last_scan_ms: u64, now_ms: u64, scheduler_interval_ms: u64) -> bool {
+    last_scan_ms == 0 || now_ms.saturating_sub(last_scan_ms) >= scheduler_interval_ms
+}
+
+fn update_backpressure_cycles(
+    backpressure_cycles: &mut std::collections::HashMap<u32, i32>,
+    over: &[(u32, i64)],
+    limit: i32,
+) -> Vec<(u32, i64, i32)> {
+    if limit <= 0 {
+        backpressure_cycles.clear();
+        return Vec::new();
+    }
+    let now_over: std::collections::HashSet<u32> = over.iter().map(|(oid, _)| *oid).collect();
+    let mut triggered = Vec::new();
+    for &(oid, pending) in over {
+        let cnt = backpressure_cycles
+            .entry(oid)
+            .and_modify(|c| *c += 1)
+            .or_insert(1);
+        if *cnt >= limit {
+            triggered.push((oid, pending, *cnt));
+        }
+    }
+    // Reset counters for sources that came back under threshold.
+    backpressure_cycles.retain(|oid, _| now_over.contains(oid));
+    triggered
+}
+
 // ── Unit tests ─────────────────────────────────────────────────────────────
 
 #[cfg(test)]
 mod tests {
+    use super::{buffer_alert_scan_due, update_backpressure_cycles};
+    use std::collections::HashMap;
+
+    #[test]
+    fn test_sla_alerts_follow_settlements_once_per_transition() {
+        use crate::monitor::AlertEvent::{
+            FreshnessBreach, FreshnessInfeasible, FreshnessRecovered,
+        };
+        use crate::scheduler::controller::{FiniteMs, SlaHysteresis};
+
+        let mut state = SlaHysteresis::default();
+        let mut previous = "AT_RISK";
+        for (token, status, event) in [
+            (101, "AT_RISK", None),
+            (102, "AT_RISK", None),
+            (103, "BREACHING", Some(FreshnessBreach)),
+            (104, "BREACHING", None),
+            (105, "BREACHING", None),
+            (106, "MEETING", Some(FreshnessRecovered)),
+            (107, "AT_RISK", None),
+            (108, "AT_RISK", None),
+            (109, "INFEASIBLE", Some(FreshnessInfeasible)),
+        ] {
+            for tick in 0..3 {
+                let before = state;
+                let exceeds = !(104..=106).contains(&token);
+                state.observe_breach_sample(token, exceeds);
+                let cost = FiniteMs::new(if token >= 107 { 200 } else { 10 });
+                state.observe_infeasible_sample(token, Some(cost), FiniteMs::new(100), 20);
+                if tick > 0 {
+                    assert_eq!(state, before);
+                }
+                assert_eq!(state.is_infeasible(), status == "INFEASIBLE");
+                let recovering = previous == "BREACHING" && state.recovery_streak < 3;
+                let breaching = state.is_breaching() || recovering;
+                assert_eq!(breaching && !state.is_infeasible(), status == "BREACHING");
+                assert_eq!(
+                    super::freshness_transition(Some(previous), status),
+                    if tick == 0 { event } else { None }
+                );
+                previous = status;
+            }
+        }
+    }
+
+    #[test]
+    fn test_buffer_alert_scan_due_preserves_scheduler_interval_cadence() {
+        assert!(buffer_alert_scan_due(0, 1, 1_000));
+        // Adaptive 200ms worker poll before the 1s scheduler tick elapses is skipped.
+        assert!(!buffer_alert_scan_due(1_000, 1_200, 1_000));
+        assert!(!buffer_alert_scan_due(1_000, 1_999, 1_000));
+        // Every full 1s scheduler interval scans to preserve backpressure_consecutive_limit cadence.
+        assert!(buffer_alert_scan_due(1_000, 2_000, 1_000));
+        assert!(buffer_alert_scan_due(1_000, 1_100, 100));
+        assert!(!buffer_alert_scan_due(1_000, 9_999, 10_000));
+        assert!(buffer_alert_scan_due(1_000, 11_000, 10_000));
+    }
+
+    #[test]
+    fn test_update_backpressure_cycles_persistent_and_transient_pressure() {
+        let mut cycles = HashMap::new();
+        // Transient spike of 2 cycles (< limit 3) must not fire.
+        assert!(update_backpressure_cycles(&mut cycles, &[(42, 200)], 3).is_empty());
+        assert!(update_backpressure_cycles(&mut cycles, &[(42, 210)], 3).is_empty());
+        // Returning below threshold resets the consecutive counter.
+        assert!(update_backpressure_cycles(&mut cycles, &[], 3).is_empty());
+        assert!(update_backpressure_cycles(&mut cycles, &[(42, 220)], 3).is_empty());
+        assert!(update_backpressure_cycles(&mut cycles, &[(42, 230)], 3).is_empty());
+        // Third consecutive cycle fires the backpressure alert.
+        assert_eq!(
+            update_backpressure_cycles(&mut cycles, &[(42, 240)], 3),
+            vec![(42, 240, 3)]
+        );
+    }
     // scheduler_loop.rs contains the launcher BGW entry point and the per-DB
     // scheduler main loop.  All functions either register background workers
     // (which requires PostgreSQL startup) or call SPI (which requires a live

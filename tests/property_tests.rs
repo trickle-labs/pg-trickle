@@ -101,7 +101,7 @@ proptest! {
     ) {
         let mut f = Frontier::new();
         for oid in &oids {
-            f.set_source(*oid, format!("0/{:X}", oid), "2024-01-01T00:00:00Z".to_string());
+            f.set_base_source(*oid, format!("0/{:X}", oid), "2024-01-01T00:00:00Z".to_string());
         }
         if let Some(ts) = &data_ts {
             f.set_data_timestamp(ts.clone());
@@ -112,7 +112,7 @@ proptest! {
 
         // All source OIDs should be present
         for oid in &oids {
-            prop_assert_eq!(f.get_lsn(*oid), f2.get_lsn(*oid));
+            prop_assert_eq!(f.get_base_lsn(*oid), f2.get_base_lsn(*oid));
         }
     }
 
@@ -125,9 +125,9 @@ proptest! {
         let lsn = format!("{hi:X}/{lo:X}");
         let ts = "2024-01-01".to_string();
         let mut f = Frontier::new();
-        f.set_source(oid, lsn.clone(), ts.clone());
-        prop_assert_eq!(f.get_lsn(oid), lsn);
-        prop_assert_eq!(f.get_snapshot_ts(oid), Some(ts));
+        f.set_base_source(oid, lsn.clone(), ts.clone());
+        prop_assert_eq!(f.get_base_lsn(oid), lsn);
+        prop_assert_eq!(f.get_base_snapshot_ts(oid), Some(ts));
     }
 
     #[test]
@@ -135,7 +135,7 @@ proptest! {
         let mut f = Frontier::new();
         prop_assert!(f.is_empty());
         for i in 0..num_sources {
-            f.set_source(i as u32, "0/0".into(), "ts".into());
+            f.set_base_source(i as u32, "0/0".into(), "ts".into());
         }
         if num_sources > 0 {
             prop_assert!(!f.is_empty());
@@ -588,7 +588,7 @@ fn arb_frontier() -> impl Strategy<Value = Frontier> {
     .prop_map(|map| {
         let mut f = Frontier::new();
         for (oid, lsn) in map {
-            f.set_source(oid, lsn, "ts".to_string());
+            f.set_base_source(oid, lsn, "ts".to_string());
         }
         f
     })
@@ -603,10 +603,10 @@ proptest! {
         f_merged.merge_from(&f2).expect("generated frontiers are valid");
 
         for oid in f1.source_oids() {
-            prop_assert!(test_lsn_gte(&f_merged.get_lsn(oid), &f1.get_lsn(oid)));
+            prop_assert!(test_lsn_gte(&f_merged.get_base_lsn(oid), &f1.get_base_lsn(oid)));
         }
         for oid in f2.source_oids() {
-            prop_assert!(test_lsn_gte(&f_merged.get_lsn(oid), &f2.get_lsn(oid)));
+            prop_assert!(test_lsn_gte(&f_merged.get_base_lsn(oid), &f2.get_base_lsn(oid)));
         }
     }
 

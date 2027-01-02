@@ -17,10 +17,10 @@ checks. Polling samples state rather than recording every claim transition.
 An earlier recovery step in the same test advances a different request's
 cooldown to exercise revoked privileges; the worker-death deadline is natural.
 
-Both [pgvector 0.8.1](pgvector-081.log) and [0.8.7](pgvector-087.log) passed
+Both [pgvector 0.8.1](../../../EVIDENCE_ARCHIVE.md) and [0.8.7](../../../EVIDENCE_ARCHIVE.md) passed
 on PostgreSQL 18.6 / Linux ARM64 Docker on an Apple M1 Pro. The entire tests
-took 68.10 and 68.89 seconds, respectively. The [0.8.1](attestation-081.json.gz)
-and [0.8.7](attestation-087.json.gz) observations each matched all 157
+took 68.10 and 68.89 seconds, respectively. The [0.8.1](../../../EVIDENCE_ARCHIVE.md)
+and [0.8.7](../../../EVIDENCE_ARCHIVE.md) observations each matched all 157
 candidate PostgreSQL payload files, with digest
 `0cf46931a74ff096067c1000fddcf70d78362b2f4a25b9f9f3a7aaad39f84001`.
 Both scripts came from the extracted archive. The attestation metadata omits

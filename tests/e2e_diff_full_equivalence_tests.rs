@@ -645,7 +645,7 @@ async fn test_diff_full_equivalence_full_join_old_match_guard_mutation() {
         .await;
     db.execute("UPDATE dfe_fj_guard_b SET value = 'b30-updated' WHERE id = 3000")
         .await;
-    // A same-key left DELETE suppresses Part 4's broader same-key exclusion.
+    // The surviving sibling must keep exactly one padded copy.
     db.execute("DELETE FROM dfe_fj_guard_l WHERE id = 2").await;
     if campaign {
         dvm_mutation_pilot::refresh_target(&db, "dfe_fj_guard_st", "full-join-old-match-guard")
@@ -938,6 +938,8 @@ async fn test_diff_full_equivalence_window_row_number() {
 #[tokio::test]
 async fn test_diff_full_equivalence_window_rank() {
     let db = E2eDb::new().await.with_extension().await;
+    // This fixture drives catalog changes manually. Keep background locks out of the assertions.
+    e2e::disable_scheduler(&db).await;
     db.execute("CREATE TABLE dfe_wrnk (id SERIAL PRIMARY KEY, cat TEXT, score INT)")
         .await;
     db.execute("INSERT INTO dfe_wrnk (cat, score) VALUES ('a',10),('a',10),('a',8),('b',20)")
@@ -953,7 +955,7 @@ async fn test_diff_full_equivalence_window_rank() {
     // Cycle 1: add a tie-breaking score
     db.execute("INSERT INTO dfe_wrnk (cat, score) VALUES ('a', 10)")
         .await;
-    db.refresh_st("dfe_wrnk_st").await;
+    db.refresh_st_with_retry("dfe_wrnk_st").await;
     db.assert_st_matches_query("dfe_wrnk_st", q).await;
 
     // Cycle 2: change a score to break a tie (LIMIT in UPDATE is not supported by PostgreSQL;
@@ -963,13 +965,13 @@ async fn test_diff_full_equivalence_window_rank() {
          WHERE id = (SELECT MIN(id) FROM dfe_wrnk WHERE cat = 'a' AND score = 10)",
     )
     .await;
-    db.refresh_st("dfe_wrnk_st").await;
+    db.refresh_st_with_retry("dfe_wrnk_st").await;
     db.assert_st_matches_query("dfe_wrnk_st", q).await;
 
     // Cycle 3: add rows to category b
     db.execute("INSERT INTO dfe_wrnk (cat, score) VALUES ('b',20),('b',15)")
         .await;
-    db.refresh_st("dfe_wrnk_st").await;
+    db.refresh_st_with_retry("dfe_wrnk_st").await;
     db.assert_st_matches_query("dfe_wrnk_st", q).await;
 
     // Cycle 4: delete top-ranked (LIMIT in DELETE is not supported by PostgreSQL;
@@ -979,7 +981,7 @@ async fn test_diff_full_equivalence_window_rank() {
          (SELECT MIN(id) FROM dfe_wrnk WHERE cat = 'a' AND score = 11)",
     )
     .await;
-    db.refresh_st("dfe_wrnk_st").await;
+    db.refresh_st_with_retry("dfe_wrnk_st").await;
     db.assert_st_matches_query("dfe_wrnk_st", q).await;
 
     // Cycle 5: cross-category changes
@@ -987,7 +989,7 @@ async fn test_diff_full_equivalence_window_rank() {
         .await;
     db.execute("DELETE FROM dfe_wrnk WHERE cat = 'b' AND score = 15")
         .await;
-    db.refresh_st("dfe_wrnk_st").await;
+    db.refresh_st_with_retry("dfe_wrnk_st").await;
     db.assert_st_matches_query("dfe_wrnk_st", q).await;
 }
 

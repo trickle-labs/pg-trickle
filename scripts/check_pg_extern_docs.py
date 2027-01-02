@@ -76,6 +76,9 @@ ALLOWED_MISSING: set[str] = {
     "parse_duration_seconds",
     # Dedicated ASan E2E hook, compiled only with the non-default test feature.
     "e2e_catch_security_context_error",
+    "e2e_worker_error_recovery",
+    "e2e_rethrow_handled_error",
+    "e2e_run_sql_off_thread",
 }
 
 
@@ -86,6 +89,8 @@ def extract_pg_extern_names(src_dir: Path) -> list[tuple[str, str]]:
         text = rs_file.read_text(encoding="utf-8", errors="replace")
         for m in PG_EXTERN_RE.finditer(text):
             attr_text = m.group(0)
+            if re.search(r"\bsql\s*=\s*false\b", attr_text):
+                continue
             name_m = NAME_OVERRIDE_RE.search(attr_text)
             if name_m:
                 sql_name = name_m.group(1)

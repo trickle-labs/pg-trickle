@@ -285,6 +285,75 @@ pg_trickle.cdc_trigger_mode = 'statement'   # default
 pg_trickle.cdc_trigger_mode = 'row'         # legacy/diagnostic mode
 ```
 
+#### Automatic per-source row-trigger selection
+
+Effective trigger granularity is resolved per source relation in
+`trigger_mode_for_source()`: if `pg_trickle.cdc_trigger_mode = 'row'`, row
+triggers are used; otherwise row triggers are selected automatically for
+sources that require them, while all other trigger sources use `'statement'`:
+
+- **Partition-retention sources**: sources with partition retention enabled
+  require `FOR EACH ROW` triggers so direct writes to child partitions are
+  captured in the parent's change buffer.
+- **TimescaleDB hypertables**: detected only when the `timescaledb` extension
+  is installed in `pg_catalog.pg_extension` and verified via extension-owned
+  `timescaledb_information.hypertables` (or `_timescaledb_catalog.hypertable`
+  as fallback). In the demonstrated version, TimescaleDB rejects
+  statement-level `DELETE` triggers with `REFERENCING` transition tables on
+  hypertables (`ERROR: DELETE triggers with transition tables not supported`),
+  whereas `FOR EACH ROW` triggers on the hypertable root are cloned to existing
+  and new chunks.
+
+#### Rebuild continuity and performance implications
+
+- Calling `pgtrickle.rebuild_cdc_triggers()`, adding another stream table over
+  the same source, or rebuilding functions after `ALTER TABLE` re-evaluates the
+  same per-source rule inside a transaction under table lock. Pending
+  committed rows in `pgtrickle_changes.changes_<name>` and existing stream-table
+  frontiers are preserved; if a rebuild fails, the transaction rolls back and
+  leaves the prior trigger configuration intact.
+- Because row-level triggers fire once per affected row instead of once per
+  statement, bulk `INSERT`/`UPDATE`/`DELETE` operations on hypertables and
+  partition-retention sources incur per-row trigger overhead rather than
+  statement-level transition-table batching.
+- For explicit per-session overrides, `pg_trickle.cdc_trigger_mode` has
+  `SUSET` context, so a non-superuser role needs
+  `GRANT SET ON PARAMETER pg_trickle.cdc_trigger_mode TO <role>`.
+
+#### Tested TimescaleDB scope and compatibility matrix
+
+TimescaleDB is an optional PostgreSQL extension used here only for hypertable
+sources. It is not required for ordinary PostgreSQL sources, and using a
+hypertable as a source does not make hypertable output storage available.
+
+The demonstrated configuration is PostgreSQL 18.7 with TimescaleDB 2.32.3
+(`timescale/timescaledb-ha:pg18`), with the default
+`pg_trickle.cdc_trigger_mode = 'statement'`. Focused real-extension tests cover
+keyed `by_range` / `by_hash` hypertables, rowstore and compressed columnstore
+chunks, mixed `INSERT` / `UPDATE` / `DELETE`, multiple consumers, trigger
+rebuild with pending changes, chunk removal and detach recovery, WAL admission
+and heap-to-hypertable conversion, and IMMEDIATE rejection and conversion
+containment. These results establish only this tested version pair; other
+PostgreSQL and TimescaleDB combinations are unqualified.
+
+| Feature / Path | v0.110.0 status | Effective behavior and boundary |
+|---|---|---|
+| `FULL` refresh | Conditional; demonstrated on the tested version pair | Re-evaluates the defining query across rowstore and columnstore chunks. Query support still follows the normal DVM and FULL-refresh rules. |
+| `DIFFERENTIAL` / `AUTO` with trigger CDC | Conditional; demonstrated on the tested version pair | `trigger_mode_for_source()` selects row triggers for authentic hypertables. Chunk removals trigger protected `REINITIALIZE` recovery and detached-chunk trigger cleanup; chunk additions are reconciled without a spurious rebuild (see [PARTITIONED_TABLES.md](tutorials/PARTITIONED_TABLES.md)). |
+| Default statement trigger setting | Supported with per-source row override on the tested pair | Statement-level transition-table triggers are not installed on hypertables. The effective capture for that source is row-level; bulk DML therefore pays per-row trigger overhead. |
+| WAL CDC (`cdc_mode = 'wal'` or `'auto'` promotion) | Unsupported for hypertables | The current decoder admits ordinary source tables and has no qualified chunk-routing path for hypertable writes and topology changes. Requests stay or revert to row-trigger CDC; `check_cdc_health()` reports the alert and `wal_source_status()` exposes `blocked_reason`. A heap converted while using WAL is returned to trigger capture and protected `REINITIALIZE` runs when continuity cannot be proved. |
+| `IMMEDIATE` / `target_freshness => 'on_commit'` | Unsupported for hypertable dependencies | IMMEDIATE installs statement-level IVM triggers with transition tables; the demonstrated TimescaleDB version rejects the required transition-table `DELETE` trigger on a hypertable, and no safe equivalent is qualified. Creation and mode changes fail closed, including through views, TopK queries, and mixed sources. If a tracked heap is converted, the stream fails closed and the scheduler suspends it; change it to `DIFFERENTIAL`, `FULL`, or `AUTO` before resuming. |
+| Downstream `IMMEDIATE` stream over an upstream stream table | Supported | The upstream stream table is ordinary PostgreSQL storage, so its refresh can fire downstream IMMEDIATE triggers. |
+| Hypertable `TRIM` / `RETAIN` or automatic delete-with-source | Unsupported in v0.110.0 (#1663) | These APIs are not admitted for hypertable dependencies. Native partition-retention support applies to declarative PostgreSQL partitions, not TimescaleDB chunks. |
+| Other PostgreSQL / TimescaleDB version pairs | Unqualified | No compatibility claim is made beyond PostgreSQL 18.7 with TimescaleDB 2.32.3. |
+| Continuous aggregates, Toolkit objects, hypertable output storage | Unqualified | These paths were not qualified and are outside the v0.110.0 source-compatibility contract. |
+
+For effective CDC diagnostics, inspect `pgtrickle.check_cdc_health()` and
+`pgtrickle.wal_source_status()`; a hypertable blocked from WAL reports trigger
+capture and the reason instead of appearing as healthy WAL. For a converted
+IMMEDIATE stream, `pgtrickle.explain_refresh_mode()` reports the hypertable
+blocker and the supported mode change.
+
 Note: `cdc_trigger_mode` is ignored when WAL-based CDC is active.
 
 ### REPLICA IDENTITY and triggers

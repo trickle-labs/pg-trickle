@@ -227,8 +227,20 @@ async fn test_suspended_consumers_stop_upstream_buffer_capture_and_reinitialize(
     db.execute("UPDATE suspend_buffer_src SET value = 30 WHERE id = 2")
         .await;
     db.refresh_st_with_retry("suspend_buffer_upstream").await;
-    db.execute("SELECT pgtrickle.pause_stream_table('suspend_buffer_downstream_b')")
+    let last_pause = "SELECT pgtrickle.pause_stream_table('suspend_buffer_downstream_b')";
+    let mut tx = db.pool.begin().await.expect("begin last pause");
+    sqlx::query(last_pause)
+        .execute(&mut *tx)
+        .await
+        .expect("pause last consumer");
+    tx.rollback().await.expect("roll back buffer cleanup");
+    let retained: bool = db
+        .query_scalar(&format!(
+            "SELECT EXISTS (SELECT 1 FROM {buffer} WHERE action IN ('I', 'D'))"
+        ))
         .await;
+    assert!(retained, "rollback must restore buffered changes");
+    db.execute(last_pause).await;
 
     let suspended_reinit: Vec<(String, bool)> = sqlx::query_as(
         "SELECT pgt_name, needs_reinit FROM pgtrickle.pgt_stream_tables \
@@ -253,9 +265,28 @@ async fn test_suspended_consumers_stop_upstream_buffer_capture_and_reinitialize(
     .expect("count cleared upstream deltas");
     assert_eq!(cleared_deltas, 0);
 
+    // TRUNCATE changes the filenode and a replacement sentinel consumes a
+    // new change_id. Check both across repeated negative discovery calls.
+    let sentinel = format!(
+        "SELECT pg_relation_filenode('{buffer}'::regclass)::bigint, change_id \
+         FROM {buffer} WHERE action = 'S' AND lsn = '0/0'::pg_lsn"
+    );
+    let before: Vec<(i64, i64)> = sqlx::query_as(sqlx::AssertSqlSafe(sentinel.clone()))
+        .fetch_all(&db.pool)
+        .await
+        .expect("read sentinel after last pause");
+    assert_eq!(before.len(), 1);
     db.execute("INSERT INTO suspend_buffer_src VALUES (3, 40)")
         .await;
     db.refresh_st_with_retry("suspend_buffer_upstream").await;
+    db.execute("UPDATE suspend_buffer_src SET value = 41 WHERE id = 3")
+        .await;
+    db.refresh_st_with_retry("suspend_buffer_upstream").await;
+    let after: Vec<(i64, i64)> = sqlx::query_as(sqlx::AssertSqlSafe(sentinel))
+        .fetch_all(&db.pool)
+        .await
+        .expect("read sentinel after parent refreshes");
+    assert_eq!(after, before, "clean buffer must not be reset");
     let still_empty: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
         "SELECT count(*)::bigint FROM {buffer} WHERE action IN ('I', 'D')"
     )))

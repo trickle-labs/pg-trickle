@@ -1,0 +1,60 @@
+{
+  "change_buffer_rows_final": 3,
+  "change_buffer_rows_initial": 1,
+  "change_buffer_rows_peak": 2009,
+  "columnstore_compressed_chunk_dml": true,
+  "consumer_frontiers": {
+    "fast": "{\"sources\": {\"19732\": {\"lsn\": \"0/305B140\", \"snapshot_ts\": \"1798248546Z\"}}, \"data_timestamp\": \"1798248546Z\"}",
+    "slow": "{\"sources\": {\"19732\": {\"lsn\": \"0/305B140\", \"snapshot_ts\": \"1798248546Z\"}}, \"data_timestamp\": \"1798248546Z\"}"
+  },
+  "consumer_refresh_cadence_batches": {
+    "fast": "each",
+    "slow": [
+      3,
+      6,
+      9,
+      10
+    ]
+  },
+  "full_refresh_count": 2,
+  "ingest_throughput_rows_per_second": 16352.111134075289,
+  "initial_full_refresh_count": 2,
+  "inserted_rows": 5000,
+  "logical_chunks": 11,
+  "maintenance_full_refresh_count": 0,
+  "metadata_observation_duration_ms": 45.82554399999999,
+  "per_batch_refresh_duration_ms": {
+    "fast_consumer": [
+      30.306708,
+      28.86675,
+      25.829667,
+      29.226166000000003,
+      28.045292,
+      28.036709,
+      27.527583,
+      28.859584,
+      28.747708,
+      44.49625,
+      23.600083
+    ],
+    "slow_consumer": [
+      34.837083,
+      35.078417,
+      33.422334,
+      29.194125,
+      22.184459
+    ]
+  },
+  "postgres_version": "18.7 (Debian 18.7-1.pgdg12+2)",
+  "refresh_latency_median_ms": 28.859584,
+  "refresh_latency_p95_ms": 44.49625,
+  "refresh_strategy_counts": {
+    "FULL": 2,
+    "merge": 16
+  },
+  "reinitialize_count": 0,
+  "source_frontier": "0/305B140",
+  "source_rows": 5500,
+  "timescaledb_version": "2.31.2",
+  "total_refresh_duration_ms": 478.25891799999994
+}

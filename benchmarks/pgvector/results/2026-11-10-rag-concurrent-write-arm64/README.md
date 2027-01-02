@@ -12,7 +12,7 @@ the test held an exclusive lock on that corpus, observed maintenance blocked
 on the lock, committed a visibility change to another document, and released
 the lock. Guarded current views exposed neither hidden document, and all three
 corpora matched the defining query after a subsequent reconciliation. Both
-[0.8.1](pgvector-081.log) and [0.8.7](pgvector-087.log) passed. The test is
+[0.8.1](../../../EVIDENCE_ARCHIVE.md) and [0.8.7](../../../EVIDENCE_ARCHIVE.md) passed. The test is
 required by both v0.109.0 pgvector release suites.
 
 This uses three documents and one visibility write per maintenance operation.

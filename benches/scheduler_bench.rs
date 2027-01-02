@@ -9,10 +9,14 @@
 //!
 //! Run with: `cargo bench --bench scheduler_bench`
 
-use criterion::{BenchmarkId, Criterion, black_box, criterion_group, criterion_main};
+mod consistency_groups;
+
+use criterion::{BatchSize, BenchmarkId, Criterion, black_box, criterion_group, criterion_main};
 use pg_trickle::dag::{
     DagNode, ExecutionUnitDag, ExecutionUnitId, NodeId, RefreshMode, StDag, StStatus,
 };
+use pg_trickle::scheduler::dispatch::sort_ready_queue_by_priority;
+use std::collections::{HashMap, VecDeque};
 use std::time::Duration;
 
 /// Number of stream tables in the benchmark DAG.
@@ -93,6 +97,129 @@ fn bench_unit_by_id(c: &mut Criterion) {
     });
 
     group.finish();
+}
+
+fn ready_graph(size: i64, shape: &str) -> StDag {
+    let mut dag = StDag::new();
+    let mut add = |id, parent| {
+        let node = NodeId::StreamTable(id);
+        dag.add_st_node(DagNode {
+            id: node,
+            schedule: Some(Duration::from_secs(60)),
+            effective_schedule: Duration::from_secs(60),
+            name: format!("st_{id}"),
+            status: StStatus::Active,
+            schedule_raw: Some("1m".to_string()),
+        });
+        dag.add_edge(parent, node);
+    };
+    for i in 1..=size {
+        let source = NodeId::BaseTable(16384);
+        match shape {
+            "chain" if i > 1 => add(i, NodeId::StreamTable(i - 1)),
+            "branch" if i > 1 => add(i, NodeId::StreamTable(i / 2)),
+            "mixed" => {
+                // Independent singleton, fused pair, diamond and IMMEDIATE closure.
+                let id = i * 4;
+                let base = NodeId::BaseTable(16384 + i as u32);
+                add(id, base);
+                match i % 4 {
+                    1 | 3 => add(id + 1, NodeId::StreamTable(id)),
+                    2 => {
+                        add(id + 1, base);
+                        add(id + 2, NodeId::StreamTable(id));
+                    }
+                    _ => {}
+                }
+            }
+            _ => add(i, source),
+        }
+    }
+    if shape == "mixed" {
+        for i in (2..=size).step_by(4) {
+            dag.add_edge(
+                NodeId::StreamTable(i * 4 + 1),
+                NodeId::StreamTable(i * 4 + 2),
+            );
+        }
+    }
+    dag
+}
+
+fn bench_ready_queue_sort(c: &mut Criterion) {
+    for size in [500i64, 1000, 2000, 4000] {
+        for shape in ["flat", "chain", "branch", "mixed"] {
+            let st_dag = ready_graph(size, shape);
+            let build = |graph: &StDag| {
+                ExecutionUnitDag::build_from_st_dag(graph, |id| {
+                    Some(match (shape, id % 16) {
+                        ("mixed", 4 | 5) => RefreshMode::Differential,
+                        ("mixed", 13) => RefreshMode::Immediate,
+                        _ => RefreshMode::Full,
+                    })
+                })
+            };
+            let dag = build(&st_dag);
+            let mut ids = dag.topological_order().expect("acyclic benchmark DAG");
+            // Independent roots have no fixed Kahn tie order. Reproduce the same kind sequence.
+            ids.sort_by_key(|&id| dag.unit_by_id(id).unwrap().root_pgt_id);
+            if shape == "mixed" {
+                use pg_trickle::dag::ExecutionUnitKind::*;
+                for kind in [Singleton, FusedChain, AtomicGroup, ImmediateClosure] {
+                    assert_eq!(
+                        dag.units().filter(|unit| unit.kind == kind).count(),
+                        size as usize / 4
+                    );
+                }
+            }
+            assert_eq!(ids.len(), size as usize);
+            c.bench_function(&format!("ready_traversal/{shape}/{size}"), |b| {
+                b.iter(|| black_box(dag.topological_order().unwrap()))
+            });
+            if shape == "flat" {
+                let changed = ready_graph(size + 1, shape);
+                c.bench_function(&format!("ready_rebuild/add_one/{size}"), |b| {
+                    b.iter(|| black_box(build(&changed)))
+                });
+            }
+            if matches!(shape, "chain" | "branch") {
+                continue;
+            }
+            let mut group = c.benchmark_group(if shape == "flat" {
+                "ready_queue_sort"
+            } else {
+                "ready_mixed_sort"
+            });
+            for (queue_name, count) in [
+                ("near_capacity_8", 8),
+                ("partial", 128),
+                ("all_ready", ids.len()),
+            ] {
+                let queue: VecDeque<_> = ids.iter().take(count).copied().collect();
+                for (tier_name, tier_count) in [("hot", 1), ("three_tiers", 3), ("all_tiers", 256)]
+                {
+                    let tiers: HashMap<_, _> = queue
+                        .iter()
+                        .enumerate()
+                        .map(|(i, &id)| (id, ((i * 73 + 1683) % tier_count) as u8))
+                        .collect();
+                    group.bench_function(
+                        BenchmarkId::new(format!("{queue_name}_{tier_name}"), size),
+                        |b| {
+                            b.iter_batched(
+                                || queue.clone(),
+                                |input| {
+                                    black_box(sort_ready_queue_by_priority(input, &dag, &tiers))
+                                },
+                                BatchSize::SmallInput,
+                            )
+                        },
+                    );
+                }
+            }
+            group.finish();
+        }
+    }
 }
 
 fn bench_dag_construction(c: &mut Criterion) {
@@ -184,7 +311,9 @@ fn bench_a46_9_incremental_dag_rebuild(c: &mut Criterion) {
 
 criterion_group!(
     benches,
+    consistency_groups::consistency_groups,
     bench_unit_by_id,
+    bench_ready_queue_sort,
     bench_dag_construction,
     bench_a44_5_pool_vs_spawn,
     bench_a46_9_incremental_dag_rebuild,

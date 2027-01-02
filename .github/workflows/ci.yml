@@ -2,8 +2,9 @@
 # CI Workflow — Run the full test matrix
 #
 # Automatic triggers (expensive jobs selected by .github/ci-paths.yml):
-#   Draft PR      : quick validation, LSN proof; unit/integration for runtime
-#   Ready PR      : + packaged E2E, bounded full E2E, subsystem gates
+#   Draft/ready PR: static contracts + unit tests with mandatory merge queue
+#   Merge group   : full selected ready-PR integration and runtime gates
+#   Fallback PR   : previous full selection when queue protection is unconfirmed
 #   push → main   : unit/integration, packaged E2E, smoke, benchmark tracking
 #   Nightly       : full matrix, E2E, dbt, CNPG, performance gates
 #   Manual        : full matrix; opt in to benchmark comparison
@@ -26,13 +27,8 @@ on:
   pull_request:
     branches: [main]
     types: [opened, synchronize, reopened, ready_for_review, converted_to_draft]
-    paths-ignore:
-      - '**/AGENTS.md'
-      - 'openwiki/**'
-      - '.openwikiignore'
-      - '.agents/skills/openwiki/**'
-      - '.codex/config.toml'
-      - 'docs/agents/openwiki.md'
+  merge_group:
+    types: [checks_requested]
   schedule:
     - cron: '0 3 * * *'  # Daily 03:00 UTC — full matrix
   workflow_dispatch:
@@ -61,6 +57,8 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
   NEXTEST_PROFILE: ci
+  NEXTEST_RETRIES: "0"
+  PGT_RELEASE_NEXTEST_RETRIES: "0"
   PG_VERSION: "18"
 
 jobs:
@@ -81,8 +79,17 @@ jobs:
     permissions:
       contents: read
       pull-requests: read
+      actions: read
     outputs:
       candidate_commit: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
+      base_commit: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.merge_group.base_sha || '' }}
+      qualification_event: ${{ github.event_name }}
+      merge_plan: ${{ steps.plan.outputs.plan || 'full' }}
+      proposed_plan: ${{ steps.plan.outputs.proposed || 'full' }}
+      defer_to_queue: ${{ steps.queue_policy.outputs.defer == 'true' }}
+      routine_merge: ${{ github.event_name == 'merge_group' && steps.paths.outputs.routine_merge == 'true' && steps.paths.outputs.nonroutine_merge == 'false' }}
+      workflow_commit: ${{ github.sha }}
+      pr_draft: ${{ github.event_name == 'pull_request' && github.event.pull_request.draft || 'false' }}
       runtime: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || steps.paths.outputs.runtime == 'true' || steps.paths.outputs.harness == 'true' || (github.event_name == 'pull_request' && (github.event.pull_request.changed_files == null || github.event.pull_request.changed_files < 1 || github.event.pull_request.changed_files > 2500)) }}
       benchmarks: ${{ steps.paths.outputs.benchmarks }}
       shipping: ${{ steps.paths.outputs.shipping }}
@@ -102,14 +109,63 @@ jobs:
         with:
           ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
 
+      - name: Verify qualification checkout
+        env:
+          EXPECTED_CHECKOUT: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: test "$(git rev-parse HEAD)" = "$EXPECTED_CHECKOUT"
+
       - name: Select checks for changed files
         id: paths
-        if: github.event_name == 'pull_request' || github.event_name == 'push'
+        if: github.event_name == 'pull_request' || github.event_name == 'merge_group' || github.event_name == 'push'
         uses: dorny/paths-filter@v4
         with:
-          base: ${{ github.event.before || github.event.repository.default_branch }}
+          base: ${{ github.event.merge_group.base_sha || github.event.before || github.event.repository.default_branch }}
+          ref: ${{ github.event.merge_group.head_sha || '' }}
           predicate-quantifier: some-with-excludes
           filters: .github/ci-paths.yml
+
+      - name: Determine whether expensive PR qualification can wait for the queue
+        id: queue_policy
+        if: github.event_name == 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          QUEUE_POLICY_CHANGED: ${{ steps.paths.outputs.queue_policy }}
+          PR_CHANGED_FILES: ${{ github.event.pull_request.changed_files }}
+        run: |
+          # Older PR heads may predate the helper/filter. Preserve full PR CI.
+          if [ -f scripts/ci_queue_policy.py ]; then
+            python3 scripts/ci_queue_policy.py
+          else
+            echo "defer=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Assess integrated change and nightly health
+        id: plan
+        if: github.event_name == 'merge_group'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PLAN_WORKFLOW: ci.yml
+          QUEUE_HEAD: ${{ github.event.merge_group.head_sha }}
+          QUEUE_BASE: ${{ github.event.merge_group.base_sha }}
+          QUEUE_MODE: ${{ vars.PGT_QUEUE_MODE }}
+          VECTOR_DIRECT: ${{ steps.paths.outputs.pgvector_direct }}
+          ROUTINE: ${{ steps.paths.outputs.routine_merge == 'true' && steps.paths.outputs.nonroutine_merge == 'false' }}
+        run: python3 scripts/ci_merge_plan.py
+
+      - name: Verify merge-group selection is complete
+        if: github.event_name == 'merge_group'
+        env:
+          PATH_OUTPUTS: ${{ toJSON(steps.paths.outputs) }}
+          REQUIRED_FILTERS: "routine_merge nonroutine_merge runtime harness shipping shipping_upgrade_shared shipping_upgrade_direct published_upgrade_shared published_upgrade_direct windows_compile_shared windows_compile_direct failure_recovery_changed unsafe_boundary_changed production_recovery_changed intersect_mutants"
+        run: |
+          python3 - <<'PYTHON'
+          import json, os
+          outputs = json.loads(os.environ["PATH_OUTPUTS"])
+          missing = [key for key in os.environ["REQUIRED_FILTERS"].split()
+                     if outputs.get(key) not in {"true", "false"}]
+          if missing:
+              raise SystemExit(f"Missing/invalid merge-group filters: {missing}")
+          PYTHON
 
       - name: Install rustfmt
         if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || steps.paths.outputs.runtime == 'true' || steps.paths.outputs.harness == 'true' || steps.paths.outputs.benchmarks == 'true'
@@ -184,10 +240,13 @@ jobs:
           python3 scripts/gen_test_schema.py > tests/generated/schema.rs
           python3 scripts/gen_test_schema.py --check
 
+      - name: Validate upgrade boundary contract
+        run: python3 scripts/check_upgrade_boundary.py
+
       - name: Validate upgrade script completeness
         if: ${{ !inputs.compare_pr_allocations }}
         run: |
-          SUPPORT_CUTOFF="0.40.0"
+          SUPPORT_CUTOFF=$(python3 -c 'import json; print(json.load(open("docs/upgrade-support-manifest.json"))["source_version_lower_bound"])')
           version_ge() { printf '%s\n%s' "$2" "$1" | sort -V -C; }
           version_le() { printf '%s\n%s' "$1" "$2" | sort -V -C; }
           current_version=$(grep '^version' Cargo.toml | head -1 | sed 's/.*"\(.*\)"/\1/')
@@ -366,7 +425,7 @@ jobs:
         with:
           report_paths: '${{ runner.temp }}/ci-test-reports/unit-tests/aggregated.junit.xml'
           annotate_only: true
-          commit: ${{github.event.pull_request.head.sha}}
+          commit: ${{ github.event.pull_request.head.sha || github.sha }}
 
       - name: Upload unit test report summary
         if: always() && steps.init-reports.outcome == 'success'
@@ -431,7 +490,7 @@ jobs:
         with:
           report_paths: '${{ runner.temp }}/ci-test-reports/unit-tests-macos/aggregated.junit.xml'
           annotate_only: true
-          commit: ${{github.event.pull_request.head.sha}}
+          commit: ${{ github.event.pull_request.head.sha || github.sha }}
 
   unit-tests-windows:
     name: Unit tests (scheduled/manual, windows-amd64)
@@ -457,9 +516,8 @@ jobs:
     name: Windows compile check (PR gate)
     needs: release-qualification-contract
     if: >
-      github.event_name == 'pull_request' && !github.event.pull_request.draft &&
-      needs.release-qualification-contract.outputs.runtime == 'true' &&
-      needs.release-qualification-contract.outputs.windows_compile == 'true'
+      needs.release-qualification-contract.outputs.defer_to_queue != 'true' &&
+      ((github.event_name == 'merge_group' || (github.event_name == 'pull_request' && !github.event.pull_request.draft)) && needs.release-qualification-contract.outputs.runtime == 'true' && needs.release-qualification-contract.outputs.windows_compile == 'true')
     runs-on: windows-2022
     timeout-minutes: 15
     steps:
@@ -475,7 +533,9 @@ jobs:
   integration-tests:
     name: Integration tests
     needs: release-qualification-contract
-    if: needs.release-qualification-contract.outputs.runtime == 'true'
+    if: >
+      needs.release-qualification-contract.outputs.defer_to_queue != 'true' &&
+      (needs.release-qualification-contract.outputs.runtime == 'true')
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
@@ -594,7 +654,7 @@ jobs:
         with:
           report_paths: '${{ runner.temp }}/ci-test-reports/integration-tests/aggregated.junit.xml'
           annotate_only: true
-          commit: ${{github.event.pull_request.head.sha}}
+          commit: ${{ github.event.pull_request.head.sha || github.sha }}
       - name: Upload integration test report summary
         if: always() && steps.init-reports.outcome == 'success'
         uses: actions/upload-artifact@v7
@@ -607,7 +667,9 @@ jobs:
   intersect-semantic-mutants:
     name: INTERSECT packaged semantic mutants
     needs: release-qualification-contract
-    if: (github.event_name == 'workflow_dispatch' || needs.release-qualification-contract.outputs.intersect_mutants == 'true') && (github.event_name != 'pull_request' || !github.event.pull_request.draft)
+    if: >
+      needs.release-qualification-contract.outputs.defer_to_queue != 'true' &&
+      ((github.event_name == 'workflow_dispatch' || needs.release-qualification-contract.outputs.intersect_mutants == 'true') && (github.event_name != 'pull_request' || !github.event.pull_request.draft))
     runs-on: ubuntu-latest
     timeout-minutes: 90
     steps:
@@ -686,7 +748,9 @@ jobs:
   light-e2e-package:
     name: Package light E2E extension
     needs: [release-qualification-contract]
-    if: needs.release-qualification-contract.outputs.runtime == 'true' && (github.event_name != 'pull_request' || !github.event.pull_request.draft)
+    if: >
+      needs.release-qualification-contract.outputs.defer_to_queue != 'true' &&
+      (needs.release-qualification-contract.outputs.runtime == 'true' && (github.event_name != 'pull_request' || !github.event.pull_request.draft))
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -697,9 +761,7 @@ jobs:
       - name: Prepare runner disk space
         run: bash scripts/ci_prepare_disk.sh
 
-      - name: Setup pgrx environment
-        uses: ./.github/actions/setup-pgrx
-
+      # The container builder supplies pgrx, just as in the pgvector package job.
       - name: Cache Bookworm builder target artifacts
         uses: actions/cache@v6
         with:
@@ -736,6 +798,8 @@ jobs:
           python3 scripts/candidate_provenance.py verify \
             --package-dir target/release/pg_trickle-pg18 \
             --expected-commit "$PGT_RELEASE_CANDIDATE_COMMIT" \
+            --expected-run-id "$GITHUB_RUN_ID" \
+            --expected-run-attempt "$GITHUB_RUN_ATTEMPT" \
             --expected-platform linux/amd64 \
             --expected-pg-major 18 \
             --max-glibc 2.36 \
@@ -755,7 +819,13 @@ jobs:
   phase0-sensitive-qualification:
     name: Sensitive Phase 0 two-BGW qualification
     needs: [light-e2e-package, release-qualification-contract]
-    if: github.event_name == 'pull_request' && !github.event.pull_request.draft && needs.release-qualification-contract.outputs.runtime == 'true'
+    if: >
+      needs.release-qualification-contract.outputs.defer_to_queue != 'true' &&
+      needs.release-qualification-contract.outputs.routine_merge != 'true' &&
+      needs.release-qualification-contract.outputs.runtime == 'true' &&
+      (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' ||
+       github.event_name == 'merge_group' ||
+       (github.event_name == 'pull_request' && !github.event.pull_request.draft))
     runs-on: ubuntu-latest
     timeout-minutes: 90
     env:
@@ -812,6 +882,8 @@ jobs:
           python3 scripts/candidate_provenance.py verify \
             --package-dir target/phase0-package \
             --expected-commit "$PGT_RELEASE_CANDIDATE_COMMIT" \
+            --expected-run-id "$GITHUB_RUN_ID" \
+            --expected-run-attempt "$GITHUB_RUN_ATTEMPT" \
             --expected-platform linux/amd64 \
             --expected-pg-major 18 \
             --max-glibc 2.36 \
@@ -824,6 +896,8 @@ jobs:
       - name: Assemble E2E Docker image from verified Phase 0 package
         env:
           BUILDX_CACHE_SCOPE: pgtrickle-e2e
+          PGT_EXPECTED_RUN_ID: ${{ github.run_id }}
+          PGT_EXPECTED_RUN_ATTEMPT: ${{ github.run_attempt }}
         run: |
           ./tests/build_e2e_image.sh \
             --from-package target/phase0-package \
@@ -887,6 +961,7 @@ jobs:
   release-evidence-runtime:
     name: Release evidence runtime controls
     needs: [light-e2e-package, release-qualification-contract]
+    if: needs.release-qualification-contract.outputs.routine_merge != 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 90
     env:
@@ -914,19 +989,36 @@ jobs:
           name: light-e2e-package
           path: target/release/pg_trickle-pg18
 
+      - name: Verify downloaded candidate package provenance
+        run: |
+          python3 scripts/candidate_provenance.py verify \
+            --package-dir target/release/pg_trickle-pg18 \
+            --expected-commit "$PGT_RELEASE_CANDIDATE_COMMIT" \
+            --expected-run-id "$GITHUB_RUN_ID" \
+            --expected-run-attempt "$GITHUB_RUN_ATTEMPT" \
+            --expected-platform linux/amd64 \
+            --expected-pg-major 18 \
+            --max-glibc 2.36 \
+            --expected-profile release \
+            --expected-instrumentation none \
+            --require-feature pg18 \
+            --forbid-feature e2e-unsafe-test-hooks
+
       # Consolidated from legacy-aggregate-upgrade to eliminate a queued runner
       # boundary for a ~25s check while keeping exact-candidate provenance.
       - name: Qualify published-source aggregate upgrade
         if: >
           github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' ||
-          (github.event_name == 'pull_request' && !github.event.pull_request.draft &&
+          ((github.event_name == 'merge_group' || (github.event_name == 'pull_request' && !github.event.pull_request.draft)) &&
            needs.release-qualification-contract.outputs.published_upgrade == 'true')
         env:
           PGT_EXTENSION_DIR: ${{ github.workspace }}/target/release/pg_trickle-pg18
         run: |
           candidate="$(sed -n 's/^version = "\([^"]*\)"/\1/p' Cargo.toml | head -1)"
           test -n "$candidate"
+          bash scripts/qualify_live_package_upgrade.sh 0.106.1 "$candidate"
           bash scripts/qualify_live_package_upgrade.sh 0.108.3 "$candidate"
+          bash scripts/qualify_live_package_upgrade.sh 0.109.0 "$candidate"
 
       - name: Prove package identity and required case controls
         run: |
@@ -996,13 +1088,34 @@ jobs:
           name: light-e2e-package
           path: target/release/pg_trickle-pg18
 
+      - name: Verify downloaded candidate package provenance
+        env:
+          PGT_RELEASE_CANDIDATE_COMMIT: ${{ needs.release-qualification-contract.outputs.candidate_commit }}
+        run: |
+          python3 scripts/candidate_provenance.py verify \
+            --package-dir target/release/pg_trickle-pg18 \
+            --expected-commit "$PGT_RELEASE_CANDIDATE_COMMIT" \
+            --expected-run-id "$GITHUB_RUN_ID" \
+            --expected-run-attempt "$GITHUB_RUN_ATTEMPT" \
+            --expected-platform linux/amd64 \
+            --expected-pg-major 18 \
+            --max-glibc 2.36 \
+            --expected-profile release \
+            --expected-instrumentation none \
+            --require-feature pg18 \
+            --forbid-feature e2e-unsafe-test-hooks
+
       - name: Pull postgres:18.6 image
         run: docker pull postgres:18.6
 
       - name: Run light-E2E test suite
         id: run-light
         env:
+          PGT_EXTENSION_DIR: ${{ github.workspace }}/target/release/pg_trickle-pg18
           PGT_RELEASE_CANDIDATE_COMMIT: ${{ needs.release-qualification-contract.outputs.candidate_commit }}
+          PGT_REQUIRE_PROVENANCE: "1"
+          PGT_EXPECTED_RUN_ID: ${{ github.run_id }}
+          PGT_EXPECTED_RUN_ATTEMPT: ${{ github.run_attempt }}
         run: |
           bash ./scripts/run_light_e2e_tests.sh \
             --shard-index ${{ matrix.shard_index }} \
@@ -1030,7 +1143,7 @@ jobs:
         with:
           report_paths: '${{ runner.temp }}/ci-test-reports/light-e2e-${{ matrix.shard_index }}/aggregated.junit.xml'
           annotate_only: true
-          commit: ${{ github.event.pull_request.head.sha }}
+          commit: ${{ github.event.pull_request.head.sha || github.sha }}
 
       - name: Upload light-E2E test report summary
         if: always() && steps.init-reports.outcome == 'success'
@@ -1087,6 +1200,21 @@ jobs:
           name: light-e2e-package
           path: target/release/pg_trickle-pg18
 
+      - name: Verify downloaded candidate package provenance
+        run: |
+          python3 scripts/candidate_provenance.py verify \
+            --package-dir target/release/pg_trickle-pg18 \
+            --expected-commit "$PGT_RELEASE_CANDIDATE_COMMIT" \
+            --expected-run-id "$GITHUB_RUN_ID" \
+            --expected-run-attempt "$GITHUB_RUN_ATTEMPT" \
+            --expected-platform linux/amd64 \
+            --expected-pg-major 18 \
+            --max-glibc 2.36 \
+            --expected-profile release \
+            --expected-instrumentation none \
+            --require-feature pg18 \
+            --forbid-feature e2e-unsafe-test-hooks
+
       - name: Download proof record
         uses: actions/download-artifact@v8
         with:
@@ -1128,7 +1256,11 @@ jobs:
 
       - name: Run packaged light LSN E2E
         env:
+          PGT_EXTENSION_DIR: ${{ github.workspace }}/target/release/pg_trickle-pg18
           PGT_TEST_REPORT_LABEL: lsn-light
+          PGT_REQUIRE_PROVENANCE: "1"
+          PGT_EXPECTED_RUN_ID: ${{ github.run_id }}
+          PGT_EXPECTED_RUN_ATTEMPT: ${{ github.run_attempt }}
         run: |
           bash ./scripts/run_light_e2e_tests.sh --test e2e_lsn_contract_tests
 
@@ -1297,6 +1429,16 @@ jobs:
             --runtime-case e2e_row_id_v2_tests::test_identity_colliding_probes_preserve_merge_and_join_complete_ids \
             --output .p2p/work/issue-1224-identity-framing/evidence/identity-frame-candidate-binding.json
 
+      - name: Check stream-owner RLS on routine groups without the sensitive shards
+        if: needs.release-qualification-contract.outputs.routine_merge == 'true'
+        env:
+          PGT_TEST_REPORT_LABEL: routine-rls
+          PGT_RELEASE_ATTESTATION_PATH: target/routine-rls-attestation.json
+          PGT_EXTENSION_DIR: ${{ github.workspace }}/target/release/pg_trickle-pg18
+        run: |
+          ./scripts/run_e2e_tests.sh --profile ci --retries 0 --no-tests fail \
+            --test e2e_v0878_security_tests -E 'test(=test_v0878_source_rls_uses_stream_owner)'
+
       - name: Aggregate and verify candidate binding test reports
         if: always() && steps.init-reports.outcome == 'success'
         run: |
@@ -1308,6 +1450,9 @@ jobs:
             --expected-run-id "$GITHUB_RUN_ID"
             --expected-run-attempt "$GITHUB_RUN_ATTEMPT"
           )
+          if [[ "${{ needs.release-qualification-contract.outputs.routine_merge }}" == true ]]; then
+            args+=(--require-label routine-rls --require-passed-case e2e_v0878_security_tests::test_v0878_source_rls_uses_stream_owner)
+          fi
           if [ "${{ steps.run-identity-frame.outcome }}" = "success" ]; then
             args+=(
               --require-label lsn-light
@@ -1510,7 +1655,7 @@ jobs:
           python3 scripts/ci_test_reports.py exec-nextest \
             --dir "$PGT_TEST_REPORT_DIR" \
             --label e2e-all \
-            -- cargo nextest run --profile ci --test 'e2e_*'
+            -- cargo nextest run --profile ci --retries 0 --no-fail-fast --test 'e2e_*'
 
       - name: Run TPC-H-derived correctness tests
         id: run-e2e-tpch
@@ -1518,7 +1663,7 @@ jobs:
           python3 scripts/ci_test_reports.py exec-nextest \
             --dir "$PGT_TEST_REPORT_DIR" \
             --label e2e-tpch \
-            -- cargo nextest run --profile ci --test e2e_tpch_tests --run-ignored all
+            -- cargo nextest run --profile ci --retries 0 --no-fail-fast --test e2e_tpch_tests --run-ignored all
 
       - name: Run E2E tests with sequential refresh mode
         id: run-e2e-seq
@@ -1531,7 +1676,7 @@ jobs:
           python3 scripts/ci_test_reports.py exec-nextest \
             --dir "$PGT_TEST_REPORT_DIR" \
             --label e2e-sequential \
-            -- cargo nextest run --profile ci \
+            -- cargo nextest run --profile ci --retries 0 --no-fail-fast \
               --test e2e_refresh_tests \
               --test e2e_scheduler_tests \
               --test e2e_tier_scheduler_tests \
@@ -1562,7 +1707,7 @@ jobs:
         with:
           report_paths: '${{ runner.temp }}/ci-test-reports/e2e-nightly/aggregated.junit.xml'
           annotate_only: true
-          commit: ${{github.event.pull_request.head.sha}}
+          commit: ${{ github.event.pull_request.head.sha || github.sha }}
 
   # ── Upgrade E2E tests (daily + manual) ─────────────────────────────────
   # True version-to-version upgrade tests: install old version, populate
@@ -1571,7 +1716,7 @@ jobs:
   # files plus the full oldest→current chain, then fans out to a matrix.
 
   # ── Upgrade E2E slice (nightly + manual only) ──────────────────────────
-  # Moved off PR CI in v0.47.0 (upgrade support policy: v0.40.0+ cutoff).
+  # Supported upgrade pairs are selected from the support manifest.
   # The completeness check now runs in release-qualification-contract on every PR.
   # Full upgrade E2E tests run on schedule/manual dispatch only.
   upgrade-e2e-pr-slice:
@@ -1590,7 +1735,7 @@ jobs:
         run: |
           # Determine whether upgrade-sensitive files were modified.
           BASE="${{ github.event.pull_request.base.sha }}"
-          HEAD="${{ github.event.pull_request.head.sha }}"
+          HEAD="${{ github.event.pull_request.head.sha || github.sha }}"
           changed=$(git diff --name-only "$BASE" "$HEAD" 2>/dev/null || git diff --name-only HEAD~1 HEAD)
           echo "Changed files:"
           echo "$changed"
@@ -1642,6 +1787,8 @@ jobs:
           rm -rf target/release/pg_trickle-pg18
           cargo pgrx package --features pg18 \
             --pg-config /usr/lib/postgresql/18/bin/pg_config
+          # Exercise raw pgrx SQL here. The published-source job covers the staged package.
+          python3 scripts/stage_package_sql.py --check-only target/release/pg_trickle-pg18
           # Stage into _e2e_pkg/ — target/ is excluded by .dockerignore so
           # files cannot be COPY-ed from there directly.
           rm -rf _e2e_pkg
@@ -1684,7 +1831,11 @@ jobs:
             --test e2e_upgrade_tests \
             --run-ignored all \
             --no-tests fail \
-            -E "test(smoke) | test(basic) | test(catalog)"
+            -E "test(smoke) | test(basic) | test(catalog) | test(test_upgrade_chain_function_parity_with_fresh_install)"
+
+      - name: Reject unsupported plain and overlay upgrades
+        if: steps.changes.outputs.run_upgrade_slice == 'true'
+        run: bash tests/test_upgrade_boundary.sh
 
       - name: Report skipped (no upgrade-sensitive changes)
         if: steps.changes.outputs.run_upgrade_slice == 'false'
@@ -1702,11 +1853,7 @@ jobs:
       - uses: actions/checkout@v7
       - id: pairs
         run: |
-          # v0.47.0 upgrade support policy: only test upgrades from v0.40.0+.
-          # Scripts for older versions remain in sql/ for PostgreSQL chain
-          # compatibility but are no longer E2E tested. The archive
-          # oldest→current chain is omitted for the same reason.
-          SUPPORT_CUTOFF="0.40.0"
+          SUPPORT_CUTOFF=$(python3 -c 'import json; print(json.load(open("docs/upgrade-support-manifest.json"))["source_version_lower_bound"])')
           # Returns 0 if version $1 >= $2 (sort -V for correctness).
           version_ge() { printf '%s\n%s' "$2" "$1" | sort -V -C; }
           # Returns 0 if version $1 <= $2.
@@ -1730,7 +1877,9 @@ jobs:
             items="$items{\"from\":\"$from\",\"to\":\"$to\"}"
           done
           # Exercise the health-view migration with the current binary/catalog.
-          items="$items,{\"from\":\"0.108.0\",\"to\":\"$current_version\"}]"
+          items="$items,{\"from\":\"0.108.0\",\"to\":\"$current_version\"}"
+          # Exercise the published 0.108.3 binary through the multi-hop current upgrade.
+          items="$items,{\"from\":\"0.108.3\",\"to\":\"$current_version\"}]"
           echo "matrix={\"include\":$items}" >> "$GITHUB_OUTPUT"
           echo "Discovered upgrade pairs: $items"
 
@@ -1774,24 +1923,73 @@ jobs:
       - name: Build upgrade E2E Docker image
         run: ./tests/build_e2e_upgrade_image.sh ${{ matrix.from }} ${{ matrix.to }}
 
+      - name: Test unsupported upgrade overlay
+        if: matrix.from == '0.106.1' && matrix.to == '0.107.0'
+        run: bash tests/test_upgrade_boundary.sh
+
+      - name: Prepare verified historical package for published-binary tests
+        if: matrix.from == '0.108.3'
+        run: |
+          history="$RUNNER_TEMP/upgrade-history"
+          candidate="$RUNNER_TEMP/upgrade-candidate"
+          bash scripts/run_release_pgvector_upgrade.sh "$history"
+          mkdir -p "$candidate/usr/share/postgresql/18/extension" "$candidate/usr/lib/postgresql/18/lib"
+          cid=$(docker create pg_trickle_upgrade_e2e:latest)
+          docker cp "$cid:/usr/share/postgresql/18/extension/." "$candidate/usr/share/postgresql/18/extension/"
+          docker cp "$cid:/usr/lib/postgresql/18/lib/pg_trickle.so" "$candidate/usr/lib/postgresql/18/lib/"
+          docker rm "$cid"
+          echo "PGS_UPGRADE_HISTORICAL_DIR=$history/package" >> "$GITHUB_ENV"
+          echo "PGT_EXTENSION_DIR=$candidate" >> "$GITHUB_ENV"
+
+      - name: Prepare v0.111.0 package for stale grouped-window recovery test
+        if: matrix.from == '0.108.3'
+        run: |
+          history="$RUNNER_TEMP/upgrade-v0111"
+          mkdir -p "$history/package"
+          curl --fail --location --retry 3 \
+            "https://github.com/trickle-labs/pg-trickle/releases/download/v0.111.0/pg_trickle-0.111.0-pg18-linux-amd64.tar.gz" \
+            --output "$history/history.tar.gz"
+          echo "c19b7dbb477a65f9917857d21c9f643a7acee900f94f2c3125094aaeea54f6da  $history/history.tar.gz" | sha256sum -c -
+          tar xzf "$history/history.tar.gz" -C "$history/package" --strip-components=1
+          echo "PGS_UPGRADE_V0111_DIR=$history/package" >> "$GITHUB_ENV"
+
       - name: Run upgrade E2E tests
         env:
           PGS_E2E_IMAGE: pg_trickle_upgrade_e2e:latest
           PGS_UPGRADE_FROM: ${{ matrix.from }}
           PGS_UPGRADE_TO: ${{ matrix.to }}
         run: |
-          cargo nextest run --profile ci --test e2e_upgrade_tests --run-ignored all
+          cargo nextest run --profile ci --test e2e_upgrade_tests --run-ignored all \
+            -E 'not test(test_upgrade_v0111_stale_grouped_window_requires_reinitialize)'
+
+      - name: Test v0.111.0 stale grouped-window recovery
+        if: matrix.from == '0.108.3'
+        env:
+          PGS_E2E_IMAGE: pg_trickle_upgrade_e2e:latest
+          PGS_UPGRADE_FROM: ${{ matrix.from }}
+          PGS_UPGRADE_TO: ${{ matrix.to }}
+        run: |
+          cargo nextest run --profile ci --test e2e_upgrade_tests --run-ignored all \
+            --no-tests fail --retries 0 \
+            -E 'test(test_upgrade_v0111_stale_grouped_window_requires_reinitialize)'
 
   # ── Benchmark regression gate ───────────────────────────────────────────
-  # Measure both revisions on the same runner. Nightly compares against the
-  # last successful scheduled CI revision; manual runs accept an exact base.
+  # Compare each benchmark target with three interleaved baseline/candidate
+  # pairs. Nightly uses the last successful scheduled CI revision; manual runs
+  # accept an exact base.
   bench-regression:
-    name: Benchmark regression check
+    name: Benchmark regression check (${{ matrix.bench }})
     needs: release-qualification-contract
     runs-on: ubuntu-latest
     if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.run_benchmark_regression)
-    timeout-minutes: 90
+    timeout-minutes: 120
     continue-on-error: false
+    strategy:
+      fail-fast: false
+      matrix:
+        bench:
+          - refresh_bench
+          - diff_operators
     permissions:
       actions: read
       contents: read
@@ -1819,7 +2017,7 @@ jobs:
           restore-keys: |
             v3-cargo-bench-release-${{ runner.os }}-${{ env.ImageOS || 'unknown' }}-
 
-      - name: Fetch baseline for a same-run benchmark comparison
+      - name: Fetch exact baseline commit for paired comparison
         env:
           GH_TOKEN: ${{ github.token }}
           BENCH_BASE_REF: ${{ inputs.benchmark_base || (github.event_name == 'workflow_dispatch' && github.event.repository.default_branch) || '' }}
@@ -1834,46 +2032,30 @@ jobs:
             echo "::warning::No successful nightly CI baseline; comparing against the previous commit"
           fi
           git fetch --no-tags --depth=1 origin "$BENCH_BASE_REF"
-          git worktree add --detach "$RUNNER_TEMP/benchmark-base" FETCH_HEAD
+          BENCH_BASE_COMMIT=$(git rev-parse FETCH_HEAD)
+          echo "BENCH_BASE_COMMIT=$BENCH_BASE_COMMIT" >> "$GITHUB_ENV"
           printf 'Benchmark candidate: `%s`\n\nBaseline: `%s`\n' \
-            "$GITHUB_SHA" "$(git rev-parse FETCH_HEAD)" >> "$GITHUB_STEP_SUMMARY"
+            "$GITHUB_SHA" "$BENCH_BASE_COMMIT" >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Measure candidate
-        run: |
-          ./scripts/run_benchmarks.sh -- --save-baseline candidate
+      - name: Run fixed paired benchmark comparison
         env:
-          BENCH_QUICK: "1"
-          CARGO_TARGET_DIR: ${{ github.workspace }}/target
-
-      - name: Clear candidate's current estimates
-        run: find target/criterion -type d -name new -prune -exec rm -rf {} +
-
-      - name: Measure baseline
+          PGS_RELEASE_MEASUREMENT_JSON: target/criterion-methodology/ci-${{ matrix.bench }}.json
+          PGT_RUNNER_CLASS: ubuntu-latest
         run: |
-          BENCH_PROJECT_DIR="$RUNNER_TEMP/benchmark-base" ./scripts/run_benchmarks.sh -- --save-baseline base
-        env:
-          BENCH_QUICK: "1"
-          CARGO_TARGET_DIR: ${{ github.workspace }}/target
+          mkdir -p target/criterion-methodology
+          python3 scripts/run_release_criterion.py \
+            --baseline-ref "$BENCH_BASE_COMMIT" \
+            --shard-id "ci-${{ matrix.bench }}" \
+            --bench "${{ matrix.bench }}"
 
-      - name: Restore candidate estimates
-        run: |
-          find target/criterion -type d -name new -prune -exec rm -rf {} +
-          find target/criterion -type d -name candidate -print0 | while IFS= read -r -d '' source; do
-            cp -a "$source" "${source%/candidate}/new"
-          done
-
-      - name: Check for regressions
-        run: |
-          if ! python3 scripts/criterion_regression_check.py --baseline base --minimum-delta-ns 250 --require-pairs; then
-            # Shared runners can produce noisy microbenchmark samples. Re-run
-            # the candidate once on the same runner before failing the gate.
-            find target/criterion -type d -name new -prune -exec rm -rf {} +
-            ./scripts/run_benchmarks.sh -- --baseline base
-            python3 scripts/criterion_regression_check.py --baseline base --minimum-delta-ns 250 --require-pairs
-          fi
-        env:
-          BENCH_QUICK: "1"
-          PGT_BENCH_REGRESSION_THRESHOLD: "0.10"
+      - name: Retain paired benchmark evidence
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: benchmark-regression-${{ matrix.bench }}
+          path: target/criterion-methodology/
+          retention-days: 90
+          if-no-files-found: warn
 
   # ── Benchmarks (non-blocking, Linux only) ───────────────────────────────
   # Expensive; run on weekly schedule and manual dispatch only.
@@ -2373,7 +2555,7 @@ jobs:
 
           echo "Primary pod: ${PRIMARY}"
 
-          # Run all checks in a SINGLE psql session.
+          # Run all checks in one psql session, with a transaction per statement.
           #
           # Why one session? Without shared_preload_libraries the extension
           # .so is loaded dynamically when CREATE EXTENSION runs. PostgreSQL
@@ -2383,11 +2565,9 @@ jobs:
           # so SHOW pg_trickle.enabled returns "unrecognized configuration parameter".
           # Consolidating into one session avoids this limitation entirely.
           #
-          # Note: heredoc (<<EOF) is avoided here because GitHub Actions YAML
-          # parses << as a merge key even inside run: | block scalars,
-          # causing a syntax error. Use -c with a multi-line string instead.
-          kubectl exec "${PRIMARY}" -- \
-            psql -U postgres -d app -v ON_ERROR_STOP=1 -c "
+          # Feed stdin rather than a single -c string so the dynamic load and
+          # source writes do not share one transaction.
+          printf '%s\n' "
               CREATE EXTENSION pg_trickle VERSION '0.107.0';
               SELECT extname, extversion FROM pg_extension WHERE extname = 'pg_trickle';
               ALTER EXTENSION pg_trickle UPDATE;
@@ -2404,10 +2584,17 @@ jobs:
               SELECT * FROM cnpg_test_dt;
               INSERT INTO cnpg_test_src VALUES (2, 'upgraded');
               SELECT pgtrickle.refresh_stream_table('cnpg_test_dt');
-              SELECT count(*) FROM cnpg_test_dt;
+              DO \$\$ BEGIN
+                IF (SELECT extversion FROM pg_extension WHERE extname = 'pg_trickle')
+                   IS DISTINCT FROM (SELECT default_version FROM pg_available_extensions WHERE name = 'pg_trickle')
+                   OR (SELECT count(*) = 2 AND count(*) FILTER (WHERE id = 1 AND val = 'hello') = 1
+                       AND count(*) FILTER (WHERE id = 2 AND val = 'upgraded') = 1 FROM cnpg_test_dt) IS NOT TRUE THEN
+                  RAISE EXCEPTION 'CNPG upgrade or refresh returned an unexpected result';
+                END IF;
+              END \$\$;
               SELECT pgtrickle.drop_stream_table('cnpg_test_dt');
               DROP TABLE cnpg_test_src;
-            "
+            " | kubectl exec -i "${PRIMARY}" -- psql -U postgres -d app -v ON_ERROR_STOP=1
 
           echo "CNPG smoke test passed!"
 
@@ -2419,11 +2606,8 @@ jobs:
     needs: release-qualification-contract
     runs-on: ubuntu-latest
     if: >
-      github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' ||
-      (github.event_name == 'pull_request' && !github.event.pull_request.draft &&
-       (needs.release-qualification-contract.outputs.shipping == 'true' ||
-        needs.release-qualification-contract.outputs.shipping_upgrade == 'true')) ||
-      (github.event_name == 'push' && needs.release-qualification-contract.outputs.shipping == 'true')
+      needs.release-qualification-contract.outputs.defer_to_queue != 'true' &&
+      (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || ((github.event_name == 'merge_group' || (github.event_name == 'pull_request' && !github.event.pull_request.draft)) && (needs.release-qualification-contract.outputs.shipping == 'true' || needs.release-qualification-contract.outputs.shipping_upgrade == 'true')) || (github.event_name == 'push' && needs.release-qualification-contract.outputs.shipping == 'true'))
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v7
@@ -2446,20 +2630,26 @@ jobs:
           done
           docker cp sql/archive/pg_trickle--0.107.0.sql \
             pgtrickle-shipping-upgrade:/usr/share/postgresql/18/extension/
-          docker exec pgtrickle-shipping-upgrade psql -U postgres -v ON_ERROR_STOP=1 <<'SQL'
+          docker exec -i pgtrickle-shipping-upgrade psql -U postgres -v ON_ERROR_STOP=1 <<'SQL'
             DROP EXTENSION pg_trickle CASCADE;
             CREATE EXTENSION pg_trickle VERSION '0.107.0';
             CREATE TABLE shipping_upgrade_src (id INT PRIMARY KEY, val TEXT);
             INSERT INTO shipping_upgrade_src VALUES (1, 'before');
-            ALTER EXTENSION pg_trickle UPDATE TO '0.108.2';
+            ALTER EXTENSION pg_trickle UPDATE;
             SELECT pgtrickle.create_stream_table(
               'shipping_upgrade_st',
               'SELECT id, val FROM shipping_upgrade_src',
               '1m', 'DIFFERENTIAL');
             INSERT INTO shipping_upgrade_src VALUES (2, 'after');
             SELECT pgtrickle.refresh_stream_table('shipping_upgrade_st');
-            SELECT extversion FROM pg_extension WHERE extname = 'pg_trickle';
-            SELECT count(*) FROM shipping_upgrade_st;
+            DO $$ BEGIN
+              IF (SELECT extversion FROM pg_extension WHERE extname = 'pg_trickle')
+                 IS DISTINCT FROM (SELECT default_version FROM pg_available_extensions WHERE name = 'pg_trickle')
+                 OR (SELECT count(*) = 2 AND count(*) FILTER (WHERE id = 1 AND val = 'before') = 1
+                     AND count(*) FILTER (WHERE id = 2 AND val = 'after') = 1 FROM shipping_upgrade_st) IS NOT TRUE THEN
+                RAISE EXCEPTION 'shipping upgrade or refresh returned an unexpected result';
+              END IF;
+            END $$;
           SQL
 
       - name: Show container logs on failure
@@ -2478,10 +2668,8 @@ jobs:
     needs: release-qualification-contract
     runs-on: ubuntu-latest
     if: >
-      github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' ||
-      (github.event_name == 'pull_request' && !github.event.pull_request.draft &&
-       needs.release-qualification-contract.outputs.runtime == 'true' &&
-       needs.release-qualification-contract.outputs.production_recovery_changed == 'true')
+      needs.release-qualification-contract.outputs.defer_to_queue != 'true' &&
+      (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || ((github.event_name == 'merge_group' || (github.event_name == 'pull_request' && !github.event.pull_request.draft)) && needs.release-qualification-contract.outputs.runtime == 'true' && needs.release-qualification-contract.outputs.production_recovery_changed == 'true'))
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v7
@@ -2494,13 +2682,13 @@ jobs:
         run: ./tests/build_e2e_image.sh
 
       - name: Repeat failure-recovery schedules
-        if: always() && steps.recovery-image.outcome == 'success' && github.event_name != 'pull_request'
+        if: always() && steps.recovery-image.outcome == 'success' && github.event_name != 'pull_request' && github.event_name != 'merge_group'
         env:
           FAILURE_RECOVERY_ATTEMPTS: '10'
         run: bash ./scripts/run_failure_recovery_repetition.sh
 
       - name: Upload failure-recovery witnesses
-        if: always() && steps.recovery-image.outcome == 'success' && github.event_name != 'pull_request'
+        if: always() && steps.recovery-image.outcome == 'success' && github.event_name != 'pull_request' && github.event_name != 'merge_group'
         uses: actions/upload-artifact@v7
         with:
           name: failure-recovery-repetition-nightly
@@ -2512,7 +2700,7 @@ jobs:
         if: always() && steps.recovery-image.outcome == 'success'
         run: |
           args=(--profile ci)
-          if [ "${{ github.event_name }}" = 'pull_request' ]; then
+          if [[ "${{ github.event_name }}" == 'pull_request' || "${{ github.event_name }}" == 'merge_group' ]]; then
             args+=(--test-threads 1 --retries 0)
           else
             args+=(--run-ignored all)
@@ -2533,11 +2721,8 @@ jobs:
     name: Unsafe boundary ASan qualification
     needs: release-qualification-contract
     if: >
-      !cancelled() &&
-      (github.event_name == 'workflow_dispatch' ||
-       (github.event_name == 'pull_request' && !github.event.pull_request.draft &&
-        needs.release-qualification-contract.outputs.runtime == 'true' &&
-        needs.release-qualification-contract.outputs.unsafe_boundary_changed == 'true'))
+      !cancelled() && needs.release-qualification-contract.outputs.defer_to_queue != 'true' &&
+      ((github.event_name == 'workflow_dispatch' || ((github.event_name == 'merge_group' || (github.event_name == 'pull_request' && !github.event.pull_request.draft)) && needs.release-qualification-contract.outputs.runtime == 'true' && needs.release-qualification-contract.outputs.unsafe_boundary_changed == 'true')))
     runs-on: ubuntu-latest
     timeout-minutes: 120
     steps:
@@ -2619,12 +2804,15 @@ jobs:
         with:
           report_paths: '${{ runner.temp }}/ci-test-reports/unsafe-asan/aggregated.junit.xml'
           annotate_only: true
-          commit: ${{ github.event.pull_request.head.sha }}
+          commit: ${{ github.event.pull_request.head.sha || github.sha }}
 
   e2e-sensitive-gate:
     name: Sensitive E2E gate (${{ matrix.shard }}/2)
     needs: [light-e2e-package, release-qualification-contract]
-    if: github.event_name == 'pull_request' && !github.event.pull_request.draft && needs.release-qualification-contract.outputs.runtime == 'true'
+    if: >
+      needs.release-qualification-contract.outputs.defer_to_queue != 'true' &&
+      needs.release-qualification-contract.outputs.routine_merge != 'true' &&
+      ((github.event_name == 'merge_group' || (github.event_name == 'pull_request' && !github.event.pull_request.draft)) && needs.release-qualification-contract.outputs.runtime == 'true')
     runs-on: ubuntu-latest
     timeout-minutes: 90
     strategy:
@@ -2669,6 +2857,8 @@ jobs:
         env:
           BUILDX_CACHE_SCOPE: pgtrickle-e2e
           PGT_RELEASE_CANDIDATE_COMMIT: ${{ needs.release-qualification-contract.outputs.candidate_commit }}
+          PGT_EXPECTED_RUN_ID: ${{ github.run_id }}
+          PGT_EXPECTED_RUN_ATTEMPT: ${{ github.run_attempt }}
         run: |
           ./tests/build_e2e_image.sh \
             --from-package target/release/pg_trickle-pg18 \
@@ -2676,6 +2866,8 @@ jobs:
 
       - name: Run bounded installed-extension PR suite
         id: run-suite
+        env:
+          PGT_MERGE_PLAN: ${{ needs.release-qualification-contract.outputs.merge_plan }}
         run: python3 scripts/ci_pr_suite.py --shard ${{ matrix.shard }}
 
       - name: Repeat failure-recovery schedules
@@ -2699,6 +2891,8 @@ jobs:
 
       - name: Aggregate and verify test reports
         if: always() && steps.init-reports.outcome == 'success'
+        env:
+          PLAN: ${{ needs.release-qualification-contract.outputs.merge_plan }}
         run: |
           args=(
             --dir "$PGT_TEST_REPORT_DIR"
@@ -2709,12 +2903,17 @@ jobs:
             --expected-run-attempt "$GITHUB_RUN_ATTEMPT"
           )
           if [ "${{ steps.run-suite.outcome }}" = "success" ]; then
+            if [[ "$PLAN" != full ]]; then
+              python3 scripts/ci_pr_suite.py --list --shard ${{ matrix.shard }} --plan "$PLAN" > "$RUNNER_TEMP/required-targets"
+              test -s "$RUNNER_TEMP/required-targets"
+              while read -r target; do args+=(--require-target "$target"); done < "$RUNNER_TEMP/required-targets"
+            fi
             args+=(
               --require-label "shard-${{ matrix.shard }}-parallel"
               --require-label "shard-${{ matrix.shard }}-serial"
             )
             if [ "${{ matrix.shard }}" = "1" ]; then
-              args+=(--require-label "shard-1-atomicity")
+              args+=(--require-label "shard-1-atomicity" --require-passed-case e2e_v0878_security_tests::test_v0878_source_rls_uses_stream_owner)
             fi
           fi
           if [ "${{ steps.run-repetition.outcome }}" = "success" ]; then
@@ -2731,7 +2930,13 @@ jobs:
         with:
           report_paths: '${{ runner.temp }}/ci-test-reports/sensitive-shard-${{ matrix.shard }}/aggregated.junit.xml'
           annotate_only: true
-          commit: ${{ github.event.pull_request.head.sha }}
+          commit: ${{ github.event.pull_request.head.sha || github.sha }}
+
+      - name: Compare observed failures with the proposed suite
+        if: always() && steps.init-reports.outcome == 'success' && github.event_name == 'merge_group' && needs.release-qualification-contract.outputs.proposed_plan != 'full'
+        env:
+          PROPOSED: ${{ needs.release-qualification-contract.outputs.proposed_plan }}
+        run: python3 scripts/ci_plan_audit.py
 
       - name: Upload sensitive E2E immutable test reports
         if: always() && steps.init-reports.outcome == 'success'
@@ -2744,7 +2949,7 @@ jobs:
 
   pr-correctness:
     name: PR correctness
-    if: always() && github.event_name == 'pull_request'
+    if: always() && (github.event_name == 'pull_request' || github.event_name == 'merge_group')
     needs:
       - release-qualification-contract
       - unit-tests
@@ -2762,10 +2967,17 @@ jobs:
       - intersect-semantic-mutants
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    permissions:
+      contents: read
     steps:
       - uses: actions/checkout@v7
-      - name: Require every selected suite to succeed
+      - name: Require selected jobs and immutable event provenance
         env:
           CI_NEEDS: ${{ toJSON(needs) }}
-          CI_DRAFT: ${{ github.event.pull_request.draft }}
-        run: python3 scripts/check_ci_results.py
+          CI_DRAFT: ${{ github.event.pull_request.draft || 'false' }}
+          CI_EVENT_NAME: ${{ github.event_name }}
+          CI_HEAD_SHA: ${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha }}
+          CI_BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          python3 scripts/check_ci_results.py

@@ -63,6 +63,7 @@ pub(crate) use orchestrator::*;
 // ── External public API surface ─────────────────────────────────────────
 // Only items that are actually imported via the `crate::refresh::*` path
 // (rather than the full `crate::refresh::codegen::*` path) need to appear here.
+pub(crate) use codegen::DEEP_JOIN_SCAN_THRESHOLD;
 pub use codegen::{
     clear_fallback_leaf_oids, flush_local_template_cache, flush_pending_cleanups_for_oids,
     get_fallback_leaf_oids, get_st_user_columns, invalidate_merge_cache, prewarm_merge_cache,
@@ -426,6 +427,66 @@ pub(crate) fn source_visibility_key(
     .map(|(column, _)| column)
     .collect();
     Ok((source_table, columns))
+}
+
+/// ON COMMIT DROP cannot invalidate catalog misses for rows that never
+/// existed. Evict those keys locally after the last use of a scratch table.
+fn forget_scratch_cache_entries(table: &str) {
+    use pgrx::pg_sys;
+
+    let Ok(relation) = pgrx::PgRelation::open_with_name_and_share_lock(table) else {
+        return;
+    };
+    if !relation.is_table() {
+        return;
+    }
+
+    // The planner looks up column statistics even for a fresh accumulator
+    // or when analyze_before_delta is off. Scratch tables have no children.
+    let cache = pg_sys::SysCacheIdentifier::STATRELATTINH as i32;
+    for attnum in 1..=relation.tuple_desc().len() {
+        // SAFETY: PG18 keys are (starelid oid, staattnum int2, stainherit bool).
+        // The locked table descriptor bounds the one-based attribute number.
+        unsafe {
+            let hash = pg_sys::GetSysCacheHashValue(
+                cache,
+                pg_sys::Datum::from(relation.oid()),
+                pg_sys::Datum::from(attnum as i16),
+                pg_sys::Datum::from(false),
+                pg_sys::Datum::from(0usize),
+            );
+            pg_sys::SysCacheInvalidate(cache, hash);
+        }
+    }
+
+    // PostgreSQL checks the TOAST name for collisions but creates no row type.
+    // SAFETY: The locked scratch relation owns rd_rel. Its TOAST table is
+    // private to this backend. get_rel_name returns a palloc'd C string,
+    // valid through hashing the PG18 (typname name, typnamespace oid) key.
+    unsafe {
+        let toast = (*relation.rd_rel).reltoastrelid;
+        if toast == pg_sys::InvalidOid {
+            return;
+        }
+        let namespace = pg_sys::get_rel_namespace(toast);
+        if !pg_sys::isTempToastNamespace(namespace) {
+            return;
+        }
+        let name = pg_sys::get_rel_name(toast);
+        if name.is_null() {
+            return;
+        }
+        let cache = pg_sys::SysCacheIdentifier::TYPENAMENSP as i32;
+        let hash = pg_sys::GetSysCacheHashValue(
+            cache,
+            pg_sys::Datum::from(name),
+            pg_sys::Datum::from(namespace),
+            pg_sys::Datum::from(0usize),
+            pg_sys::Datum::from(0usize),
+        );
+        pg_sys::pfree(name.cast());
+        pg_sys::SysCacheInvalidate(cache, hash);
+    }
 }
 
 /// Create a `pg_temp`-qualified scratch table and return its qualified name
@@ -940,7 +1001,14 @@ pub(crate) fn test_atomicity_barrier(
             chaos_phase.as_str(),
             "control_early_progress" | "control_partial_finalization"
         );
-    if chaos_table != st.pgt_name || (chaos_phase != phase && !control_at_finalize) {
+    let batch_input_boundary = phase == "input_boundary"
+        && matches!(
+            chaos_phase.as_str(),
+            "bounded_stage_batch" | "bounded_stage_spill"
+        );
+    if chaos_table != st.pgt_name
+        || (chaos_phase != phase && !control_at_finalize && !batch_input_boundary)
+    {
         return None;
     }
     // A no-data refresh has no applied state whose finalization can fail.
@@ -961,6 +1029,8 @@ pub(crate) fn test_atomicity_barrier(
         "before_upstream_lock" => 5,
         "before_downstream_capture" => 6,
         "bounded_source_probed" => 7,
+        "bounded_stage_batch" => 8,
+        "bounded_stage_spill" => 9,
         "shadow_preparing" => 101,
         "shadow_after_pin" => 102,
         "shadow_building" => 103,
@@ -1074,6 +1144,14 @@ pub fn finalize_success(
 
     let history_action =
         effective_action_for_mode(execution.requested_action, execution.effective_mode);
+    if matches!(
+        history_action,
+        RefreshAction::Full | RefreshAction::Reinitialize
+    ) {
+        // This FULL already materialized the current function bodies, so use
+        // them as EC-16's baseline before the next differential batch is read.
+        crate::refresh::merge::check_proc_hashes_changed(st);
+    }
     if history_action == RefreshAction::Reinitialize {
         // Both executors have established a protected FULL baseline, and
         // the catalog now reflects the populated storage and its frontier.
@@ -1134,6 +1212,14 @@ pub fn finalize_success(
             reason: "FULL refresh completed without a typed reason".to_string(),
         });
     }
+    // Keep the historical minimum work unit for differential applies.
+    // Empty input cuts have no cost observation, even inside a graph.
+    // Only the work metric gets this floor, never the public row counts.
+    let delta_row_count = if execution.effective_mode == "DIFFERENTIAL" && cost_evidence.is_some() {
+        rows_changed.max(1)
+    } else {
+        rows_changed
+    };
     RefreshRecord::complete_with_rows_updated_and_reason(
         refresh_id,
         "COMPLETED",
@@ -1141,7 +1227,7 @@ pub fn finalize_success(
         execution.rows_updated,
         execution.rows_deleted,
         None,
-        execution.rows_inserted + execution.rows_updated + execution.rows_deleted,
+        delta_row_count,
         Some(if !execution.merge_strategy.is_empty() {
             execution.merge_strategy
         } else if !execution.effective_mode.is_empty() {
@@ -1200,55 +1286,20 @@ pub fn finalize_success(
         return Err(PgTrickleError::TestAtomicityFailpoint(message));
     }
     if rows_changed > 0 {
-        let outbox_attached =
-            crate::api::outbox::get_outbox_table_name(st.pgt_id).map_err(|e| {
-                PgTrickleError::RefreshFinalizationFailed {
-                    pgt_id: st.pgt_id,
-                    stage: "outbox binding".to_string(),
-                    reason: e.to_string(),
-                }
-            })?;
-        if outbox_attached.is_some() {
-            let vector_column = crate::api::outbox::get_embedding_vector_column(st.pgt_id)
-                .map_err(|e| PgTrickleError::RefreshFinalizationFailed {
-                    pgt_id: st.pgt_id,
-                    stage: "embedding outbox binding".to_string(),
-                    reason: e.to_string(),
-                })?;
-            if let Some(vector_column) = vector_column {
-                crate::api::outbox::write_embedding_outbox_row(
-                    st.pgt_id,
-                    None,
-                    execution.rows_inserted,
-                    execution.rows_updated,
-                    execution.rows_deleted,
-                    schema,
-                    table_name,
-                    &vector_column,
-                )
-                .map_err(|e| PgTrickleError::RefreshFinalizationFailed {
-                    pgt_id: st.pgt_id,
-                    stage: "embedding outbox".to_string(),
-                    reason: e.to_string(),
-                })?;
-            } else {
-                crate::api::outbox::write_outbox_row(
-                    st.pgt_id,
-                    None,
-                    execution.rows_inserted,
-                    execution.rows_updated,
-                    execution.rows_deleted,
-                    0,
-                    schema,
-                    table_name,
-                )
-                .map_err(|e| PgTrickleError::RefreshFinalizationFailed {
-                    pgt_id: st.pgt_id,
-                    stage: "outbox".to_string(),
-                    reason: e.to_string(),
-                })?;
-            }
-        }
+        crate::api::outbox::write_outbox_row(
+            st.pgt_id,
+            None,
+            execution.rows_inserted,
+            execution.rows_updated,
+            execution.rows_deleted,
+            schema,
+            table_name,
+        )
+        .map_err(|e| PgTrickleError::RefreshFinalizationFailed {
+            pgt_id: st.pgt_id,
+            stage: "outbox".to_string(),
+            reason: e.to_string(),
+        })?;
     }
 
     if matches!(
@@ -1486,9 +1537,65 @@ pub fn take_last_rows_updated() -> i64 {
 
 // ── PH-E2: Last-refresh spill tracking ──────────────────────────────────
 
+/// Sample only the executing backend. Reading the counter is independent of
+/// query text, statistics resets and other sessions executing the same plan.
+struct MergeSpill(Option<i64>);
+
+impl MergeSpill {
+    // A standalone unit-test binary cannot resolve backend data symbols,
+    // even if no test calls the function. The extension and pg_test package
+    // run inside PostgreSQL and always use the real counter.
+    #[cfg(not(test))]
+    fn counter() -> i64 {
+        // SAFETY: PostgreSQL owns this backend-local counter. Copy the scalar
+        // on the backend thread, without retaining a reference across SPI.
+        unsafe { pgrx::pg_sys::pgBufferUsage.temp_blks_written }
+    }
+
+    #[cfg(test)]
+    fn counter() -> i64 {
+        // No backend is attached, so no valid reading is available.
+        -1
+    }
+
+    fn start(enabled: bool) -> Self {
+        Self(enabled.then(Self::counter))
+    }
+
+    fn finish(self) -> i64 {
+        self.delta(Self::counter)
+    }
+
+    fn delta(self, read: impl FnOnce() -> i64) -> i64 {
+        let Some(before) = self.0 else { return -1 };
+        let after = read();
+        if before < 0 || after < before {
+            return -1;
+        }
+        after - before
+    }
+}
+
+#[test]
+fn test_merge_spill_counts_only_this_execution() {
+    assert_eq!(MergeSpill(Some(0)).delta(|| 150), 150);
+    assert_eq!(MergeSpill(Some(150)).delta(|| 150), 0);
+    assert_eq!(MergeSpill(Some(150)).delta(|| 10), -1);
+    assert_eq!(MergeSpill(Some(-1)).delta(|| i64::MAX), -1);
+    assert_eq!(MergeSpill::start(true).finish(), -1);
+    let disabled = MergeSpill::start(false);
+    assert!(disabled.0.is_none());
+    let mut sampled = false;
+    let blocks = disabled.delta(|| {
+        sampled = true;
+        0
+    });
+    assert_eq!(blocks, -1);
+    assert!(!sampled);
+}
+
 thread_local! {
-    /// Temp blocks written during the most recent MERGE execution.
-    /// Set after each differential refresh by querying pg_stat_statements.
+    /// Temp blocks written during the most recent successful MERGE execution.
     /// Read by the scheduler to track per-ST spill history.
     static LAST_TEMP_BLKS_WRITTEN: Cell<i64> = const { Cell::new(-1) };
 }
@@ -1601,8 +1708,7 @@ pub(crate) fn with_skip_elective_full_fallback<T>(f: impl FnOnce() -> T) -> T {
 }
 
 /// Take the temp blocks written by the most recent differential refresh.
-/// Returns -1 if not available (pg_stat_statements not installed, or not
-/// a differential refresh).
+/// Returns -1 for disabled detection, unmeasured paths or an invalid sample.
 pub fn take_last_temp_blks_written() -> i64 {
     LAST_TEMP_BLKS_WRITTEN.with(|c| {
         let v = c.get();
@@ -1617,6 +1723,24 @@ mod tests {
     use super::*;
     use crate::catalog::StreamTableMeta;
     use pgrx::prelude::*;
+
+    #[pg_test]
+    fn test_merge_spill_is_local_to_the_measured_work() {
+        Spi::run("SET LOCAL work_mem = '64kB'").expect("set small sort budget");
+        let sample = MergeSpill::start(true);
+        let rows = Spi::get_one::<i64>(
+            "SELECT count(*) FROM (SELECT i FROM generate_series(1, 50000) i ORDER BY i DESC) s",
+        )
+        .expect("sort rows");
+        assert_eq!(rows, Some(50000));
+        assert!(sample.finish() > 0);
+        for _ in 0..2 {
+            let clean = MergeSpill::start(true);
+            Spi::run("SELECT 1").expect("clean statement");
+            assert_eq!(clean.finish(), 0);
+        }
+        assert_eq!(MergeSpill::start(false).finish(), -1);
+    }
 
     #[pg_test]
     fn test_execute_differential_refresh_success() {
@@ -1655,7 +1779,7 @@ mod tests {
         let current_lsn = crate::cdc::get_current_wal_lsn().expect("current WAL LSN");
         let mut new_frontier = prev_frontier_ref.clone();
         for source_oid in prev_frontier_ref.source_oids() {
-            new_frontier.set_source(
+            new_frontier.set_base_source(
                 source_oid,
                 current_lsn.clone(),
                 "pg_test upper bound".to_string(),

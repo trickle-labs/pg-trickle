@@ -46,12 +46,12 @@ fn test_ctx_n(n: usize) -> DiffContext {
     let mut new = Frontier::new();
     for i in 0..n {
         let oid = 16384u32 + i as u32;
-        prev.set_source(
+        prev.set_base_source(
             oid,
             "0/1000".to_string(),
             "2024-01-01T00:00:00Z".to_string(),
         );
-        new.set_source(
+        new.set_base_source(
             oid,
             "0/2000".to_string(),
             "2024-01-01T01:00:00Z".to_string(),

@@ -5,7 +5,7 @@ On 2026-11-15, the opt-in comparison passed on PostgreSQL 18.6 and pgvector
 [qualification run 43710039862](https://github.com/trickle-labs/pg-trickle/actions/runs/43710039862),
 commit `7e7b51c2a7f31cdf24d06408cd815e4b6b147a77`, artifact `14161540423`,
 SHA-256 `90d121bfa63fb30197ce535a78be93367b0f8e72dad2ae52d06b0b9a9e94591b`.
-The [installation observation](installation.json.gz) matched all 157 candidate
+The [installation observation](../../../EVIDENCE_ARCHIVE.md) matched all 157 candidate
 and installed files and payload digests at startup. The image ID was
 `sha256:f1a28666a96308630d613d012b3889628ab8f295d7e2f0a436c000011ba31332`.
 The checkout was `80ec2133c4f9fea9fa701714bb750b7621a30c55`; the reused test
@@ -25,9 +25,9 @@ the comparison precision.
 | 45 rows | 14.01 ms | 22.68 ms | 44.89 ms |
 | 2,250 rows | 31.98 ms | 21.61 ms | 43.57 ms |
 
-Each median has ten observations. [The complete result](result.json) includes
+Each median has ten observations. [The complete result](../../../EVIDENCE_ARCHIVE.md) includes
 the individual samples, initial instrumented plans, tuple counts, WAL and
-logical state-byte estimates; the [test log](run.log.gz) retains its output.
+logical state-byte estimates; the [test log](../../../EVIDENCE_ARCHIVE.md) retains its output.
 Refresh-call timings exclude source mutation and validation. There was no
 explicit warmup or controlled concurrent load; the first instrumented
 comparison used a fixed order. These small, synthetic samples show a crossover

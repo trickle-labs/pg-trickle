@@ -1,0 +1,61 @@
+{
+  "schema": "pg-trickle-test-invocation-v1",
+  "invocation_id": "0001-snapshot-serial-81cfda8c",
+  "seq": 1,
+  "label": "snapshot-serial",
+  "runner": "nextest",
+  "run_id": "pr1891-7260228-snapshot-serial",
+  "run_attempt": "1",
+  "commit_sha": "7260228fd091eb27c3ad210650b5fe5dc44cdd60",
+  "job_name": "snapshot-consistency-serial",
+  "command": [
+    "cargo",
+    "nextest",
+    "run",
+    "--profile",
+    "ci",
+    "--test",
+    "e2e_snapshot_consistency_tests",
+    "--run-ignored",
+    "all",
+    "--retries",
+    "0",
+    "--no-fail-fast",
+    "-j",
+    "1",
+    "-E",
+    "test(test_cross_source_atomic_diamond_snapshot)"
+  ],
+  "exit_code": 0,
+  "status": "ok",
+  "error": null,
+  "expected_targets": [],
+  "expected_cases": [],
+  "missing_expected_cases": [],
+  "allow_zero_tests": false,
+  "attempt": 1,
+  "junit_file": "0001-snapshot-serial-81cfda8c.junit.xml",
+  "junit_sha256": "24a263d908f232bad75c0d4c304aba1974594088362a44f4f9c8c2b22f37af70",
+  "counts": {
+    "tests": 1,
+    "passed": 1,
+    "failed": 0,
+    "errors": 0,
+    "skipped": 0,
+    "flaky_reruns": 0
+  },
+  "observed_cases": [
+    {
+      "id": "e2e_snapshot_consistency_tests::test_cross_source_atomic_diamond_snapshot",
+      "classname": "pg_trickle::e2e_snapshot_consistency_tests",
+      "name": "test_cross_source_atomic_diamond_snapshot",
+      "status": "passed",
+      "time": 2.101,
+      "attempts": [
+        "passed"
+      ]
+    }
+  ],
+  "started_at": "2026-12-29T07:25:21.997869+00:00",
+  "completed_at": "2026-12-29T07:25:24.624266+00:00"
+}

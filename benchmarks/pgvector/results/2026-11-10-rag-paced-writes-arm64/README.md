@@ -1,7 +1,7 @@
 # Paced visibility writes and tenant reads during refresh
 
 On 2026-11-10, the test passed on PostgreSQL 18.6 with pgvector
-[0.8.1](pgvector-081.log) and [0.8.7](pgvector-087.log), in Linux ARM64
+[0.8.1](../../../EVIDENCE_ARCHIVE.md) and [0.8.7](../../../EVIDENCE_ARCHIVE.md), in Linux ARM64
 Docker on an Apple M1 Pro. It used the earlier v0.109.0 candidate
 `1e291536bf0380b37a509b730155ca3d3a0ccea4`; no separate installation
 attestation was collected for these runs.

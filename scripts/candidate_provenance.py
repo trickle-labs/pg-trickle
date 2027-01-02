@@ -11,6 +11,7 @@ import re
 import struct
 import subprocess
 import sys
+import tarfile
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -244,10 +245,19 @@ def emit_provenance(
             require_clean_repo,
             "status",
             "--porcelain",
-            "--untracked-files=no",
+            "--untracked-files=all",
             "--",
             "src",
             "verification",
+            "vendor/pgrx-pg-sys",
+            "sql",
+            ".cargo/config.toml",
+            "build.rs",
+            "scripts/gen_test_schema.py",
+            "scripts/stage_package_sql.py",
+            "scripts/check_sql_api_policy.py",
+            "scripts/check_upgrade_boundary.py",
+            "scripts/sql_api_policy.json",
             "Cargo.toml",
             "Cargo.lock",
             "pg_trickle.control",
@@ -403,26 +413,112 @@ def verify_provenance(
     return provenance
 
 
+def verify_published_release_payload(
+    *,
+    package_dir: Path,
+    archive_path: Path,
+    expected_commit: str,
+    expected_archive_sha256: str,
+) -> dict[str, object]:
+    """Bind an installed release-bundle payload to its published archive identity."""
+    if hashlib.sha256(archive_path.read_bytes()).hexdigest() != expected_archive_sha256:
+        raise ValueError("published release package archive SHA-256 mismatch")
+    _assert_no_payload_symlinks(package_dir)
+    installed_files = payload_files(package_dir)
+    archive_files: list[dict[str, object]] = []
+    with tarfile.open(archive_path, "r:gz") as archive:
+        roots = {name.split("/", 1)[0] for name in archive.getnames() if "/" in name}
+        if len(roots) != 1:
+            raise ValueError("published release archive has ambiguous package roots")
+        root = roots.pop()
+        identity_members = [member for member in archive.getmembers() if member.name == f"{root}/release-candidate.json"]
+        if len(identity_members) != 1:
+            raise ValueError("published release archive is missing a unique release-candidate.json")
+        identity_stream = archive.extractfile(identity_members[0])
+        if identity_stream is None:
+            raise ValueError("could not read published release candidate identity")
+        identity = json.loads(identity_stream.read())
+        if not isinstance(identity, dict) or not isinstance(identity.get("build_provenance"), dict):
+            raise ValueError("published release package identity is malformed")
+        if (
+            identity.get("candidate_commit") != expected_commit
+            or identity.get("build_kind") != "exact-release"
+            or identity.get("feature_scope") != "default-release"
+            or identity.get("build_provenance", {}).get("cargo_profile") != "release"
+            or identity.get("build_provenance", {}).get("instrumentation") != "none"
+        ):
+            raise ValueError("published release package identity or build provenance mismatch")
+        for member in archive.getmembers():
+            if (member.issym() or member.islnk()) and (
+                member.name.startswith(f"{root}/lib/") or member.name.startswith(f"{root}/extension/")
+            ):
+                raise ValueError(f"published release payload contains a link: {member.name}")
+            if not member.isfile():
+                continue
+            if member.name.startswith(f"{root}/lib/"):
+                relative = "usr/lib/postgresql/18/lib/" + member.name[len(f"{root}/lib/"):]
+            elif member.name.startswith(f"{root}/extension/"):
+                relative = "usr/share/postgresql/18/extension/" + member.name[len(f"{root}/extension/"):]
+            else:
+                continue
+            stream = archive.extractfile(member)
+            if stream is None:
+                raise ValueError(f"could not read release payload member {member.name}")
+            data = stream.read()
+            archive_files.append({"path": relative, "bytes": len(data), "sha256": hashlib.sha256(data).hexdigest()})
+    archive_files.sort(key=lambda item: str(item["path"]))
+    if archive_files != installed_files:
+        raise ValueError("installed package payload differs from the published release archive")
+    library = package_dir / "usr/lib/postgresql/18/lib/pg_trickle.so"
+    elf = parse_elf64_metadata(library)
+    if elf["instrumentation"] != "none":
+        raise ValueError("published release package contains instrumented pg_trickle binary")
+    version = _parse_control_version(package_dir)
+    return {
+        "provenance_kind": "published-release-archive",
+        "candidate_commit": expected_commit,
+        "archive_sha256": expected_archive_sha256,
+        "payload_digest": payload_digest(installed_files),
+        "files": installed_files,
+        "extension_version": version,
+        "platform": elf["platform"],
+        "arch": elf["arch"],
+        "elf": elf,
+        "build_kind": identity["build_kind"],
+        "feature_scope": identity["feature_scope"],
+    }
+
+
 _IMAGE_PG_MARKER = "---PG_TRICKLE_PG_VERSION---"
+_IMAGE_PGT_CONTROL_MARKER = "---PG_TRICKLE_PGT_CONTROL---"
+_IMAGE_PGT_SO_MARKER = "---PG_TRICKLE_PGT_SO---"
 _IMAGE_VECTOR_CONTROL_MARKER = "---PG_TRICKLE_VECTOR_CONTROL---"
 _IMAGE_VECTOR_SO_MARKER = "---PG_TRICKLE_VECTOR_SO---"
+_IMAGE_EXT_CONTROL_MARKER = "---PG_TRICKLE_EXT_CONTROL---"
+_IMAGE_EXT_SO_MARKER = "---PG_TRICKLE_EXT_SO---"
 _IMAGE_STAT_MARKER = "---PG_TRICKLE_STAT---"
 _IMAGE_SHA_MARKER = "---PG_TRICKLE_SHA256---"
 
 
-def verify_pgvector_image_output(
+def _verify_extension_image_output(
     *,
     output: str,
     provenance: dict[str, object],
-    expected_pgvector_version: str,
+    extension_label: str,
+    control_name: str,
+    expected_extension_version: str,
+    expected_so_path: str,
+    control_marker: str,
+    so_marker: str,
+    version_result_key: str,
     expected_pg_major: int = 18,
 ) -> dict[str, object]:
-    """Verify assembled pgvector container image output against verified package provenance."""
+    """Verify assembled extension container image output against verified package provenance."""
     sections: dict[str, str] = {}
     markers = (
         _IMAGE_PG_MARKER,
-        _IMAGE_VECTOR_CONTROL_MARKER,
-        _IMAGE_VECTOR_SO_MARKER,
+        control_marker,
+        so_marker,
         _IMAGE_STAT_MARKER,
         _IMAGE_SHA_MARKER,
     )
@@ -441,7 +537,7 @@ def verify_pgvector_image_output(
 
     missing_sections = [m for m in markers if m not in sections]
     if missing_sections:
-        raise ValueError(f"incomplete pgvector image inspection output; missing {missing_sections}")
+        raise ValueError(f"incomplete {extension_label} image inspection output; missing {missing_sections}")
 
     pg_info = _parse_pg_version(sections[_IMAGE_PG_MARKER])
     if pg_info["major"] != expected_pg_major:
@@ -449,21 +545,21 @@ def verify_pgvector_image_output(
             f"installed PostgreSQL major mismatch: expected {expected_pg_major}, got {pg_info['major']!r}"
         )
 
-    vc_match = _CONTROL_VERSION_RE.search(sections[_IMAGE_VECTOR_CONTROL_MARKER])
+    vc_match = _CONTROL_VERSION_RE.search(sections[control_marker])
     if not vc_match:
-        raise ValueError("installed vector.control is missing default_version")
-    installed_pgvector = vc_match.group(1)
-    if installed_pgvector != expected_pgvector_version:
+        raise ValueError(f"installed {control_name} is missing default_version")
+    installed_ext = vc_match.group(1)
+    if installed_ext != expected_extension_version:
         raise ValueError(
-            f"installed pgvector version mismatch: expected {expected_pgvector_version!r}, got {installed_pgvector!r}"
+            f"installed {extension_label} version mismatch: expected {expected_extension_version!r}, got {installed_ext!r}"
         )
 
-    vso_parts = sections[_IMAGE_VECTOR_SO_MARKER].strip().split("\t", 2)
-    if len(vso_parts) != 3:
-        raise ValueError(f"unexpected vector.so stat output: {sections[_IMAGE_VECTOR_SO_MARKER]!r}")
-    vso_bytes, vso_type, vso_path = vso_parts
-    if vso_path != "/usr/lib/postgresql/18/lib/vector.so" or vso_type != "regular file" or int(vso_bytes) <= 0:
-        raise ValueError(f"invalid installed vector.so entry: {sections[_IMAGE_VECTOR_SO_MARKER]!r}")
+    so_parts = sections[so_marker].strip().split("\t", 2)
+    if len(so_parts) != 3:
+        raise ValueError(f"unexpected {Path(expected_so_path).name} stat output: {sections[so_marker]!r}")
+    so_bytes, so_type, so_path = so_parts
+    if so_path != expected_so_path or so_type != "regular file" or int(so_bytes) <= 0:
+        raise ValueError(f"invalid installed {Path(expected_so_path).name} entry: {sections[so_marker]!r}")
 
     expected_files = provenance.get("files")
     if not isinstance(expected_files, list) or not expected_files:
@@ -503,21 +599,90 @@ def verify_pgvector_image_output(
 
     return {
         "pg_version": pg_info,
-        "pgvector_version": installed_pgvector,
+        version_result_key: installed_ext,
         "verified_files": len(expected_files),
         "payload_digest": provenance["payload_digest"],
     }
 
 
-def verify_pgvector_image(
+def verify_pgvector_image_output(
     *,
-    image: str,
+    output: str,
     provenance: dict[str, object],
     expected_pgvector_version: str,
     expected_pg_major: int = 18,
+) -> dict[str, object]:
+    """Verify assembled pgvector container image output against verified package provenance."""
+    return _verify_extension_image_output(
+        output=output,
+        provenance=provenance,
+        extension_label="pgvector",
+        control_name="vector.control",
+        expected_extension_version=expected_pgvector_version,
+        expected_so_path="/usr/lib/postgresql/18/lib/vector.so",
+        control_marker=_IMAGE_VECTOR_CONTROL_MARKER,
+        so_marker=_IMAGE_VECTOR_SO_MARKER,
+        version_result_key="pgvector_version",
+        expected_pg_major=expected_pg_major,
+    )
+
+
+def verify_pgtrickle_image_output(
+    *,
+    output: str,
+    provenance: dict[str, object],
+    expected_pg_major: int = 18,
+) -> dict[str, object]:
+    """Verify a stock PostgreSQL E2E image against the exact pg_trickle package."""
+    return _verify_extension_image_output(
+        output=output,
+        provenance=provenance,
+        extension_label="pg_trickle",
+        control_name="pg_trickle.control",
+        expected_extension_version=str(provenance.get("extension_version", "")),
+        expected_so_path="/usr/lib/postgresql/18/lib/pg_trickle.so",
+        control_marker=_IMAGE_PGT_CONTROL_MARKER,
+        so_marker=_IMAGE_PGT_SO_MARKER,
+        version_result_key="pg_trickle_version",
+        expected_pg_major=expected_pg_major,
+    )
+
+
+def verify_timescaledb_image_output(
+    *,
+    output: str,
+    provenance: dict[str, object],
+    expected_timescaledb_version: str,
+    expected_pg_major: int = 18,
+) -> dict[str, object]:
+    """Verify assembled TimescaleDB container image output against verified package provenance."""
+    return _verify_extension_image_output(
+        output=output,
+        provenance=provenance,
+        extension_label="timescaledb",
+        control_name="timescaledb.control",
+        expected_extension_version=expected_timescaledb_version,
+        expected_so_path=f"/usr/lib/postgresql/18/lib/timescaledb-{expected_timescaledb_version}.so",
+        control_marker=_IMAGE_EXT_CONTROL_MARKER,
+        so_marker=_IMAGE_EXT_SO_MARKER,
+        version_result_key="timescaledb_version",
+        expected_pg_major=expected_pg_major,
+    )
+
+
+def _verify_extension_image(
+    *,
+    image: str,
+    provenance: dict[str, object],
+    control_path: str,
+    so_path: str,
+    control_marker: str,
+    so_marker: str,
+    cmd_name: str,
+    output_verifier,
     platform: str | None = None,
 ) -> dict[str, object]:
-    """Inspect a built pgvector E2E Docker image against verified candidate provenance."""
+    """Inspect a built extension E2E Docker image against verified candidate provenance."""
     expected_files = provenance.get("files")
     if not isinstance(expected_files, list) or not expected_files:
         raise ValueError("provenance manifest is missing payload file list")
@@ -532,10 +697,10 @@ def verify_pgvector_image(
         [
             f'printf "%s\\n" "{_IMAGE_PG_MARKER}"',
             "pg_config --version",
-            f'printf "%s\\n" "{_IMAGE_VECTOR_CONTROL_MARKER}"',
-            "cat /usr/share/postgresql/18/extension/vector.control",
-            f'printf "%s\\n" "{_IMAGE_VECTOR_SO_MARKER}"',
-            'stat -c "%s\t%F\t%n" /usr/lib/postgresql/18/lib/vector.so',
+            f'printf "%s\\n" "{control_marker}"',
+            f"cat {control_path}",
+            f'printf "%s\\n" "{so_marker}"',
+            f'stat -c "%s\t%F\t%n" {so_path}',
             f'printf "%s\\n" "{_IMAGE_STAT_MARKER}"',
             'stat -c "%s\t%F\t%n" -- "$@"',
             f'printf "%s\\n" "{_IMAGE_SHA_MARKER}"',
@@ -545,15 +710,89 @@ def verify_pgvector_image(
     cmd = ["docker", "run", "--rm"]
     if platform:
         cmd.extend(["--platform", platform])
-    cmd.extend(["--entrypoint", "sh", image, "-eu", "-c", script, "verify-pgvector-image", *paths])
+    cmd.extend(["--entrypoint", "sh", image, "-eu", "-c", script, cmd_name, *paths])
     completed = subprocess.run(cmd, check=False, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     if completed.returncode != 0:
         raise RuntimeError(completed.stderr.strip() or f"docker run verification failed with {completed.returncode}")
-    return verify_pgvector_image_output(
-        output=completed.stdout,
+    return output_verifier(completed.stdout)
+
+
+def verify_pgvector_image(
+    *,
+    image: str,
+    provenance: dict[str, object],
+    expected_pgvector_version: str,
+    expected_pg_major: int = 18,
+    platform: str | None = None,
+) -> dict[str, object]:
+    """Inspect a built pgvector E2E Docker image against verified candidate provenance."""
+    return _verify_extension_image(
+        image=image,
         provenance=provenance,
-        expected_pgvector_version=expected_pgvector_version,
-        expected_pg_major=expected_pg_major,
+        control_path="/usr/share/postgresql/18/extension/vector.control",
+        so_path="/usr/lib/postgresql/18/lib/vector.so",
+        control_marker=_IMAGE_VECTOR_CONTROL_MARKER,
+        so_marker=_IMAGE_VECTOR_SO_MARKER,
+        cmd_name="verify-pgvector-image",
+        platform=platform,
+        output_verifier=lambda out: verify_pgvector_image_output(
+            output=out,
+            provenance=provenance,
+            expected_pgvector_version=expected_pgvector_version,
+            expected_pg_major=expected_pg_major,
+        ),
+    )
+
+
+def verify_pgtrickle_image(
+    *,
+    image: str,
+    provenance: dict[str, object],
+    expected_pg_major: int = 18,
+    platform: str | None = None,
+) -> dict[str, object]:
+    """Inspect a stock PostgreSQL E2E image against the exact pg_trickle package."""
+    return _verify_extension_image(
+        image=image,
+        provenance=provenance,
+        control_path="/usr/share/postgresql/18/extension/pg_trickle.control",
+        so_path="/usr/lib/postgresql/18/lib/pg_trickle.so",
+        control_marker=_IMAGE_PGT_CONTROL_MARKER,
+        so_marker=_IMAGE_PGT_SO_MARKER,
+        cmd_name="verify-e2e-image",
+        platform=platform,
+        output_verifier=lambda out: verify_pgtrickle_image_output(
+            output=out,
+            provenance=provenance,
+            expected_pg_major=expected_pg_major,
+        ),
+    )
+
+
+def verify_timescaledb_image(
+    *,
+    image: str,
+    provenance: dict[str, object],
+    expected_timescaledb_version: str,
+    expected_pg_major: int = 18,
+    platform: str | None = None,
+) -> dict[str, object]:
+    """Inspect a built TimescaleDB E2E Docker image against verified candidate provenance."""
+    return _verify_extension_image(
+        image=image,
+        provenance=provenance,
+        control_path="/usr/share/postgresql/18/extension/timescaledb.control",
+        so_path=f"/usr/lib/postgresql/18/lib/timescaledb-{expected_timescaledb_version}.so",
+        control_marker=_IMAGE_EXT_CONTROL_MARKER,
+        so_marker=_IMAGE_EXT_SO_MARKER,
+        cmd_name="verify-timescaledb-image",
+        platform=platform,
+        output_verifier=lambda out: verify_timescaledb_image_output(
+            output=out,
+            provenance=provenance,
+            expected_timescaledb_version=expected_timescaledb_version,
+            expected_pg_major=expected_pg_major,
+        ),
     )
 
 
@@ -582,47 +821,42 @@ def main(argv: list[str] | None = None) -> int:
     emit_p.add_argument("--run-id", default=os.environ.get("GITHUB_RUN_ID"))
     emit_p.add_argument("--run-attempt", default=os.environ.get("GITHUB_RUN_ATTEMPT"))
 
+    def add_verify_args(subparser, extra_flag: str | None = None) -> None:
+        if extra_flag:
+            subparser.add_argument(extra_flag, required=True)
+        subparser.add_argument("--package-dir", type=Path, required=True)
+        subparser.add_argument("--provenance-path", type=Path)
+        subparser.add_argument("--expected-commit", default=os.environ.get("PGT_RELEASE_CANDIDATE_COMMIT"))
+        subparser.add_argument("--expected-run-id", default=os.environ.get("PGT_EXPECTED_RUN_ID"))
+        subparser.add_argument("--expected-run-attempt", default=os.environ.get("PGT_EXPECTED_RUN_ATTEMPT"))
+        subparser.add_argument("--expected-platform")
+        subparser.add_argument("--expected-pg-major", type=int, default=18)
+        subparser.add_argument("--expected-pg-minor", type=int)
+        subparser.add_argument("--max-glibc")
+        subparser.add_argument("--expected-profile", default="release")
+        subparser.add_argument("--expected-instrumentation", default="none")
+        subparser.add_argument("--require-feature", action="append", default=[])
+        subparser.add_argument(
+            "--forbid-feature",
+            action="append",
+            default=["e2e-unsafe-test-hooks", "pg_test"],
+        )
+        subparser.add_argument("--expected-extension-version")
+
     verify_p = sub.add_parser("verify", help="Verify candidate provenance and compiled binary identity")
-    verify_p.add_argument("--package-dir", type=Path, required=True)
-    verify_p.add_argument("--provenance-path", type=Path)
-    verify_p.add_argument("--expected-commit", default=os.environ.get("PGT_RELEASE_CANDIDATE_COMMIT"))
-    verify_p.add_argument("--expected-run-id", default=os.environ.get("PGT_EXPECTED_RUN_ID"))
-    verify_p.add_argument("--expected-run-attempt", default=os.environ.get("PGT_EXPECTED_RUN_ATTEMPT"))
-    verify_p.add_argument("--expected-platform")
-    verify_p.add_argument("--expected-pg-major", type=int, default=18)
-    verify_p.add_argument("--expected-pg-minor", type=int)
-    verify_p.add_argument("--max-glibc")
-    verify_p.add_argument("--expected-profile", default="release")
-    verify_p.add_argument("--expected-instrumentation", default="none")
-    verify_p.add_argument("--require-feature", action="append", default=[])
-    verify_p.add_argument(
-        "--forbid-feature",
-        action="append",
-        default=["e2e-unsafe-test-hooks", "pg_test"],
-    )
-    verify_p.add_argument("--expected-extension-version")
+    add_verify_args(verify_p)
 
     img_p = sub.add_parser("verify-pgvector-image", help="Verify built pgvector image matches verified provenance")
     img_p.add_argument("--image", required=True)
-    img_p.add_argument("--expected-pgvector-version", required=True)
-    img_p.add_argument("--package-dir", type=Path, required=True)
-    img_p.add_argument("--provenance-path", type=Path)
-    img_p.add_argument("--expected-commit", default=os.environ.get("PGT_RELEASE_CANDIDATE_COMMIT"))
-    img_p.add_argument("--expected-run-id", default=os.environ.get("PGT_EXPECTED_RUN_ID"))
-    img_p.add_argument("--expected-run-attempt", default=os.environ.get("PGT_EXPECTED_RUN_ATTEMPT"))
-    img_p.add_argument("--expected-platform")
-    img_p.add_argument("--expected-pg-major", type=int, default=18)
-    img_p.add_argument("--expected-pg-minor", type=int)
-    img_p.add_argument("--max-glibc")
-    img_p.add_argument("--expected-profile", default="release")
-    img_p.add_argument("--expected-instrumentation", default="none")
-    img_p.add_argument("--require-feature", action="append", default=[])
-    img_p.add_argument(
-        "--forbid-feature",
-        action="append",
-        default=["e2e-unsafe-test-hooks", "pg_test"],
-    )
-    img_p.add_argument("--expected-extension-version")
+    add_verify_args(img_p, "--expected-pgvector-version")
+
+    ts_p = sub.add_parser("verify-timescaledb-image", help="Verify built TimescaleDB image matches verified provenance")
+    ts_p.add_argument("--image", required=True)
+    add_verify_args(ts_p, "--expected-timescaledb-version")
+
+    e2e_p = sub.add_parser("verify-e2e-image", help="Verify stock PostgreSQL E2E image matches verified provenance")
+    e2e_p.add_argument("--image", required=True)
+    add_verify_args(e2e_p)
 
     args = parser.parse_args(argv)
     if args.command == "emit":
@@ -675,6 +909,31 @@ def main(argv: list[str] | None = None) -> int:
         )
         print(
             f"Pgvector image identity OK: image={args.image} pgvector={img_result['pgvector_version']} "
+            f"files={img_result['verified_files']} digest={img_result['payload_digest'][:12]}"
+        )
+        return 0
+    if args.command == "verify-timescaledb-image":
+        img_result = verify_timescaledb_image(
+            image=args.image,
+            provenance=provenance,
+            expected_timescaledb_version=args.expected_timescaledb_version,
+            expected_pg_major=args.expected_pg_major,
+            platform=args.expected_platform,
+        )
+        print(
+            f"TimescaleDB image identity OK: image={args.image} timescaledb={img_result['timescaledb_version']} "
+            f"files={img_result['verified_files']} digest={img_result['payload_digest'][:12]}"
+        )
+        return 0
+    if args.command == "verify-e2e-image":
+        img_result = verify_pgtrickle_image(
+            image=args.image,
+            provenance=provenance,
+            expected_pg_major=args.expected_pg_major,
+            platform=args.expected_platform,
+        )
+        print(
+            f"E2E image identity OK: image={args.image} pg_trickle={img_result['pg_trickle_version']} "
             f"files={img_result['verified_files']} digest={img_result['payload_digest'][:12]}"
         )
         return 0

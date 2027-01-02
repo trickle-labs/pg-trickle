@@ -3,7 +3,7 @@
 //! ΔI(Scan(T)) reads from the change buffer table for T.
 //!
 //! The change buffer table `pgtrickle_changes.changes_<stable_name>` contains:
-//! - change_id BIGSERIAL — insertion ordering (CACHE 1 invariant, see cdc.rs)
+//! - change_id BIGSERIAL — capture identifier, never causal order
 //! - lsn PG_LSN
 //! - action CHAR(1) — 'I' or 'D'
 //! - __pgt_row_id BYTEA — complete typed-V3 row identity
@@ -12,12 +12,7 @@
 //! For UPDATEs, we split into DELETE (old values) + INSERT (new values).
 //! Row IDs are computed by the shared typed V3 encoder.
 //!
-//! ## Single-pass design
-//!
-//! The change buffer is scanned **once** using typed columns rather than
-//! JSONB deserialization. Columns are referenced directly as `c."{col}"`
-//! with proper PostgreSQL types,
-//! eliminating `jsonb_populate_record` overhead.
+use std::fmt::Write as _;
 
 use crate::dvm::diff::{DeltaSource, DiffContext, DiffResult, quote_ident};
 use crate::dvm::parser::{Expr, OpTree};
@@ -124,14 +119,31 @@ fn diff_scan_transition(
     };
 
     let hash_args: Vec<String> = hash_cols.iter().map(|c| quote_ident(c)).collect();
-    let row_id_expr = crate::hash::build_row_identity_expr(
-        if pk_columns.is_empty() {
+    // Match trigger capture without constructing a record per transition row.
+    // Only trust a resolved, non-null built-in type on the actual key column.
+    let scalar_id = match pk_columns {
+        [key] => columns
+            .iter()
+            .find(|col| &col.name == key && !col.is_nullable)
+            .and_then(|col| {
+                let sql_type = match col.type_oid {
+                    21 => "smallint",
+                    23 => "integer",
+                    20 => "bigint",
+                    _ => return None,
+                };
+                crate::cdc::scalar_pk_row_id_expr("SCAN_KEY", &hash_args[0], sql_type)
+            }),
+        _ => None,
+    };
+    let row_id_expr = scalar_id.unwrap_or_else(|| {
+        let domain = if pk_columns.is_empty() {
             "KEYLESS_ROW"
         } else {
             "SCAN_KEY"
-        },
-        &hash_args,
-    );
+        };
+        crate::hash::build_row_identity_expr(domain, &hash_args)
+    });
 
     // Column list for SELECT
     let col_refs: Vec<String> = columns.iter().map(|c| quote_ident(&c.name)).collect();
@@ -210,6 +222,55 @@ FROM {new_table}",
     })
 }
 
+/// Predicate selecting the change-buffer rows (alias `c`) that a scan consumes.
+pub(crate) fn change_window_filter(
+    ctx: &DiffContext,
+    table_oid: u32,
+    columns: &[crate::dvm::parser::Column],
+    is_keyless: bool,
+) -> String {
+    let prev_lsn = ctx.get_prev_lsn(table_oid);
+    let new_lsn = ctx.get_new_lsn(table_oid);
+    // Restrict the signed bag before computing any endpoints. Neither a
+    // statement trigger nor nextval() necessarily follows mutation order.
+    let mut lsn_filter = format!(
+        "c.lsn > '{prev_lsn}'::pg_lsn AND c.lsn <= '{new_lsn}'::pg_lsn AND c.action IN ('D','I')"
+    );
+
+    // ── P2-5 / WB-1: changed_cols VARBIT filter ─────────────────────
+    //
+    // The CDC trigger stores a VARBIT in `changed_cols` for UPDATE rows:
+    // bit at position i (leftmost=0) is B'1' when column i changed.
+    // NULL for INSERT/DELETE (all columns populated). When column pruning
+    // has reduced the referenced set, we can skip UPDATE rows where none
+    // of the referenced columns actually changed. Works for any column count.
+    //
+    // Cross-backend safety: the cached delta SQL template embeds a fixed-
+    // width bitmask literal (e.g. B'0110' for 3 CDC columns).  If the CDC
+    // trigger is later rebuilt with additional columns (e.g. 4-bit), a
+    // stale prepared template on another backend would cause
+    // "cannot AND bit strings of different sizes" when the bit-widths
+    // differ.  Using a CASE expression ensures the bit operation is only
+    // evaluated when the widths match; PostgreSQL guarantees CASE WHEN
+    // branches are evaluated in order (unlike AND/OR in WHERE clauses
+    // which the optimizer may reorder).  Stale masks fall through to
+    // ELSE TRUE = conservatively include the row (slight over-scan, but
+    // always correct and never an error).
+    if !is_keyless
+        && let Some(cdc_cols) = ctx.source_cdc_columns().get(&table_oid)
+        && let Some((mask_str, zero_str)) = compute_varbit_changed_cols_mask(columns, cdc_cols)
+    {
+        let mask_len = mask_str.len();
+        lsn_filter.push_str(&format!(
+            " AND (c.changed_cols IS NULL \
+             OR CASE WHEN bit_length(c.changed_cols) = {mask_len} \
+                     THEN (c.changed_cols & B'{mask_str}') != B'{zero_str}' \
+                     ELSE TRUE END)"
+        ));
+    }
+    lsn_filter
+}
+
 /// Differentiate a Scan node using change buffer tables (DIFFERENTIAL mode).
 ///
 /// This is the original code path that reads from
@@ -223,9 +284,6 @@ fn diff_scan_change_buffer(
     alias: &str,
 ) -> Result<DiffResult, PgTrickleError> {
     let change_table = ctx.change_table_for_source(table_oid);
-
-    let prev_lsn = ctx.get_prev_lsn(table_oid);
-    let new_lsn = ctx.get_new_lsn(table_oid);
 
     let col_names: Vec<String> = columns.iter().map(|c| c.name.clone()).collect();
 
@@ -276,108 +334,7 @@ fn diff_scan_change_buffer(
     // For D-rows, c.__pgt_row_id is already the old identity.
     let old_pk_hash_expr = "c.__pgt_row_id".to_string();
 
-    // A44-10 (D+I schema): Flat column references — no new_/old_ prefix.
-    // D-rows carry old values in c."col"; I-rows carry new values.
-    // The ST-source (is_st_source) distinction is gone — both base and ST
-    // change buffers use the same flat schema.
-    // Use cb_col_name() to map reserved names (e.g. user column "action" → "__usr_action").
-    let col_refs: Vec<String> = columns
-        .iter()
-        .map(|c| format!("c.{}", quote_ident(&crate::cdc::cb_col_name(&c.name))))
-        .collect();
-    let typed_col_refs_str = col_refs.join(",\n       ");
-
-    // Output column references: both DELETE and INSERT use flat c."col".
-    // The alias is the original column name for downstream CTE compatibility.
-    let col_ref_aliased: Vec<String> = columns
-        .iter()
-        .map(|c| {
-            format!(
-                "c.{} AS {}",
-                quote_ident(&crate::cdc::cb_col_name(&c.name)),
-                quote_ident(&c.name),
-            )
-        })
-        .collect();
-    let old_col_refs: Vec<String> = col_ref_aliased.clone();
-    let new_col_refs: Vec<String> = col_ref_aliased;
-
-    // ## Net-effect scan delta (split fast-path approach)
-    //
-    // When the same PK has multiple changes within one refresh window
-    // (e.g., INSERT then UPDATE, or INSERT then DELETE), we compute the
-    // NET effect rather than emitting all raw events.
-    //
-    // CTE 1 (pk_stats): Groups changes by PK hash, counts per PK.
-    //
-    // CTE 2 (single): Fast path for PKs with exactly one change (~95%
-    // of PKs). No window functions needed — action IS first/last action.
-    //
-    // CTE 3 (multi_raw): Slow path for PKs with multiple changes.
-    // Applies FIRST_VALUE/LAST_VALUE window functions to determine the
-    // net effect. The window sort operates on a much smaller data set.
-    //
-    // CTE 4 (scan_raw): UNION ALL of single + multi_raw paths.
-    //
-    // CTE 5 (scan): Emits D/I events filtered by first_action/last_action:
-    // - DELETE only when first_action != 'I' (row existed before the cycle)
-    // - INSERT only when last_action != 'D' (row still exists after the cycle)
-    //
-    // This correctly handles:
-    // - Plain INSERT:         → I(new)
-    // - Plain DELETE:         → D(old)
-    // - Plain UPDATE:         → D(old) + I(new)
-    // - INSERT + UPDATE:      → I(final)   (no spurious DELETE)
-    // - INSERT + DELETE:      → nothing     (cancels out)
-    // - UPDATE + DELETE:      → D(original)
-    // - Multiple UPDATEs:     → D(first old) + I(last new)
-    // - INSERT + UPDATE + DELETE: → nothing (cancels out)
-    //
-    // ## Merge-safe dedup mode (G-M1 optimization)
-    //
-    // When `ctx.merge_safe_dedup` is true (scan-chain queries without
-    // aggregate/join/union above), the DELETE branch is further restricted
-    // to only emit when the row is TRULY deleted (last_action = 'D').
-    // For updates, only the INSERT branch fires. This produces exactly
-    // ONE row per PK, allowing the MERGE to skip DISTINCT ON + ORDER BY.
-
-    // ── R1: pk_stats CTE — count changes per PK ──────────────────────
-    //
-    // Used to split single-change PKs (fast path, no window functions)
-    // from multi-change PKs (require FIRST_VALUE/LAST_VALUE).
-    let mut lsn_filter = format!("c.lsn > '{prev_lsn}'::pg_lsn AND c.lsn <= '{new_lsn}'::pg_lsn");
-
-    // ── P2-5 / WB-1: changed_cols VARBIT filter ─────────────────────
-    //
-    // The CDC trigger stores a VARBIT in `changed_cols` for UPDATE rows:
-    // bit at position i (leftmost=0) is B'1' when column i changed.
-    // NULL for INSERT/DELETE (all columns populated). When column pruning
-    // has reduced the referenced set, we can skip UPDATE rows where none
-    // of the referenced columns actually changed. Works for any column count.
-    //
-    // Cross-backend safety: the cached delta SQL template embeds a fixed-
-    // width bitmask literal (e.g. B'0110' for 3 CDC columns).  If the CDC
-    // trigger is later rebuilt with additional columns (e.g. 4-bit), a
-    // stale prepared template on another backend would cause
-    // "cannot AND bit strings of different sizes" when the bit-widths
-    // differ.  Using a CASE expression ensures the bit operation is only
-    // evaluated when the widths match; PostgreSQL guarantees CASE WHEN
-    // branches are evaluated in order (unlike AND/OR in WHERE clauses
-    // which the optimizer may reorder).  Stale masks fall through to
-    // ELSE TRUE = conservatively include the row (slight over-scan, but
-    // always correct and never an error).
-    if !is_keyless
-        && let Some(cdc_cols) = ctx.source_cdc_columns().get(&table_oid)
-        && let Some((mask_str, zero_str)) = compute_varbit_changed_cols_mask(columns, cdc_cols)
-    {
-        let mask_len = mask_str.len();
-        lsn_filter.push_str(&format!(
-            " AND (c.changed_cols IS NULL \
-             OR CASE WHEN bit_length(c.changed_cols) = {mask_len} \
-                     THEN (c.changed_cols & B'{mask_str}') != B'{zero_str}' \
-                     ELSE TRUE END)"
-        ));
-    }
+    let lsn_filter = change_window_filter(ctx, table_oid, columns, is_keyless);
 
     // ── A-2: Key-column change detection expression ──────────────────
     //
@@ -404,31 +361,6 @@ fn diff_scan_change_buffer(
         None
     };
 
-    if !is_keyless && ctx.source_has_deferred_key(table_oid) {
-        // Deferred uniqueness permits I(new) before D(old) for one key.
-        let cte_name = ctx.next_cte_name(&format!("scan_{alias}"));
-        let predicate = ctx.scan_pushed_predicate().map_or(String::new(), |p| {
-            format!(" AND ({})", rewrite_predicate_for_scan(p, ""))
-        });
-        let sql = format!(
-            "SELECT c.__pgt_row_id, c.action::text AS __pgt_action, \
-             {payload}, TRUE AS __pgt_key_changed FROM {change_table} c \
-             WHERE {lsn_filter} AND c.action IN ('I','D'){predicate}",
-            payload = new_col_refs.join(", "),
-        );
-        ctx.add_cte(cte_name.clone(), sql);
-        ctx.scan_delta_ctes_mut()
-            .insert((table_oid, alias.to_string()), cte_name.clone());
-        ctx.set_scan_delta_cte_for_source(table_oid, cte_name.clone());
-        return Ok(DiffResult {
-            cte_name,
-            columns: col_names,
-            schema: crate::dvm::schema::RelationSchema::from_parser_columns(columns),
-            is_deduplicated: false,
-            has_key_changed: true,
-        });
-    }
-
     // ── EC-06: Keyless net-counting path ─────────────────────────────
     //
     // For keyless tables, identical rows share the same pk_hash (content
@@ -441,36 +373,25 @@ fn diff_scan_change_buffer(
     // A44-10 (D+I schema): UPDATEs are already decomposed at write time
     // (D-row + I-row), so no UNION ALL for 'U' rows is needed here.
     if is_keyless {
-        // A44-10: Flat column references (no new_/old_ prefix).
-        // Use cb_col_name() to map reserved source column names to their CB storage names.
-        let col_refs_raw: Vec<String> = columns
+        // Never expose user names beside internal grouping columns. Restore
+        // them only at the scan boundary after ranking and bag expansion.
+        let col_refs_raw: Vec<_> = columns
             .iter()
-            .map(|c| {
+            .enumerate()
+            .map(|(i, c)| {
                 format!(
-                    "c.{} AS {}",
-                    quote_ident(&crate::cdc::cb_col_name(&c.name)),
-                    quote_ident(&c.name),
+                    "c.{} AS v{i}",
+                    quote_ident(&crate::cdc::cb_col_name(&c.name))
                 )
             })
             .collect();
-        // Use array_agg(col)[1] instead of MAX(col) so that types without a
-        // comparison operator (e.g. jsonb, json, arrays, composites) are handled
-        // correctly. All rows sharing a content_hash are identical by construction,
-        // so picking the first element is semantically equivalent to MAX/MIN for
-        // comparable types while being universally type-safe.
-        let max_col_refs: Vec<String> = columns
-            .iter()
-            .map(|c| {
-                format!(
-                    "(array_agg({}))[1] AS {}",
-                    quote_ident(&c.name),
-                    quote_ident(&c.name)
-                )
-            })
+        let max_col_refs: Vec<_> = (0..columns.len())
+            .map(|i| format!("(array_agg(v{i}))[1] AS v{i}"))
             .collect();
-        let sub_col_refs: Vec<String> = columns
+        let sub_col_refs: Vec<_> = columns
             .iter()
-            .map(|c| format!("sub.{}", quote_ident(&c.name)))
+            .enumerate()
+            .map(|(i, c)| format!("sub.v{i} AS {}", quote_ident(&c.name)))
             .collect();
         let is_st_source = ctx.st_source_pgt_ids().contains_key(&table_oid);
         let payload_identity_select = if is_st_source {
@@ -495,16 +416,14 @@ fn diff_scan_change_buffer(
         // Canonical identities are logical keys, not exact image equality.
         // Rank payloads using PostgreSQL record-image comparison before
         // net-counting, including for keyless base sources.
-        let mut image_rank = "__pgt_payload_rank".to_string();
-        while col_names.contains(&image_rank) {
-            image_rank.push('_');
+        let image_rank = "__pgt_payload_rank";
+        let mut payload_columns = String::with_capacity(columns.len() * 6);
+        for i in 0..columns.len() {
+            if i > 0 {
+                payload_columns.push_str(", ");
+            }
+            let _ = write!(payload_columns, "v{i}");
         }
-        let image_rank = quote_ident(&image_rank);
-        let payload_columns = col_names
-            .iter()
-            .map(|column| quote_ident(column))
-            .collect::<Vec<_>>()
-            .join(", ");
         let payload_identity_group = if is_st_source {
             ", payload_identity"
         } else {
@@ -525,6 +444,10 @@ fn diff_scan_change_buffer(
         let decomp_cte = ctx.next_cte_name(&format!("kl_decomp_{alias}"));
         let decomp_sql = format!(
             "\
+SELECT __pgt_decomp.*,
+       dense_rank() OVER (PARTITION BY content_hash{payload_identity_group} \
+           ORDER BY ROW({payload_columns}) USING OPERATOR(pg_catalog.*<)) AS {image_rank}
+FROM (
 -- INSERT events: +1 per content hash
 SELECT {pk_hash_expr} AS content_hash{payload_identity_select},
        1 AS delta_sign{col_refs}
@@ -537,18 +460,12 @@ UNION ALL
 SELECT {pk_hash_expr} AS content_hash{payload_identity_select},
        -1 AS delta_sign{col_refs}
 FROM {change_table} c
-WHERE {lsn_filter} AND c.action = 'D'",
+WHERE {lsn_filter} AND c.action = 'D'
+) AS __pgt_decomp",
             col_refs = comma_prefixed_columns(&col_refs_raw, "       "),
         );
         ctx.add_cte(decomp_cte.clone(), decomp_sql);
 
-        // Compute ranks inside both branches rather than comparing payloads
-        // by SQL equality. Keep the original row identity for downstream DVM.
-        let ranked = format!(
-            "(SELECT *, dense_rank() OVER (PARTITION BY content_hash{payload_identity_group} \
-             ORDER BY ROW({payload_columns}) USING OPERATOR(pg_catalog.*<)) AS {image_rank} \
-             FROM {decomp_cte})"
-        );
         // Final CTE: aggregate net counts and expand with generate_series.
         let cte_name = ctx.next_cte_name(&format!("scan_{alias}"));
         let sql = format!(
@@ -559,7 +476,7 @@ SELECT {output_identity} AS __pgt_row_id,
 FROM (
     SELECT content_hash{payload_identity_group}{max_cols},
            SUM(delta_sign)::INT AS net_count
-    FROM {ranked} AS __pgt_ranked
+    FROM {decomp_cte} AS __pgt_ranked
     GROUP BY content_hash{payload_identity_group}, {image_rank}
     HAVING SUM(delta_sign) > 0
 ) sub
@@ -573,7 +490,7 @@ SELECT {output_identity} AS __pgt_row_id,
 FROM (
     SELECT content_hash{payload_identity_group}{max_cols},
            SUM(delta_sign)::INT AS net_count
-    FROM {ranked} AS __pgt_ranked
+    FROM {decomp_cte} AS __pgt_ranked
     GROUP BY content_hash{payload_identity_group}, {image_rank}
     HAVING SUM(delta_sign) < 0
 ) sub
@@ -596,11 +513,77 @@ CROSS JOIN generate_series(1, -sub.net_count) gs",
         });
     }
 
+    // A44-10 (D+I schema): Flat column references — no new_/old_ prefix.
+    // D-rows carry old values in c."col"; I-rows carry new values.
+    // The ST-source (is_st_source) distinction is gone — both base and ST
+    // change buffers use the same flat schema.
+    // Use cb_col_name() to map reserved names (e.g. user column "action" → "__usr_action").
+    let col_refs: Vec<String> = columns
+        .iter()
+        .map(|c| format!("c.{}", quote_ident(&crate::cdc::cb_col_name(&c.name))))
+        .collect();
+    let typed_col_refs_str = col_refs.join(",\n       ");
+
+    // Output column references: both DELETE and INSERT use flat c."col".
+    // The alias is the original column name for downstream CTE compatibility.
+    let col_ref_aliased: Vec<String> = columns
+        .iter()
+        .map(|c| {
+            format!(
+                "c.{} AS {}",
+                quote_ident(&crate::cdc::cb_col_name(&c.name)),
+                quote_ident(&c.name),
+            )
+        })
+        .collect();
+    let old_col_refs: Vec<String> = col_ref_aliased.clone();
+    let new_col_refs: Vec<String> = col_ref_aliased;
+
+    if ctx.source_has_deferred_key(table_oid) {
+        // Deferred uniqueness permits I(new) before D(old) for one key.
+        let cte_name = ctx.next_cte_name(&format!("scan_{alias}"));
+        let predicate = ctx.scan_pushed_predicate().map_or(String::new(), |p| {
+            format!(" AND ({})", rewrite_predicate_for_scan(p, ""))
+        });
+        let sql = format!(
+            "SELECT c.__pgt_row_id, c.action::text AS __pgt_action, \
+             {payload}, TRUE AS __pgt_key_changed FROM {change_table} c \
+             WHERE {lsn_filter} AND c.action IN ('I','D'){predicate}",
+            payload = new_col_refs.join(", "),
+        );
+        ctx.add_cte(cte_name.clone(), sql);
+        ctx.scan_delta_ctes_mut()
+            .insert((table_oid, alias.to_string()), cte_name.clone());
+        ctx.set_scan_delta_cte_for_source(table_oid, cte_name.clone());
+        return Ok(DiffResult {
+            cte_name,
+            columns: col_names,
+            schema: crate::dvm::schema::RelationSchema::from_parser_columns(columns),
+            is_deduplicated: false,
+            has_key_changed: true,
+        });
+    }
+
     // ── PK-based tables: standard pk_stats / single / multi pipeline ─
     let pk_stats_cte = ctx.next_cte_name(&format!("pk_stats_{alias}"));
+    // NULL masks denote complete images. A different non-null width may
+    // come from an older capture layout. Leave those keys on the general path.
+    let mask_guard = ctx
+        .source_cdc_columns()
+        .get(&table_oid)
+        .filter(|cols| {
+            key_change_expr.is_some() || compute_varbit_changed_cols_mask(columns, cols).is_some()
+        })
+        .map_or(String::new(), |cols| {
+            format!(
+                " AND bool_and(c.changed_cols IS NULL OR bit_length(c.changed_cols) = {})",
+                cols.len()
+            )
+        });
     let pk_stats_sql = format!(
         "\
-SELECT {pk_hash_expr} AS __pk_hash, count(*) AS cnt
+SELECT {pk_hash_expr} AS __pk_hash, count(*) AS cnt,
+       count(*) = 2 AND count(*) FILTER (WHERE c.action = 'D') = 1{mask_guard} AS is_pair
 FROM {change_table} c
 WHERE {lsn_filter}
 GROUP BY {pk_hash_expr}",
@@ -630,42 +613,70 @@ WHERE {lsn_filter}",
     );
     ctx.add_cte(single_cte.clone(), single_sql);
 
-    // ── R3: Multi-change path with window functions ──────────────────
-    //
-    // Only apply FIRST_VALUE/LAST_VALUE to PKs with multiple changes.
-    // The window sort now operates on a much smaller data set.
-    let multi_cte = ctx.next_cte_name(&format!("multi_raw_{alias}"));
-    // A-2: For multi-change PKs, key_changed = TRUE if ANY change in the
-    // PK's change set touched a key column. Use bool_or() over the window.
-    let key_col_multi = if let Some(ref expr) = key_change_expr {
+    // The window already excludes actions other than D and I. Exactly two
+    // images with one D therefore have one endpoint of each sign. Isolate
+    // those rows before ranking and reuse the same filtered input twice.
+    let pairs = ctx.next_cte_name(&format!("pairs_{alias}"));
+    ctx.add_materialized_cte(
+        pairs.clone(),
         format!(
-            ",\n       bool_or({expr}) OVER (\
-             PARTITION BY {pk_hash_expr}\
-             ) AS __pgt_key_changed"
-        )
+            "SELECT {pk_hash_expr}, c.action, {typed_col_refs_str}{key_col_single}
+               FROM {change_table} c
+               JOIN {pk_stats_cte} p ON p.__pk_hash = {pk_hash_expr} AND p.is_pair
+              WHERE {lsn_filter}"
+        ),
+    );
+
+    // Reentrant AFTER triggers can capture I(new), D(old). Cancel equal
+    // opposite images first. For a unique identity the only possible
+    // residual endpoints are -old and +new. The canonical D,I order below
+    // describes that difference, never the order of source mutations.
+    let multi_cte = ctx.next_cte_name(&format!("multi_raw_{alias}"));
+    let key_flag = key_change_expr.as_ref().map_or(String::new(), |expr| {
+        format!(", bool_or({expr}) OVER (PARTITION BY {pk_hash_expr}) AS key_changed")
+    });
+    let output_flag = if key_change_expr.is_some() {
+        ", w.key_changed AS __pgt_key_changed"
     } else {
-        String::new()
+        ""
     };
+    let event_weight = crate::cdc_elision::image_event_weight_sql("sign");
+    // Ordinal aliases avoid collisions with user columns such as c or net.
+    let inputs = col_refs
+        .iter()
+        .enumerate()
+        .map(|(i, col)| format!(", {col} AS v{i}"))
+        .collect::<String>();
+    let outputs = columns
+        .iter()
+        .enumerate()
+        .map(|(i, col)| {
+            format!(
+                ", w.v{i} AS {}",
+                quote_ident(&crate::cdc::cb_col_name(&col.name))
+            )
+        })
+        .collect::<String>();
     let multi_sql = format!(
-        "\
-SELECT {pk_hash_expr} AS __pk_hash,
-       {old_pk_hash_expr} AS __pk_hash_old,
-       c.action,
-       c.change_id,
-       {typed_col_refs_str},
-       FIRST_VALUE(c.action) OVER (
-           PARTITION BY {pk_hash_expr} ORDER BY c.change_id
-       ) AS __first_action,
-       LAST_VALUE(c.action) OVER (
-           PARTITION BY {pk_hash_expr} ORDER BY c.change_id
-           ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING
-       ) AS __last_action{key_col_multi}
-FROM {change_table} c
-JOIN {pk_stats_cte} p ON p.__pk_hash = {pk_hash_expr} AND p.cnt > 1
-WHERE {lsn_filter}",
+        "SELECT w.rid AS __pk_hash, w.rid AS __pk_hash_old,
+                w.sign AS action,w.change_id{outputs},
+                CASE WHEN bool_or(w.net<0) OVER (PARTITION BY w.rid) THEN 'D' ELSE 'I' END::char AS __first_action,
+                CASE WHEN bool_or(w.net>0) OVER (PARTITION BY w.rid) THEN 'I' ELSE 'D' END::char AS __last_action{output_flag}
+           FROM (
+             SELECT r.*, SUM({event_weight}) OVER (PARTITION BY rid,image_rank) AS net
+             FROM (
+               SELECT {pk_hash_expr} AS rid, c.action AS sign, c.change_id{inputs},
+                      dense_rank() OVER (PARTITION BY {pk_hash_expr}
+                          ORDER BY ROW({typed_col_refs_str}) USING OPERATOR(pg_catalog.*<)) AS image_rank{key_flag}
+                 FROM {change_table} c JOIN {pk_stats_cte} p ON p.__pk_hash={pk_hash_expr} AND p.cnt>1 AND NOT p.is_pair
+                WHERE {lsn_filter}
+             ) r
+           ) w
+          WHERE (w.net<0 AND w.sign='D') OR (w.net>0 AND w.sign='I')"
     );
     ctx.add_cte(multi_cte.clone(), multi_sql);
 
+    // Equal residual copies are interchangeable within a sign.
     // ── R4: Union single + multi paths ───────────────────────────────
     let raw_cte_name = ctx.next_cte_name(&format!("scan_raw_{alias}"));
     let raw_sql = format!(
@@ -733,9 +744,9 @@ FROM (
   SELECT DISTINCT ON (s.__pk_hash_old)
          s.*
   FROM {raw_cte_name} s
-  WHERE {first_delete_guard}
+  WHERE {first_delete_guard} AND s.action='D'
     AND (s.__last_action = 'D' OR s.__pk_hash_old != s.__pk_hash)
-  ORDER BY s.__pk_hash_old, s.change_id
+  ORDER BY s.__pk_hash_old
 ) c{del_pushed_filter}
 
 UNION ALL
@@ -748,8 +759,8 @@ FROM (
   SELECT DISTINCT ON (s.__pk_hash)
          s.*
   FROM {raw_cte_name} s
-  WHERE {last_insert_guard}
-  ORDER BY s.__pk_hash, s.change_id DESC
+  WHERE {last_insert_guard} AND s.action='I'
+  ORDER BY s.__pk_hash
 ) c{ins_pushed_filter}",
             old_col_refs = old_col_refs.join(",\n       "),
             new_col_refs = new_col_refs.join(",\n       "),
@@ -769,7 +780,7 @@ FROM (
         format!(
             "\
 -- DELETE events: row existed before (first_action != 'I')
--- Uses old_* columns from the earliest non-INSERT change per PK.
+-- All remaining negative copies for this key have the same typed image.
 -- __pk_hash_old ensures the row_id matches the existing ST row,
 -- which is critical for keyless tables where all-column hash changes.
 SELECT c.__pk_hash_old AS __pgt_row_id,
@@ -780,13 +791,13 @@ FROM (
          s.*
   FROM {raw_cte_name} s
   WHERE {delete_candidate_filter}
-  ORDER BY s.__pk_hash, s.change_id
+  ORDER BY s.__pk_hash
 ) c{del_pushed_filter}
 
 UNION ALL
 
 -- INSERT events: row exists after (last_action != 'D')
--- Uses new_* columns from the latest non-DELETE change per PK.
+-- All remaining positive copies for this key have the same typed image.
 SELECT c.__pk_hash AS __pgt_row_id,
        'I'::TEXT AS __pgt_action,
        {new_col_refs}{key_ins}
@@ -795,7 +806,7 @@ FROM (
          s.*
   FROM {raw_cte_name} s
   WHERE {insert_candidate_filter}
-  ORDER BY s.__pk_hash, s.change_id DESC
+  ORDER BY s.__pk_hash
 ) c{ins_pushed_filter}",
             old_col_refs = old_col_refs.join(",\n       "),
             new_col_refs = new_col_refs.join(",\n       "),
@@ -806,6 +817,44 @@ FROM (
         )
     };
 
+    // Pair by complete identity and sign, never capture order. Record image
+    // equality has the same NULL and representation semantics as the image
+    // ordering above (including numeric scale). Unique endpoints need no
+    // DISTINCT ON. Apply any pushed predicate to each emitted image as usual.
+    let image = |side: &str| {
+        columns
+            .iter()
+            .map(|col| {
+                format!(
+                    "{side}.{}",
+                    quote_ident(&crate::cdc::cb_col_name(&col.name))
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    let endpoints = if is_deduplicated {
+        "SELECT i.*"
+    } else {
+        "SELECT d.* UNION ALL SELECT i.*"
+    };
+    let pair_flag = if key_change_expr.is_some() {
+        ", (d.__pgt_key_changed OR i.__pgt_key_changed) AS __pgt_key_changed"
+    } else {
+        ""
+    };
+    let sql = format!(
+        "{sql}
+UNION ALL
+SELECT c.__pgt_row_id, c.action::text AS __pgt_action, {payload}{pair_flag}
+  FROM {pairs} d JOIN {pairs} i ON i.__pgt_row_id = d.__pgt_row_id
+   AND d.action = 'D' AND i.action = 'I'
+   AND pg_catalog.record_image_ne(ROW({old}), ROW({new}))
+ CROSS JOIN LATERAL ({endpoints}) c{ins_pushed_filter}",
+        payload = new_col_refs.join(", "),
+        old = image("d"),
+        new = image("i"),
+    );
     ctx.add_cte(cte_name.clone(), sql);
 
     // EC01B-1: Record this scan's delta CTE name so that
@@ -1082,6 +1131,7 @@ mod tests {
         assert!(result.has_key_changed);
         assert_sql_contains(&sql, "c.action::text AS __pgt_action");
         assert_sql_contains(&sql, "TRUE AS __pgt_key_changed");
+        assert_sql_not_contains(&sql, "p.is_pair");
         assert!(!sql.contains("FIRST_VALUE"), "{sql}");
         assert!(!sql.contains("DISTINCT ON"), "{sql}");
     }
@@ -1333,6 +1383,29 @@ mod tests {
     }
 
     #[test]
+    fn transition_integer_frames_require_a_proven_non_null_key() {
+        for (oid, nullable, expected) in [
+            (21, false, "pg_catalog.int2send"),
+            (23, false, "pg_catalog.int4send"),
+            (20, false, "pg_catalog.int8send"),
+            (23, true, "pgtrickle.encode_row_id_v3"),
+            (25, false, "pgtrickle.encode_row_id_v3"),
+            (0, false, "pgtrickle.encode_row_id_v3"),
+        ] {
+            let mut tree = scan_with_pk(100, "orders", "public", "o", &["v", "id"], &["id"]);
+            let OpTree::Scan { columns, .. } = &mut tree else {
+                unreachable!()
+            };
+            columns[1].type_oid = oid;
+            columns[1].is_nullable = nullable;
+            let mut ctx = transition_ctx(100, Some("old_rows"), Some("new_rows"));
+            let result = diff_scan(&mut ctx, &tree).unwrap();
+            let sql = ctx.build_with_query(&result.cte_name);
+            assert_eq!(sql.matches(expected).count(), 2, "{sql}");
+        }
+    }
+
+    #[test]
     fn test_diff_scan_transition_columns_preserved() {
         let mut ctx = transition_ctx(42, None, Some("__pgt_newtable_42"));
         let tree = scan(42, "items", "public", "i", &["id", "name", "price"]);
@@ -1364,7 +1437,7 @@ mod tests {
         let snapshot = crate::dvm::operators::join_common::build_pre_change_snapshot_sql(
             &tree,
             ctx.scan_delta_ctes(),
-            ctx.fallback_leaf_oids(),
+            ctx.leaf_policy(),
             ctx.st_source_pgt_ids(),
         );
         assert_eq!(
@@ -1387,6 +1460,8 @@ mod tests {
         assert_sql_contains(&sql, "delta_sign");
         // Should compute net counts
         assert_sql_contains(&sql, "SUM(delta_sign)");
+        assert_sql_contains(&sql, "ORDER BY ROW(v0, v1) USING OPERATOR(pg_catalog.*<)");
+        assert_eq!(sql.matches("dense_rank() OVER").count(), 1);
         // Base-table row IDs already encode their payload, so the fast path
         // needs no second payload hash.
         assert_sql_contains(&sql, "sub.content_hash AS __pgt_row_id");
@@ -1496,12 +1571,35 @@ mod tests {
     }
 
     #[test]
+    fn keyed_pairs_bypass_ranking_and_preserve_endpoint_mode() {
+        for dedup in [false, true] {
+            let mut ctx = test_ctx();
+            ctx.merge_safe_dedup = dedup;
+            let tree = scan_with_pk(100, "orders", "public", "o", &["id", "v"], &["id"]);
+            let result = diff_scan(&mut ctx, &tree).unwrap();
+            let sql = ctx.build_with_query(&result.cte_name);
+            assert_sql_contains(
+                &sql,
+                "count(*) = 2 AND count(*) FILTER (WHERE c.action = 'D') = 1",
+            );
+            assert_sql_contains(&sql, "p.cnt>1 AND NOT p.is_pair");
+            assert_sql_contains(&sql, "d.action = 'D' AND i.action = 'I'");
+            assert_sql_contains(&sql, "pg_catalog.record_image_ne(ROW(");
+            assert_eq!(sql.contains("SELECT d.* UNION ALL SELECT i.*"), !dedup);
+            assert_eq!(result.is_deduplicated, dedup);
+        }
+    }
+
+    #[test]
     fn test_diff_scan_pk_based_uses_distinct_on() {
         let mut ctx = test_ctx();
         let tree = scan_with_pk(100, "orders", "public", "o", &["id", "amount"], &["id"]);
         let result = diff_scan(&mut ctx, &tree).unwrap();
         let sql = ctx.build_with_query(&result.cte_name);
 
+        assert_sql_contains(&sql, "PARTITION BY rid,image_rank");
+        assert_sql_contains(&sql, "USING OPERATOR(pg_catalog.*<)");
+        assert_sql_not_contains(&sql, "ORDER BY c.change_id");
         // PK-based tables should still use DISTINCT ON
         assert_sql_contains(&sql, "DISTINCT ON");
     }
@@ -1858,6 +1956,8 @@ mod tests {
         );
         let result = diff_scan(&mut ctx, &tree).unwrap();
         let sql = ctx.build_with_query(&result.cte_name);
+        assert_sql_contains(&sql, "d.__pgt_key_changed OR i.__pgt_key_changed");
+        assert_sql_contains(&sql, "bit_length(c.changed_cols) = 3) AS is_pair");
         assert!(
             sql.contains("__pgt_key_changed"),
             "delta SQL should contain __pgt_key_changed column when key cols are set"

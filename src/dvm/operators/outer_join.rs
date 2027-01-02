@@ -6,20 +6,11 @@
 //! - Left rows that lose their last match → INSERT with NULL right columns
 //! - Left rows that gain their first match → DELETE the NULL-padded row
 //!
-//! ## EC-01 fix: R₀ for DELETE deltas in Part 1 and Part 3
-//!
-//! Part 1 (delta_left ⋈ right) and Part 3 (delta_left anti-join right)
-//! together partition all delta_left rows into "matched" and "unmatched".
-//! When the right partner is simultaneously deleted, the post-change
-//! right table (R₁) no longer contains that partner, causing:
-//! - Part 1 to miss the DELETE (no match in R₁)
-//! - Part 3 to emit a DELETE with NULL right cols (anti-join succeeds)
-//!
-//! Fix: split both parts by action:
-//! - Part 1a/3a: INSERTs check R₁ (inserts need current right state)
-//! - Part 1b/3b: DELETEs check R₀ (deletes need pre-change right state)
-//!
-//! R₀ = R_current EXCEPT ALL ΔR_inserts UNION ALL ΔR_deletes
+//! For an exact pre-change left snapshot, handle changes to unmatched
+//! rows only when neither right endpoint matches. A first match retracts
+//! the old padded rows and a last match inserts the current padded rows.
+//! With post-change left input, first apply the left delta against the
+//! old right side, then apply both transitions to the current left rows.
 //!
 //! ## L₀ fix: Pre-change left snapshot for Part 2
 //!
@@ -227,7 +218,7 @@ pub fn diff_left_join(ctx: &mut DiffContext, op: &OpTree) -> Result<DiffResult, 
                 .iter()
                 .map(|c| (*c).clone())
                 .collect::<Vec<_>>(),
-            ctx.fallback_leaf_oids(),
+            ctx.leaf_policy(),
             ctx.st_source_pgt_ids(),
         )
     };
@@ -237,11 +228,11 @@ pub fn diff_left_join(ctx: &mut DiffContext, op: &OpTree) -> Result<DiffResult, 
         .concat()
         .join(", ");
 
-    // ── EC-01: Pre-change right snapshot for Part 1b / Part 3b ──────
+    // ── EC-01: Pre-change right snapshot for Part 1b ──────
     //
     // Same fix as diff_inner_join: when a left DELETE's old right
     // partner is simultaneously deleted, R₁ misses the match. Split
-    // Part 1 and Part 3 by action, using R₀ for DELETEs.
+    // Part 1 by action, using R₀ for DELETEs.
     //
     // R₀ = R_current EXCEPT ALL ΔR_inserts UNION ALL ΔR_deletes
     // DI-11: Use same threshold as inner join for deep R₀ reconstruction.
@@ -261,7 +252,7 @@ pub fn diff_left_join(ctx: &mut DiffContext, op: &OpTree) -> Result<DiffResult, 
         right_plan.uses_pre_change()
     };
 
-    // Build R₀ for Parts 1b/3b (includes all right_cols for JOIN/anti-join).
+    // Build R₀ for Part 1b (includes all right_cols for JOIN/anti-join).
     // Separate from r_old_snapshot (used for Parts 4/5 NOT EXISTS only,
     // which filters out __pgt_count).
     let r0_snapshot = if use_r0 {
@@ -276,7 +267,7 @@ pub fn diff_left_join(ctx: &mut DiffContext, op: &OpTree) -> Result<DiffResult, 
                 right,
                 &right_result.cte_name,
                 right_cols,
-                ctx.fallback_leaf_oids(),
+                ctx.leaf_policy(),
                 ctx.st_source_pgt_ids(),
             );
             Some(r0)
@@ -313,7 +304,7 @@ pub fn diff_left_join(ctx: &mut DiffContext, op: &OpTree) -> Result<DiffResult, 
             left,
             &left_result.cte_name,
             left_cols,
-            ctx.fallback_leaf_oids(),
+            ctx.leaf_policy(),
             ctx.st_source_pgt_ids(),
         )
     } else {
@@ -405,12 +396,9 @@ JOIN {delta_right} dr ON {join_cond_correction}",
 
     let cte_name = ctx.next_cte_name("left_join");
 
-    let sql = if let Some(ref r0) = r0_snapshot {
-        // ── EC-01: Split Part 1 and Part 3 by action ────────────────
-        // Part 1a: INSERTs ⋈ R₁  (inserts need current right partners)
-        // Part 1b: DELETEs ⋈ R₀  (deletes need pre-change right partners)
-        // Part 3a: INSERTs anti-join R₁  (no match in current right → NULL pad)
-        // Part 3b: DELETEs anti-join R₀  (no match in pre-change right → NULL pad)
+    let delta_left = &left_result.cte_name;
+    let delta_right = &right_result.cte_name;
+    let left_matches = if let Some(r0_snapshot) = r0_snapshot {
         format!(
             "\
 -- Part 1a: delta_left INSERTS JOIN current_right R₁ (matching insert rows)
@@ -432,98 +420,9 @@ SELECT {hash_dl_r} AS __pgt_row_id,
        {part1_cols}
 FROM {delta_left} dl
 JOIN {r0_snapshot} r ON {join_cond_part1}
-WHERE dl.__pgt_action = 'D'
-
-UNION ALL
-
--- Part 2: pre-change left (L₀) JOIN delta_right
--- Uses L₀ instead of L₁ so right-side changes are attributed to the
--- correct (old) group key — fixes G17-STBASE overcounting.
-SELECT {hash_l_dr} AS __pgt_row_id,
-       dr.__pgt_action,
-       {part2_cols}
-FROM {left_part2} l
-JOIN {delta_right} dr ON {join_cond_part2}
-
-UNION ALL
-
--- Part 3a: delta_left INSERTS anti-join R₁ (non-matching inserts → NULL right cols)
-SELECT dl.__pgt_row_id,
-       dl.__pgt_action,
-       {antijoin_cols}
-FROM {delta_left} dl
-WHERE dl.__pgt_action = 'I'
-  AND NOT EXISTS (
-    SELECT 1 FROM {right_table} r WHERE {join_cond_antijoin}
-)
-
-UNION ALL
-
--- Part 3b: delta_left DELETES anti-join R₀ (non-matching deletes → NULL right cols)
--- Uses R₀ to match the Part 1b partition: a delete that matched R₀ goes to
--- Part 1b, a delete that didn't match R₀ goes here.
-SELECT dl.__pgt_row_id,
-       dl.__pgt_action,
-       {antijoin_cols}
-FROM {delta_left} dl
-WHERE dl.__pgt_action = 'D'
-  AND NOT EXISTS (
-    SELECT 1 FROM {r0_snapshot} r WHERE {join_cond_antijoin}
-)
-
-UNION ALL
-
--- Part 4: Delete stale NULL-padded rows when a left row gains its FIRST right match.
--- When a right INSERT creates a new match for a left row that previously had NO
--- matching right rows (was NULL-padded), the NULL-padded ST row must be removed.
--- Use L₀ so simultaneous left changes delete the row that actually existed.
--- We check R_old (pre-change right) to verify the left row truly had no matches
--- before. Without this check, left rows that ALREADY had matches would get
--- spurious D(NULL-padded) rows that corrupt intermediate aggregate old-state
--- reconstruction via EXCEPT ALL/UNION ALL.
-SELECT pgtrickle.encode_row_id_v3('SYNTHETIC', ROW(0::int8)) AS __pgt_row_id,
-       'D'::TEXT AS __pgt_action,
-       {l_null_padded_cols}
-FROM {left_part2} l
-WHERE (SELECT has_ins FROM {flags_cte})
-  AND EXISTS (
-    SELECT 1 FROM {delta_right} dr
-    WHERE dr.__pgt_action = 'I' AND {join_cond_part2}
-  )
-  AND NOT EXISTS (
-    SELECT 1 FROM {r_old_snapshot} __pgt_r_old WHERE {r_old_cond}
-  )
-
-UNION ALL
-
--- Part 5: Insert NULL-padded rows when a left row loses ALL right matches.
--- When a right DELETE removes the last match for a left row, the left row
--- reverts to NULL-padded. Check current right (post-changes) to verify no
--- remaining matches exist, AND check R_old to confirm the left row previously
--- HAD matches (otherwise it was already NULL-padded — no change needed).
-SELECT pgtrickle.encode_row_id_v3('SYNTHETIC', ROW(0::int8)) AS __pgt_row_id,
-       'I'::TEXT AS __pgt_action,
-       {l_null_padded_cols}
-FROM {left_table} l
-WHERE (SELECT has_del FROM {flags_cte})
-  AND EXISTS (
-    SELECT 1 FROM {delta_right} dr
-    WHERE dr.__pgt_action = 'D' AND {join_cond_part2}
-  )
-  AND NOT EXISTS (
-    SELECT 1 FROM {right_table} r WHERE {not_exists_cond}
-  )
-  AND EXISTS (
-    SELECT 1 FROM {r_old_snapshot} __pgt_r_old WHERE {r_old_cond}
-  ){correction_sql}",
-            delta_left = left_result.cte_name,
-            delta_right = right_result.cte_name,
-            r0_snapshot = r0,
-            left_part2 = left_part2_source,
-            flags_cte = flags_cte,
+WHERE dl.__pgt_action = 'D'"
         )
     } else {
-        // Right child is complex — keep Part 1 and Part 3 unsplit.
         format!(
             "\
 -- Part 1: delta_left JOIN current_right (matching rows)
@@ -531,7 +430,18 @@ SELECT {hash_dl_r} AS __pgt_row_id,
        dl.__pgt_action,
        {part1_cols}
 FROM {delta_left} dl
-JOIN {right_table} r ON {join_cond_part1}
+JOIN {right_table} r ON {join_cond_part1}"
+        )
+    };
+    // Part 4 retracts old rows when L₀ exists. With L₁ it retracts current
+    // rows, including newly inserted ones, so Part 3 must first pad those.
+    let current_anti = if use_exact_l0 {
+        format!(" AND NOT EXISTS (SELECT 1 FROM {right_table} r WHERE {join_cond_antijoin})")
+    } else {
+        String::new()
+    };
+    let sql = format!(
+        "{left_matches}
 
 UNION ALL
 
@@ -539,7 +449,7 @@ UNION ALL
 SELECT {hash_l_dr} AS __pgt_row_id,
        dr.__pgt_action,
        {part2_cols}
-FROM {left_part2} l
+FROM {left_part2_source} l
 JOIN {delta_right} dr ON {join_cond_part2}
 
 UNION ALL
@@ -550,8 +460,8 @@ SELECT dl.__pgt_row_id,
        {antijoin_cols}
 FROM {delta_left} dl
 WHERE NOT EXISTS (
-    SELECT 1 FROM {right_table} r WHERE {join_cond_antijoin}
-)
+    SELECT 1 FROM {r_old_snapshot} r WHERE {join_cond_antijoin}
+){current_anti}
 
 UNION ALL
 
@@ -560,11 +470,14 @@ UNION ALL
 SELECT pgtrickle.encode_row_id_v3('SYNTHETIC', ROW(0::int8)) AS __pgt_row_id,
        'D'::TEXT AS __pgt_action,
        {l_null_padded_cols}
-FROM {left_part2} l
+FROM {left_part2_source} l
 WHERE (SELECT has_ins FROM {flags_cte})
   AND EXISTS (
     SELECT 1 FROM {delta_right} dr
     WHERE dr.__pgt_action = 'I' AND {join_cond_part2}
+  )
+  AND EXISTS (
+    SELECT 1 FROM {right_table} r WHERE {not_exists_cond}
   )
   AND NOT EXISTS (
     SELECT 1 FROM {r_old_snapshot} __pgt_r_old WHERE {r_old_cond}
@@ -587,13 +500,8 @@ WHERE (SELECT has_del FROM {flags_cte})
   )
   AND EXISTS (
     SELECT 1 FROM {r_old_snapshot} __pgt_r_old WHERE {r_old_cond}
-  ){correction_sql}",
-            delta_left = left_result.cte_name,
-            delta_right = right_result.cte_name,
-            left_part2 = left_part2_source,
-            flags_cte = flags_cte,
-        )
-    };
+  ){correction_sql}"
+    );
 
     ctx.add_cte(cte_name.clone(), sql);
 

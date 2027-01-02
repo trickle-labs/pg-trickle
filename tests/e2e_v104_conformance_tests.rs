@@ -6,6 +6,7 @@ mod e2e;
 mod reference_clients;
 
 use e2e::E2eDb;
+use pg_trickle::version::FrontierSourceKey;
 use sqlx::Row;
 
 const CREATE_STREAM_ARGS: &str = "text, text, text, text, boolean, text, text, text, boolean, boolean, \
@@ -36,6 +37,8 @@ async fn test_refresh_source_commit_timestamp_tracks_base_and_stream_dependencie
         CREATE TABLE commit_b(id int PRIMARY KEY);
         SELECT pgtrickle.create_stream_table(name => 'commit_leaf', query => 'SELECT id FROM commit_b', schedule => '1h', refresh_mode => 'DIFFERENTIAL', initialize => true);
         SELECT pgtrickle.create_stream_table(name => 'commit_root', query => 'SELECT id FROM commit_a UNION ALL SELECT id FROM commit_leaf', schedule => '1h', refresh_mode => 'DIFFERENTIAL', initialize => true);
+        SELECT pgtrickle.create_stream_table(name => 'commit_slow', query => 'SELECT id FROM commit_leaf', schedule => '1h', refresh_mode => 'DIFFERENTIAL', initialize => true);
+        SELECT pgtrickle.create_stream_table(name => 'commit_tail', query => 'SELECT id FROM commit_root', schedule => '1h', refresh_mode => 'DIFFERENTIAL', initialize => true);
         INSERT INTO commit_a VALUES (1);
         INSERT INTO commit_b VALUES (2)")
         .execute(&db.pool).await.expect("create mixed source dependencies");
@@ -73,6 +76,324 @@ async fn test_refresh_source_commit_timestamp_tracks_base_and_stream_dependencie
         )
         .await;
     }
+
+    let leaf_buffer: String = db.query_scalar("SELECT buffer_key::text FROM pgtrickle.pgt_change_buffers WHERE source_kind = 'STREAM_TABLE' AND source_id = (SELECT pgt_id FROM pgtrickle.pgt_stream_tables WHERE pgt_name = 'commit_leaf')").await;
+    let root_buffer: String = db.query_scalar("SELECT buffer_key::text FROM pgtrickle.pgt_change_buffers WHERE source_kind = 'STREAM_TABLE' AND source_id = (SELECT pgt_id FROM pgtrickle.pgt_stream_tables WHERE pgt_name = 'commit_root')").await;
+    let leaf_id: i64 = db
+        .query_scalar(
+            "SELECT pgt_id FROM pgtrickle.pgt_stream_tables WHERE pgt_name = 'commit_leaf'",
+        )
+        .await;
+    let root_id: i64 = db
+        .query_scalar(
+            "SELECT pgt_id FROM pgtrickle.pgt_stream_tables WHERE pgt_name = 'commit_root'",
+        )
+        .await;
+    let base_oid: i64 = db
+        .query_scalar("SELECT 'commit_a'::regclass::oid::bigint")
+        .await;
+    let slow_id: i64 = db
+        .query_scalar(
+            "SELECT pgt_id FROM pgtrickle.pgt_stream_tables WHERE pgt_name = 'commit_slow'",
+        )
+        .await;
+    let leaf_frontier_key = FrontierSourceKey::StreamTable(leaf_id);
+    let base_frontier_key = FrontierSourceKey::BaseRelation(
+        u32::try_from(base_oid).expect("PostgreSQL relation OID fits u32"),
+    );
+    let (sql_base_lsn, sql_stream_lsn): (Option<String>, Option<String>) = sqlx::query_as(
+        "SELECT frontier->'sources'->($2::text)->>'lsn', \
+                frontier->'sources'->($3::text)->>'lsn' \
+           FROM pgtrickle.pgt_stream_tables WHERE pgt_id = $1",
+    )
+    .bind(root_id)
+    .bind(base_frontier_key.encoded())
+    .bind(leaf_frontier_key.encoded())
+    .fetch_one(&db.pool)
+    .await
+    .expect("lookup mixed-source frontier with Rust-encoded keys");
+    assert!(
+        sql_base_lsn.is_some(),
+        "SQL must resolve the decimal base OID key"
+    );
+    assert!(
+        sql_stream_lsn.is_some(),
+        "SQL must resolve the pgt_-prefixed stream-table key"
+    );
+    let mut measured_blocks = Vec::new();
+    for (start, end, fresh_id) in [(10, 10009, 10010), (10011, 60010, 60011)] {
+        db.execute(&format!(
+            "INSERT INTO commit_b SELECT generate_series({start}, {end})"
+        ))
+        .await;
+        db.execute(&format!("UPDATE pgtrickle_changes.\"{upstream_buffer}\" SET source_commit_at = '2021-01-01 00:00:00+00'")).await;
+        db.execute("SELECT pgtrickle.refresh_stream_table('commit_leaf')")
+            .await;
+        db.execute("SELECT pgtrickle.refresh_stream_table('commit_root')")
+            .await;
+        db.execute(&format!("INSERT INTO commit_b VALUES ({fresh_id})"))
+            .await;
+        db.execute(&format!("UPDATE pgtrickle_changes.\"{upstream_buffer}\" SET source_commit_at = '2022-01-01 00:00:00+00'")).await;
+        db.execute("SELECT pgtrickle.refresh_stream_table('commit_leaf')")
+            .await;
+        db.execute(&format!("ANALYZE pgtrickle_changes.\"{leaf_buffer}\""))
+            .await;
+        let upper_lsn: String = db
+            .query_scalar("SELECT pg_current_wal_insert_lsn()::text")
+            .await;
+
+        let (slow_lsn, root_lsn, retained_for_slow): (String, String, i64) = sqlx::query_as::<
+            _,
+            (String, String, i64),
+        >(sqlx::AssertSqlSafe(format!(
+                "SELECT COALESCE(s.frontier->'sources'->($3::text)->>'lsn', '0/0'), \
+                        COALESCE(r.frontier->'sources'->($3::text)->>'lsn', '0/0'), \
+                        (SELECT count(*)::bigint FROM pgtrickle_changes.\"{leaf_buffer}\" c \
+                          WHERE c.lsn > COALESCE(s.frontier->'sources'->($3::text)->>'lsn', '0/0')::pg_lsn \
+                            AND c.lsn <= COALESCE(r.frontier->'sources'->($3::text)->>'lsn', '0/0')::pg_lsn) \
+                   FROM pgtrickle.pgt_stream_tables s \
+                   CROSS JOIN pgtrickle.pgt_stream_tables r \
+                  WHERE s.pgt_id = $1 AND r.pgt_id = $2"
+            )))
+        .bind(slow_id)
+        .bind(root_id)
+        .bind(leaf_frontier_key.encoded())
+        .fetch_one(&db.pool)
+        .await
+        .expect("read slow and caught-up consumer frontiers");
+        let frontier_ordered: bool = sqlx::query_scalar("SELECT $1::pg_lsn < $2::pg_lsn")
+            .bind(&slow_lsn)
+            .bind(&root_lsn)
+            .fetch_one(&db.pool)
+            .await
+            .expect("compare sibling frontiers");
+        assert!(
+            frontier_ordered,
+            "slow sibling must retain an older frontier"
+        );
+        assert!(
+            retained_for_slow > 0,
+            "the CDC prefix consumed by commit_root must still be present for commit_slow"
+        );
+
+        // Explain the exact production grouped commit-timestamp SQL builder for commit_root.
+        let explain_sql = pg_trickle::build_source_commit_at_sql(
+            &[(
+                format!("pgtrickle_changes.\"{leaf_buffer}\""),
+                leaf_frontier_key,
+            )],
+            root_id,
+            Some(&upper_lsn),
+        )
+        .expect("build_source_commit_at_sql must return query");
+        let explain: serde_json::Value = db
+            .query_scalar(&format!(
+                "EXPLAIN (ANALYZE, BUFFERS, TIMING OFF, FORMAT JSON) {explain_sql}"
+            ))
+            .await;
+        let plan = &explain[0]["Plan"];
+        let rendered = plan.to_string();
+        assert!(
+            rendered.contains("Index Cond"),
+            "timestamp window must use the LSN index: {rendered}"
+        );
+        fn scan_node<'a>(
+            node: &'a serde_json::Value,
+            relation: &str,
+        ) -> Option<&'a serde_json::Value> {
+            if node["Relation Name"].as_str() == Some(relation) {
+                return Some(node);
+            }
+            node["Plans"]
+                .as_array()?
+                .iter()
+                .find_map(|child| scan_node(child, relation))
+        }
+        let scan = scan_node(plan, &leaf_buffer).expect("EXPLAIN leaf-buffer scan");
+        assert_eq!(
+            scan["Actual Rows"].as_f64(),
+            Some(1.0),
+            "only the new row enters the aggregate: {rendered}"
+        );
+        let index_cond = scan["Index Cond"].as_str().unwrap_or_default();
+        assert!(
+            index_cond.contains("lsn >") && index_cond.contains("lsn <="),
+            "the leaf-buffer index condition must bound both sides of the refresh window: {rendered}"
+        );
+        assert!(
+            index_cond.contains("InitPlan")
+                && rendered.contains(&format!("pgt_id = {root_id}"))
+                && index_cond.contains(&upper_lsn),
+            "EXPLAIN must resolve this consumer's lower frontier and the tick upper bound: {rendered}"
+        );
+        let blocks = plan["Shared Hit Blocks"].as_i64().unwrap()
+            + plan["Shared Read Blocks"].as_i64().unwrap();
+        println!(
+            "retained prefix through {end}: {retained_for_slow} CDC rows remain needed by commit_slow; one admitted row, {blocks} shared blocks visited"
+        );
+        measured_blocks.push(blocks);
+        assert!(
+            blocks < 64,
+            "timestamp scan read {blocks} blocks: {rendered}"
+        );
+
+        db.execute("SELECT pgtrickle.refresh_stream_table('commit_root')")
+            .await;
+        let actual: Option<String> = db.query_scalar("SELECT h.source_commit_at::text FROM pgtrickle.pgt_refresh_history h JOIN pgtrickle.pgt_stream_tables s USING (pgt_id) WHERE s.pgt_name = 'commit_root' AND h.status = 'COMPLETED' ORDER BY refresh_id DESC LIMIT 1").await;
+        assert_eq!(actual.as_deref(), Some("2022-01-01 00:00:00+00"));
+        let propagated: Option<String> = db.query_scalar(&format!("SELECT source_commit_at::text FROM pgtrickle_changes.\"{root_buffer}\" WHERE action = 'I' AND id = {fresh_id} ORDER BY change_id DESC LIMIT 1")).await;
+        assert_eq!(propagated, actual);
+        let (action, rows_inserted, was_full_fallback): (String, i64, bool) = sqlx::query_as(
+            "SELECT h.action::text, h.rows_inserted, h.was_full_fallback \
+               FROM pgtrickle.pgt_refresh_history h \
+               JOIN pgtrickle.pgt_stream_tables s USING (pgt_id) \
+              WHERE s.pgt_name = 'commit_root' AND h.status = 'COMPLETED' \
+              ORDER BY h.refresh_id DESC LIMIT 1",
+        )
+        .fetch_one(&db.pool)
+        .await
+        .expect("read one-row refresh evidence");
+        assert_eq!(action, "DIFFERENTIAL");
+        assert_eq!(rows_inserted, 1);
+        assert!(
+            !was_full_fallback,
+            "one-row refresh must not fall back to FULL"
+        );
+    }
+    assert!(
+        measured_blocks[1] <= measured_blocks[0] + 16,
+        "one-row window grew with retained prefix: {measured_blocks:?}"
+    );
+    db.execute("SELECT pgtrickle.refresh_stream_table('commit_root')")
+        .await;
+    let (action, empty_timestamp): (String, Option<String>) = sqlx::query_as("SELECT h.action::text, h.source_commit_at::text FROM pgtrickle.pgt_refresh_history h JOIN pgtrickle.pgt_stream_tables s USING (pgt_id) WHERE s.pgt_name = 'commit_root' AND h.status = 'COMPLETED' ORDER BY refresh_id DESC LIMIT 1").fetch_one(&db.pool).await.unwrap();
+    assert_eq!(action, "NO_DATA");
+    assert_eq!(empty_timestamp, None);
+
+    // Exercise both repeated-XID deduplication (5,000 rows in one transaction) and
+    // a high-cardinality distinct-XID window (200 separate transactions) with the
+    // production query builder.
+    let track_ts: String = db.query_scalar("SHOW track_commit_timestamp").await;
+    db.execute("INSERT INTO commit_b SELECT generate_series(70001, 75000)")
+        .await;
+    db.execute("SELECT pgtrickle.refresh_stream_table('commit_leaf')")
+        .await;
+    for id in 80001..=80200 {
+        db.execute(&format!("INSERT INTO commit_a VALUES ({id})"))
+            .await;
+    }
+    if track_ts != "on" {
+        let leaf_timestamp_sql = format!(
+            "UPDATE pgtrickle_changes.\"{leaf_buffer}\" SET source_commit_at = $1::timestamptz \
+             WHERE source_commit_at IS NULL AND lsn > COALESCE((SELECT \
+                 (frontier->'sources'->$2::text->>'lsn')::pg_lsn \
+                 FROM pgtrickle.pgt_stream_tables WHERE pgt_id = $3), '0/0'::pg_lsn)"
+        );
+        sqlx::query(sqlx::AssertSqlSafe(leaf_timestamp_sql))
+            .bind("2023-01-01 00:00:00+00")
+            .bind(leaf_frontier_key.encoded())
+            .bind(root_id)
+            .execute(&db.pool)
+            .await
+            .expect("backfill stream CDC timestamps when commit tracking is off");
+        let base_timestamp_sql = format!(
+            "UPDATE pgtrickle_changes.\"{base_buffer}\" SET source_commit_at = $1::timestamptz \
+             WHERE source_commit_at IS NULL AND lsn > COALESCE((SELECT \
+                 (frontier->'sources'->$2::text->>'lsn')::pg_lsn \
+                 FROM pgtrickle.pgt_stream_tables WHERE pgt_id = $3), '0/0'::pg_lsn)"
+        );
+        sqlx::query(sqlx::AssertSqlSafe(base_timestamp_sql))
+            .bind("2023-02-01 00:00:00+00")
+            .bind(base_frontier_key.encoded())
+            .bind(root_id)
+            .execute(&db.pool)
+            .await
+            .expect("backfill base CDC timestamps when commit tracking is off");
+    }
+    db.execute(&format!("ANALYZE pgtrickle_changes.\"{leaf_buffer}\""))
+        .await;
+    db.execute(&format!("ANALYZE pgtrickle_changes.\"{base_buffer}\""))
+        .await;
+    let multi_upper_lsn: String = db
+        .query_scalar("SELECT pg_current_wal_insert_lsn()::text")
+        .await;
+    let multi_sql = pg_trickle::build_source_commit_at_sql(
+        &[
+            (
+                format!("pgtrickle_changes.\"{base_buffer}\""),
+                base_frontier_key,
+            ),
+            (
+                format!("pgtrickle_changes.\"{leaf_buffer}\""),
+                leaf_frontier_key,
+            ),
+        ],
+        root_id,
+        Some(&multi_upper_lsn),
+    )
+    .expect("build_source_commit_at_sql multi-source query");
+    let multi_explain: serde_json::Value = db
+        .query_scalar(&format!(
+            "EXPLAIN (ANALYZE, BUFFERS, TIMING OFF, FORMAT JSON) {multi_sql}"
+        ))
+        .await;
+    let multi_plan = &multi_explain[0]["Plan"];
+    let multi_rendered = multi_plan.to_string();
+    assert!(
+        multi_rendered.contains("Index Cond"),
+        "repeated/high-cardinality window must still use LSN index: {multi_rendered}"
+    );
+    fn scan_rows_rel(node: &serde_json::Value, relation: &str) -> Option<f64> {
+        if node["Relation Name"].as_str() == Some(relation) {
+            return node["Actual Rows"].as_f64();
+        }
+        node["Plans"]
+            .as_array()?
+            .iter()
+            .find_map(|child| scan_rows_rel(child, relation))
+    }
+    assert_eq!(
+        scan_rows_rel(multi_plan, &leaf_buffer),
+        Some(5000.0),
+        "repeated-XID window should scan only the 5,000 pending stream rows: {multi_rendered}"
+    );
+    assert_eq!(
+        scan_rows_rel(multi_plan, &base_buffer),
+        Some(200.0),
+        "high-cardinality XID window should scan only the 200 distinct-XID base rows: {multi_rendered}"
+    );
+    let expected_multi_ts: Option<String> = db
+        .query_scalar(&format!("SELECT ({multi_sql})::text"))
+        .await;
+    assert!(
+        expected_multi_ts.is_some(),
+        "grouped commit-timestamp SQL must resolve non-null timestamp"
+    );
+    db.execute("SELECT pgtrickle.refresh_stream_table('commit_root')")
+        .await;
+    let actual_multi_ts: Option<String> = db.query_scalar("SELECT h.source_commit_at::text FROM pgtrickle.pgt_refresh_history h JOIN pgtrickle.pgt_stream_tables s USING (pgt_id) WHERE s.pgt_name = 'commit_root' AND h.status = 'COMPLETED' ORDER BY refresh_id DESC LIMIT 1").await;
+    assert_eq!(actual_multi_ts, expected_multi_ts);
+    db.execute("SELECT pgtrickle.refresh_stream_table('commit_slow')")
+        .await;
+    let (slow_action, slow_fallback): (String, bool) = sqlx::query_as(
+        "SELECT h.action::text, h.was_full_fallback \
+           FROM pgtrickle.pgt_refresh_history h \
+           JOIN pgtrickle.pgt_stream_tables s USING (pgt_id) \
+          WHERE s.pgt_name = 'commit_slow' AND h.status = 'COMPLETED' \
+          ORDER BY h.refresh_id DESC LIMIT 1",
+    )
+    .fetch_one(&db.pool)
+    .await
+    .expect("read slow-sibling refresh evidence");
+    assert_eq!(slow_action, "DIFFERENTIAL");
+    assert!(!slow_fallback, "slow sibling must not fall back to FULL");
+    db.assert_st_matches_query(
+        "commit_root",
+        "SELECT id FROM commit_a UNION ALL SELECT id FROM commit_leaf",
+    )
+    .await;
+    db.assert_st_matches_query("commit_slow", "SELECT id FROM commit_b")
+        .await;
 }
 
 #[tokio::test]

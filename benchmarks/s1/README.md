@@ -1,5 +1,11 @@
 # S1 graph-refresh qualification
 
+The historical ARM64 #1191 run directories referenced below are preserved in
+the [verified evidence archive](../EVIDENCE_ARCHIVE.md). Their original source,
+image, workload, build, and run evidence is retrieved and checked by
+`.github/workflows/s1-qualification.yml`; the concise
+`qualification/local-arm64-1191/qualification.json` baseline remains in Git.
+
 ## Temporary owner-approved merge policy — 2026-12-01
 
 For #1486 the owner approved a temporary **35 cases/minute PR merge floor**.
@@ -120,7 +126,8 @@ It was paired with the approved control source
 PostgreSQL inputs. Both images were built and run sequentially on the approved
 10-CPU Linux ARM64 Docker profile. The exact images, build inputs, commands,
 complete observations, vectors, server logs and resource samples are retained
-in `qualification/local-arm64-1191-5877838/`.
+in the external archive under
+`benchmarks/s1/qualification/local-arm64-1191-5877838/`.
 
 The candidate completed all 300 admissions, 1,200 source rows and 300 case
 vectors with zero future receipts. It measured **54.667334705546196
@@ -160,8 +167,8 @@ The exact candidate source `2d102645ccc6779c508514ee22b4a55603bdc281` and
 approved control source `1c0345791979907e2c1418b0008ea15d58311cb9` were built
 and run sequentially on the Apple M1 Pro's native ARM64 Docker profile (10 CPUs).
 Candidate and control dependency binaries match; only `pg_trickle.so` differs.
-The complete run and build evidence is under
-`qualification/local-arm64-1191/`.
+The complete run and build evidence is in the external archive under
+`benchmarks/s1/qualification/local-arm64-1191/`.
 
 | Measurement | Candidate | Corrected control |
 | --- | ---: | ---: |

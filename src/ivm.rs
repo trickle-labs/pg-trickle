@@ -19,7 +19,7 @@
 //!    (`__pgt_newtable_<oid>` / `__pgt_oldtable_<oid>`), then call
 //!    `pgt_ivm_apply_delta`. The direct ENR path remains disabled because
 //!    PostgreSQL does not expose transition ENRs across the PL/pgSQL-to-Rust
-//!    SPI boundary.
+//!    SPI boundary. TopK reads the ranked query directly and skips transition tables.
 //!
 //! 3. **Delta computation** reuses the existing DVM engine with
 //!    `DeltaSource::TransitionTable` — the `Scan` operator reads
@@ -129,7 +129,7 @@ struct IvmCacheKey {
 /// output columns, and the hash of the defining query for invalidation.
 #[derive(Clone)]
 struct CachedIvmDelta {
-    /// Hash of the defining query — for staleness detection.
+    /// Hash of the defining query and search_path — for staleness detection.
     defining_query_hash: u64,
     /// Pre-computed delta SQL (references transition temp tables).
     delta_sql: String,
@@ -137,6 +137,9 @@ struct CachedIvmDelta {
     user_columns: Vec<String>,
     /// Whether the delta emits at most one row per row identity.
     is_deduplicated: bool,
+    /// Sorted built-in equality type OIDs observed when building this entry,
+    /// if the plan's safety depends on visible `pg_catalog` equality operators.
+    builtin_equality_types: Option<Vec<u32>>,
     /// STAB-2 (v0.30.0): Insertion order counter for clock-style eviction.
     last_used: u64,
 }
@@ -306,8 +309,8 @@ pub fn is_ivm_trigger_source(source_type: &str) -> bool {
 /// Install IVM triggers on a source table for an IMMEDIATE-mode stream table.
 ///
 /// Creates statement-level BEFORE and AFTER triggers for INSERT, UPDATE,
-/// DELETE, and TRUNCATE operations. The AFTER triggers use `REFERENCING`
-/// clauses to capture transition tables.
+/// DELETE, and TRUNCATE operations. Ordinary DML AFTER triggers use `REFERENCING`
+/// clauses to capture transition tables. TopK and TRUNCATE need none.
 ///
 /// # Arguments
 ///
@@ -321,6 +324,13 @@ pub fn setup_ivm_triggers(
     st_relid: pg_sys::Oid,
     lock_mode: IvmLockMode,
 ) -> Result<(), PgTrickleError> {
+    if crate::cdc::is_timescaledb_hypertable_or_chunk(source_oid)? {
+        let source_name = crate::cdc::format_relation_name(source_oid);
+        return Err(crate::cdc::immediate_hypertable_rejection_error(
+            &source_name,
+        ));
+    }
+
     let oid_u32 = source_oid.to_u32();
     let st_oid_u32 = st_relid.to_u32();
     let names = IvmTriggerNames::new(pgt_id, oid_u32);
@@ -405,121 +415,73 @@ pub fn setup_ivm_triggers(
         ))
     })?;
 
-    // ── AFTER triggers (statement-level, with transition tables) ─────
+    // TopK recomputes the ranked query from the source. Requesting transition
+    // relations would make PostgreSQL spool every affected row for no reader.
+    // Read the current catalog definition here so CREATE, ALTER and repair
+    // all install the same trigger shape, including for retained sources.
+    let topk = crate::catalog::StreamTableMeta::get_by_id(pgt_id)?
+        .ok_or_else(|| PgTrickleError::NotFound(format!("Stream table {pgt_id} not found")))?
+        .topk_limit
+        .is_some();
+    for (event, trigger, function) in [
+        ("INSERT", &names.after_ins, &names.after_ins_fn),
+        ("UPDATE", &names.after_upd, &names.after_upd_fn),
+        ("DELETE", &names.after_del, &names.after_del_fn),
+    ] {
+        // false/false identifies a TopK-only trigger at execution time.
+        let has_new = !topk && event != "DELETE";
+        let has_old = !topk && event != "INSERT";
+        let mut referencing = String::new();
+        let mut copies = String::new();
+        let mut drops = String::new();
+        if has_new || has_old {
+            referencing.push_str("REFERENCING");
+        }
+        for (enabled, kind, alias) in [
+            (has_new, "NEW", "__pgt_newtable"),
+            (has_old, "OLD", "__pgt_oldtable"),
+        ] {
+            if enabled {
+                use std::fmt::Write;
+                let _ = write!(referencing, " {kind} TABLE AS {alias}");
+                let _ = write!(
+                    copies,
+                    "CREATE TEMP TABLE {alias}_{oid_u32} ON COMMIT DROP AS SELECT * FROM {alias}; "
+                );
+                let _ = write!(drops, "DROP TABLE IF EXISTS {alias}_{oid_u32}; ");
+            }
+        }
 
-    // AFTER INSERT: only NEW table
-    let create_after_ins_fn = format!(
-        "CREATE OR REPLACE FUNCTION {fn}()
-         RETURNS trigger LANGUAGE plpgsql
-         SECURITY DEFINER -- nosemgrep: sql.security-definer.present
-         SET search_path = pgtrickle_changes, pgtrickle, public, pg_catalog, pg_temp -- nosemgrep: security-definer-after-trigger-includes-public-for-user-delta-sql
-         AS $$
-         BEGIN
-             CREATE TEMP TABLE __pgt_newtable_{oid_u32} ON COMMIT DROP AS
-                 SELECT * FROM __pgt_newtable;
-             PERFORM pgtrickle.pgt_ivm_apply_delta({pgt_id}, {oid_u32}, true, false);
-             DROP TABLE IF EXISTS __pgt_newtable_{oid_u32};
-             RETURN NULL;
-         END;
-         $$",
-        fn = names.after_ins_fn,
-    );
-    Spi::run(&create_after_ins_fn).map_err(|e| {
-        PgTrickleError::SpiError(format!("Failed to create IVM AFTER INSERT function: {}", e))
-    })?;
-
-    let create_after_ins_trigger = format!(
-        "CREATE TRIGGER {trig}
-         AFTER INSERT ON {source_table}
-         REFERENCING NEW TABLE AS __pgt_newtable
-         FOR EACH STATEMENT
-         EXECUTE FUNCTION {fn}()",
-        trig = names.after_ins,
-        fn = names.after_ins_fn,
-    );
-    Spi::run(&create_after_ins_trigger).map_err(|e| {
-        PgTrickleError::SpiError(format!(
-            "Failed to create IVM AFTER INSERT trigger on {}: {}",
-            source_table, e
-        ))
-    })?;
-
-    // AFTER UPDATE: both OLD and NEW tables
-    let create_after_upd_fn = format!(
-        "CREATE OR REPLACE FUNCTION {fn}()
-         RETURNS trigger LANGUAGE plpgsql
-         SECURITY DEFINER -- nosemgrep: sql.security-definer.present
-         SET search_path = pgtrickle_changes, pgtrickle, public, pg_catalog, pg_temp -- nosemgrep: security-definer-after-trigger-includes-public-for-user-delta-sql
-         AS $$
-         BEGIN
-             CREATE TEMP TABLE __pgt_newtable_{oid_u32} ON COMMIT DROP AS
-                 SELECT * FROM __pgt_newtable;
-             CREATE TEMP TABLE __pgt_oldtable_{oid_u32} ON COMMIT DROP AS
-                 SELECT * FROM __pgt_oldtable;
-             PERFORM pgtrickle.pgt_ivm_apply_delta({pgt_id}, {oid_u32}, true, true);
-             DROP TABLE IF EXISTS __pgt_newtable_{oid_u32};
-             DROP TABLE IF EXISTS __pgt_oldtable_{oid_u32};
-             RETURN NULL;
-         END;
-         $$",
-        fn = names.after_upd_fn,
-    );
-    Spi::run(&create_after_upd_fn).map_err(|e| {
-        PgTrickleError::SpiError(format!("Failed to create IVM AFTER UPDATE function: {}", e))
-    })?;
-
-    let create_after_upd_trigger = format!(
-        "CREATE TRIGGER {trig}
-         AFTER UPDATE ON {source_table}
-         REFERENCING OLD TABLE AS __pgt_oldtable NEW TABLE AS __pgt_newtable
-         FOR EACH STATEMENT
-         EXECUTE FUNCTION {fn}()",
-        trig = names.after_upd,
-        fn = names.after_upd_fn,
-    );
-    Spi::run(&create_after_upd_trigger).map_err(|e| {
-        PgTrickleError::SpiError(format!(
-            "Failed to create IVM AFTER UPDATE trigger on {}: {}",
-            source_table, e
-        ))
-    })?;
-
-    // AFTER DELETE: only OLD table
-    let create_after_del_fn = format!(
-        "CREATE OR REPLACE FUNCTION {fn}()
-         RETURNS trigger LANGUAGE plpgsql
-         SECURITY DEFINER -- nosemgrep: sql.security-definer.present
-         SET search_path = pgtrickle_changes, pgtrickle, public, pg_catalog, pg_temp -- nosemgrep: security-definer-after-trigger-includes-public-for-user-delta-sql
-         AS $$
-         BEGIN
-             CREATE TEMP TABLE __pgt_oldtable_{oid_u32} ON COMMIT DROP AS
-                 SELECT * FROM __pgt_oldtable;
-             PERFORM pgtrickle.pgt_ivm_apply_delta({pgt_id}, {oid_u32}, false, true);
-             DROP TABLE IF EXISTS __pgt_oldtable_{oid_u32};
-             RETURN NULL;
-         END;
-         $$",
-        fn = names.after_del_fn,
-    );
-    Spi::run(&create_after_del_fn).map_err(|e| {
-        PgTrickleError::SpiError(format!("Failed to create IVM AFTER DELETE function: {}", e))
-    })?;
-
-    let create_after_del_trigger = format!(
-        "CREATE TRIGGER {trig}
-         AFTER DELETE ON {source_table}
-         REFERENCING OLD TABLE AS __pgt_oldtable
-         FOR EACH STATEMENT
-         EXECUTE FUNCTION {fn}()",
-        trig = names.after_del,
-        fn = names.after_del_fn,
-    );
-    Spi::run(&create_after_del_trigger).map_err(|e| {
-        PgTrickleError::SpiError(format!(
-            "Failed to create IVM AFTER DELETE trigger on {}: {}",
-            source_table, e
-        ))
-    })?;
+        let create_function = format!(
+            "CREATE OR REPLACE FUNCTION {function}()
+             RETURNS trigger LANGUAGE plpgsql
+             SECURITY DEFINER -- nosemgrep: sql.security-definer.present
+             SET search_path = pgtrickle_changes, pgtrickle, public, pg_catalog, pg_temp -- nosemgrep: security-definer-after-trigger-includes-public-for-user-delta-sql
+             AS $$
+             BEGIN
+                 {copies}
+                 PERFORM pgtrickle.pgt_ivm_apply_delta({pgt_id}, {oid_u32}, {has_new}, {has_old});
+                 {drops}
+                 RETURN NULL;
+             END;
+             $$"
+        );
+        Spi::run(&create_function).map_err(|e| {
+            PgTrickleError::SpiError(format!("Failed to create IVM AFTER {event} function: {e}"))
+        })?;
+        let create_trigger = format!(
+            "CREATE TRIGGER {trigger}
+             AFTER {event} ON {source_table}
+             {referencing}
+             FOR EACH STATEMENT
+             EXECUTE FUNCTION {function}()"
+        );
+        Spi::run(&create_trigger).map_err(|e| {
+            PgTrickleError::SpiError(format!(
+                "Failed to create IVM AFTER {event} trigger on {source_table}: {e}"
+            ))
+        })?;
+    }
 
     // AFTER TRUNCATE: no transition tables, full refresh
     let create_after_trunc_fn = format!(
@@ -778,6 +740,45 @@ fn apply_ivm_owner_delta(
     result
 }
 
+/// Resolve the table and key together for ordinary int4 primary keys. The
+/// triggering DML holds the source relation lock. Recheck the live catalogs
+/// each time, independently of the cached delta SQL.
+fn ivm_visibility_probe(source_oid: pg_sys::Oid) -> Result<(String, String), PgTrickleError> {
+    let indexed = Spi::get_one_with_args::<Vec<String>>(
+        "SELECT (SELECT ARRAY[pg_catalog.format('%I.%I', n.nspname, c.relname), a.attname::text] \
+         FROM pg_catalog.pg_class c \
+         JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
+         JOIN pg_catalog.pg_index i ON i.indrelid = c.oid \
+         JOIN pg_catalog.pg_attribute a ON a.attrelid = c.oid AND a.attnum = i.indkey[0] \
+         WHERE c.oid = $1 AND c.relkind = 'r' AND NOT c.relispartition \
+           AND NOT c.relhassubclass AND NOT c.relrowsecurity \
+           AND i.indisprimary AND i.indisvalid AND i.indisready AND i.indimmediate \
+           AND i.indnkeyatts = 1 AND a.atttypid = 'pg_catalog.int4'::regtype \
+           AND a.attnotnull AND NOT a.attisdropped \
+           AND NOT EXISTS (SELECT 1 FROM pgtrickle.pgt_stream_tables WHERE pgt_relid = $1))",
+        &[source_oid.into()],
+    )
+    .map_err(|e| PgTrickleError::SpiError(format!("Checking IVM visibility key: {e}")))?;
+
+    if let Some([table, key]) = indexed.as_deref() {
+        let column = quote_identifier(key);
+        let residual = ivm_visibility_identity(std::slice::from_ref(key));
+        return Ok((
+            table.clone(),
+            format!("s.{column} OPERATOR(pg_catalog.=) n.{column} AND {residual}"),
+        ));
+    }
+
+    let (table, columns) = crate::refresh::source_visibility_key(source_oid)?;
+    Ok((table, ivm_visibility_identity(&columns)))
+}
+
+fn ivm_visibility_identity(columns: &[String]) -> String {
+    let source = crate::refresh::codegen::build_content_hash_expr("s.", columns);
+    let transition = crate::refresh::codegen::build_content_hash_expr("n.", columns);
+    format!("{source} = {transition}")
+}
+
 fn prepare_ivm_owner_transition_tables(
     st: &crate::catalog::StreamTableMeta,
     source_oid: u32,
@@ -801,17 +802,14 @@ fn prepare_ivm_owner_transition_tables(
     }
 
     if has_new {
-        let (source_table, hash_columns) =
-            crate::refresh::source_visibility_key(pg_sys::Oid::from(source_oid))?;
-        let source_hash = crate::refresh::codegen::build_content_hash_expr("s.", &hash_columns);
-        let transition_hash = crate::refresh::codegen::build_content_hash_expr("n.", &hash_columns);
+        let (source_table, predicate) = ivm_visibility_probe(pg_sys::Oid::from(source_oid))?;
         let new_table = format!(
             "pg_temp.{}",
             quote_identifier(&format!("__pgt_newtable_{source_oid}"))
         );
         let filter_sql = format!(
             "DELETE FROM {new_table} n WHERE NOT EXISTS (\
-               SELECT 1 FROM {source_table} s WHERE {source_hash} = {transition_hash}\
+               SELECT 1 FROM {source_table} s WHERE {predicate}\
              )"
         );
         crate::refresh::with_stream_owner(st, || {
@@ -834,7 +832,7 @@ fn drop_ivm_transition_copies(source_oid: u32, has_new: bool, has_old: bool) {
 
 /// SQL-callable function: apply IVM delta for a stream table.
 ///
-/// Called from the PL/pgSQL AFTER trigger body after the transition tables
+/// TopK triggers pass two false flags. Other DML triggers call after transition tables
 /// have been copied to temp tables (`__pgt_newtable_<oid>` /
 /// `__pgt_oldtable_<oid>`).
 ///
@@ -891,10 +889,17 @@ fn pgt_ivm_apply_delta(
     ) {
         return Ok(());
     }
+    ensure_active_immediate_not_hypertable(&st, Some(pg_sys::Oid::from(source_oid_u32)))?;
 
     // ── Task 5.2: TopK micro-refresh in IMMEDIATE mode ──────────────
     // Instead of delta computation, recompute the top-K rows and diff
     // against the current stream table contents.
+    if !has_new && !has_old && (!st.refresh_mode.is_immediate() || st.topk_limit.is_none()) {
+        return Err(PgTrickleError::InvalidArgument(format!(
+            "Stale TopK trigger for {}.{} requires rebuilding IMMEDIATE triggers",
+            st.pgt_schema, st.pgt_name
+        )));
+    }
     if st.topk_limit.is_some() {
         return apply_topk_micro_refresh(&st);
     }
@@ -953,6 +958,28 @@ fn pgt_ivm_apply_delta(
     Ok(())
 }
 
+fn ensure_active_immediate_not_hypertable(
+    st: &crate::catalog::StreamTableMeta,
+    source_oid: Option<pg_sys::Oid>,
+) -> Result<(), PgTrickleError> {
+    let ht_source = if let Some(oid) = source_oid
+        && crate::cdc::is_timescaledb_hypertable_or_chunk(oid)?
+    {
+        Some(crate::cdc::format_relation_name(oid))
+    } else {
+        crate::cdc::first_timescaledb_hypertable_for_st(st.pgt_id)?
+    };
+    if let Some(source_name) = ht_source {
+        return Err(PgTrickleError::InvalidArgument(format!(
+            "IMMEDIATE-mode stream table {}.{} cannot apply this change: source \"{}\" \
+             is now a TimescaleDB hypertable. Switch refresh_mode to 'DIFFERENTIAL', \
+             'FULL', or 'AUTO' using pgtrickle.alter_stream_table('{}.{}', refresh_mode => 'DIFFERENTIAL')",
+            st.pgt_schema, st.pgt_name, source_name, st.pgt_schema, st.pgt_name,
+        )));
+    }
+    Ok(())
+}
+
 /// Compatibility entry point for trigger functions created with ENR mode.
 ///
 /// PostgreSQL does not expose a PL/pgSQL trigger's transition relations to
@@ -989,6 +1016,7 @@ fn pgt_ivm_apply_delta_enr(
     ) {
         return Ok(());
     }
+    ensure_active_immediate_not_hypertable(&st, Some(pg_sys::Oid::from(source_oid_u32)))?;
     let _ = (has_new, has_old);
     let deps = crate::catalog::StDependency::get_for_st(pgt_id)?;
     let source_oids = deps
@@ -1019,6 +1047,7 @@ fn apply_topk_micro_refresh(st: &crate::catalog::StreamTableMeta) -> Result<(), 
     );
 
     let columns = crate::refresh::with_stream_owner(st, || {
+        crate::api::helpers::validate_stored_aggregate_admission(st)?;
         crate::dvm::get_defining_query_columns(&st.defining_query)
     })?;
     let capture_columns = if crate::refresh::has_downstream_st_consumers_checked(st.pgt_id)? {
@@ -1066,6 +1095,18 @@ fn apply_topk_micro_refresh(st: &crate::catalog::StreamTableMeta) -> Result<(), 
                 PgTrickleError::SpiError(format!("TopK micro-refresh materialize failed: {e}"))
             })?;
 
+        if st.has_keyless_source {
+            let merge = crate::refresh::merge::insert::topk_merge_sql(
+                &st_qualified,
+                &format!("SELECT * FROM {new_topk}"),
+                &columns,
+                true,
+            );
+            return Spi::run(&merge).map_err(|e| {
+                PgTrickleError::SpiError(format!("TopK micro-refresh MERGE failed: {e}"))
+            });
+        }
+
         // DELETE rows that left the top-K.
         let delete_sql = format!(
             "DELETE FROM {st_qualified} AS t \
@@ -1091,65 +1132,23 @@ fn apply_topk_micro_refresh(st: &crate::catalog::StreamTableMeta) -> Result<(), 
             .collect::<Vec<_>>()
             .join(", ");
         // INSERT new rows that entered the top-K (or update changed rows).
-        if st.has_keyless_source {
-            let update_set = columns
-                .iter()
-                .map(|c| {
-                    let q = format!("\"{}\"", c.replace('"', "\"\""));
-                    format!("{q} = n.{q}")
-                })
-                .collect::<Vec<_>>()
-                .join(", ");
-            let distinct = columns
-                .iter()
-                .map(|c| {
-                    let q = format!("\"{}\"", c.replace('"', "\"\""));
-                    format!("t.{q} IS DISTINCT FROM n.{q}")
-                })
-                .collect::<Vec<_>>()
-                .join(" OR ");
-            let row_id_match =
-                crate::refresh::codegen::build_row_id_match("t.__pgt_row_id", "n.__pgt_row_id");
-            let update_sql = format!(
-                "UPDATE {st_qualified} AS t SET {update_set} \
-                 FROM {new_topk} AS n \
-                 WHERE {row_id_match} AND ({distinct})"
-            );
-            Spi::run(&update_sql).map_err(|e| {
-                PgTrickleError::SpiError(format!("TopK micro-refresh UPDATE failed: {e}"))
-            })?;
-
-            let insert_sql = format!(
-                "INSERT INTO {st_qualified} (__pgt_row_id, {col_list}) \
-                 SELECT n.__pgt_row_id, {n_col_list} \
-                 FROM {new_topk} AS n \
-                 WHERE NOT EXISTS (\
-                     SELECT 1 FROM {st_qualified} AS t \
-                     WHERE {row_id_match} \
-                 )"
-            );
-            Spi::run(&insert_sql).map_err(|e| {
-                PgTrickleError::SpiError(format!("TopK micro-refresh INSERT failed: {e}"))
-            })?;
-        } else {
-            let update_set = columns
-                .iter()
-                .map(|c| {
-                    let q = format!("\"{}\"", c.replace('"', "\"\""));
-                    format!("{q} = EXCLUDED.{q}")
-                })
-                .collect::<Vec<_>>()
-                .join(", ");
-            let insert_sql = format!(
-                "INSERT INTO {st_qualified} (__pgt_row_id, {col_list}) \
-                 SELECT n.__pgt_row_id, {n_col_list} \
-                 FROM {new_topk} n \
-                 ON CONFLICT (__pgt_row_id) DO UPDATE SET {update_set}"
-            );
-            Spi::run(&insert_sql).map_err(|e| {
-                PgTrickleError::SpiError(format!("TopK micro-refresh INSERT failed: {e}"))
-            })?;
-        }
+        let update_set = columns
+            .iter()
+            .map(|c| {
+                let q = format!("\"{}\"", c.replace('"', "\"\""));
+                format!("{q} = EXCLUDED.{q}")
+            })
+            .collect::<Vec<_>>()
+            .join(", ");
+        let insert_sql = format!(
+            "INSERT INTO {st_qualified} (__pgt_row_id, {col_list}) \
+             SELECT n.__pgt_row_id, {n_col_list} \
+             FROM {new_topk} n \
+             ON CONFLICT (__pgt_row_id) DO UPDATE SET {update_set}"
+        );
+        Spi::run(&insert_sql).map_err(|e| {
+            PgTrickleError::SpiError(format!("TopK micro-refresh INSERT failed: {e}"))
+        })?;
 
         Ok(())
     });
@@ -1192,7 +1191,10 @@ fn get_or_compute_ivm_delta(
     use crate::version::Frontier;
 
     let defining_query = &st.defining_query;
-    let query_hash = hash_str(defining_query);
+    let query_hash = hash_str(&format!(
+        "storage-type-align-v1:ivm-endpoints-v1:sp={}:{defining_query}",
+        st.defining_search_path
+    ));
 
     let cache_key = IvmCacheKey {
         pgt_id,
@@ -1202,14 +1204,18 @@ fn get_or_compute_ivm_delta(
     };
 
     // Cross-session invalidation: flush if the shared generation counter
-    // has advanced past our local snapshot.
-    let shared_gen = crate::shmem::current_cache_generation();
-    LOCAL_IVM_CACHE_GEN.with(|local| {
-        if local.get() < shared_gen {
-            IVM_DELTA_CACHE.with(|cache| cache.borrow_mut().clear());
-            local.set(shared_gen);
-        }
-    });
+    // has advanced past our local snapshot, or when shared memory is unavailable.
+    if !crate::shmem::is_shmem_available() {
+        IVM_DELTA_CACHE.with(|cache| cache.borrow_mut().clear());
+    } else {
+        let shared_gen = crate::shmem::current_cache_generation();
+        LOCAL_IVM_CACHE_GEN.with(|local| {
+            if local.get() < shared_gen {
+                IVM_DELTA_CACHE.with(|cache| cache.borrow_mut().clear());
+                local.set(shared_gen);
+            }
+        });
+    }
 
     // Check the thread-local cache.
     let cached = IVM_DELTA_CACHE.with(|cache| {
@@ -1220,20 +1226,45 @@ fn get_or_compute_ivm_delta(
     });
 
     if let Some(entry) = cached {
-        return Ok((entry.delta_sql, entry.user_columns, entry.is_deduplicated));
+        let operator_visibility_unchanged = match &entry.builtin_equality_types {
+            Some(cached_types) => {
+                let mut current_types: Vec<u32> = crate::refresh::with_stream_owner(
+                    st,
+                    crate::dvm::resolve_builtin_equality_types,
+                )?
+                .into_iter()
+                .collect();
+                current_types.sort_unstable();
+                &current_types == cached_types
+            }
+            None => true,
+        };
+        if operator_visibility_unchanged {
+            return Ok((entry.delta_sql, entry.user_columns, entry.is_deduplicated));
+        }
     }
 
     // Cache miss — parse, differentiate, and cache.
-    let result = crate::refresh::with_stream_owner(st, || {
-        let mut result = parse_defining_query_full(defining_query)?;
-        crate::dvm::parser::enrich_vector_aggregates(defining_query, &mut result, false)?;
-        Ok(result)
-    })
-    .map_err(|e| {
-        PgTrickleError::InternalError(format!("Failed to parse defining query for IVM: {e}"))
-    })?;
-    let op_tree = result.tree;
-    let cte_registry = result.cte_registry;
+    let (result, defining_col_types, full_identity_expr) =
+        crate::refresh::with_stream_owner(st, || {
+            crate::api::helpers::validate_stored_aggregate_admission(st)?;
+            let mut result = parse_defining_query_full(defining_query)?;
+            crate::dvm::parser::enrich_vector_aggregates(defining_query, &mut result, false)?;
+            let defining_col_types =
+                crate::dvm::parser::analyzed_output_column_types(defining_query);
+            let full_identity_expr =
+                crate::dvm::row_id_expr_for_tree(defining_query, Some(&result.tree));
+            Ok((result, defining_col_types, full_identity_expr))
+        })
+        .map_err(|e| {
+            PgTrickleError::InternalError(format!("Failed to parse defining query for IVM: {e}"))
+        })?;
+
+    // Collect source OIDs across both main tree and CTE bodies before moving cte_registry.
+    let mut source_oids: Vec<u32> = result.tree.source_oids();
+    source_oids.extend(result.cte_registry.source_oids());
+    source_oids.sort_unstable();
+    source_oids.dedup();
 
     // Build transition table names for the copied trigger transition rows.
     let mut tables = HashMap::new();
@@ -1255,21 +1286,42 @@ fn get_or_compute_ivm_delta(
 
     // Create a DiffContext with transition table source.
     let dummy_frontier = Frontier::default();
-    let st_user_cols = op_tree.output_columns();
-    let has_pgt_count = op_tree.needs_pgt_count();
-    let full_identity_expr = crate::dvm::row_id_expr_for_tree(defining_query, Some(&op_tree));
+    let st_user_cols = result.tree.output_columns();
+    let has_pgt_count = result.tree.needs_pgt_count();
     let mut ctx = DiffContext::new(dummy_frontier.clone(), dummy_frontier)
         .with_delta_source(DeltaSource::TransitionTable { tables })
         .with_pgt_name(&st.pgt_schema, &st.pgt_name)
-        .with_cte_registry(cte_registry)
+        .with_cte_registry(result.cte_registry.clone())
         .with_defining_query(defining_query);
     ctx.st_user_columns = Some(st_user_cols);
     ctx.st_full_row_identity_expr = Some(full_identity_expr);
     ctx.st_has_pgt_count = has_pgt_count;
 
-    // Differentiate the operator tree to get delta SQL.
-    let (delta_sql, user_columns, is_deduplicated, _has_key_changed) =
-        ctx.differentiate_with_columns(&op_tree)?;
+    let used_builtin_equality = crate::dvm::initialize_join_safety_metadata(
+        &mut ctx,
+        &result,
+        &source_oids,
+        Some(st),
+        None,
+    )?;
+    let cached_builtin_equality_types =
+        used_builtin_equality.then(|| ctx.builtin_equality_types_sorted());
+
+    // Differentiate the operator tree and align output columns/types to storage.
+    let mut diff_result = ctx.diff_node(&result.tree)?;
+    if let Some(actual_st_cols) =
+        crate::dvm::resolve_actual_st_output_columns(&st.pgt_schema, &st.pgt_name, Some(st))
+    {
+        diff_result = crate::dvm::align_diff_result_with_columns(
+            &mut ctx,
+            diff_result,
+            &actual_st_cols,
+            &defining_col_types,
+        );
+    }
+    let delta_sql = ctx.build_with_query(&diff_result.cte_name);
+    let user_columns = diff_result.columns;
+    let is_deduplicated = diff_result.is_deduplicated;
 
     // Store in cache.
     // STAB-2 (v0.30.0): Clock-style eviction respecting `template_cache_max_entries`.
@@ -1298,6 +1350,7 @@ fn get_or_compute_ivm_delta(
                 delta_sql: delta_sql.clone(),
                 user_columns: user_columns.clone(),
                 is_deduplicated,
+                builtin_equality_types: cached_builtin_equality_types,
                 last_used: clock,
             },
         );
@@ -1324,6 +1377,7 @@ fn pgt_ivm_handle_truncate(pgt_id: i64) -> Result<(), PgTrickleError> {
     ) {
         return Ok(());
     }
+    ensure_active_immediate_not_hypertable(&st, None)?;
 
     // EC-25/EC-26: Set the internal_refresh flag so DML guard triggers
     // allow the IVM executor to modify the storage table.
@@ -1394,9 +1448,25 @@ fn pgt_ivm_handle_truncate(pgt_id: i64) -> Result<(), PgTrickleError> {
         effective_query = crate::api::inject_nonnull_aux(&effective_query, &nonnull_aux);
     }
 
-    let row_id_expr = crate::refresh::with_stream_owner(&st, || {
-        Ok(crate::dvm::row_id_expr_for_query(&st.defining_query))
-    })?;
+    let use_union_all_refresh = !crate::dvm::query_needs_pgt_count(&st.defining_query)
+        && avg_aux.is_empty()
+        && sum2_aux.is_empty()
+        && covar_aux.is_empty()
+        && nonnull_aux.is_empty();
+    let union_all_insert_body = if use_union_all_refresh {
+        crate::refresh::with_stream_owner(&st, || {
+            Ok(crate::dvm::try_union_all_refresh_sql(&st.defining_query))
+        })?
+    } else {
+        None
+    };
+    let row_id_expr = if union_all_insert_body.is_none() {
+        Some(crate::refresh::with_stream_owner(&st, || {
+            Ok(crate::dvm::row_id_expr_for_query(&st.defining_query))
+        })?)
+    } else {
+        None
+    };
 
     crate::refresh::with_stream_owner(&st, || {
         // Truncate the stream table.
@@ -1433,10 +1503,15 @@ fn pgt_ivm_handle_truncate(pgt_id: i64) -> Result<(), PgTrickleError> {
                     .collect::<Vec<_>>()
                     .join(", ");
 
-                let repopulate_sql = format!(
-                    "INSERT INTO {st_qualified} (__pgt_row_id, {col_list})
-                 SELECT {row_id_expr}, {col_list} FROM ({effective_query}) sub"
-                );
+                let repopulate_sql = if let Some(ref ua_sql) = union_all_insert_body {
+                    format!("INSERT INTO {st_qualified} (__pgt_row_id, {col_list}) {ua_sql}")
+                } else {
+                    let row_id = row_id_expr.as_deref().unwrap_or_default();
+                    format!(
+                        "INSERT INTO {st_qualified} (__pgt_row_id, {col_list})
+                 SELECT {row_id}, {col_list} FROM ({effective_query}) sub"
+                    )
+                };
                 Spi::run(&repopulate_sql).map_err(|e| {
                     PgTrickleError::SpiError(format!("IVM repopulate after TRUNCATE failed: {e}"))
                 })?;

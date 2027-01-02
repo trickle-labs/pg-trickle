@@ -12,7 +12,7 @@ use crate::refresh::shadow_eligibility::{
 use crate::refresh::shadow_lifecycle::{
     FrozenSourceEntry, ShadowBuildState, ShadowTriggerKind, acquire_retention_locks_ordered,
     acquire_shadow_build_owner_lock, release_shadow_build_owner_lock, shadow_build_owner_lock_key,
-    transition_shadow_build_state, verify_and_drop_private_relation,
+    transition_shadow_build_state,
 };
 use crate::shmem::{self, ShadowHandoffState};
 use crate::version::{Frontier, lsn_to_u64};
@@ -93,6 +93,25 @@ pub(crate) fn with_transaction_snapshot<T>(body: impl FnOnce() -> T) -> T {
     result
 }
 
+/// pgrx commits any normal return, including Err. Keep PostgreSQL
+/// exceptions on the worker's existing unwind path and preserve Rust errors.
+pub(crate) fn shadow_transaction<T>(
+    body: impl FnOnce() -> Result<T, PgTrickleError>
+    + std::panic::UnwindSafe
+    + std::panic::RefUnwindSafe,
+) -> Result<T, PgTrickleError> {
+    // SAFETY: Called at a transaction boundary by a connected shadow worker.
+    unsafe { pg_sys::SetCurrentStatementStartTimestamp() };
+    start_transaction_without_snapshot();
+    let result = with_transaction_snapshot(|| pgrx::PgTryBuilder::new(body).execute());
+    if result.is_ok() {
+        commit_transaction_without_snapshot();
+    } else {
+        abort_current_transaction_cleanly();
+    }
+    result
+}
+
 /// Import an exported snapshot string before the first SPI command in a transaction.
 pub(crate) fn import_snapshot_without_query(snapshot: &str) -> Result<(), PgTrickleError> {
     let c_snap = CString::new(snapshot).map_err(|_| {
@@ -112,7 +131,7 @@ pub(crate) fn commit_transaction_without_snapshot() {
 
 /// Cleanly abort the current PostgreSQL transaction after a caught error/panic.
 pub(crate) fn abort_current_transaction_cleanly() {
-    // SAFETY: Returns PostgreSQL from `TBLOCK_ABORT`/`TBLOCK_STARTED` to idle.
+    // SAFETY: Only used for standalone worker commands (TBLOCK_STARTED).
     unsafe { pg_sys::AbortCurrentTransaction() };
 }
 
@@ -154,7 +173,7 @@ pub(crate) fn build_uniform_frontier(
 ) -> Frontier {
     let mut f = Frontier::new();
     for entry in frozen_sources {
-        f.set_source(entry.source_oid, lsn.to_string(), data_ts.to_string());
+        f.set_base_source(entry.source_oid, lsn.to_string(), data_ts.to_string());
     }
     f.set_data_timestamp(data_ts.to_string());
     f
@@ -172,7 +191,7 @@ pub(crate) fn frontier_is_ge(
         return Ok(true);
     };
     for entry in frozen {
-        let prev = live.get_lsn(entry.source_oid);
+        let prev = live.get_base_lsn(entry.source_oid);
         let prev_u64 = lsn_to_u64(&prev).map_err(|e| {
             PgTrickleError::InternalError(format!("invalid live frontier LSN {prev:?}: {e}"))
         })?;
@@ -243,8 +262,15 @@ pub(crate) fn prepare_shadow_build(
     is_in_tx_block: bool,
     reserved_build_id: Option<i64>,
 ) -> Result<Result<ShadowBuildContext, ShadowEligibility>, PgTrickleError> {
+    if crate::config::shadow_full_execution_contained() {
+        return Err(PgTrickleError::ShadowBuildAborted {
+            code: "SHADOW_FULL_CONTAINED".to_string(),
+            detail: "shadow FULL execution is disabled in v0.109.0 release packages (#1519)"
+                .to_string(),
+        });
+    }
     let started_at = Instant::now();
-    let result = BackgroundWorker::transaction(AssertUnwindSafe(
+    shadow_transaction(AssertUnwindSafe(
         || -> Result<Result<ShadowBuildContext, ShadowEligibility>, PgTrickleError> {
             // Serialize Phase 0 admission so concurrent requests cannot all
             // pass the per-database active-build limit before inserting rows.
@@ -341,35 +367,36 @@ pub(crate) fn prepare_shadow_build(
             })?;
 
             let owner_lock_key = shadow_build_owner_lock_key(build_id);
+            let shadow_relid = crate::api::setup_shadow_storage_relation(&st, &shadow_table_name)?;
+
+            let registered = Spi::get_one_with_args::<bool>(
+                "WITH inventory AS (
+                    UPDATE pgtrickle.pgt_shadow_builds
+                       SET owner_lock_key = $1, shadow_relid = $2, updated_at = now()
+                     WHERE build_id = $3 AND state = 'PREPARING'
+                     RETURNING pgt_id, shadow_table_name
+                 ), flagged AS (
+                    UPDATE pgtrickle.pgt_stream_tables st
+                       SET in_shadow_build = TRUE, shadow_table_name = i.shadow_table_name, updated_at = now()
+                      FROM inventory i WHERE st.pgt_id = i.pgt_id AND st.pgt_id = $4
+                    RETURNING 1
+                 ) SELECT EXISTS (SELECT FROM flagged)",
+                &[owner_lock_key.into(), shadow_relid.into(), build_id.into(), pgt_id.into()],
+            ).map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
+            if registered != Some(true) {
+                return Err(PgTrickleError::InternalError(format!(
+                    "failed to register shadow inventory for build_id={build_id}"
+                )));
+            }
+
+            crate::refresh::shadow_test_barrier(st.pgt_id, &st.pgt_name, "shadow_preparing");
+
+            // Session locks survive abort. Acquire only after all fallible setup.
             if !acquire_shadow_build_owner_lock(owner_lock_key)? {
                 return Err(PgTrickleError::InternalError(format!(
                     "failed to acquire worker-lifetime owner lock for build_id={build_id}"
                 )));
             }
-
-            let shadow_relid = crate::api::setup_shadow_storage_relation(&st, &shadow_table_name)?;
-
-            Spi::run_with_args(
-                "UPDATE pgtrickle.pgt_shadow_builds
-                    SET owner_lock_key = $1,
-                        shadow_relid = $2,
-                        updated_at = now()
-                  WHERE build_id = $3",
-                &[owner_lock_key.into(), shadow_relid.into(), build_id.into()],
-            )
-            .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
-
-            Spi::run_with_args(
-                "UPDATE pgtrickle.pgt_stream_tables
-                    SET in_shadow_build = TRUE,
-                        shadow_table_name = $1,
-                        updated_at = now()
-                  WHERE pgt_id = $2",
-                &[shadow_table_name.as_str().into(), pgt_id.into()],
-            )
-            .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
-
-            crate::refresh::shadow_test_barrier(st.pgt_id, &st.pgt_name, "shadow_preparing");
 
             Ok(Ok(ShadowBuildContext {
                 build_id,
@@ -401,13 +428,7 @@ pub(crate) fn prepare_shadow_build(
                 last_catchup_rows: 0,
             }))
         },
-    ));
-
-    // If Txn 0 rolled back after acquiring the session advisory lock, release it.
-    if let Err(ref _e) = result {
-        // Nothing committed, so build_id doesn't exist; release any session lock on safety
-    }
-    result
+    ))
 }
 
 /// Phase 1 (`SNAPSHOT_FENCING`) + Phase 2a (`BUILDING`) executed by the Builder BGW.
@@ -415,8 +436,15 @@ pub(crate) fn execute_snapshot_fencing_and_bulk_build(
     ctx: &mut ShadowBuildContext,
     st: &StreamTableMeta,
 ) -> Result<(), PgTrickleError> {
+    if crate::config::shadow_full_execution_contained() {
+        return Err(PgTrickleError::ShadowBuildAborted {
+            code: "SHADOW_FULL_CONTAINED".to_string(),
+            detail: "shadow FULL execution is disabled in v0.109.0 release packages (#1519)"
+                .to_string(),
+        });
+    }
     // Txn 0b: Transition PREPARING -> SNAPSHOT_FENCING and look up db_name.
-    let (db_name, database_oid) = BackgroundWorker::transaction(AssertUnwindSafe(
+    let (db_name, database_oid) = shadow_transaction(AssertUnwindSafe(
         || -> Result<(String, u32), PgTrickleError> {
             let transitioned = transition_shadow_build_state(
                 ctx.build_id,
@@ -531,32 +559,33 @@ fn execute_fencing_and_bulk_inner(
 
     // Acquire AccessShareLock NOWAIT on every frozen source relation BEFORE Imported.
     let source_oids = ctx.frozen_source_oids_u32();
-    let lock_res = std::panic::catch_unwind(AssertUnwindSafe(|| -> Result<(), PgTrickleError> {
-        with_transaction_snapshot(|| {
-            for oid_u32 in source_oids {
-                let relname = Spi::get_one_with_args::<String>(
-                    "SELECT (
+    let lock_res =
+        crate::scheduler::catch_worker_error(AssertUnwindSafe(|| -> Result<(), PgTrickleError> {
+            with_transaction_snapshot(|| {
+                for oid_u32 in source_oids {
+                    let relname = Spi::get_one_with_args::<String>(
+                        "SELECT (
                          SELECT pg_catalog.format('%I.%I', n.nspname, c.relname)
                            FROM pg_catalog.pg_class c
                            JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
                           WHERE c.oid = $1
                      )",
-                    &[pg_sys::Oid::from(oid_u32).into()],
-                )
-                .map_err(|e| PgTrickleError::SpiError(e.to_string()))?
-                .ok_or_else(|| PgTrickleError::ShadowBuildAborted {
-                    code: "SHADOW_SOURCE_MISSING".to_string(),
-                    detail: format!(
-                        "frozen source OID {oid_u32} disappeared during snapshot handoff"
-                    ),
-                })?;
-                // nosemgrep: rust.spi.run.dynamic-format — relname is formatted via PostgreSQL format('%I.%I').
-                Spi::run(&format!("LOCK TABLE {relname} IN ACCESS SHARE MODE NOWAIT"))
-                    .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
-            }
-            Ok(())
-        })
-    }));
+                        &[pg_sys::Oid::from(oid_u32).into()],
+                    )
+                    .map_err(|e| PgTrickleError::SpiError(e.to_string()))?
+                    .ok_or_else(|| PgTrickleError::ShadowBuildAborted {
+                        code: "SHADOW_SOURCE_MISSING".to_string(),
+                        detail: format!(
+                            "frozen source OID {oid_u32} disappeared during snapshot handoff"
+                        ),
+                    })?;
+                    // nosemgrep: rust.spi.run.dynamic-format — relname is formatted via PostgreSQL format('%I.%I').
+                    Spi::run(&format!("LOCK TABLE {relname} IN ACCESS SHARE MODE NOWAIT"))
+                        .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
+                }
+                Ok(())
+            })
+        }));
     match lock_res {
         Ok(Ok(())) => {}
         Ok(Err(e)) => {
@@ -613,9 +642,11 @@ fn execute_fencing_and_bulk_inner(
 
     // Phase 2a (`BUILDING`): execute bulk INSERT under Snap_0 in REPEATABLE READ.
     let bulk_start = Instant::now();
-    let bulk_res = std::panic::catch_unwind(AssertUnwindSafe(|| -> Result<i64, PgTrickleError> {
-        with_transaction_snapshot(|| execute_bulk_insert_under_snap0(ctx, st))
-    }));
+    let bulk_res = crate::scheduler::catch_worker_error(AssertUnwindSafe(
+        || -> Result<i64, PgTrickleError> {
+            with_transaction_snapshot(|| execute_bulk_insert_under_snap0(ctx, st))
+        },
+    ));
     match bulk_res {
         Ok(Ok(rows)) => {
             ctx.rows_inserted_initial = rows;
@@ -780,7 +811,7 @@ pub(crate) fn execute_shadow_indexing(
     st: &StreamTableMeta,
 ) -> Result<(), PgTrickleError> {
     let idx_start = Instant::now();
-    BackgroundWorker::transaction(AssertUnwindSafe(|| -> Result<(), PgTrickleError> {
+    shadow_transaction(AssertUnwindSafe(|| -> Result<(), PgTrickleError> {
         let transitioned = transition_shadow_build_state(
             ctx.build_id,
             ctx.generation,
@@ -932,6 +963,8 @@ pub(crate) fn abort_shadow_build_cleanly(
     mark_failed: bool,
 ) -> String {
     let mut effective_code = error_code.to_string();
+    // Unlike publication, cleanup may commit ABORTING and its original reason
+    // on a returned error. The reaper owns any remaining private inventory.
     let _ = BackgroundWorker::transaction(AssertUnwindSafe(|| -> Result<(), PgTrickleError> {
         let existing: Option<(String, Option<String>)> = Spi::connect(|client| {
             let mut rows = client.select(
@@ -1027,12 +1060,30 @@ pub(crate) fn abort_shadow_build_cleanly(
             }
         }
 
-        let _ = verify_and_drop_private_relation(
+        if let Err(e) = super::shadow_lifecycle::retire_aborted_diff(ctx.build_id, ctx.generation) {
+            pgrx::warning!("pg_trickle: deferring cleanup after rollback: {}", e);
+            return Err(e);
+        }
+        let shadow_tag = format!(
+            "pg_trickle:shadow:{}:{}:{}",
+            ctx.build_id,
+            ctx.generation,
+            ctx.shadow_relid.to_u32()
+        );
+        if let Err(e) = super::shadow_lifecycle::verify_and_drop_private_relation_tagged(
             &ctx.pgt_schema,
             &ctx.shadow_table_name,
             ctx.shadow_relid,
             false,
-        );
+            Some(&shadow_tag),
+        ) {
+            pgrx::warning!(
+                "pg_trickle: deferring shadow relation cleanup for build {}: {}",
+                ctx.build_id,
+                e
+            );
+            return Err(e);
+        }
 
         let _ = Spi::run_with_args(
             "UPDATE pgtrickle.pgt_stream_tables
@@ -1102,6 +1153,12 @@ type HelperBuildSetup = (
 pub extern "C-unwind" fn pg_trickle_shadow_helper_main(_arg: pg_sys::Datum) {
     crate::scheduler::dispatch::install_postgres_sigterm_handler();
     BackgroundWorker::attach_signal_handlers(pgrx::bgworkers::SignalWakeFlags::SIGHUP);
+    if crate::config::shadow_full_execution_contained() {
+        pgrx::warning!(
+            "pg_trickle shadow helper: Shadow FULL execution is contained in v0.109.0 (#1519); exiting"
+        );
+        return;
+    }
 
     let extra = BackgroundWorker::get_extra();
     let Some((db_name, build_id, generation)) = parse_helper_extra(extra) else {
@@ -1118,7 +1175,7 @@ pub extern "C-unwind" fn pg_trickle_shadow_helper_main(_arg: pg_sys::Datum) {
         return;
     }
 
-    let setup_res = BackgroundWorker::transaction(AssertUnwindSafe(
+    let setup_res = shadow_transaction(AssertUnwindSafe(
         || -> Result<Option<HelperBuildSetup>, PgTrickleError> {
             let _ = Spi::run("SET application_name = 'pg_trickle_shadow_helper'");
             let _ = Spi::run_with_args(
@@ -1216,7 +1273,7 @@ pub extern "C-unwind" fn pg_trickle_shadow_helper_main(_arg: pg_sys::Datum) {
         }
 
         start_transaction_without_snapshot();
-        let attempt = std::panic::catch_unwind(AssertUnwindSafe(
+        let attempt = crate::scheduler::catch_worker_error(AssertUnwindSafe(
             || -> Result<(String, String), PgTrickleError> {
                 with_transaction_snapshot(|| {
                     // Verify READ COMMITTED isolation (PO-1).
@@ -1360,8 +1417,8 @@ pub extern "C-unwind" fn pg_trickle_shadow_helper_main(_arg: pg_sys::Datum) {
             }
         };
 
-        let pin_res =
-            std::panic::catch_unwind(AssertUnwindSafe(|| -> Result<bool, PgTrickleError> {
+        let pin_res = crate::scheduler::catch_worker_error(AssertUnwindSafe(
+            || -> Result<bool, PgTrickleError> {
                 with_transaction_snapshot(|| {
                     let updated = Spi::connect_mut(|client| {
                         let res = client.update(
@@ -1392,7 +1449,8 @@ pub extern "C-unwind" fn pg_trickle_shadow_helper_main(_arg: pg_sys::Datum) {
                     }
                     Ok(updated == 1)
                 })
-            }));
+            },
+        ));
 
         match pin_res {
             Ok(Ok(true)) => {
@@ -1474,7 +1532,7 @@ mod tests {
             relkind: "r".to_string(),
         }];
         let mut live = Frontier::new();
-        live.set_source(10, "0/200".to_string(), "1Z".to_string());
+        live.set_base_source(10, "0/200".to_string(), "1Z".to_string());
 
         assert!(frontier_is_ge("0/200", Some(&live), &frozen).unwrap());
         assert!(frontier_is_ge("0/300", Some(&live), &frozen).unwrap());

@@ -11,6 +11,136 @@ mod e2e;
 
 use e2e::E2eDb;
 
+#[tokio::test]
+async fn test_aggregate_legacy_count_identity_rebuilds_before_replay() {
+    let mut db = E2eDb::new().await.with_extension().await;
+    e2e::disable_scheduler(&db).await;
+    db.alter_db_set_and_reconnect("pg_trickle.refresh_strategy", "'differential'")
+        .await;
+    db.execute("CREATE TABLE facts (id int PRIMARY KEY, k int)")
+        .await;
+    db.execute("INSERT INTO facts VALUES (1,7)").await;
+    let query = "SELECT s.ak,s.k FROM (SELECT count(*) AS k, k AS ak FROM facts GROUP BY k) s";
+    db.create_st("totals", query, "24h", "DIFFERENTIAL").await;
+    // Old builds populated the correct visible row but encoded the count as its ID.
+    sqlx::raw_sql(
+        "BEGIN;
+        SET LOCAL pg_trickle.internal_refresh = 'true';
+        UPDATE totals SET __pgt_row_id=pgtrickle.encode_row_id_v3('GROUP_KEY',ROW(k));
+        COMMIT",
+    )
+    .execute(&db.pool)
+    .await
+    .unwrap();
+    e2e::oracle::assert_st_query_exact(&db, "totals", query, "before upgrade").await;
+    db.execute("INSERT INTO facts VALUES (2,7)").await;
+    db.refresh_st("totals").await;
+    let repair = e2e::timescaledb::refresh_evidence(&db, "totals").await;
+    assert!(
+        repair.full_fallback && repair.action == "FULL",
+        "{repair:?}"
+    );
+    e2e::oracle::assert_st_query_exact(&db, "totals", query, "legacy identity").await;
+    assert!(
+        db.query_scalar::<bool>(
+            "SELECT __pgt_row_id = pgtrickle.encode_row_id_v3('GROUP_KEY',ROW(ak)) FROM totals"
+        )
+        .await
+    );
+
+    db.execute("INSERT INTO facts VALUES (3,7)").await;
+    db.refresh_st("totals").await;
+    e2e::timescaledb::assert_differential_refresh(&db, "totals", "DIFFERENTIAL").await;
+    e2e::oracle::assert_st_query_exact(&db, "totals", query, "after repair").await;
+}
+
+#[tokio::test]
+async fn test_full_join_same_key_siblings_gain_and_lose_matches() {
+    let mut db = E2eDb::new().await.with_extension().await;
+    e2e::disable_scheduler(&db).await;
+    db.alter_db_set_and_reconnect("pg_trickle.refresh_strategy", "'differential'")
+        .await;
+    db.execute_seq(&[
+        "CREATE TABLE a(id int PRIMARY KEY, k int)",
+        "CREATE TABLE b(id int PRIMARY KEY, k int)",
+        "INSERT INTO a VALUES (1,1),(2,2)",
+        "INSERT INTO b VALUES (1,2)",
+    ])
+    .await;
+    let queries = [
+        (
+            "ab",
+            "SELECT coalesce(a.k,b.k) AS k, count(*) AS copies
+                FROM a FULL JOIN b ON a.k=b.k GROUP BY coalesce(a.k,b.k)",
+        ),
+        (
+            "ba",
+            "SELECT a.k AS ak, b.k AS bk, count(*) AS copies
+                FROM b FULL JOIN a ON a.k=b.k GROUP BY b.k,a.k",
+        ),
+        (
+            "left_counts",
+            "SELECT a.k, count(*) AS copies FROM a LEFT JOIN b ON a.k=b.k GROUP BY a.k",
+        ),
+        (
+            "using_counts",
+            "SELECT k AS merged, b.k AS right_key, count(*) AS k
+             FROM a LEFT JOIN b USING (k) GROUP BY k, b.k",
+        ),
+        // A new sibling changes the count, but must keep the same group identity
+        // when the aggregate is named after the source key.
+        (
+            "nested_counts",
+            "SELECT s.ak, s.k FROM (SELECT k AS ak, count(*) AS k FROM a GROUP BY a.k) s",
+        ),
+        (
+            "rescanned_pairs",
+            "SELECT s.a_id, max(s.b_id) AS m FROM (
+                SELECT a.id AS a_id, b.id AS b_id FROM a JOIN b ON a.k=b.k
+                GROUP BY b.id, a.id
+             ) s GROUP BY s.a_id",
+        ),
+        (
+            "rescanned_counts",
+            "SELECT s.ak, max(s.k) AS m FROM (SELECT a.k AS ak, count(*) AS k FROM a GROUP BY a.k) s
+             GROUP BY s.ak",
+        ),
+        (
+            "joined_counts",
+            "SELECT s.ak, s.k FROM (SELECT count(*) AS k, a.k AS ak FROM a GROUP BY a.k) s
+             JOIN b ON b.k=s.ak",
+        ),
+        (
+            "renamed_key",
+            "SELECT a.k AS ak, count(*) AS k FROM a GROUP BY k",
+        ),
+        (
+            "renamed_sum",
+            "SELECT a.k AS ak, sum(id) AS k FROM a GROUP BY a.k",
+        ),
+        (
+            "count_first",
+            "SELECT s.ak, s.k FROM (SELECT count(*) AS k, k AS ak FROM a GROUP BY k) s",
+        ),
+    ];
+    for (name, query) in queries {
+        db.create_st(name, query, "24h", "DIFFERENTIAL").await;
+        e2e::oracle::assert_st_query_exact(&db, name, query, "initial").await;
+    }
+    // Each key gets a new sibling while the old one gains or loses its only match.
+    db.execute_seq(&[
+        "INSERT INTO a VALUES (3,1),(4,2)",
+        "DELETE FROM b",
+        "INSERT INTO b VALUES (2,1)",
+    ])
+    .await;
+    for (name, query) in queries {
+        db.refresh_st(name).await;
+        e2e::timescaledb::assert_differential_refresh(&db, name, "DIFFERENTIAL").await;
+        e2e::oracle::assert_st_query_exact(&db, name, query, "first and last match").await;
+    }
+}
+
 // ── Helper ───────────────────────────────────────────────────────────────────
 
 /// Assert the most recent effective_refresh_mode is DIFFERENTIAL (or a valid

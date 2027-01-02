@@ -3,12 +3,129 @@
 use super::e2e::E2eDb;
 use std::{
     collections::HashSet,
+    fs::OpenOptions,
+    io::Write,
     path::PathBuf,
     process::Command,
     time::{Duration, Instant},
 };
 
 const CENTROID_COMPONENT_WITHIN_BOUND: &str = "x.actual IS NOT NULL AND x.expected IS NOT NULL AND abs(x.actual::float8 - x.expected::float8) <= 1e-5 + 1e-6 * abs(x.expected::float8)";
+const RELEASE_RESOURCE_ACK_TIMEOUT: Duration = Duration::from_secs(30);
+
+fn attest_measured_cold_sample(
+    enabled: bool,
+    cache_mode: &str,
+    round: usize,
+    warmup_rounds: usize,
+    attest: impl FnOnce(),
+) {
+    if enabled && cache_mode == "cold" && round >= warmup_rounds {
+        attest();
+    }
+}
+
+#[test]
+fn cold_sample_attestation_runs_only_for_opted_in_measured_cold_samples() {
+    let calls = std::cell::Cell::new(0);
+    for (enabled, cache_mode, round) in [
+        (false, "cold", 3),
+        (true, "warm", 3),
+        (true, "cold", 2),
+        (true, "cold", 3),
+    ] {
+        attest_measured_cold_sample(enabled, cache_mode, round, 3, || calls.set(calls.get() + 1));
+    }
+    assert_eq!(calls.get(), 1);
+}
+
+#[cfg(not(feature = "light-e2e"))]
+fn verify_restart_test_image(container_id: &str) {
+    let expected =
+        std::env::var("PGT_EXPECTED_IMAGE_ID").expect("test requires immutable image ID");
+    let inspected = Command::new("docker")
+        .args(["inspect", "--format={{.Image}}", container_id])
+        .output()
+        .expect("inspect dedicated test image");
+    assert!(
+        inspected.status.success(),
+        "could not inspect dedicated test image"
+    );
+    let observed = String::from_utf8(inspected.stdout).expect("Docker image ID is UTF-8");
+    assert_eq!(observed.trim(), expected);
+    println!("CENTROID_RESTART_TEST_IMAGE_ID={expected}");
+}
+
+#[cfg(not(feature = "light-e2e"))]
+fn latest_restart_observation() -> serde_json::Value {
+    let path = std::env::var_os("PGT_RELEASE_ATTESTATION_PATH")
+        .expect("test requires a unique PGT_RELEASE_ATTESTATION_PATH");
+    let bytes = std::fs::read(path).expect("read restart attestation evidence");
+    let observations: Vec<serde_json::Value> =
+        serde_json::from_slice(&bytes).expect("parse restart attestation evidence");
+    assert_eq!(
+        observations.len(),
+        2,
+        "expected startup and restart observations"
+    );
+    observations.last().expect("restart observation").clone()
+}
+
+#[cfg(not(feature = "light-e2e"))]
+#[tokio::test]
+#[ignore = "requires an isolated candidate container and unique attestation path"]
+async fn test_centroid_restart_attestation_accepts_new_postmaster() {
+    let db = E2eDb::new_dedicated().await.with_extension().await;
+    verify_restart_test_image(db.container_id());
+    db.pool.close().await;
+    let restarted = Command::new("docker")
+        .args(["restart", "--time", "5", db.container_id()])
+        .output()
+        .expect("restart dedicated attestation test container");
+    assert!(
+        restarted.status.success(),
+        "container restart failed: {}",
+        String::from_utf8_lossy(&restarted.stderr)
+    );
+    let pool = db.reconnect_after_restart().await;
+    attest_measured_cold_sample(true, "cold", 3, 3, || {
+        super::e2e::attest_installation(db.container_id(), true);
+    });
+    let observation = latest_restart_observation();
+    assert_eq!(observation["restart_check"]["status"], "passed");
+    assert_eq!(observation["server"]["container_id"], db.container_id());
+    assert_eq!(
+        observation["payload_digest"],
+        observation["installed_payload_digest"]
+    );
+    pool.close().await;
+}
+
+#[cfg(not(feature = "light-e2e"))]
+#[tokio::test]
+#[ignore = "requires an isolated candidate container and unique attestation path"]
+async fn test_centroid_restart_attestation_rejects_same_postmaster() {
+    let db = E2eDb::new_dedicated().await.with_extension().await;
+    verify_restart_test_image(db.container_id());
+    let container_id = db.container_id().to_owned();
+    let failure = std::panic::catch_unwind(|| {
+        attest_measured_cold_sample(true, "cold", 3, 3, || {
+            super::e2e::attest_installation(&container_id, true);
+        });
+    });
+    assert!(failure.is_err(), "unchanged postmaster must be rejected");
+    let observation = latest_restart_observation();
+    assert_eq!(observation["restart_check"]["status"], "failed");
+    assert_eq!(observation["server"]["container_id"], db.container_id());
+    assert_eq!(
+        observation["payload_digest"],
+        observation["installed_payload_digest"]
+    );
+    assert_eq!(
+        observation["restart_check"]["previous_start_time"],
+        observation["restart_check"]["current_start_time"]
+    );
+}
 
 struct SubscriptionPlanLog {
     container: String,
@@ -51,6 +168,28 @@ fn subscription_plan_marker(
     format!(
         "DO $marker$ BEGIN RAISE LOG 'PGVECTOR_SUB_{stage} rows={rows} subscriptions={subscriptions} analyzed={analyzed} round={round}'; END; $marker$"
     )
+}
+
+fn subscription_selective(index: usize, pivots: usize, spread: bool) -> bool {
+    if spread {
+        (index / pivots + index % pivots).is_multiple_of(2)
+    } else {
+        index.is_multiple_of(2)
+    }
+}
+
+#[test]
+fn supplemental_subscription_layout_shares_pivots_across_thresholds() {
+    for pivots in [1, 10, 1000] {
+        assert!(subscription_selective(0, pivots, true));
+        assert!(!subscription_selective(pivots, pivots, true));
+        assert_eq!(
+            (0..1000)
+                .filter(|&index| subscription_selective(index, pivots, true))
+                .count(),
+            500
+        );
+    }
 }
 
 #[test]
@@ -224,17 +363,25 @@ async fn centroid_refresh_with_writer_lock(
     )
 }
 
-fn centroid_plan_buffers(explain: &serde_json::Value) -> serde_json::Value {
-    let root = explain
-        .as_array()
-        .and_then(|items| items.first())
-        .and_then(|item| item.get("Plan"))
-        .unwrap_or(explain);
+fn centroid_plan_buffers(
+    first: &serde_json::Value,
+    catchup: Option<&serde_json::Value>,
+) -> serde_json::Value {
+    let blocks = |key: &str| {
+        std::iter::once(first)
+            .chain(catchup)
+            .map(|plan| {
+                plan.pointer("/0/Plan").unwrap_or(plan)[key]
+                    .as_i64()
+                    .unwrap_or(0)
+            })
+            .sum::<i64>()
+    };
     serde_json::json!({
-        "shared_hit_blocks": root.get("Shared Hit Blocks").and_then(serde_json::Value::as_i64).unwrap_or(0),
-        "shared_read_blocks": root.get("Shared Read Blocks").and_then(serde_json::Value::as_i64).unwrap_or(0),
-        "shared_dirtied_blocks": root.get("Shared Dirtied Blocks").and_then(serde_json::Value::as_i64).unwrap_or(0),
-        "shared_written_blocks": root.get("Shared Written Blocks").and_then(serde_json::Value::as_i64).unwrap_or(0)
+        "shared_hit_blocks": blocks("Shared Hit Blocks"),
+        "shared_read_blocks": blocks("Shared Read Blocks"),
+        "shared_dirtied_blocks": blocks("Shared Dirtied Blocks"),
+        "shared_written_blocks": blocks("Shared Written Blocks")
     })
 }
 
@@ -247,7 +394,7 @@ fn centroid_plan_buffers_reads_root_buffer_counts() {
         "Shared Written Blocks": 1
     }}]);
     assert_eq!(
-        centroid_plan_buffers(&plan),
+        centroid_plan_buffers(&plan, None),
         serde_json::json!({
             "shared_hit_blocks": 7,
             "shared_read_blocks": 3,
@@ -255,6 +402,10 @@ fn centroid_plan_buffers_reads_root_buffer_counts() {
             "shared_written_blocks": 1
         })
     );
+    let catchup = serde_json::json!([{"Plan": {"Shared Hit Blocks": 5}}]);
+    let total = centroid_plan_buffers(&plan, Some(&catchup));
+    assert_eq!(total["shared_hit_blocks"], 12);
+    assert_eq!(total["shared_read_blocks"], 3);
 }
 
 fn has_index(value: &serde_json::Value, index: &str) -> bool {
@@ -355,17 +506,147 @@ fn exact_baseline_requires_source_sequential_scan() {
     ));
 }
 
+struct ReleaseResourceSamplerControl {
+    target: PathBuf,
+    ready: PathBuf,
+    finish: PathBuf,
+    complete: PathBuf,
+    workload_id: String,
+}
+
+fn release_resource_sampler_control() -> Option<ReleaseResourceSamplerControl> {
+    let names = [
+        "PGT_RELEASE_RESOURCE_TARGET_FILE",
+        "PGT_RELEASE_RESOURCE_READY_FILE",
+        "PGT_RELEASE_RESOURCE_FINISH_FILE",
+        "PGT_RELEASE_RESOURCE_COMPLETE_FILE",
+    ];
+    let paths: Vec<_> = names.iter().copied().map(std::env::var_os).collect();
+    if paths.iter().all(Option::is_none) {
+        return None;
+    }
+    assert!(
+        paths.iter().all(Option::is_some),
+        "resource sampler control paths must be configured together"
+    );
+    Some(ReleaseResourceSamplerControl {
+        target: paths[0].clone().expect("resource target path").into(),
+        ready: paths[1].clone().expect("resource readiness path").into(),
+        finish: paths[2].clone().expect("resource finish path").into(),
+        complete: paths[3].clone().expect("resource completion path").into(),
+        workload_id: std::env::var("PGT_RELEASE_RESOURCE_WORKLOAD_ID")
+            .expect("resource sampler workload identity"),
+    })
+}
+
+fn write_resource_control(path: &std::path::Path, request: &serde_json::Value) {
+    let temporary = path.with_extension(format!("{}.tmp", std::process::id()));
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&temporary)
+        .expect("create temporary resource sampler request");
+    serde_json::to_writer(&mut file, request).expect("write resource sampler request");
+    file.write_all(b"\n")
+        .expect("finish resource sampler request");
+    file.flush().expect("flush resource sampler request");
+    drop(file);
+    std::fs::rename(temporary, path).expect("publish resource sampler request");
+}
+
+async fn wait_for_resource_ack(
+    path: &std::path::Path,
+    expected_status: &str,
+    container_id: &str,
+    workload_id: &str,
+    timeout: Duration,
+) -> Result<(), String> {
+    tokio::time::timeout(timeout, async {
+        loop {
+            match std::fs::read_to_string(path) {
+                Ok(contents) => {
+                    let ack: serde_json::Value = serde_json::from_str(&contents)
+                        .map_err(|error| format!("invalid resource sampler acknowledgement: {error}"))?;
+                    if ack["status"] == "failed" {
+                        return Err(format!("resource sampler failed: {contents}"));
+                    }
+                    if ack["status"] == expected_status {
+                        if ack["container_id"] != container_id || ack["workload_id"] != workload_id {
+                            return Err("resource sampler acknowledgement does not match the workload container".into());
+                        }
+                        return Ok(());
+                    }
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => return Err(format!("could not read resource sampler acknowledgement: {error}")),
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .map_err(|_| format!("timed out waiting for resource sampler {expected_status} acknowledgement"))?
+}
+
+async fn start_release_resource_sampling(container_id: &str) {
+    let Some(control) = release_resource_sampler_control() else {
+        return;
+    };
+    let target =
+        serde_json::json!({"container_id": container_id, "workload_id": control.workload_id});
+    write_resource_control(&control.target, &target);
+    wait_for_resource_ack(
+        &control.ready,
+        "ready",
+        container_id,
+        &control.workload_id,
+        RELEASE_RESOURCE_ACK_TIMEOUT,
+    )
+    .await
+    .expect("resource sampler must be ready before subscription workload setup");
+}
+
+async fn finish_release_resource_sampling(container_id: &str) {
+    let Some(control) = release_resource_sampler_control() else {
+        return;
+    };
+    let finish =
+        serde_json::json!({"container_id": container_id, "workload_id": control.workload_id});
+    write_resource_control(&control.finish, &finish);
+    wait_for_resource_ack(
+        &control.complete,
+        "complete",
+        container_id,
+        &control.workload_id,
+        RELEASE_RESOURCE_ACK_TIMEOUT,
+    )
+    .await
+    .expect("resource sampler must finish before the subscription container is released");
+}
+
+#[tokio::test]
+async fn test_resource_sampler_ack_timeout_fails_closed() {
+    let path = std::env::temp_dir().join(format!(
+        "pg-trickle-resource-ack-{}-timeout.json",
+        std::process::id()
+    ));
+    let result = wait_for_resource_ack(
+        &path,
+        "ready",
+        &"a".repeat(64),
+        "subscription-scale-timeout",
+        Duration::from_millis(10),
+    )
+    .await;
+    assert!(result.unwrap_err().contains("timed out"));
+}
+
 /// Measure one-row membership transitions across corpus and subscription counts.
 #[tokio::test]
 #[ignore = "database benchmark; run explicitly with --run-ignored all --no-capture"]
 async fn test_pgvector_subscription_scaling_workload() {
-    let db = if std::env::var_os("PGVECTOR_SUB_PLAN_LOG").is_some() {
-        E2eDb::new_dedicated_instance().await
-    } else {
-        E2eDb::new().await
-    }
-    .with_extension()
-    .await;
+    // Resource evidence must bind to a container ID; shared-database handles hide it.
+    let db = E2eDb::new_dedicated_instance().await.with_extension().await;
+    start_release_resource_sampling(db.container_id()).await;
     db.execute("CREATE EXTENSION vector").await;
     let versions: (String, String, String) = sqlx::query_as(
         "SELECT version(), (SELECT extversion FROM pg_extension WHERE extname='vector'), \
@@ -415,6 +696,34 @@ async fn test_pgvector_subscription_scaling_workload() {
         (1..=1000).contains(&pivots),
         "PGVECTOR_SUB_PIVOTS must be between 1 and 1000"
     );
+    let spread = std::env::var("PGVECTOR_SUB_PIVOT_LAYOUT").unwrap_or_else(|_| "legacy".into());
+    assert!(matches!(spread.as_str(), "legacy" | "spread"));
+    let spread = spread == "spread";
+    let runtime_image_id = if spread {
+        let output = Command::new("docker")
+            .args(["inspect", "--format", "{{.Image}}", db.container_id()])
+            .output()
+            .expect("inspect supplemental workload container image");
+        assert!(
+            output.status.success(),
+            "could not inspect workload container image"
+        );
+        Some(
+            String::from_utf8(output.stdout)
+                .expect("image identity is UTF-8")
+                .trim()
+                .to_owned(),
+        )
+    } else {
+        None
+    };
+    let batch_proof = std::env::var("PGVECTOR_SUB_BATCH_PROOF").unwrap_or_else(|_| "0".into());
+    assert!(batch_proof == "0" || batch_proof == "1");
+    let batch_proof = batch_proof == "1";
+    assert!(
+        !batch_proof || plan_log.is_some(),
+        "batch proof requires a dedicated plan log"
+    );
     let statistics = std::env::var("PGVECTOR_SUB_STATISTICS").unwrap_or_else(|_| "analyzed".into());
     let analyze_cases: &[bool] = match statistics.as_str() {
         "analyzed" => &[true],
@@ -444,7 +753,7 @@ async fn test_pgvector_subscription_scaling_workload() {
     if mutation_shape == "small_batch" {
         assert!(batch_rows * 2 <= row_counts.iter().copied().max().unwrap_or(0));
     }
-    assert!(pivots < dimensions);
+    assert!(spread || pivots < dimensions);
     let vector = |position: usize| {
         format!(
             "[{}]",
@@ -517,16 +826,23 @@ async fn test_pgvector_subscription_scaling_workload() {
                         .listen(&channel)
                         .await
                         .expect("listen for measured transitions");
-                    let pivot_axis = 1 + index % pivots;
                     let mut values = vec![0.0; dimensions];
                     values[0] = 1.0;
-                    values[pivot_axis] = 0.1;
+                    if spread {
+                        values[1] = 0.05 + (index % pivots) as f64 / 10000.0;
+                    } else {
+                        values[1 + index % pivots] = 0.1;
+                    }
                     let values = values
                         .into_iter()
                         .map(|value| format!("{value:.4}"))
                         .collect::<Vec<_>>();
                     let pivot = format!("[{}]", values.join(","));
-                    let threshold = if index % 2 == 0 { 0.5 } else { 2.0 };
+                    let threshold = if subscription_selective(index, pivots, spread) {
+                        0.5
+                    } else {
+                        2.0
+                    };
                     db.execute(&format!("SELECT pgtrickle.subscribe_distance('{stream}', '{channel}', 'embedding', '{pivot}', '<->', {threshold})")).await;
                 }
                 let pgt_id: i64 = sqlx::query_scalar(
@@ -570,7 +886,11 @@ async fn test_pgvector_subscription_scaling_workload() {
                                 ))
                                 .await;
                             }
-                            if round == 0 {
+                            if spread && round % 2 == 1 {
+                                db.execute(&format!("INSERT INTO {source} VALUES (2, '{first}')"))
+                                    .await;
+                                2
+                            } else if spread || round == 0 {
                                 db.execute(&format!("DELETE FROM {source} WHERE id=2"))
                                     .await;
                                 2
@@ -622,6 +942,12 @@ async fn test_pgvector_subscription_scaling_workload() {
                                 .await
                                 .expect("configure nested plan capture");
                         }
+                        if batch_proof {
+                            sqlx::query("SET LOCAL log_min_messages = 'debug1'")
+                                .execute(&mut *tx)
+                                .await
+                                .expect("enable batch-path diagnostics");
+                        }
                         sqlx::query(sqlx::AssertSqlSafe(subscription_plan_marker(
                             "START",
                             rows,
@@ -633,6 +959,16 @@ async fn test_pgvector_subscription_scaling_workload() {
                         .await
                         .expect("mark plan capture start");
                     }
+                    let backend_pid: Option<i32> = if batch_proof {
+                        Some(
+                            sqlx::query_scalar("SELECT pg_backend_pid()")
+                                .fetch_one(&mut *tx)
+                                .await
+                                .expect("identify refresh backend"),
+                        )
+                    } else {
+                        None
+                    };
                     let counters = "SELECT pg_stat_get_xact_tuples_returned($1::text::regclass)::bigint, \
                     pg_stat_get_xact_tuples_fetched($1::text::regclass)::bigint, \
                     pg_stat_get_xact_tuples_returned($2::text::regclass)::bigint, \
@@ -759,6 +1095,7 @@ async fn test_pgvector_subscription_scaling_workload() {
                     .await
                     .expect("measure refresh WAL bytes");
                     let expected_transition = match mutation_shape.as_str() {
+                        "repeated_updates_delete" if spread => (1, 1),
                         "repeated_updates_delete" if round == 0 => (1, 1),
                         "repeated_updates_delete" if round % 2 == 0 => (1, 0),
                         "repeated_updates_delete" => (0, 1),
@@ -769,16 +1106,19 @@ async fn test_pgvector_subscription_scaling_workload() {
                     let mut channels = HashSet::new();
                     let expected_channels = (0..subscriptions)
                         .filter(|index| {
-                            if index % 2 == 0 {
+                            if subscription_selective(*index, pivots, spread) {
                                 true
                             } else {
-                                mutation_shape == "repeated_updates_delete" && round == 0
+                                mutation_shape == "repeated_updates_delete"
+                                    && (spread || round == 0)
                             }
                         })
                         .count();
                     for index in 0..subscriptions {
-                        let expected = if index % 2 == 0 {
+                        let expected = if subscription_selective(index, pivots, spread) {
                             expected_transition
+                        } else if mutation_shape == "repeated_updates_delete" && spread {
+                            if round % 2 == 0 { (0, 1) } else { (1, 0) }
                         } else if mutation_shape == "repeated_updates_delete" && round == 0 {
                             (0, 1)
                         } else {
@@ -805,7 +1145,7 @@ async fn test_pgvector_subscription_scaling_workload() {
                     assert_eq!(channels.len(), expected_channels);
                     let delivery_ms = (expected_channels > 0)
                         .then(|| delivery_start.elapsed().as_secs_f64() * 1000.0);
-                    if expected_channels < subscriptions {
+                    if spread || expected_channels < subscriptions {
                         assert!(
                             tokio::time::timeout(Duration::from_millis(20), listener.recv())
                                 .await
@@ -827,9 +1167,16 @@ async fn test_pgvector_subscription_scaling_workload() {
                             .expect("check every changed batch result")
                         }
                         "repeated_updates_delete" => {
+                            let id2_check = if spread && round % 2 == 1 {
+                                format!(
+                                    "EXISTS (SELECT 1 FROM {stream} s JOIN {source} d USING (id) WHERE s.id=2 AND s.embedding::text = d.embedding::text)"
+                                )
+                            } else {
+                                format!("NOT EXISTS (SELECT 1 FROM {stream} WHERE id=2)")
+                            };
                             sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
                                 "SELECT s.embedding::text = d.embedding::text AND \
-                                 NOT EXISTS (SELECT 1 FROM {stream} WHERE id=2) \
+                                 {id2_check} \
                                  FROM {stream} s JOIN {source} d USING (id) WHERE s.id=1"
                             )))
                             .fetch_one(&db.pool)
@@ -861,14 +1208,22 @@ async fn test_pgvector_subscription_scaling_workload() {
                             "an unanalyzed zero-subscription refresh must not scan the stream to estimate merge strategy"
                         );
                     }
-                    samples.push(serde_json::json!({"round":round,"mutation_shape":mutation_shape,"changed_rows":changed_rows,"source_mutation_ms":source_mutation_ms,"source_wal_bytes":source_wal_bytes,"refresh_ms":elapsed_ms,"commit_ms":commit_ms,"refresh_wal_bytes":refresh_wal_bytes,"notification_wait_ms":delivery_ms,"merge_strategy":strategy,
+                    samples.push(serde_json::json!({"round":round,"backend_pid":backend_pid,"mutation_shape":mutation_shape,"changed_rows":changed_rows,"source_mutation_ms":source_mutation_ms,"source_wal_bytes":source_wal_bytes,"refresh_ms":elapsed_ms,"commit_ms":commit_ms,"refresh_wal_bytes":refresh_wal_bytes,"notification_wait_ms":delivery_ms,"merge_strategy":strategy,
                     "stream_sequential_tuples_returned":tuple_delta[0],"stream_index_tuples_fetched":tuple_delta[1],
                     "source_sequential_tuples_returned":tuple_delta[2],"source_index_tuples_fetched":tuple_delta[3],
                     "stream_heap_blks_read":buffer_delta[0],"stream_heap_blks_hit":buffer_delta[1],"stream_idx_blks_read":buffer_delta[2],"stream_idx_blks_hit":buffer_delta[3],
                     "source_heap_blks_read":buffer_delta[4],"source_heap_blks_hit":buffer_delta[5],"source_idx_blks_read":buffer_delta[6],"source_idx_blks_hit":buffer_delta[7],
                     "snapshot_rows":snapshot,"affected_identities":ids,"snapshot_kind":snapshot_kind}));
                 }
-                measurements.push(serde_json::json!({"initial_rows":rows,"subscriptions":subscriptions,"analyzed":analyzed,"mutation_shape":mutation_shape,"estimated_rows":estimated_rows,"last_analyze":last_analyze,"last_autoanalyze":last_autoanalyze,"samples":samples}));
+                let predicates: HashSet<_> = (0..subscriptions)
+                    .map(|index| {
+                        (
+                            index % pivots,
+                            subscription_selective(index, pivots, spread),
+                        )
+                    })
+                    .collect();
+                measurements.push(serde_json::json!({"initial_rows":rows,"subscriptions":subscriptions,"actual_pivots":subscriptions.min(pivots),"actual_predicates":predicates.len(),"analyzed":analyzed,"mutation_shape":mutation_shape,"estimated_rows":estimated_rows,"last_analyze":last_analyze,"last_autoanalyze":last_autoanalyze,"samples":samples}));
             }
         }
     }
@@ -877,14 +1232,28 @@ async fn test_pgvector_subscription_scaling_workload() {
     }
     println!(
         "PGVECTOR_SUBSCRIPTION_BENCHMARK_JSON={}",
-        serde_json::json!({"postgres":versions.0,"pgvector":versions.1,"pg_trickle":versions.2,"dimensions":dimensions,"distinct_pivots":pivots,"selective_threshold":0.5,"broad_threshold":2.0,"force_explicit_with_noop_trigger":force_explicit,"nested_plan_capture":plan_log.is_some(),"measurements":measurements,"notes":"The corpus alternates selective and broad membership. Single-row, small-batch, and repeated-update/delete paths report source mutation, refresh, commit, WAL, tuple, buffer, and post-commit listener measurements separately. Docker CPU/memory samples are retained per case. Broad subscriptions are checked for absent membership events, except that deletes legitimately emit exits. Notification delivery can begin before the listener wait. Tuple counters include repeated visits, not distinct rows. Plan instrumentation adds overhead. No controlled concurrency is recorded."})
+        serde_json::json!({"postgres":versions.0,"pgvector":versions.1,"pg_trickle":versions.2,"runtime_image_id":runtime_image_id,"dimensions":dimensions,"distinct_pivots":pivots,"pivot_layout":if spread { "spread" } else { "legacy" },"batch_proof":batch_proof,"selective_threshold":0.5,"broad_threshold":2.0,"force_explicit_with_noop_trigger":force_explicit,"nested_plan_capture":plan_log.is_some(),"measurements":measurements,"notes":"The corpus alternates selective and broad membership. Single-row, small-batch, and repeated-update/delete paths report source mutation, refresh, commit, WAL, tuple, buffer, and post-commit listener measurements separately. Docker CPU/memory samples are retained per case. Broad subscriptions are checked for absent membership events, except that deletes legitimately emit exits. Notification delivery can begin before the listener wait. Tuple counters include repeated visits, not distinct rows. Plan instrumentation adds overhead. No controlled concurrency is recorded."})
     );
+    finish_release_resource_sampling(db.container_id()).await;
 }
 
 /// Writes one JSON report to stdout; no timing or recall thresholds are imposed.
 #[tokio::test]
 #[ignore = "database benchmark; run explicitly with --run-ignored all --no-capture"]
 async fn test_pgvector_filtered_ann_workload() {
+    let post_restart_attestation =
+        std::env::var_os("PGT_CENTROID_POST_RESTART_ATTEST").is_some_and(|value| value == "1");
+    if post_restart_attestation {
+        #[cfg(feature = "light-e2e")]
+        panic!("centroid post-restart attestation requires the full E2E harness");
+        #[cfg(not(feature = "light-e2e"))]
+        for name in ["PGT_RELEASE_ATTESTATION_PATH", "PGT_EXTENSION_DIR"] {
+            assert!(
+                std::env::var_os(name).is_some_and(|value| !value.is_empty()),
+                "{name} is required for centroid post-restart attestation"
+            );
+        }
+    }
     let mut db = E2eDb::new_dedicated().await.with_extension().await;
     let centroid_cache_mode =
         std::env::var("PGVECTOR_CENTROID_CACHE_MODE").unwrap_or_else(|_| "warm".into());
@@ -979,7 +1348,16 @@ async fn test_pgvector_filtered_ann_workload() {
         let mut recalls = Vec::new();
         let mut recorded_plan = serde_json::Value::Null;
         let mut exact_plan = serde_json::Value::Null;
-        let mut settings = (String::new(), String::new());
+        let mut settings = (
+            String::new(),
+            String::new(),
+            String::new(),
+            String::new(),
+            String::new(),
+        );
+        let hnsw_iterative_override = std::env::var("PGVECTOR_BENCH_HNSW_ITERATIVE_SCAN").ok();
+        let ivfflat_probes_override = std::env::var("PGVECTOR_BENCH_IVFFLAT_PROBES").ok();
+        let effective_io_override = std::env::var("PGVECTOR_BENCH_EFFECTIVE_IO_CONCURRENCY").ok();
         for id in 1..=samples {
             let (tenant, query): (i32, String) = sqlx::query_as(
                 "SELECT tenant, embedding::text FROM vector_bench_source WHERE id = $1",
@@ -989,6 +1367,27 @@ async fn test_pgvector_filtered_ann_workload() {
             .await
             .expect("query vector");
             let mut tx = db.pool.begin().await.expect("benchmark transaction");
+            if let Some(ref mode) = hnsw_iterative_override {
+                sqlx::query("SELECT set_config('hnsw.iterative_scan', $1, true)")
+                    .bind(mode)
+                    .execute(&mut *tx)
+                    .await
+                    .expect("set hnsw.iterative_scan");
+            }
+            if let Some(ref probes) = ivfflat_probes_override {
+                sqlx::query("SELECT set_config('ivfflat.probes', $1, true)")
+                    .bind(probes)
+                    .execute(&mut *tx)
+                    .await
+                    .expect("set ivfflat.probes");
+            }
+            if let Some(ref io_conc) = effective_io_override {
+                sqlx::query("SELECT set_config('effective_io_concurrency', $1, true)")
+                    .bind(io_conc)
+                    .execute(&mut *tx)
+                    .await
+                    .expect("set effective_io_concurrency");
+            }
             sqlx::query("SET LOCAL enable_seqscan = off")
                 .execute(&mut *tx)
                 .await
@@ -1014,7 +1413,11 @@ async fn test_pgvector_filtered_ann_workload() {
                     .await
                     .expect("ANN plan");
                 settings = sqlx::query_as(
-                    "SELECT current_setting('hnsw.ef_search'), current_setting('ivfflat.probes')",
+                    "SELECT current_setting('hnsw.ef_search'), \
+                            current_setting('ivfflat.probes'), \
+                            current_setting('hnsw.iterative_scan'), \
+                            current_setting('effective_io_concurrency'), \
+                            current_setting('io_method')",
                 )
                 .fetch_one(&mut *tx)
                 .await
@@ -1081,6 +1484,7 @@ async fn test_pgvector_filtered_ann_workload() {
         results.push(serde_json::json!({"method": method, "metric": "cosine", "tenant_fraction": 0.1,
             "k": 10, "retrieval_ms": percentiles(latencies), "recall_at_k": recalls,
             "hnsw_ef_search": settings.0, "ivfflat_probes": settings.1,
+            "hnsw_iterative_scan": settings.2, "effective_io_concurrency": settings.3, "io_method": settings.4,
             "index_bytes": index_bytes, "corpus_total_bytes_including_indexes": corpus_bytes, "ann_plan": recorded_plan, "exact_plan": exact_plan}));
         db.execute("DROP INDEX vector_bench_ann").await;
     }
@@ -1457,6 +1861,7 @@ async fn test_pgvector_filtered_ann_workload() {
     .await
     .expect("check repeated centroid inputs");
     assert!(distinct_inputs, "repeated source vectors must be distinct");
+    let mut suppressed = group_shapes.map(|_| false);
     for round in 0..warmup_rounds + centroid_samples {
         let source_id = if round % 2 == 0 {
             alternate_source
@@ -1559,7 +1964,9 @@ async fn test_pgvector_filtered_ann_workload() {
                 let refresh_sql = format!(
                     "EXPLAIN (ANALYZE, BUFFERS, WAL, FORMAT JSON) SELECT pgtrickle.refresh_stream_table('{stream}')"
                 );
-                let (refresh_plan, elapsed_ms, writer_lock_wait_ms, writer_transaction_ms) =
+                let mut catchup_plan = None;
+                let mut catchup_ms = 0.0;
+                let (refresh_plan, first_refresh_ms, writer_lock_wait_ms, writer_transaction_ms) =
                     if centroid_concurrent_writer && round >= warmup_rounds {
                         let (plan, elapsed, lock_wait, writer_tx) =
                             centroid_refresh_with_writer_lock(
@@ -1578,15 +1985,16 @@ async fn test_pgvector_filtered_ann_workload() {
                         .await
                         .expect("check concurrent centroid refresh progress");
                         if held_back {
+                            let catchup_start = Instant::now();
                             let catchup: serde_json::Value =
                                 sqlx::query_scalar(sqlx::AssertSqlSafe(refresh_sql.clone()))
                                     .fetch_one(&mut *conn)
                                     .await
                                     .expect("catch up centroid refresh after writer commit");
-                            (catchup, elapsed, lock_wait, writer_tx)
-                        } else {
-                            (plan, elapsed, lock_wait, writer_tx)
+                            catchup_ms = catchup_start.elapsed().as_secs_f64() * 1000.0;
+                            catchup_plan = Some(catchup);
                         }
+                        (plan, elapsed, lock_wait, writer_tx)
                     } else {
                         let plan: serde_json::Value =
                             sqlx::query_scalar(sqlx::AssertSqlSafe(refresh_sql))
@@ -1595,8 +2003,10 @@ async fn test_pgvector_filtered_ann_workload() {
                                 .expect("repeat centroid refresh with buffer counts");
                         (plan, start.elapsed().as_secs_f64() * 1000.0, 0.0, 0.0)
                     };
+                // Include both calls, excluding the history probe between them.
+                let elapsed_ms = first_refresh_ms + catchup_ms;
                 let refresh_execution_ms = (elapsed_ms - writer_lock_wait_ms).max(0.0);
-                let buffer_usage = centroid_plan_buffers(&refresh_plan);
+                let buffer_usage = centroid_plan_buffers(&refresh_plan, catchup_plan.as_ref());
                 let after_source: (i64, i64) = sqlx::query_as(
                     "SELECT COALESCE(pg_stat_get_xact_tuples_returned('vector_centroid_source'::regclass), 0)::bigint, \
                             COALESCE(pg_stat_get_xact_tuples_fetched('vector_centroid_source'::regclass), 0)::bigint",
@@ -1625,32 +2035,50 @@ async fn test_pgvector_filtered_ann_workload() {
                     }
                 );
                 assert!(!history.1, "repeated centroid refresh fell back to FULL");
-                if variant == "algebraic" {
-                    let allowed = if centroid_rewrite_rows < 2048 {
-                        history.2 == "centroid_algebraic"
-                    } else {
-                        matches!(
-                            history.2.as_str(),
-                            "centroid_algebraic"
-                                | "centroid_rebase_group_rescan"
-                                | "centroid_group_rescan"
-                                | "merge"
-                        )
-                    };
-                    if !allowed {
-                        let detail: String = sqlx::query_scalar("SELECT format('baseline=%s frontier=%s materialized_xid=%s rebase_marker=%s history=%s', COALESCE(c.baseline_frontier::text, 'null'), COALESCE(t.frontier::text, 'null'), COALESCE(c.materialized_xid::text, 'null'), COALESCE(c.last_change_limit_rebase::text, 'null'), COALESCE(h.refresh_reason_detail, 'null')) FROM pgtrickle.pgt_stream_tables t LEFT JOIN pgtrickle.pgt_centroid_states c USING (pgt_id) LEFT JOIN LATERAL (SELECT refresh_reason_detail FROM pgtrickle.pgt_refresh_history h WHERE h.pgt_id = t.pgt_id AND h.status = 'COMPLETED' ORDER BY h.refresh_id DESC LIMIT 1) h ON true WHERE t.pgt_name = $1")
-                            .bind(&stream).fetch_one(&mut *conn).await.expect("inspect unexpected centroid fallback");
-                        panic!(
-                            "round {round} {group} expected algebraic maintenance, got {}: {detail}",
-                            history.2
-                        );
-                    }
-                }
                 let detail = history
                     .3
                     .as_deref()
                     .and_then(|value| serde_json::from_str::<serde_json::Value>(value).ok())
                     .unwrap_or_default();
+                if variant == "algebraic" {
+                    let fallback = detail["centroid_fallback"]["reason"].as_str();
+                    let rebase = &detail["centroid_rebase"];
+                    let limit = centroid_rewrite_rows >= 2048
+                        && fallback == Some("STATE_REJECTED")
+                        && rebase["reason"].as_str().is_some_and(|r| {
+                            r.contains("centroid state requires rebase: ChangeLimit")
+                        });
+                    let allowed = match history.2.as_str() {
+                        "centroid_algebraic" => fallback.is_none() && rebase.is_null(),
+                        "centroid_rebase_group_rescan" => limit && rebase["outcome"] == "bound",
+                        "centroid_group_rescan" | "merge" | "pipeline" => {
+                            (limit
+                                && rebase["outcome"] == "unbound"
+                                && rebase["rebuild"] == "suppressed_consecutive_change_limit")
+                                || (suppressed[group_idx]
+                                    && fallback == Some("STATE_UNBOUND")
+                                    && rebase.is_null())
+                        }
+                        _ => false,
+                    };
+                    assert!(
+                        allowed,
+                        "round {round} {group} unexpected centroid strategy {}: {detail}",
+                        history.2
+                    );
+                    if round < warmup_rounds {
+                        println!(
+                            "CENTROID_WARMUP_JSON={}",
+                            serde_json::json!({
+                                "round": round, "group_shape": group,
+                                "actual_strategy": &history.2, "detail": &detail
+                            })
+                        );
+                    }
+                    suppressed[group_idx] = rebase["rebuild"]
+                        == "suppressed_consecutive_change_limit"
+                        || fallback == Some("STATE_UNBOUND");
+                }
                 let concurrent_group = if centroid_concurrent_writer {
                     " UNION SELECT 1000"
                 } else {
@@ -1718,6 +2146,8 @@ async fn test_pgvector_filtered_ann_workload() {
                         "affected_source_rows": affected_source_rows,
                         "source_mutation_ms": mutation_ms,
                         "refresh_ms": elapsed_ms,
+                        "first_refresh_ms": first_refresh_ms,
+                        "catchup_ms": catchup_ms,
                         "refresh_execution_after_lock_ms": refresh_execution_ms,
                         "cache_reset_ms": cache_reset_ms,
                         "writer_lock_wait_ms": if centroid_concurrent_writer { Some(writer_lock_wait_ms) } else { None },
@@ -1730,6 +2160,7 @@ async fn test_pgvector_filtered_ann_workload() {
                         "auxiliary_state_logical_bytes": state_bytes,
                         "fallback_reason": detail.get("centroid_fallback").and_then(|value| value.get("reason")),
                         "rebase": detail.get("centroid_rebase"),
+                        "centroid_decision_timings_ms": detail.get("centroid_decision_timings_ms"),
                         "max_absolute_component_error": max_error
                     }));
                 }
@@ -1737,6 +2168,27 @@ async fn test_pgvector_filtered_ann_workload() {
                     .execute(&mut *conn)
                     .await
                     .expect("commit repeated centroid measurement");
+                // Check the restarted payload after timing and commit. The next
+                // cold sample clears the host cache again before measurement.
+                #[cfg(not(feature = "light-e2e"))]
+                attest_measured_cold_sample(
+                    post_restart_attestation,
+                    &centroid_cache_mode,
+                    round,
+                    warmup_rounds,
+                    || {
+                        super::e2e::attest_installation(db.container_id(), true);
+                        println!(
+                            "CENTROID_POST_RESTART_ATTEST_JSON={}",
+                            serde_json::json!({
+                                "sample": round - warmup_rounds,
+                                "group_shape": group,
+                                "strategy": variant,
+                                "container_id": db.container_id()
+                            })
+                        );
+                    },
+                );
             }
         }
     }
@@ -1796,7 +2248,7 @@ async fn test_pgvector_filtered_ann_workload() {
         serde_json::json!({"schema": 1, "postgres": versions.0,
         "pgvector": versions.1, "pg_trickle": versions.2, "host_arch": std::env::consts::ARCH,
         "data": "md5(id:dimension), seedless deterministic", "rows": rows, "dimensions": dim,
-        "ann": results, "centroid_baseline": centroid, "centroid_repeated": {"warmup_rounds": warmup_rounds, "measured_rounds": centroid_samples, "changed_rows_per_round": centroid_rewrite_rows, "cache_mode": &centroid_cache_mode, "concurrent_writer": centroid_concurrent_writer, "lock_wait_ms": lock_wait_summary, "cache_reset_ms": cache_reset_summary, "observations": repeated, "summary": repeated_summary, "notes": "Each measured round changes the configured number of source vectors; group and strategy order rotate after three warmup rounds. Warm samples pre-read source, materialized, and centroid-state pages. Cold samples stop PostgreSQL, drop the Linux host page cache, then start the isolated container before each timed refresh; reset time is reported separately. Concurrent samples toggle an unprojected source key while refresh runs, preserving centroid values; observed writer lock waits are sampled at 1 ms intervals, and the writer transaction remains open for at least 10 ms. This is a controlled single-writer overlap case, not sustained writer throughput. All affected groups are checked against native AVG. Refresh timings exclude mutation, cache reset, and validation; mutation time, WAL, tuple visits, buffer counts, storage, and state bytes are recorded separately."}, "centroid_notes": "The one-row baseline refreshes use EXPLAIN ANALYZE; SPI work may not be individually visible in the plan. Repeated samples use EXPLAIN ANALYZE BUFFERS WAL and record top-level shared block counts, source tuple visits, storage, and auxiliary bytes. WAL is cluster-wide and includes the concurrent writer in writer cases; auxiliary bytes are logical payload estimates.", "refresh": {"operations": ["update embedding", "update embedding", "delete"],
+        "ann": results, "centroid_baseline": centroid, "centroid_repeated": {"warmup_rounds": warmup_rounds, "measured_rounds": centroid_samples, "changed_rows_per_round": centroid_rewrite_rows, "cache_mode": &centroid_cache_mode, "concurrent_writer": centroid_concurrent_writer, "lock_wait_ms": lock_wait_summary, "cache_reset_ms": cache_reset_summary, "observations": repeated, "summary": repeated_summary, "notes": "Each measured round changes the configured number of source vectors; group and strategy order rotate after three warmup rounds. Warm samples pre-read source, materialized, and centroid-state pages. Cold samples stop PostgreSQL, drop the Linux host page cache, then start the isolated container before each timed refresh; reset time is reported separately. Concurrent samples toggle an unprojected source key while refresh runs, preserving centroid values; observed writer lock waits are sampled at 1 ms intervals, and the writer transaction remains open for at least 10 ms. This is a controlled single-writer overlap case, not sustained writer throughput. All affected groups are checked against native AVG. Refresh time and buffer counts include any post-commit catch-up call. Refresh timings exclude mutation, cache reset, and validation; mutation time, WAL, tuple visits, buffer counts, storage, and state bytes are recorded separately."}, "centroid_notes": "The one-row baseline refreshes use EXPLAIN ANALYZE; SPI work may not be individually visible in the plan. Repeated samples use EXPLAIN ANALYZE BUFFERS WAL and record top-level shared block counts, source tuple visits, storage, and auxiliary bytes. WAL is cluster-wide and includes the concurrent writer in writer cases; auxiliary bytes are logical payload estimates.", "refresh": {"operations": ["update embedding", "update embedding", "delete"],
         "changed_rows": [1, rows / 10, rows / 10], "elapsed_ms": refresh_ms,
         "wal_bytes_cluster_wide": wal_bytes,
         "full_elapsed_ms": full_refresh_ms, "full_wal_bytes_cluster_wide": full_wal_bytes,

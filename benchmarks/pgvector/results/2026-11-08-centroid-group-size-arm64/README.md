@@ -38,5 +38,5 @@ not by itself define a safe long-term strategy. The earlier unexplained smoke
 failures documented in the [rewrite report](../2026-11-08-rewrite-centroid-arm64/README.md)
 remain unresolved.
 
-The raw [1,000-row](1000.json) and [10,000-row](10000.json) reports contain
+The raw [1,000-row](../../../EVIDENCE_ARCHIVE.md) and [10,000-row](../../../EVIDENCE_ARCHIVE.md) reports contain
 the observations, plans, source counters and initial storage/WAL measurements.

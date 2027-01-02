@@ -149,42 +149,35 @@ impl OtelSpan {
 
     /// Encode the span as an OTLP JSON payload for `POST /v1/traces`.
     pub fn to_otlp_json(&self) -> String {
-        let attrs: String = self
+        let attributes: Vec<_> = self
             .attributes
             .iter()
-            .map(|(k, v)| {
-                format!(
-                    r#"{{"key":"{k}","value":{{"stringValue":"{v}"}}}}"#,
-                    k = escape_json(k),
-                    v = escape_json(v)
-                )
-            })
-            .collect::<Vec<_>>()
-            .join(",");
+            .map(|(key, value)| serde_json::json!({"key": key, "value": {"stringValue": value}}))
+            .collect();
 
-        let status_code = if self.status_ok { 1 } else { 2 };
-
-        format!(
-            r#"{{"resourceSpans":[{{"resource":{{"attributes":[{{"key":"service.name","value":{{"stringValue":"pg_trickle"}}}}]}},"scopeSpans":[{{"scope":{{"name":"pg_trickle","version":"0.37.0"}},"spans":[{{"traceId":"{trace_id}","spanId":"{span_id}","parentSpanId":"{parent_span_id}","name":"{name}","kind":2,"startTimeUnixNano":"{start}","endTimeUnixNano":"{end}","attributes":[{attrs}],"status":{{"code":{status_code}}}}}]}}]}}]}}"#,
-            trace_id = self.trace_ctx.trace_id,
-            span_id = self.span_id,
-            parent_span_id = self.trace_ctx.parent_span_id,
-            name = escape_json(&self.name),
-            start = self.start_time_ns,
-            end = self.end_time_ns,
-            attrs = attrs,
-            status_code = status_code,
-        )
+        serde_json::json!({
+            "resourceSpans": [{
+                "resource": {
+                    "attributes": [{"key": "service.name", "value": {"stringValue": "pg_trickle"}}]
+                },
+                "scopeSpans": [{
+                    "scope": {"name": "pg_trickle", "version": env!("CARGO_PKG_VERSION")},
+                    "spans": [{
+                        "traceId": self.trace_ctx.trace_id,
+                        "spanId": self.span_id,
+                        "parentSpanId": self.trace_ctx.parent_span_id,
+                        "name": self.name,
+                        "kind": 2,
+                        "startTimeUnixNano": self.start_time_ns.to_string(),
+                        "endTimeUnixNano": self.end_time_ns.to_string(),
+                        "attributes": attributes,
+                        "status": {"code": if self.status_ok { 1 } else { 2 }}
+                    }]
+                }]
+            }]
+        })
+        .to_string()
     }
-}
-
-/// Escape a string for safe embedding in a JSON string value.
-fn escape_json(s: &str) -> String {
-    s.replace('\\', "\\\\")
-        .replace('"', "\\\"")
-        .replace('\n', "\\n")
-        .replace('\r', "\\r")
-        .replace('\t', "\\t")
 }
 
 /// Export a span to the OTLP HTTP endpoint asynchronously.
@@ -438,8 +431,24 @@ mod tests {
     }
 
     #[test]
-    fn test_escape_json() {
-        assert_eq!(escape_json(r#"a"b"#), r#"a\"b"#);
-        assert_eq!(escape_json("line\nnewline"), r#"line\nnewline"#);
+    fn test_otlp_span_round_trips_control_characters_and_package_version() {
+        let ctx =
+            TraceContext::parse("00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01").unwrap();
+        let name = "refresh\u{000c}cycle";
+        let key = "table\u{0008}name";
+        let value = "a\"b\\c\n\u{001f}café";
+        let mut span = OtelSpan::new(ctx, name, 123, 456).attr(key, value);
+        span.status_ok = false;
+
+        let payload: serde_json::Value = serde_json::from_str(&span.to_otlp_json()).unwrap();
+        let scope = &payload["resourceSpans"][0]["scopeSpans"][0];
+        assert_eq!(scope["scope"]["version"], env!("CARGO_PKG_VERSION"));
+        let encoded = &scope["spans"][0];
+        assert_eq!(encoded["name"], name);
+        assert_eq!(encoded["attributes"][0]["key"], key);
+        assert_eq!(encoded["attributes"][0]["value"]["stringValue"], value);
+        assert_eq!(encoded["startTimeUnixNano"], "123");
+        assert_eq!(encoded["endTimeUnixNano"], "456");
+        assert_eq!(encoded["status"]["code"], 2);
     }
 }

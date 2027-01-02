@@ -1,0 +1,16 @@
+Full E2E run id: full-e2e-88162-1798248173
+Traceback (most recent call last):
+  File "/Users/grove/projects/pg-trickle1/scripts/ci_test_reports.py", line 918, in <module>
+    raise SystemExit(main())
+                     ~~~~^^
+  File "/Users/grove/projects/pg-trickle1/scripts/ci_test_reports.py", line 874, in main
+    return run_nextest_invocation(
+        report_dir=args.dir,
+    ...<7 lines>...
+        invocation_id=args.invocation_id,
+    )
+  File "/Users/grove/projects/pg-trickle1/scripts/ci_test_reports.py", line 456, in run_nextest_invocation
+    manifest = _load_manifest(report_dir)
+  File "/Users/grove/projects/pg-trickle1/scripts/ci_test_reports.py", line 115, in _load_manifest
+    raise ValueError(f"missing test report manifest: {manifest_path}")
+ValueError: missing test report manifest: /private/tmp/pg-trickle-timescaledb-baseline/reports-v0111-final-current2/timescaledb-pg18.7-2.31.2/test-reports/manifest.json

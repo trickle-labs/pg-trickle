@@ -1,0 +1,118 @@
+name: Criterion methodology
+
+on:
+  pull_request:
+    paths:
+      - 'scripts/criterion_regression_check.py'
+      - 'scripts/run_benchmarks.sh'
+      - 'scripts/run_release_criterion.py'
+      - 'scripts/run_criterion_regression_control.py'
+      - 'benches/criterion_control.rs'
+      - 'scripts/test_run_benchmarks.py'
+      - 'scripts/test_criterion_regression_check.py'
+      - 'scripts/test_run_release_criterion.py'
+      - 'scripts/test_release_qualification_parallel.py'
+      - 'scripts/assemble_release_qualification.py'
+      - '.github/workflows/criterion-methodology.yml'
+      - '.github/workflows/release.yml'
+      - '.github/workflows/ci.yml'
+      - '.github/actions/setup-pgrx/action.yml'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - '.cargo/**'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  controls:
+    name: A/A and regression controls
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+      - name: Run Criterion comparison and release evidence tests
+        run: >-
+          python3 -m unittest
+          scripts.test_run_benchmarks
+          scripts.test_criterion_regression_check
+          scripts.test_run_release_criterion
+          scripts.test_release_qualification_parallel
+      - name: Run deliberate regression self-check
+        run: python3 scripts/criterion_regression_check.py --self-check
+
+  aa:
+    name: A/A equivalent-build control (ubuntu-24.04 / ${{ matrix.bench }})
+    if: github.event_name == 'workflow_dispatch'
+    needs: controls
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - id: ubuntu-24-04-diff
+            bench: diff_operators
+          - id: ubuntu-24-04-refresh
+            bench: refresh_bench
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+      - name: Setup pgrx environment
+        uses: ./.github/actions/setup-pgrx
+      - name: Run three fixed paired measurements of identical source
+        env:
+          PGS_RELEASE_MEASUREMENT_JSON: target/criterion-methodology/aa-${{ matrix.id }}.json
+          PGT_RUNNER_CLASS: ubuntu-24.04
+        run: |
+          mkdir -p target/criterion-methodology
+          python3 scripts/run_release_criterion.py \
+            --same-source \
+            --shard-id "aa-${{ matrix.id }}" \
+            --bench "${{ matrix.bench }}"
+      - name: Retain A/A measurements and raw Criterion samples
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: criterion-methodology-${{ matrix.id }}
+          path: target/criterion-methodology/
+          retention-days: 90
+          if-no-files-found: error
+
+  measured-regression-control:
+    name: Measured near-threshold regression control (ubuntu-24.04)
+    if: github.event_name == 'workflow_dispatch'
+    needs: controls
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+      - name: Setup pgrx environment
+        uses: ./.github/actions/setup-pgrx
+      - name: Measure and detect near-threshold deliberate regression
+        env:
+          PGT_RUNNER_CLASS: ubuntu-24.04
+        run: >-
+          python3 scripts/run_criterion_regression_control.py
+          --output-dir target/criterion-methodology/regression-control
+      - name: Retain measured regression control evidence
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: criterion-measured-regression-control-ubuntu-24.04
+          path: target/criterion-methodology/regression-control/
+          retention-days: 90
+          if-no-files-found: error

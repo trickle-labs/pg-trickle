@@ -14,28 +14,28 @@ library bytes. This is an earlier integrated candidate, not the latest one.
 
 The test source was `d8c0498334a10e09e34bfd51e313ca97effe96b5`. The
 rebuilt selection passed 21 tests with one larger test ignored on
-[0.8.1](suite-fresh-081.log) and [0.8.7](suite-fresh-087.log), including
+[0.8.1](../../../EVIDENCE_ARCHIVE.md) and [0.8.7](../../../EVIDENCE_ARCHIVE.md), including
 duplicate predicates, trigger-side changes, overlapping source transactions,
 commit and rollback, typed predicates, authorization, and last-row exits.
-The opt-in [0.8.1](scale-081.log) and [0.8.7](scale-087.log) cases each
+The opt-in [0.8.1](../../../EVIDENCE_ARCHIVE.md) and [0.8.7](../../../EVIDENCE_ARCHIVE.md) cases each
 passed separately with 10,000 rows, 100 subscriptions and three-dimensional
 vectors. They use a real listener, check notification payloads and channels,
 and test commit visibility, concurrent source writes and rollback. This is
 not a sustained-load or representative-dimension benchmark.
 
-Installation records: [suite 0.8.1](attest-fresh-081.json.gz),
-[suite 0.8.7](attest-fresh-087.json.gz), [scale 0.8.1](attest-scale-081.json.gz),
-[scale 0.8.7](attest-scale-087.json.gz). The suite records contain two
+Installation records: [suite 0.8.1](../../../EVIDENCE_ARCHIVE.md),
+[suite 0.8.7](../../../EVIDENCE_ARCHIVE.md), [scale 0.8.1](../../../EVIDENCE_ARCHIVE.md),
+[scale 0.8.7](../../../EVIDENCE_ARCHIVE.md). The suite records contain two
 container observations each. Base image IDs were
 `sha256:cdff3048cba997d65c23596692fed5133696895473cdd2f53bb6b284f4787e95`
 and `sha256:f1a28666a96308630d613d012b3889628ab8f295d7e2f0a436c000011ba31332`
 respectively. PostgreSQL and pgvector versions were checked in the running
 containers; the scale test also asserts the expected pgvector version.
 
-The first [0.8.1](suite-081.log) and [0.8.7](suite-087.log) invocations
+The first [0.8.1](../../../EVIDENCE_ARCHIVE.md) and [0.8.7](../../../EVIDENCE_ARCHIVE.md) invocations
 passed 18 tests, but reused a binary from another worktree because the Cargo
-target directory was shared. Their [0.8.1](attest-081.json.gz) and
-[0.8.7](attest-087.json.gz) records contain an abbreviated source SHA. These
+target directory was shared. Their [0.8.1](../../../EVIDENCE_ARCHIVE.md) and
+[0.8.7](../../../EVIDENCE_ARCHIVE.md) records contain an abbreviated source SHA. These
 initial invocations did not execute the new tests and are retained only as
 diagnostic history; the test source was touched and rebuilt for the results
 above. Neither run establishes a final-release qualification or scale limit.

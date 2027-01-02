@@ -1,6 +1,6 @@
 [package]
 name = "pg_trickle"
-version = "0.109.0"
+version = "0.111.0"
 publish = false
 edition = "2024"
 description = "Streaming Stream Tables for PostgreSQL 18 with differential view maintenance"
@@ -43,8 +43,10 @@ serde_json = "1.0.157"
 xxhash-rust = { version = "0.8", features = ["xxh64", "xxh3"] }
 thiserror = "2"
 sha2 = "0.11"
-croner = { version = "4.0.3", default-features = false, features = ["jiff"] }
-jiff = { version = "0.2.35", default-features = false, features = ["std"] }
+# Croner 5 uses Jiff 1's ZonedDateTime; enable only the Jiff backend.
+# Croner's std feature also resolves optional Chrono; Jiff supplies std below.
+croner = { version = "5.0.2", default-features = false, features = ["jiff"] }
+jiff = { version = "1.1.1", default-features = false, features = ["std"] }
 postgres = "0.19"
 # P-1: single-pass placeholder resolution (O(1) in SQL length for k sources)
 aho-corasick = "1"
@@ -84,6 +86,10 @@ harness = false
 name = "pgvector_bench"
 harness = false
 
+[[bench]]
+name = "criterion_control"
+harness = false
+
 [profile.dev]
 panic = "unwind"
 
@@ -92,3 +98,6 @@ panic = "unwind"
 opt-level = 3
 lto = "fat"
 codegen-units = 1
+
+[patch.crates-io]
+pgrx-pg-sys = { path = "vendor/pgrx-pg-sys" }

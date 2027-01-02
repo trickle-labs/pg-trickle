@@ -91,6 +91,7 @@ Complete reference for all SQL functions, views, and catalog tables provided by 
     - [pgtrickle.list\_sources](#pgtricklelist_sources)
   - [Utilities](#utilities)
     - [pgtrickle.rebuild\_cdc\_triggers](#pgtricklerebuild_cdc_triggers)
+    - [pgtrickle.rebuild\_row\_id\_indexes](#pgtricklerebuild_row_id_indexes)
     - [pgtrickle.convert\_buffers\_to\_unlogged](#pgtrickleconvert_buffers_to_unlogged)
     - [pgtrickle.pg\_trickle\_hash](#pgtricklepg_trickle_hash)
     - [pgtrickle.pg\_trickle\_hash\_multi](#pgtricklepg_trickle_hash_multi)
@@ -356,6 +357,15 @@ CDC mode is `wal`, pg_trickle rejects the call with `PGT_EXT_CDC_UNAVAILABLE`.
 | Alias | — | `'@weekly'` | Every Sunday at midnight |
 | Alias | — | `'@monthly'` | First of every month |
 | Weekday range | — | `'0 6 * * 1-5'` | 6 AM on weekdays |
+
+Cron schedules are evaluated in UTC, independent of the server's local time zone.
+
+Croner 5 uses stricter cron validation: weekday and month names must appear in
+their respective fields, empty list entries are rejected, and a day-of-week
+`L` must follow a weekday (for example, `5L`). Before upgrading from an
+earlier version, correct any stored malformed cron schedules using
+`pgtrickle.alter_stream_table(..., schedule => ...)` to avoid a schedule that
+no longer fires.
 
 > **Note:** Cron-scheduled stream tables do not participate in CALCULATED schedule resolution. The `stale` column in monitoring views returns `NULL` for cron-scheduled tables.
 
@@ -1891,10 +1901,10 @@ return its `build_id`.
 pgtrickle.start_shadow_full_refresh(name text) → bigint
 ```
 
-The stream table must pass the shadow FULL eligibility checks. This call must
-run outside an explicit transaction block. Use the build ID with
-`pgtrickle.shadow_build_status()` to inspect progress; use
-`pgtrickle.cancel_shadow_refresh(name)` to cancel before cutover.
+> **v0.110.0 containment (#1519):** Shadow FULL execution remains explicitly disabled
+> in v0.110.0 shipping packages. Calling `pgtrickle.start_shadow_full_refresh()`
+> raises an explicit containment error (`SHADOW_FULL_CONTAINED`).
+> Use `pgtrickle.refresh_stream_table(name)` instead.
 
 ---
 
@@ -1906,10 +1916,11 @@ Start a shadow FULL refresh and wait for its terminal result.
 CALL pgtrickle.refresh_stream_table_concurrent('my_st');
 ```
 
-This procedure requires `READ COMMITTED` isolation and must run as a top-level
-`CALL`, outside an explicit transaction block. It raises an error if the build
-is aborted or fails. The existing `pgtrickle.refresh_stream_table(name)` stays
-synchronous and remains usable inside an explicit transaction.
+> **v0.110.0 containment (#1519):** Shadow FULL execution remains explicitly disabled
+> in v0.110.0 shipping packages. Calling `pgtrickle.refresh_stream_table_concurrent()`
+> raises an explicit containment error (`SHADOW_FULL_CONTAINED`)
+> before starting any shadow build. Use synchronous
+> `pgtrickle.refresh_stream_table(name)` instead.
 
 PostgreSQL 18.7 replans generic and custom SQL `PREPARE` statements and
 PL/pgSQL cached plans after cutover renames the relation and again after the
@@ -3314,6 +3325,38 @@ SELECT pgtrickle.rebuild_cdc_triggers();
 
 ---
 
+### pgtrickle.rebuild_row_id_indexes
+
+Inspect registered stream tables and replace any unsafe extension-managed
+covering `__pgt_row_id` indexes (those with unbounded or oversized `INCLUDE`
+columns) with non-covering indexes using the same conservative boundedness
+rules as fresh stream-table creation.
+
+```sql
+pgtrickle.rebuild_row_id_indexes() → text
+```
+
+Returns a JSON summary (`status`, `stream_tables_scanned`,
+`covering_indexes_inspected`, `indexes_replaced`, `indexes_preserved`) on
+success. Any error aborts the transaction so no partial index migration can
+persist.
+
+**When to use:**
+
+- Called automatically during `ALTER EXTENSION pg_trickle UPDATE TO '0.110.0'`.
+- Safe to call manually as an administrator to verify or repair legacy covering
+  indexes in place without recreating stream tables.
+
+**Notes:**
+- Preserves key expressions (`__pgt_row_id` or `pgtrickle.row_probe_v1(__pgt_row_id)`),
+  uniqueness, `REPLICA IDENTITY`, safe covering indexes, manually repaired
+  indexes, unrelated user indexes, frontiers, CDC state, and stream-table contents.
+- Acquires `pg_advisory_xact_lock(pgt_id)` and `ACCESS EXCLUSIVE` lock on each
+  stream table whose unsafe covering index is replaced. See
+  [Upgrading pg_trickle](UPGRADING.md#legacy-covering-row-identity-index-migration-issue-1763).
+
+---
+
 ### pgtrickle.pg_trickle_hash
 
 Compute a 64-bit xxHash row ID from a text value.
@@ -3698,7 +3741,7 @@ schema and argument types.
 
 - **VOLATILE** and **STABLE** functions (e.g., `random()`, `clock_timestamp()`, `now()`) are FULL-only in incremental admission. AUTO falls back to FULL; explicit DIFFERENTIAL and IMMEDIATE modes are rejected.
 - **VOLATILE operators** backed by volatile functions are also detected.
-- **IMMUTABLE** functions are always safe and produce no warnings.
+- **IMMUTABLE** functions pass the volatility check. Other restrictions still apply. For example, the TimescaleDB histogram aggregate requires a matching column null filter. See [time-series SQL qualification](integrations/timescaledb-compatibility.md#time-series-sql-qualification-1665).
 
 FULL mode accepts all volatility classes since it re-evaluates the entire query each time.
 
@@ -3994,10 +4037,18 @@ The `'IMMEDIATE'` refresh mode supports nearly all SQL constructs supported by `
   Only `UNION ALL` delta propagation is bounded by `pg_trickle.ivm_recursive_max_depth`
   (default 100).
 
-**Not yet supported in IMMEDIATE mode:**
+**Not supported in IMMEDIATE mode:**
 
-None — all constructs that work in `'DIFFERENTIAL'` mode are now also available in
-`'IMMEDIATE'` mode.
+- TimescaleDB hypertable sources (directly, through views, or in mixed source
+  sets) and `target_freshness => 'on_commit'` over hypertables are rejected.
+  `IMMEDIATE` relies on statement-level IVM triggers with transition tables,
+  including a `DELETE` transition-table trigger rejected by the demonstrated
+  TimescaleDB version. Streams whose heap source is converted to a hypertable fail
+  closed on DML/`TRUNCATE`/refresh and are suspended until switched to
+  `DIFFERENTIAL`, `FULL`, or `AUTO`; the mode change performs a full refresh.
+- All supported SQL query constructs (`JOIN`, aggregates, window functions,
+  `LATERAL`, CTEs, `WITH RECURSIVE`, TopK) work in `'IMMEDIATE'` mode over
+  ordinary PostgreSQL tables and upstream stream tables.
 
 IMMEDIATE writes take a transaction-scoped advisory lock keyed by the stream
 table OID. Simple single-table scans with optional filters/projections try the
@@ -6125,11 +6176,13 @@ ORDER BY total_refreshes DESC;
 
 Export a stream table's configuration as reproducible PostgreSQL SQL. Returns
 an executable SQL script containing an idempotent `DO` block that calls
-`pgtrickle.drop_stream_table(...)` if the stream table exists, followed by
-`SELECT pgtrickle.create_stream_table(...)` with the full defining query
-(including TopK `ORDER BY … LIMIT …` clauses) and all configured options, plus
-any `SELECT pgtrickle.alter_stream_table(...)` calls for post-creation
-settings (tier, fuse mode, etc.).
+`pgtrickle.drop_stream_table(...)` if the stream table exists, followed by a
+scoped `DO` block that applies the persisted defining `search_path` while it
+calls `pgtrickle.create_stream_table(...)` with the full defining query
+(including TopK `ORDER BY … LIMIT …` clauses) and configured options. The
+scoped block restores the caller's `search_path`. Any
+`pgtrickle.alter_stream_table(...)` calls for post-creation settings (tier,
+fuse mode, etc.) follow it.
 
 **Parameters:**
 
@@ -6436,16 +6489,24 @@ pgtrickle.restore_from_snapshot(
 After `restore_from_snapshot()` completes:
 
 1. The stream table's rows are replaced with the snapshot contents.
-2. The frontier is set to the snapshot's frontier. Differential catch-up is
-   retained when an existing consumer still protects each required table-source
-   cut (or the target already has that exact cut). Otherwise the next refresh
-   performs protected reinitialization, because cleanup may have removed the
-   history needed to replay an older snapshot. Snapshot creation and restore
+2. The frontier is set to the snapshot's frontier. If it is older than the
+   current stream-table frontier for any source, the next refresh uses protected
+   reinitialization, even when a consumer still retains CDC entries for that
+   interval. A same-frontier restore can continue differentially when the
+   required source history remains available. Snapshot creation and restore
    serialize metadata and row copying with refreshes.
 
 The caller must own the destination stream table and have `SELECT` privilege on
 the snapshot. The snapshot relation must still match its cataloged OID,
 provenance, owner, stream binding, and user-column layout.
+
+Snapshot rows and hidden identity columns must remain unmodified. Provenance
+checks establish the relation's identity, not the integrity of its contents.
+An edited snapshot is out-of-band corruption: restore may accept it and later
+differential refreshes may retain incorrect rows or multiplicities without
+detecting them. Preserve the archive and source history, and follow the
+[snapshot integrity and recovery guidance](SNAPSHOTS.md#snapshot-integrity-and-recovery)
+before rebuilding affected streams or resuming external consumers.
 
 ```sql
 SELECT pgtrickle.restore_from_snapshot(

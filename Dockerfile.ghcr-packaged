@@ -1,0 +1,45 @@
+# =============================================================================
+# Packaged production image — PostgreSQL 18.6 + pre-built qualified pg_trickle.
+#
+# Assembles the same runtime image as Dockerfile.ghcr using the exact verified
+# Linux release package (.so, .control, .sql) instead of recompiling Rust.
+#
+# Usage (from a context containing artifact/lib/, artifact/extension/, and
+# docker/pg_trickle-defaults.conf):
+#   docker build --platform linux/amd64 \
+#     --build-arg VERSION=0.110.0 \
+#     -t ghcr.io/trickle-labs/pg_trickle:0.110.0-pg18.6 \
+#     -f Dockerfile.ghcr-packaged <context>
+# =============================================================================
+FROM postgres:18.6-bookworm@sha256:1c59e2c3c818eaa0f0628f695b36e7c9e362d6b219b36a54a32df645cbd7e1af
+
+ARG VERSION=0.110.0
+ARG REPO_URL=https://github.com/trickle-labs/pg-trickle
+
+LABEL org.opencontainers.image.title="pg_trickle" \
+      org.opencontainers.image.description="PostgreSQL 18.6 with pg_trickle streaming tables and IVM pre-installed" \
+      org.opencontainers.image.version="${VERSION}" \
+      org.opencontainers.image.licenses="Apache-2.0" \
+      org.opencontainers.image.source="${REPO_URL}" \
+      org.opencontainers.image.documentation="${REPO_URL}/blob/main/docs/GETTING_STARTED.md" \
+      org.opencontainers.image.vendor="trickle-labs" \
+      org.opencontainers.image.base.name="docker.io/library/postgres:18.6-bookworm"
+
+COPY artifact/extension/ /usr/share/postgresql/18/extension/
+COPY artifact/lib/ /usr/lib/postgresql/18/lib/
+
+COPY docker/pg_trickle-defaults.conf /tmp/pg_trickle-defaults.conf
+RUN echo "" >> /usr/share/postgresql/postgresql.conf.sample && \
+    cat /tmp/pg_trickle-defaults.conf >> /usr/share/postgresql/postgresql.conf.sample && \
+    rm /tmp/pg_trickle-defaults.conf
+
+RUN mkdir -p /docker-entrypoint-initdb.d && \
+    echo "CREATE EXTENSION IF NOT EXISTS pg_trickle CASCADE;" \
+    > /docker-entrypoint-initdb.d/00-pg-trickle.sql
+
+RUN ls -la /usr/share/postgresql/18/extension/pg_trickle* && \
+    ls -la /usr/lib/postgresql/18/lib/pg_trickle*
+
+EXPOSE 5432
+HEALTHCHECK --interval=10s --timeout=5s --start-period=30s --retries=5 \
+    CMD pg_isready -U postgres || exit 1

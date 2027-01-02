@@ -419,7 +419,16 @@ def main() -> None:
     preflight = job_block(workflow, "preflight")
     require(GATE_SCRIPT in preflight, f"v{VERSION} release gate is not wired into preflight")
     qualification = job_block(workflow, "qualification")
-    require("scripts/run_release_suite.py" in qualification, "qualification jobs do not emit structured suite results")
+    uses_parallel_lanes = (
+        "scripts/assemble_release_qualification.py" in qualification
+        and "scripts/run_release_qualification_job.py" in job_block(workflow, "qualification-heavy")
+        and "scripts/run_release_qualification_job.py" in job_block(workflow, "qualification-regular")
+        and "scripts/run_release_suite.py" in (ROOT / "scripts/run_release_qualification_job.py").read_text(encoding="utf-8")
+    )
+    require(
+        "scripts/run_release_suite.py" in qualification or uses_parallel_lanes,
+        "qualification jobs do not emit structured suite results",
+    )
     require(
         "--suite-result" in workflow
         and re.search(r"--suite\s+[A-Za-z0-9_-]+=passed", workflow) is None,

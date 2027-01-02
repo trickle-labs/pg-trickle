@@ -1,6 +1,7 @@
 FROM pg-trickle-1168:arm64-sdk@sha256:de453c245823bdb68c341e5b648a08f008e7cf67a336615a753baadd8c1f9150 AS builder
 WORKDIR /build
 COPY Cargo.toml Cargo.lock pg_trickle.control ./
+COPY vendor/pgrx-pg-sys vendor/pgrx-pg-sys
 COPY src/ src/
 COPY verification/ verification/
 COPY benches/ benches/

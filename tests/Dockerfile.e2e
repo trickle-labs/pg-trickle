@@ -27,6 +27,7 @@
 # Default to the pre-built builder image (see tests/Dockerfile.builder).
 # Override with BUILDER_IMAGE=postgres:18.6 for a self-contained build.
 ARG BUILDER_IMAGE=pg_trickle_builder:pg18
+ARG POSTGRES_BASE_IMAGE=postgres:18.7-bookworm@sha256:194e55feb2597b1465dbee81cc9fd8d204566cd2eb42c8d22fd6c931a38781b1
 FROM ${BUILDER_IMAGE} AS builder
 ARG E2E_FEATURES=""
 
@@ -34,6 +35,7 @@ ARG E2E_FEATURES=""
 # Copy manifests + lockfile so dep downloads are cached separately from source.
 WORKDIR /build
 COPY Cargo.toml Cargo.lock ./
+COPY vendor/pgrx-pg-sys vendor/pgrx-pg-sys
 
 # Create minimal stubs so cargo can resolve the workspace without real source.
 RUN mkdir -p src/bin src/dvm/operators benches && \
@@ -45,7 +47,8 @@ RUN mkdir -p src/bin src/dvm/operators benches && \
     echo 'fn main() {}' > benches/refresh_bench.rs && \
     echo 'fn main() {}' > benches/diff_operators.rs && \
     echo 'fn main() {}' > benches/scheduler_bench.rs && \
-    echo 'fn main() {}' > benches/pgvector_bench.rs
+    echo 'fn main() {}' > benches/pgvector_bench.rs && \
+    echo 'fn main() {}' > benches/criterion_control.rs
 
 # Pre-fetch all crates.  Cache mount keeps the registry between builds so
 # this becomes a no-op when Cargo.lock hasn't changed.
@@ -87,73 +90,3 @@ FROM pgvector/pgvector:0.8.7-pg18@sha256:c29f30688a9ad961691bdf0ec1650717cc132a5
 # ── Stage 2: Runtime image with extension installed ─────────────────────────
 # OPS-10-03: Pinned to exact SHA256 digest for reproducibility.
 # Run scripts/update_base_image_digests.sh to refresh quarterly.
-FROM postgres:18.7-bookworm@sha256:194e55feb2597b1465dbee81cc9fd8d204566cd2eb42c8d22fd6c931a38781b1 AS runtime-base
-
-ARG DVM_MUTATION_RUNTIME_SOURCE_SHA
-LABEL com.pgtrickle.dvm-mutation.runtime-source-sha=${DVM_MUTATION_RUNTIME_SOURCE_SHA}
-LABEL org.opencontainers.image.title="pg_trickle E2E test image"
-LABEL org.opencontainers.image.description="PostgreSQL 18.7 with pg_trickle extension for integration testing"
-
-# Install the same immutable pgvector 0.8.7 SQL and shared-library artifacts
-# as the compatibility overlay, without installing/upgrading server packages.
-COPY --from=pgvector-pinned /usr/share/postgresql/18/extension/vector* /usr/share/postgresql/18/extension/
-COPY --from=pgvector-pinned /usr/lib/postgresql/18/lib/vector.so /usr/lib/postgresql/18/lib/vector.so
-# Fail closed if the pinned artifact does not advertise the expected version.
-RUN grep -Eq "^[[:space:]]*default_version[[:space:]]*=[[:space:]]*'0[.]8[.]7'[[:space:]]*$" /usr/share/postgresql/18/extension/vector.control && \
-    test -s /usr/share/postgresql/18/extension/vector--0.8.7.sql && \
-    test -s /usr/lib/postgresql/18/lib/vector.so
-
-# Install a SQL-only pg_tide contract stub for outbox boundary tests. The
-# tests create it explicitly, so the absent-extension cases remain real.
-COPY tests/pg_tide.control \
-    tests/pg_tide--0.46.0.sql \
-    tests/pg_tide--0.54.0.sql \
-    tests/pg_tide--0.53.0.sql \
-    /usr/share/postgresql/18/extension/
-
-# Configure shared_preload_libraries so background worker + shared memory work.
-# Append to postgresql.conf.sample which is the template for new clusters.
-RUN echo "" >> /usr/share/postgresql/postgresql.conf.sample && \
-    echo "# pg_trickle E2E test configuration" >> /usr/share/postgresql/postgresql.conf.sample && \
-    echo "shared_preload_libraries = 'pg_trickle'" >> /usr/share/postgresql/postgresql.conf.sample && \
-    echo "pg_trickle.enable_output_delta_qualification = on" >> /usr/share/postgresql/postgresql.conf.sample && \
-    echo "track_commit_timestamp = on" >> /usr/share/postgresql/postgresql.conf.sample && \
-    echo "wal_level = logical" >> /usr/share/postgresql/postgresql.conf.sample && \
-    echo "max_prepared_transactions = 10" >> /usr/share/postgresql/postgresql.conf.sample && \
-    echo "max_replication_slots = 10" >> /usr/share/postgresql/postgresql.conf.sample && \
-    echo "# Each test database spawns one pg_trickle scheduler BGW via the launcher." >> /usr/share/postgresql/postgresql.conf.sample && \
-    echo "# Default max_worker_processes=8 is too tight when many test databases run" >> /usr/share/postgresql/postgresql.conf.sample && \
-    echo "# concurrently. The full E2E suite runs ~55 test binaries in parallel, each" >> /usr/share/postgresql/postgresql.conf.sample && \
-    echo "# with its own scheduler BGW (e.g. 1 launcher + 55 scheduler workers +  " >> /usr/share/postgresql/postgresql.conf.sample && \
-    echo "# autovacuum workers). 32 was too low, causing load_dynamic() failures for" >> /usr/share/postgresql/postgresql.conf.sample && \
-    echo "# the shared 'postgres' DB scheduler used by bgworker/cascade tests." >> /usr/share/postgresql/postgresql.conf.sample && \
-    echo "max_worker_processes = 128" >> /usr/share/postgresql/postgresql.conf.sample
-
-# Pre-create the extension on the `postgres` database during initdb.
-# The launcher background worker probes databases on startup — if the
-# extension isn't installed yet it waits 5 min (skip_ttl) before re-probing.
-# Creating the extension in initdb.d ensures the launcher's first probe
-# finds it and spawns a scheduler immediately.
-RUN echo "CREATE EXTENSION IF NOT EXISTS pg_trickle CASCADE;" \
-    > /docker-entrypoint-initdb.d/00-create-pg-trickle.sql
-
-# CI-2: Run container as the unprivileged postgres OS user (non-root).
-USER postgres
-
-# Normal E2E image: mutation runs use `runtime-base` and Testcontainers copies
-# the candidate package into a fresh container before PostgreSQL starts.
-FROM runtime-base AS runtime
-
-COPY --from=builder \
-    /artefacts/pg_trickle-pg18/usr/share/postgresql/18/extension/ \
-    /usr/share/postgresql/18/extension/
-
-COPY --from=builder \
-    /artefacts/pg_trickle-pg18/usr/lib/postgresql/18/lib/ \
-    /usr/lib/postgresql/18/lib/
-
-# Verify the extension files are in place
-RUN ls -la /usr/share/postgresql/18/extension/pg_trickle* && \
-    ls -la /usr/lib/postgresql/18/lib/pg_trickle*
-
-EXPOSE 5432

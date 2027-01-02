@@ -8,6 +8,9 @@ use super::parser::{AggFunc, Expr, OpTree};
 use pgrx::pg_sys;
 use serde::{Deserialize, Serialize};
 
+#[doc(hidden)]
+pub mod hypertable;
+
 const DATE_OID: u32 = 1082;
 const TIMESTAMP_OID: u32 = 1114;
 const TIMESTAMPTZ_OID: u32 = 1184;
@@ -1806,9 +1809,7 @@ fn finalize_trimmed_cut(cut: PreparedRetentionCut) -> Result<(), crate::error::P
     })?;
     if let Some(pre) = pre {
         let schema = crate::config::pg_trickle_change_buffer_schema();
-        crate::cdc::set_sync_commit_for_buffer(&format!("changes_pgt_{}", st.pgt_id))?;
-        crate::cdc::validate_st_change_buffer(st.pgt_id, &schema)?;
-        let buffer = crate::sql_builder::qualified(&schema, &format!("changes_pgt_{}", st.pgt_id));
+        let buffer = crate::cdc::lock_and_validate_st_change_buffer(st.pgt_id, &schema)?;
         // nosemgrep: rust.spi.run.dynamic-format — buffer, columns and temporary table are quoted identifiers.
         Spi::run(&format!(
             "INSERT INTO {buffer} (lsn, action, __pgt_row_id, source_xid, source_commit_at, {columns}) \
@@ -2220,16 +2221,25 @@ pub fn validate_partition_layout(
             "retention layout validation requires READ COMMITTED isolation".into(),
         ));
     }
+    // Keep a result row when relkind <> 'p' because pgrx::Spi::get_one_with_args
+    // errors on zero-row results instead of returning Ok(None).
     let name = Spi::get_one_with_args::<String>(
-        "SELECT pg_catalog.format('%I.%I', n.nspname, c.relname) \
+        "SELECT (SELECT pg_catalog.format('%I.%I', n.nspname, c.relname) \
          FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
-         WHERE c.oid = $1 AND c.relkind = 'p'",
+         WHERE c.oid = $1 AND c.relkind = 'p')",
         &[source_oid.into()],
     )
-    .map_err(|e| PgTrickleError::SpiError(e.to_string()))?
-    .ok_or_else(|| {
-        PgTrickleError::InvalidArgument("retention source must be a partitioned table".into())
-    })?;
+    .map_err(|e| PgTrickleError::SpiError(e.to_string()))?;
+    let Some(name) = name else {
+        if crate::cdc::is_timescaledb_hypertable(source_oid)? {
+            return Err(PgTrickleError::InvalidArgument(
+                "hypertable retention is disabled: protected TRIM execution is not qualified; RETAIN and automatic delete-with-source remain unsupported".into(),
+            ));
+        }
+        return Err(PgTrickleError::InvalidArgument(
+            "retention source must be a partitioned table".into(),
+        ));
+    };
     // nosemgrep: rust.spi.run.dynamic-format — name is quoted by PostgreSQL format.
     Spi::run(&format!(
         "LOCK TABLE ONLY {name} IN SHARE UPDATE EXCLUSIVE MODE"
@@ -2249,7 +2259,7 @@ pub fn validate_partition_layout(
         ));
     }
     let valid = Spi::get_one_with_args::<bool>(
-        "SELECT p.partstrat = 'r' AND p.partnatts = 1 AND p.partexprs IS NULL \
+        "SELECT COALESCE((SELECT p.partstrat = 'r' AND p.partnatts = 1 AND p.partexprs IS NULL \
                 AND p.partdefid = 0 AND a.attname::text = $2 AND a.attnotnull \
                 AND a.atttypid = $3::oid AND p.partcollation[0] = 0 \
                 AND op.opcdefault AND op.opcintype = a.atttypid AND am.amname = 'btree' \
@@ -2257,7 +2267,7 @@ pub fn validate_partition_layout(
          JOIN pg_catalog.pg_attribute a ON a.attrelid = p.partrelid AND a.attnum = p.partattrs[0] \
          JOIN pg_catalog.pg_opclass op ON op.oid = p.partclass[0] \
          JOIN pg_catalog.pg_am am ON am.oid = op.opcmethod \
-         WHERE p.partrelid = $1",
+         WHERE p.partrelid = $1), false)",
         &[
             source_oid.into(),
             key.into(),
@@ -2412,13 +2422,28 @@ pub fn range_is_expired(
     upper: RetentionBound,
     cutoff: RetentionBound,
 ) -> Result<bool, RetentionRangeError> {
-    let bucket = candidate.bucket;
+    typed_range_is_expired(
+        candidate.source_type_oid,
+        candidate.bucket,
+        lower,
+        upper,
+        cutoff,
+    )
+}
+
+fn typed_range_is_expired(
+    type_oid: u32,
+    bucket: RetentionBucket,
+    lower: RetentionBound,
+    upper: RetentionBound,
+    cutoff: RetentionBound,
+) -> Result<bool, RetentionRangeError> {
     let bound_type = match lower {
         RetentionBound::Date(_) => DATE_OID,
         RetentionBound::Timestamp(_) => TIMESTAMP_OID,
         RetentionBound::Timestamptz(_) => TIMESTAMPTZ_OID,
     };
-    if candidate.source_type_oid != bound_type {
+    if type_oid != bound_type {
         return Err(RetentionRangeError::TypeMismatch);
     }
     let (lower, upper, cutoff, hourly) = match (bucket, lower, upper, cutoff) {

@@ -16,16 +16,13 @@
 #   ./tests/build_e2e_image.sh
 #
 # Usage:
-#   ./tests/build_e2e_upgrade_image.sh                  # defaults: 0.6.0 → 0.7.0
-#   ./tests/build_e2e_upgrade_image.sh 0.6.0 0.7.0     # explicit versions
-#   ./tests/build_e2e_upgrade_image.sh 0.6.0 0.7.0 --no-cache
+#   ./tests/build_e2e_upgrade_image.sh                  # defaults: 0.106.1 → Cargo version
+#   ./tests/build_e2e_upgrade_image.sh 0.110.0 0.111.0     # explicit versions
+#   ./tests/build_e2e_upgrade_image.sh 0.110.0 0.111.0 --no-cache
 # =============================================================================
 set -euo pipefail
 
-FROM_VERSION="${1:-0.6.0}"
-TO_VERSION="${2:-0.7.0}"
-shift 2 2>/dev/null || true
-EXTRA_ARGS="${*:-}"
+FROM_VERSION="${1:-0.106.1}"
 
 # ── Native-platform note ──────────────────────────────────────────────────────
 # Do NOT pass --platform to docker build.  On Docker Desktop 4.60+ with the
@@ -35,14 +32,17 @@ EXTRA_ARGS="${*:-}"
 # without --platform defaults to the native OS/arch of the host, which is
 # correct for local developer and CI builds alike.
 
-IMAGE_NAME="pg_trickle_upgrade_e2e"
-IMAGE_TAG="latest"
+IMAGE="${PGS_UPGRADE_IMAGE:-pg_trickle_upgrade_e2e:latest}"
 BASE_IMAGE="${PGS_E2E_BASE_IMAGE:-pg_trickle_e2e:latest}"
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 PROJECT_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 
+TO_VERSION="${2:-$(sed -n 's/^version = "\([^"]*\)"/\1/p' "$PROJECT_ROOT/Cargo.toml" | head -1)}"
+shift 2 2>/dev/null || true
+EXTRA_ARGS="${*:-}"
+
 # Verify prerequisites
-if ! docker image inspect "${BASE_IMAGE}" &>/dev/null; then
+if ! base_platform=$(docker image inspect "${BASE_IMAGE}" --format '{{.Os}}/{{.Architecture}}'); then
     echo "ERROR: Base image '${BASE_IMAGE}' not found."
     echo "       Run './tests/build_e2e_image.sh' first."
     exit 1
@@ -78,29 +78,36 @@ if [[ ${#chain_steps[@]} -gt 0 ]]; then
 fi
 
 echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
-echo "  Building upgrade E2E image: ${IMAGE_NAME}:${IMAGE_TAG}"
+echo "  Building upgrade E2E image: ${IMAGE}"
 echo "  Upgrade path: ${FROM_VERSION} → ${TO_VERSION}"
 echo "  Base image:   ${BASE_IMAGE}"
 echo "  Dockerfile:   ${SCRIPT_DIR}/Dockerfile.e2e-upgrade"
 echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
 
 docker build \
-    -t "${IMAGE_NAME}:${IMAGE_TAG}" \
+    -t "${IMAGE}" \
     --build-arg "BASE_IMAGE=${BASE_IMAGE}" \
     --build-arg "FROM_VERSION=${FROM_VERSION}" \
     --build-arg "TO_VERSION=${TO_VERSION}" \
     -f "${SCRIPT_DIR}/Dockerfile.e2e-upgrade" \
     ${EXTRA_ARGS} \
-    "${PROJECT_ROOT}"
+    "${PROJECT_ROOT}" || {
+    status=$?
+    if [[ -n "${DOCKER_DEFAULT_PLATFORM:-}" && "$DOCKER_DEFAULT_PLATFORM" != "$base_platform" ]]; then
+        echo "Base image ${BASE_IMAGE} is ${base_platform}, but DOCKER_DEFAULT_PLATFORM=${DOCKER_DEFAULT_PLATFORM}." >&2
+        echo "To test the existing base, export DOCKER_DEFAULT_PLATFORM=${base_platform} for both build and test." >&2
+    fi
+    exit "$status"
+}
 
 echo ""
 echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
-echo "  ✓ Image built: ${IMAGE_NAME}:${IMAGE_TAG}"
+echo "  ✓ Image built: ${IMAGE}"
 echo "  Upgrade path: ${FROM_VERSION} → ${TO_VERSION}"
 echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
 echo ""
 echo "To test manually:"
-echo "  docker run --rm -d --name pgs-upgrade -e POSTGRES_PASSWORD=postgres -p 15432:5432 ${IMAGE_NAME}:${IMAGE_TAG}"
+echo "  docker run --rm -d --name pgs-upgrade -e POSTGRES_PASSWORD=postgres -p 15432:5432 ${IMAGE}"
 echo "  sleep 3"
 echo "  psql -h localhost -p 15432 -U postgres -c \"CREATE EXTENSION pg_trickle VERSION '${FROM_VERSION}';\""
 echo "  psql -h localhost -p 15432 -U postgres -c \"ALTER EXTENSION pg_trickle UPDATE TO '${TO_VERSION}';\""

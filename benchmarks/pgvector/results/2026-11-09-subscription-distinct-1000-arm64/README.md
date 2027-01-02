@@ -37,10 +37,10 @@ returned 10,000 sequential tuples and its analyzed counter returned zero.
 At 1,000 subscriptions, listener-drain times after commit ranged from 8.37 to
 20.68 ms in the forced run and 8.75 to 21.36 ms in the bounded run; delivery
 may already have begun before that measurement. Full per-call measurements,
-including commit and delivery observations, are in [forced.json](forced.json)
-and [bounded.json](bounded.json).
+including commit and delivery observations, are in [forced.json](../../../EVIDENCE_ARCHIVE.md)
+and [bounded.json](../../../EVIDENCE_ARCHIVE.md).
 
-The [forced](forced-plans.json) and [bounded](bounded-plans.json) files retain
+The [forced](../../../EVIDENCE_ARCHIVE.md) and [bounded](../../../EVIDENCE_ARCHIVE.md) files retain
 representative analyzed 1,000-subscription count and distance plans. Complete
 nested logs remain local: forced SHA-256
 `2c4c5920fb099690c39110f85f853a6e84a0440138ad5a088affb4ee775878fc`, bounded
@@ -59,5 +59,5 @@ Reproduce with the command in the linked 384-dimensional report, setting
 `PGVECTOR_SUB_ROWS=10000`, `PGVECTOR_SUB_COUNTS=0,1,10,100,1000`,
 `PGVECTOR_SUB_DIM=768`, `PGVECTOR_SUB_ROUNDS=2`, `PGVECTOR_SUB_PIVOTS=1000`,
 `PGVECTOR_SUB_STATISTICS=both` and running once each with
-`PGVECTOR_SUB_FORCE_EXPLICIT=1` and `0`. The [forced](forced-test.log) and
-[bounded](bounded-test.log) test logs include the raw measurements.
+`PGVECTOR_SUB_FORCE_EXPLICIT=1` and `0`. The [forced](../../../EVIDENCE_ARCHIVE.md) and
+[bounded](../../../EVIDENCE_ARCHIVE.md) test logs include the raw measurements.

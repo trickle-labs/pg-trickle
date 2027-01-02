@@ -53,19 +53,19 @@ fn scan_with_pk(
 
 fn make_single_ctx(st_name: &str) -> DiffContext {
     let mut prev = Frontier::new();
-    prev.set_source(1, "0/0".to_string(), "2025-01-01T00:00:00Z".to_string());
+    prev.set_base_source(1, "0/0".to_string(), "2025-01-01T00:00:00Z".to_string());
     let mut next = Frontier::new();
-    next.set_source(1, "0/10".to_string(), "2025-01-01T00:00:10Z".to_string());
+    next.set_base_source(1, "0/10".to_string(), "2025-01-01T00:00:10Z".to_string());
     DiffContext::new_standalone(prev, next).with_pgt_name("public", st_name)
 }
 
 fn make_pair_ctx(st_name: Option<&str>) -> DiffContext {
     let mut prev = Frontier::new();
-    prev.set_source(1, "0/0".to_string(), "2025-01-01T00:00:00Z".to_string());
-    prev.set_source(2, "0/0".to_string(), "2025-01-01T00:00:00Z".to_string());
+    prev.set_base_source(1, "0/0".to_string(), "2025-01-01T00:00:00Z".to_string());
+    prev.set_base_source(2, "0/0".to_string(), "2025-01-01T00:00:00Z".to_string());
     let mut next = Frontier::new();
-    next.set_source(1, "0/10".to_string(), "2025-01-01T00:00:10Z".to_string());
-    next.set_source(2, "0/10".to_string(), "2025-01-01T00:00:10Z".to_string());
+    next.set_base_source(1, "0/10".to_string(), "2025-01-01T00:00:10Z".to_string());
+    next.set_base_source(2, "0/10".to_string(), "2025-01-01T00:00:10Z".to_string());
     let ctx = DiffContext::new_standalone(prev, next);
     match st_name {
         Some(name) => ctx.with_pgt_name("public", name),
@@ -250,16 +250,18 @@ async fn test_diff_distinct_multiplicity_transitions_and_negative_control() {
     )
     .await;
 
-    // Negative control: dropping the `old_count > 0 AND new_count <= 0` delete branch
-    // must fail to retract (20, 'b') and disagree with the defining query.
-    let mutant_sql = delta_sql
-        .replace(
-            "WHERE old_count > 0 AND new_count <= 0",
-            "WHERE old_count > 0 AND new_count < -999",
-        )
+    // Negative control: dropping last-copy deletes must leave (20, 'b') behind.
+    let mutant_sql = delta_sql.replace(
+        "WHERE __pgt_new_count > 0 OR __pgt_old_count > 0",
+        "WHERE __pgt_new_count > 0",
+    );
+    assert_ne!(
+        mutant_sql, delta_sql,
+        "DISTINCT mutant must alter the predicate"
+    );
+    let mutant_sql = mutant_sql
         .replace("\"public\".\"dist_st\"", "\"public\".\"dist_st_mutant\"")
         .replace("public.dist_st", "public.dist_st_mutant");
-    assert_ne!(mutant_sql, delta_sql, "DISTINCT mutant must alter SQL");
     assert!(
         mutant_sql.contains("dist_st_mutant"),
         "DISTINCT mutant must point to dist_st_mutant"
@@ -278,6 +280,79 @@ async fn test_diff_distinct_multiplicity_transitions_and_negative_control() {
     apply_distinct_delta(&db, "public.dist_st", &delta_sql).await;
     db.assert_sets_equal("public.dist_st", oracle_query, &["grp", "label"])
         .await;
+    assert_eq!(
+        db.query_scalar::<i64>("SELECT __pgt_count FROM dist_st WHERE grp = 10")
+            .await,
+        1
+    );
+
+    // A replacement with a different source ID keeps the NULL tuple, while
+    // losing the final copy of (10, 'a') must still emit a deletion.
+    db.execute("TRUNCATE pgtrickle_changes.changes_1").await;
+    db.execute("DELETE FROM left_src WHERE id IN (1, 3)").await;
+    db.execute("INSERT INTO left_src VALUES (5, NULL, NULL)")
+        .await;
+    db.execute(
+        "INSERT INTO pgtrickle_changes.changes_1 (lsn, action, __pgt_row_id, id, grp, label) VALUES
+         ('0/7', 'D', pgtrickle.test_int_to_row_id(1), 1, 10, 'a'),
+         ('0/8', 'D', pgtrickle.test_int_to_row_id(3), 3, NULL, NULL),
+         ('0/9', 'I', pgtrickle.test_int_to_row_id(5), 5, NULL, NULL)",
+    )
+    .await;
+    apply_distinct_delta(&db, "public.dist_st", &delta_sql).await;
+    db.assert_sets_equal("public.dist_st", oracle_query, &["grp", "label"])
+        .await;
+    assert_eq!(
+        db.query_scalar::<i64>("SELECT __pgt_count FROM dist_st WHERE grp IS NULL")
+            .await,
+        1
+    );
+
+    assert_distinct_probe_counts(&db, &delta_sql).await;
+}
+
+async fn assert_distinct_probe_counts(db: &TestDb, delta_sql: &str) {
+    fn scan_loops(plan: &serde_json::Value) -> u64 {
+        let here = if plan["Relation Name"] == "dist_st" {
+            assert!(plan.get("Index Name").is_some(), "{plan}");
+            plan["Actual Loops"].as_u64().unwrap()
+        } else {
+            0
+        };
+        here + plan["Plans"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(scan_loops)
+            .sum::<u64>()
+    }
+
+    // Make the indexed lookup selective, then cancel 0%, 50% and 100% of
+    // projected keys using different source IDs for the opposite actions.
+    db.execute(
+        "INSERT INTO dist_st SELECT pgtrickle.test_int_to_row_id(i), i, 'filler', 1
+         FROM generate_series(100, 10100) i",
+    )
+    .await;
+    db.execute("ANALYZE dist_st").await;
+    for cancelled in [0, 5, 10] {
+        db.execute("TRUNCATE pgtrickle_changes.changes_1").await;
+        db.execute(&format!(
+            "INSERT INTO pgtrickle_changes.changes_1 (lsn, action, __pgt_row_id, id, grp, label)
+             SELECT '0/A'::pg_lsn, 'I', pgtrickle.test_int_to_row_id(i), i, i, 'x'
+             FROM generate_series(1, 10) i
+             UNION ALL
+             SELECT '0/B'::pg_lsn, 'D', pgtrickle.test_int_to_row_id(i + 10), i + 10, i, 'x'
+             FROM generate_series(1, {cancelled}) i"
+        ))
+        .await;
+        let plan: serde_json::Value = db
+            .query_scalar(&format!(
+                "EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) {delta_sql}"
+            ))
+            .await;
+        assert_eq!(scan_loops(&plan[0]["Plan"]), 10 - cancelled, "{plan}");
+    }
 }
 
 #[tokio::test]

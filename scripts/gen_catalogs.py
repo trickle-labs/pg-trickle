@@ -43,6 +43,11 @@ _TEST_ONLY_SQL_FUNCTIONS = frozenset({
     "_phase0_bgw_release_pin",
     "_phase0_bgw_status",
     "e2e_catch_security_context_error",
+    "e2e_rethrow_handled_error",
+    "e2e_run_sql_off_thread",
+    "e2e_worker_error_recovery",
+    "hypertable_proof_test",
+    "hypertable_retention_candidate_test",
     "retention_candidate_test",
     "retention_capture_multiset_test",
     "retention_detach_test",
@@ -434,6 +439,10 @@ def extract_sql_functions(src_dir: Path) -> list[dict]:
             m_name = re.search(r'\bname\s*=\s*"([^"]+)"', attrs)
             if m_name:
                 sql_name_override = m_name.group(1)
+
+            # The SQL-drop event trigger has a separate CREATE FUNCTION in src/lib.rs.
+            if re.search(r"\bsql\s*=\s*false\b", attrs) and sql_name_override != "_on_sql_drop":
+                continue
 
             # Collect doc comments before the #[pg_extern]
             doc_lines = []

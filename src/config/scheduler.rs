@@ -526,7 +526,8 @@ pub static PGS_TEST_CHAOS_FOR_TABLE: GucSetting<Option<std::ffi::CString>> =
 
 /// TEST-MODE only. Selects the refresh, snapshot, or WAL receipt phase used by
 /// `test_chaos_for_table`. Refresh phases are `before_apply` (default),
-/// `input_boundary`, `after_apply`, `during_finalize`, `before_downstream_capture`,
+/// `input_boundary`, `bounded_stage_batch`, `bounded_stage_spill`, `after_apply`,
+/// `during_finalize`, `before_downstream_capture`,
 /// `control_early_progress`, and `control_partial_finalization`. WAL phases
 /// are `before_receipt`, `before_replay`, `before_ack`, `after_slot_advance`,
 /// `before_slot_retirement`, `after_slot_retirement`, `slot_retirement_kept`,
@@ -621,6 +622,16 @@ pub enum FullRefreshStrategy {
     ShadowPreferred,
     ShadowRequired,
     Auto,
+}
+
+/// Explicit v0.109.0 release containment gate for Shadow FULL (#1519).
+///
+/// Shipping packages keep Shadow FULL build/catch-up/cutover execution
+/// explicitly disabled regardless of GUC settings (`locked` default or manual
+/// overrides), while leaving persisted build inspection, cancellation, and
+/// reaper/recovery cleanup active.
+pub(crate) const fn shadow_full_execution_contained() -> bool {
+    true
 }
 
 impl FullRefreshStrategy {
@@ -1353,7 +1364,7 @@ pub fn register_scheduler_gucs() {
           before_receipt, before_replay, before_ack, after_slot_advance, \
           before_slot_retirement, after_slot_retirement, slot_retirement_kept, \
           before_slot_adoption, snapshot_after_metadata, before_upstream_lock; \
-          before_downstream_capture, bounded_source_probed; \
+          before_downstream_capture, bounded_source_probed, bounded_stage_batch, bounded_stage_spill; \
           after_apply and during_finalize inject a failure after their barrier; \
           control phases run the finalization barrier without failure and inject \
           their named semantic control. \

@@ -261,7 +261,7 @@ fn bench_frontier_json(c: &mut Criterion) {
     for n_sources in [1, 5, 10, 20] {
         let mut f = Frontier::new();
         for i in 0..n_sources {
-            f.set_source(
+            f.set_base_source(
                 i as u32 + 1000,
                 format!("0/{:X}", i * 1000),
                 "2024-01-01T00:00:00Z".to_string(),
@@ -615,13 +615,13 @@ fn bench_a44_11_di_delta_scan(c: &mut Criterion) {
         };
 
         let mut prev = pg_trickle::version::Frontier::new();
-        prev.set_source(
+        prev.set_base_source(
             16384,
             "0/1000".to_string(),
             "2024-01-01T00:00:00Z".to_string(),
         );
         let mut new_f = pg_trickle::version::Frontier::new();
-        new_f.set_source(
+        new_f.set_base_source(
             16384,
             "0/2000".to_string(),
             "2024-01-01T00:01:00Z".to_string(),

@@ -1,0 +1,88 @@
+Candidate provenance OK: commit=7260228fd091 platform=linux/arm64 pg=18.7 digest=ccfbde1858b4
+Running light-E2E shard 1/1 with 1 test targets
+  e2e_mixed_pg_objects_tests
+Light-E2E run id: light-e2e-42726-1798538288
+Creating shared light-E2E PostgreSQL container...
+PGT_ACTUAL_POSTGRESQL_VERSION=18.6 (Debian 18.6-1.pgdg13+2)
+WARNING:  pg_trickle: loaded without shared_preload_libraries. Background scheduler and shared memory are disabled. Add 'pg_trickle' to shared_preload_libraries in postgresql.conf for full functionality.
+Shared container b90c1502172c ready on port 50587 (template: pgt_ext_template_shared)
+warning: pgrx-pg-sys@0.18.0: In file included from /private/tmp/pg-trickle3-pr1891/target/debug/build/pgrx-pg-sys/2e08ef2c0f164459/out/pgrx-cshim.c:15:
+warning: pgrx-pg-sys@0.18.0: In file included from /private/tmp/pg-trickle3-pr1891/target/debug/build/pgrx-pg-sys/2e08ef2c0f164459/out/pgrx-cshim-static-pg18.c:1:
+warning: pgrx-pg-sys@0.18.0: In file included from /private/tmp/pg-trickle3-pr1891/vendor/pgrx-pg-sys/include/pg18.h:14:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/funcapi.h:21:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/executor/executor.h:17:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/executor/execdesc.h:18:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/nodes/execnodes.h:32:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/access/tupconvert.h:20:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/executor/tuptable.h:18:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/access/htup_details.h:21:
+warning: pgrx-pg-sys@0.18.0: /opt/homebrew/include/postgresql@18/server/storage/bufpage.h:329:44: warning: unused parameter 'page' [-Wunused-parameter]
+warning: pgrx-pg-sys@0.18.0:   329 | PageValidateSpecialPointer(const PageData *page)
+warning: pgrx-pg-sys@0.18.0:       |                                            ^
+warning: pgrx-pg-sys@0.18.0: In file included from /private/tmp/pg-trickle3-pr1891/target/debug/build/pgrx-pg-sys/2e08ef2c0f164459/out/pgrx-cshim.c:15:
+warning: pgrx-pg-sys@0.18.0: In file included from /private/tmp/pg-trickle3-pr1891/target/debug/build/pgrx-pg-sys/2e08ef2c0f164459/out/pgrx-cshim-static-pg18.c:1:
+warning: pgrx-pg-sys@0.18.0: In file included from /private/tmp/pg-trickle3-pr1891/vendor/pgrx-pg-sys/include/pg18.h:14:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/funcapi.h:21:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/executor/executor.h:17:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/executor/execdesc.h:18:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/nodes/execnodes.h:35:
+warning: pgrx-pg-sys@0.18.0: /opt/homebrew/include/postgresql@18/server/lib/ilist.h:537:29: warning: unused parameter 'head' [-Wunused-parameter]
+warning: pgrx-pg-sys@0.18.0:   537 | dlist_next_node(dlist_head *head, dlist_node *node)
+warning: pgrx-pg-sys@0.18.0:       |                             ^
+warning: pgrx-pg-sys@0.18.0: /opt/homebrew/include/postgresql@18/server/lib/ilist.h:547:29: warning: unused parameter 'head' [-Wunused-parameter]
+warning: pgrx-pg-sys@0.18.0:   547 | dlist_prev_node(dlist_head *head, dlist_node *node)
+warning: pgrx-pg-sys@0.18.0:       |                             ^
+warning: pgrx-pg-sys@0.18.0: /opt/homebrew/include/postgresql@18/server/lib/ilist.h:1054:29: warning: unused parameter 'head' [-Wunused-parameter]
+warning: pgrx-pg-sys@0.18.0:  1054 | slist_next_node(slist_head *head, slist_node *node)
+warning: pgrx-pg-sys@0.18.0:       |                             ^
+warning: pgrx-pg-sys@0.18.0: In file included from /private/tmp/pg-trickle3-pr1891/target/debug/build/pgrx-pg-sys/2e08ef2c0f164459/out/pgrx-cshim.c:15:
+warning: pgrx-pg-sys@0.18.0: In file included from /private/tmp/pg-trickle3-pr1891/target/debug/build/pgrx-pg-sys/2e08ef2c0f164459/out/pgrx-cshim-static-pg18.c:1:
+warning: pgrx-pg-sys@0.18.0: In file included from /private/tmp/pg-trickle3-pr1891/vendor/pgrx-pg-sys/include/pg18.h:25:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/access/heapam.h:23:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/access/tableam.h:24:
+warning: pgrx-pg-sys@0.18.0: In file included from /opt/homebrew/include/postgresql@18/server/storage/read_stream.h:17:
+warning: pgrx-pg-sys@0.18.0: /opt/homebrew/include/postgresql@18/server/storage/bufmgr.h:406:26: warning: unused parameter 'buffer' [-Wunused-parameter]
+warning: pgrx-pg-sys@0.18.0:   406 | BufferGetPageSize(Buffer buffer)
+warning: pgrx-pg-sys@0.18.0:       |                          ^
+warning: pgrx-pg-sys@0.18.0: 5 warnings generated.
+   Compiling pg_trickle v0.111.0 (/private/tmp/pg-trickle3-pr1891)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 2.38s
+────────────
+ Nextest run ID f92fb0ef-6b58-41bd-8961-66ed96050491 with nextest profile: default
+    Starting 33 tests across 1 binary (3 tests skipped)
+        PASS [   0.835s] ( 1/33) pg_trickle::e2e_mixed_pg_objects_tests test_mixed_alter_table_add_column_through_view
+        PASS [   0.845s] ( 2/33) pg_trickle::e2e_mixed_pg_objects_tests test_mixed_alter_table_drop_unused_column
+        PASS [   0.845s] ( 3/33) pg_trickle::e2e_mixed_pg_objects_tests test_mixed_bulk_insert_through_view
+        PASS [   0.845s] ( 4/33) pg_trickle::e2e_mixed_pg_objects_tests test_mixed_aggregating_view_upstream
+        PASS [   0.738s] ( 5/33) pg_trickle::e2e_mixed_pg_objects_tests test_mixed_complex_view_expressions_on_st
+        PASS [   0.730s] ( 6/33) pg_trickle::e2e_mixed_pg_objects_tests test_mixed_full_chain_table_view_matview_st_st
+        PASS [   0.828s] ( 7/33) pg_trickle::e2e_mixed_pg_objects_tests test_mixed_drop_upstream_view_st_errors
+        PASS [   0.522s] ( 8/33) pg_trickle::e2e_mixed_pg_objects_tests test_mixed_matview_on_st_stays_stale_until_refreshed
+        PASS [   0.455s] ( 9/33) pg_trickle::e2e_mixed_pg_objects_tests test_mixed_matview_upstream_full_mode
+        PASS [   0.555s] (10/33) pg_trickle::e2e_mixed_pg_objects_tests test_mixed_matview_on_stream_table
+        PASS [   1.318s] (11/33) pg_trickle::e2e_mixed_pg_objects_tests test_mixed_diamond_with_view_branch
+        PASS [   0.606s] (12/33) pg_trickle::e2e_mixed_pg_objects_tests test_mixed_midstream_view_between_two_sts
+        PASS [   0.626s] (13/33) pg_trickle::e2e_mixed_pg_objects_tests test_mixed_multi_schema_tables_and_views
+        PASS [   0.626s] (14/33) pg_trickle::e2e_mixed_pg_objects_tests test_mixed_multiple_views_joined_in_st
+        PASS [   0.608s] (15/33) pg_trickle::e2e_mixed_pg_objects_tests test_mixed_nested_views_to_st_chain
+        PASS [   0.575s] (16/33) pg_trickle::e2e_mixed_pg_objects_tests test_mixed_parallel_sts_from_same_view
+        PASS [   0.527s] (17/33) pg_trickle::e2e_mixed_pg_objects_tests test_mixed_partitioned_table_through_view
+        PASS [   0.525s] (18/33) pg_trickle::e2e_mixed_pg_objects_tests test_mixed_regular_table_from_stream_table
+        PASS [   0.951s] (19/33) pg_trickle::e2e_mixed_pg_objects_tests test_mixed_replace_upstream_view
+        PASS [   0.575s] (20/33) pg_trickle::e2e_mixed_pg_objects_tests test_mixed_rolled_back_transaction_no_effect
+        PASS [   0.588s] (21/33) pg_trickle::e2e_mixed_pg_objects_tests test_mixed_three_layer_full_chain_correctness
+        PASS [   0.736s] (22/33) pg_trickle::e2e_mixed_pg_objects_tests test_mixed_table_and_view_combined_upstream
+        PASS [   0.773s] (23/33) pg_trickle::e2e_mixed_pg_objects_tests test_mixed_transaction_atomicity_through_view
+        PASS [   0.486s] (24/33) pg_trickle::e2e_mixed_pg_objects_tests test_mixed_union_all_table_view_matview_full
+        PASS [   0.654s] (25/33) pg_trickle::e2e_mixed_pg_objects_tests test_mixed_truncate_propagation_through_view
+        PASS [   0.635s] (26/33) pg_trickle::e2e_mixed_pg_objects_tests test_mixed_two_sts_same_base_view_joins_them
+        PASS [   0.630s] (27/33) pg_trickle::e2e_mixed_pg_objects_tests test_mixed_upsert_on_conflict_do_nothing
+        PASS [   0.621s] (28/33) pg_trickle::e2e_mixed_pg_objects_tests test_mixed_view_cast_key_with_extra_column_differential
+        PASS [   0.624s] (29/33) pg_trickle::e2e_mixed_pg_objects_tests test_mixed_upsert_on_conflict_through_view
+        PASS [   0.642s] (30/33) pg_trickle::e2e_mixed_pg_objects_tests test_mixed_view_joining_st_with_regular_table
+        PASS [   0.510s] (31/33) pg_trickle::e2e_mixed_pg_objects_tests test_mixed_view_on_stream_table
+        PASS [   0.539s] (32/33) pg_trickle::e2e_mixed_pg_objects_tests test_mixed_view_joining_two_independent_sts
+        PASS [   0.603s] (33/33) pg_trickle::e2e_mixed_pg_objects_tests test_mixed_view_upstream_differential_full_dml
+────────────
+     Summary [   5.731s] 33 tests run: 33 passed, 3 skipped
+Cleaning up light-E2E containers for run light-e2e-42726-1798538288

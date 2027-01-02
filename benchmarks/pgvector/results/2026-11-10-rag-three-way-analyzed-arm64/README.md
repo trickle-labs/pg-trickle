@@ -2,8 +2,8 @@
 
 On 2026-11-10, committed test source
 `93a76ee8577a5c813e27aa2e260395719e61dec3` passed two trials each with
-pgvector 0.8.1 ([1](pgvector-081-1.log), [2](pgvector-081-2.log)) and 0.8.7
-([1](pgvector-087-1.log), [2](pgvector-087-2.log)). PostgreSQL 18.6 ran in
+pgvector 0.8.1 ([1](../../../EVIDENCE_ARCHIVE.md), [2](../../../EVIDENCE_ARCHIVE.md)) and 0.8.7
+([1](../../../EVIDENCE_ARCHIVE.md), [2](../../../EVIDENCE_ARCHIVE.md)). PostgreSQL 18.6 ran in
 Linux ARM64 Docker on an Apple M1 Pro. Images used the earlier v0.109.0
 candidate `1e291536bf0380b37a509b730155ca3d3a0ccea4`; these runs did not
 collect separate installed-file attestations.
@@ -43,7 +43,7 @@ overlap does not prove simultaneous database execution, and the write
 statement interval ends before commit. The raw samples allow the reported
 overlap counts to be recomputed.
 
-The [exploratory archive](exploratory-prototypes.tar.gz) retains earlier
+The [exploratory archive](../../../EVIDENCE_ARCHIVE.md) retains earlier
 uncommitted prototype logs: `load` revisited previously hidden IDs and kept
 unused streams, `watermark` fixed the former but retained unused streams,
 and `isolated` removed unused streams without the final vacuum/analyze step.

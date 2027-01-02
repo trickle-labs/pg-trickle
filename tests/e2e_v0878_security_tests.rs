@@ -118,6 +118,7 @@ async fn test_v0878_refresh_paths_run_as_stream_owner() {
 #[tokio::test]
 async fn test_v0878_source_rls_uses_stream_owner() {
     let db = E2eDb::new().await.with_extension().await;
+    e2e::disable_scheduler(&db).await;
 
     db.execute(
         "DO $$ BEGIN CREATE ROLE v878_rls_owner LOGIN; \
@@ -166,15 +167,19 @@ async fn test_v0878_source_rls_uses_stream_owner() {
          (3, 'v878_rls_owner'), (4, 'hidden')",
     )
     .await;
-    db.refresh_st("v878_rls_auto").await;
-    db.refresh_st("v878_rls_full").await;
+    // SQL success alone does not prove a refresh ran: the scheduler can
+    // hold the stream lock and cause a refresh-skipped NOTICE.
+    db.refresh_st_with_retry("v878_rls_auto").await;
+    db.refresh_st_with_retry("v878_rls_full").await;
 
     for table in ["v878_rls_auto", "v878_rls_full"] {
-        assert_eq!(db.count(&format!("public.{table}")).await, 2);
+        assert_eq!(db.count(&format!("public.{table}")).await, 2, "{table}");
         let wrong_identity: i64 = db
             .query_scalar(&format!(
                 "SELECT count(*) FROM public.{table} \
-                 WHERE evaluated_as <> 'v878_rls_owner' OR tenant = 'hidden'"
+                 WHERE evaluated_as IS DISTINCT FROM 'v878_rls_owner' \
+                    OR tenant IS DISTINCT FROM 'v878_rls_owner' \
+                    OR id NOT IN (1, 3)"
             ))
             .await;
         assert_eq!(wrong_identity, 0, "RLS/identity mismatch for {table}");
@@ -236,6 +241,19 @@ async fn test_v0878_private_buffer_probe_rolls_back_refresh() {
         .await;
     assert!(created.is_ok(), "probe stream creation failed: {created:?}");
 
+    // The scheduler takes this row FOR UPDATE. Hold it before the source
+    // commit so our manual attempt cannot silently skip a busy stream.
+    let mut manual = db.pool.begin().await.unwrap();
+    // In the unpreloaded harness, load before FOR UPDATE assigns an XID.
+    #[cfg(feature = "light-e2e")]
+    sqlx::query("SELECT pgtrickle.version()")
+        .execute(&mut *manual)
+        .await
+        .unwrap();
+    sqlx::query("SELECT pgt_id FROM pgtrickle.pgt_stream_tables WHERE pgt_name = 'v878_probe_st' FOR UPDATE")
+        .fetch_one(&mut *manual)
+        .await
+        .unwrap();
     db.execute("INSERT INTO v878_probe_src VALUES (2)").await;
     let frontier_before: String = db
         .query_scalar(
@@ -252,10 +270,26 @@ async fn test_v0878_private_buffer_probe_rolls_back_refresh() {
         .await;
     let buffer_before = db.count(&buffer).await;
 
-    let failed = db
-        .try_execute("SELECT pgtrickle.refresh_stream_table('v878_probe_st')")
-        .await;
-    assert!(failed.is_err(), "private CDC probe unexpectedly succeeded");
+    // A different connection gets SQL success without running the probe.
+    const REFRESH: &str = "SELECT pgtrickle.refresh_stream_table('v878_probe_st')";
+    let notices = db.try_execute_with_notices(REFRESH).await.unwrap();
+    assert!(
+        notices.iter().any(|msg| msg.contains("refresh skipped")),
+        "competing caller should skip the locked stream: {notices:?}"
+    );
+
+    // Keep the catalog lock across the expected error and state checks.
+    let mut probe = sqlx::Acquire::begin(&mut manual).await.unwrap();
+    let err = sqlx::query(REFRESH)
+        .execute(&mut *probe)
+        .await
+        .expect_err("private CDC probe unexpectedly succeeded");
+    assert!(
+        err.to_string()
+            .contains("permission denied for schema pgtrickle_changes"),
+        "expected the private buffer access to be denied: {err:?}"
+    );
+    probe.rollback().await.unwrap();
     assert_eq!(db.count("public.v878_probe_st").await, 1);
     assert_eq!(db.count(&buffer).await, buffer_before);
     assert_eq!(
@@ -275,6 +309,7 @@ async fn test_v0878_private_buffer_probe_rolls_back_refresh() {
         .await,
         history_before
     );
+    manual.commit().await.unwrap();
 }
 
 /// The reinitialize/full-fallback boundary must retain the stream owner.

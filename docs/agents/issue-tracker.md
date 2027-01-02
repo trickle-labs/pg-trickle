@@ -1,6 +1,10 @@
 # Issue tracker: GitHub
 
-Issues and specs for this repo live as GitHub issues. Use the `gh` CLI for all operations.
+Issues and specs for this repo live as GitHub issues. Use `gh` or an
+equivalent permitted GitHub API/connector, following the authorization and
+reconciliation rules in [AGENTS.md](../../AGENTS.md). The CLI commands below
+are examples; preserve their semantics when using another integration. A
+direct user implementation request does not require an owning issue.
 
 ## Conventions
 
@@ -11,7 +15,9 @@ Issues and specs for this repo live as GitHub issues. Use the `gh` CLI for all o
 - **Apply / remove labels**: `gh issue edit <number> --add-label "..."` / `--remove-label "..."`
 - **Close**: `gh issue close <number> --comment "..."`
 
-Infer the repo from `git remote -v`; `gh` does this automatically when run inside a clone.
+Resolve the intended repository from the user request, existing PR/issue,
+or `git remote -v`; verify it before writes. `gh` can infer it inside a clone;
+an equivalent integration may require an explicit owner/repository.
 
 ## Pull requests as a triage surface
 
@@ -31,7 +37,8 @@ Create a GitHub issue.
 
 ## When a skill says "fetch the relevant ticket"
 
-Run `gh issue view <number> --comments`.
+Read the issue and comments using `gh issue view <number> --comments` or an
+equivalent permitted integration.
 
 ## Wayfinding operations
 

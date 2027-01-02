@@ -19,9 +19,9 @@ pub(crate) fn exact_rowwise_join_scan_count(tree: &crate::dvm::parser::OpTree) -
     use crate::dvm::parser::OpTree;
     match tree {
         OpTree::Scan { .. } => Some(1),
-        OpTree::Project { child, .. } | OpTree::Filter { child, .. } => {
-            exact_rowwise_join_scan_count(child)
-        }
+        OpTree::Project { child, .. }
+        | OpTree::Filter { child, .. }
+        | OpTree::Subquery { child, .. } => exact_rowwise_join_scan_count(child),
         OpTree::InnerJoin { left, right, .. } => {
             Some(exact_rowwise_join_scan_count(left)? + exact_rowwise_join_scan_count(right)?)
         }
@@ -34,19 +34,120 @@ pub(crate) fn exact_rowwise_join_scan_count(tree: &crate::dvm::parser::OpTree) -
     }
 }
 
-pub(crate) fn has_reconciled_baseline(pgt_id: i64) -> Result<bool, PgTrickleError> {
-    let strategy = Spi::get_one_with_args::<String>(
-        "SELECT merge_strategy_used FROM pgtrickle.pgt_refresh_history \
-         WHERE pgt_id = $1 AND status = 'COMPLETED' ORDER BY refresh_id DESC LIMIT 1",
-        &[pgt_id.into()],
+/// Return `true` when every leaf in a pure rowwise inner-join tree is a keyed
+/// base `Scan` whose primary-key columns are present in the scan output.
+pub(crate) fn exact_rowwise_join_has_keyed_leaves(tree: &crate::dvm::parser::OpTree) -> bool {
+    use crate::dvm::parser::OpTree;
+    match tree {
+        OpTree::Scan {
+            columns,
+            pk_columns,
+            ..
+        } => {
+            !pk_columns.is_empty()
+                && pk_columns
+                    .iter()
+                    .all(|pk| columns.iter().any(|c| c.name == *pk))
+        }
+        OpTree::Project { child, .. }
+        | OpTree::Filter { child, .. }
+        | OpTree::Subquery { child, .. } => exact_rowwise_join_has_keyed_leaves(child),
+        OpTree::InnerJoin { left, right, .. } => {
+            exact_rowwise_join_has_keyed_leaves(left) && exact_rowwise_join_has_keyed_leaves(right)
+        }
+        _ => false,
+    }
+}
+
+/// Return `true` when FULL refresh and differential `Project` emit the exact
+/// same deterministic `JOIN_KEY` row identity from output columns (never
+/// `row_number()` or `SYNTHETIC` `row_to_json`).
+pub(crate) fn exact_rowwise_join_has_deterministic_row_id(
+    defining_query: &str,
+    tree: &crate::dvm::parser::OpTree,
+) -> bool {
+    use crate::dvm::parser::OpTree;
+    let mut inner = tree;
+    while let OpTree::Subquery { child, .. } = inner {
+        inner = child;
+    }
+    if !matches!(inner, OpTree::Project { .. }) {
+        return false;
+    }
+    let expr = crate::dvm::row_id_expr_for_tree(defining_query, Some(tree));
+    expr.starts_with("pgtrickle.encode_row_id_v3('JOIN_KEY',")
+}
+
+pub(crate) fn has_reconciled_baseline(
+    pgt_id: i64,
+    contract_generation: i64,
+) -> Result<bool, PgTrickleError> {
+    if !crate::catalog::history_has_contract_generation()? {
+        return Ok(false);
+    }
+    let valid = Spi::get_one_with_args::<bool>(
+        "SELECT COALESCE((SELECT contract_generation = $2 AND \
+         plan_identity = (SELECT defining_query_hash FROM pgtrickle.pgt_stream_tables WHERE pgt_id = $1) AND \
+         (action = 'REINITIALIZE' OR merge_strategy_used IN \
+         ('explicit_dml_reconciled', 'explicit_dml_exact_join', 'reconciliation_delta', 'graph_join_verified')) \
+         FROM pgtrickle.pgt_refresh_history \
+         WHERE pgt_id = $1 AND status = 'COMPLETED' AND action <> 'NO_DATA' \
+         ORDER BY refresh_id DESC LIMIT 1), false)",
+        &[pgt_id.into(), contract_generation.into()],
     )
     .map_err(|e| {
         PgTrickleError::SpiError(format!("reconciliation baseline lookup for {pgt_id}: {e}"))
     })?;
-    Ok(matches!(
-        strategy.as_deref(),
-        Some("explicit_dml_reconciled" | "explicit_dml_exact_join" | "reconciliation_delta")
-    ))
+    Ok(valid.unwrap_or(false))
+}
+
+/// Return `true` when the latest completed refresh for `pgt_id` under the exact
+/// same `contract_generation` established a verified baseline (either via a
+/// `FULL`/`REINITIALIZE` refresh or an exact/reconciled differential apply. A `NO_DATA`
+/// refresh leaves the table unchanged, so it neither proves nor voids one.
+pub(crate) fn has_exact_join_baseline(
+    pgt_id: i64,
+    contract_generation: i64,
+) -> Result<bool, PgTrickleError> {
+    if !crate::catalog::history_has_contract_generation()? {
+        return Ok(false);
+    }
+    Spi::connect(|client| {
+        let rows = client.select(
+            "SELECT h.action, h.merge_strategy_used, h.contract_generation, \
+                    h.plan_identity = st.defining_query_hash \
+             FROM pgtrickle.pgt_refresh_history h \
+             JOIN pgtrickle.pgt_stream_tables st USING (pgt_id) \
+             WHERE h.pgt_id = $1 AND h.status = 'COMPLETED' AND h.action <> 'NO_DATA' \
+             ORDER BY refresh_id DESC LIMIT 1",
+            None,
+            &[pgt_id.into()],
+        )?;
+        match rows.into_iter().next() {
+            Some(row) => {
+                let action = row.get::<String>(1)?;
+                let strategy = row.get::<String>(2)?;
+                let recorded_gen = row.get::<i64>(3)?;
+                let identity_matches = row.get::<bool>(4)?.unwrap_or(false);
+                Ok(recorded_gen == Some(contract_generation)
+                    && identity_matches
+                    && (matches!(action.as_deref(), Some("FULL" | "REINITIALIZE"))
+                        || matches!(
+                            strategy.as_deref(),
+                            Some(
+                                "explicit_dml_reconciled"
+                                    | "explicit_dml_exact_join"
+                                    | "reconciliation_delta"
+                                    | "graph_join_verified"
+                            )
+                        )))
+            }
+            None => Ok(false),
+        }
+    })
+    .map_err(|e: pgrx::spi::Error| {
+        PgTrickleError::SpiError(format!("exact join baseline lookup for {pgt_id}: {e}"))
+    })
 }
 
 pub(crate) fn is_scalar_aggregate(tree: &crate::dvm::parser::OpTree) -> bool {
@@ -185,6 +286,10 @@ pub(crate) fn reconciliation_delta_sql(
     .map_err(|e| PgTrickleError::SpiError(format!("native reconciliation eligibility for {table}: {e}")))?
     .unwrap_or(false);
     let native_projection = native_comparison
+        && !matches!(
+            crate::dvm::parser::unwrap_transparent(tree),
+            crate::dvm::parser::OpTree::UnionAll { .. }
+        )
         && matches!(
             tree,
             crate::dvm::parser::OpTree::Project { .. } | crate::dvm::parser::OpTree::Filter { .. }
@@ -451,6 +556,30 @@ pub fn cleanup_cross_cycle_phantoms(
     stream_table_name: &str,
     defining_query: &str,
 ) -> Result<i64, PgTrickleError> {
+    Ok(reconcile_join(st, stream_table_name, defining_query)?.affected_rows())
+}
+
+pub(crate) enum JoinReconciliation {
+    Verified,
+    Repair(i64),
+}
+
+impl JoinReconciliation {
+    pub(crate) fn affected_rows(&self) -> i64 {
+        match self {
+            Self::Verified => 0,
+            Self::Repair(rows) => *rows,
+        }
+    }
+}
+
+/// Only a complete negative drift probe proves agreement. A repair that
+/// happened to affect zero rows does not establish a baseline.
+pub(crate) fn reconcile_join(
+    st: &crate::catalog::StreamTableMeta,
+    stream_table_name: &str,
+    defining_query: &str,
+) -> Result<JoinReconciliation, PgTrickleError> {
     let pgt_id = st.pgt_id;
     let user_cols = crate::dvm::get_defining_query_columns(defining_query)?;
     let (row_id_expr, row_id_is_complete) =
@@ -516,7 +645,7 @@ pub fn cleanup_cross_cycle_phantoms(
         pgrx::debug1!(
             "[pg_trickle] EC01-2 timing pgt_id={pgt_id} drift=false materialize_ms=0 probe_ms={probe_ms:.3} delete_ms=0 insert_ms=0",
         );
-        return Ok(0);
+        return Ok(JoinReconciliation::Verified);
     }
 
     // Materialise drift under the same owner context before the bounded repair.
@@ -649,11 +778,11 @@ pub fn cleanup_cross_cycle_phantoms(
         );
     }
 
-    Ok(total)
+    Ok(JoinReconciliation::Repair(total))
 }
 
 #[cfg(test)]
-mod tests {
+mod unit_tests {
     #[test]
     fn test_reconciliation_query_removes_only_unused_false_join_suffix() {
         use crate::dvm::operators::test_helpers::*;
@@ -812,12 +941,181 @@ mod tests {
         let batch_size: i64 = 1000;
         assert!(batch_size > 0);
     }
+
+    #[test]
+    fn test_exact_rowwise_join_unwraps_view_subquery_wrapper() {
+        use crate::dvm::parser::{Column, Expr, OpTree};
+
+        let col = |name: &str| Column {
+            name: name.to_string(),
+            type_oid: 23,
+            is_nullable: false,
+        };
+        let docs = OpTree::Scan {
+            table_oid: 1,
+            table_name: "documents".into(),
+            schema: "embedding_demo".into(),
+            columns: vec![col("id"), col("body"), col("published")],
+            pk_columns: vec!["id".into()],
+            alias: "d".into(),
+        };
+        let access = OpTree::Scan {
+            table_oid: 2,
+            table_name: "access".into(),
+            schema: "live_rag".into(),
+            columns: vec![col("document_id"), col("tenant_id"), col("visible")],
+            pk_columns: vec!["document_id".into()],
+            alias: "a".into(),
+        };
+        let results = OpTree::Scan {
+            table_oid: 3,
+            table_name: "results".into(),
+            schema: "embedding_demo".into(),
+            columns: vec![col("document_id"), col("revision"), col("embedding")],
+            pk_columns: vec!["document_id".into(), "revision".into()],
+            alias: "e".into(),
+        };
+        let join1 = OpTree::InnerJoin {
+            condition: Expr::BinaryOp {
+                op: "=".into(),
+                left: Box::new(Expr::ColumnRef {
+                    table_alias: Some("a".into()),
+                    column_name: "document_id".into(),
+                }),
+                right: Box::new(Expr::ColumnRef {
+                    table_alias: Some("d".into()),
+                    column_name: "id".into(),
+                }),
+            },
+            left: Box::new(docs),
+            right: Box::new(access),
+        };
+        let join2 = OpTree::InnerJoin {
+            condition: Expr::BinaryOp {
+                op: "=".into(),
+                left: Box::new(Expr::ColumnRef {
+                    table_alias: Some("e".into()),
+                    column_name: "document_id".into(),
+                }),
+                right: Box::new(Expr::ColumnRef {
+                    table_alias: Some("d".into()),
+                    column_name: "id".into(),
+                }),
+            },
+            left: Box::new(join1),
+            right: Box::new(results),
+        };
+        let inner_proj = OpTree::Project {
+            expressions: vec![
+                Expr::ColumnRef {
+                    table_alias: Some("d".into()),
+                    column_name: "id".into(),
+                },
+                Expr::ColumnRef {
+                    table_alias: Some("a".into()),
+                    column_name: "tenant_id".into(),
+                },
+                Expr::ColumnRef {
+                    table_alias: Some("e".into()),
+                    column_name: "revision".into(),
+                },
+                Expr::ColumnRef {
+                    table_alias: Some("e".into()),
+                    column_name: "embedding".into(),
+                },
+            ],
+            aliases: vec![
+                "id".into(),
+                "tenant_id".into(),
+                "revision".into(),
+                "embedding".into(),
+            ],
+            child: Box::new(OpTree::Filter {
+                predicate: Expr::ColumnRef {
+                    table_alias: Some("d".into()),
+                    column_name: "published".into(),
+                },
+                child: Box::new(join2),
+            }),
+        };
+        let view_subq = OpTree::Subquery {
+            alias: "truth".into(),
+            column_aliases: vec![],
+            child: Box::new(inner_proj),
+        };
+
+        assert_eq!(super::exact_rowwise_join_scan_count(&view_subq), Some(3));
+        assert!(super::exact_rowwise_join_has_keyed_leaves(&view_subq));
+        assert!(super::exact_rowwise_join_has_deterministic_row_id(
+            "SELECT * FROM live_rag.truth",
+            &view_subq
+        ));
+    }
 }
 
 #[cfg(feature = "pg_test")]
 #[pgrx::pg_schema]
-mod pg_tests {
+mod tests {
     use super::*;
+
+    #[pgrx::pg_test]
+    fn test_join_baselines_use_latest_completed_change() {
+        Spi::run("CREATE TEMP TABLE join_history_st (id int)").unwrap();
+        Spi::run(
+            "INSERT INTO pgtrickle.pgt_stream_tables \
+             (pgt_relid, pgt_name, pgt_schema, defining_query, defining_search_path, \
+              defining_query_hash) VALUES ('join_history_st'::regclass, 'join_history_st', \
+              'pg_temp', 'SELECT 1', 'public', 42)",
+        )
+        .unwrap();
+        let id = Spi::get_one::<i64>(
+            "SELECT pgt_id FROM pgtrickle.pgt_stream_tables \
+             WHERE pgt_relid = 'join_history_st'::regclass",
+        )
+        .unwrap()
+        .unwrap();
+        let check = |exact, reconciled| {
+            assert_eq!(has_exact_join_baseline(id, 1).unwrap(), exact);
+            assert_eq!(has_reconciled_baseline(id, 1).unwrap(), reconciled);
+        };
+        // All rows have identical timestamps. Only refresh_id orders the proofs.
+        let insert = |action: &str, status: &str, generation: i64, plan: i64| {
+            Spi::run_with_args(
+                "INSERT INTO pgtrickle.pgt_refresh_history \
+                 (pgt_id, data_timestamp, start_time, action, status, contract_generation, \
+                  plan_identity) VALUES ($1, now(), now(), $2, $3, $4, $5)",
+                &[
+                    id.into(),
+                    action.into(),
+                    status.into(),
+                    generation.into(),
+                    plan.into(),
+                ],
+            )
+            .unwrap();
+        };
+        check(false, false);
+        insert("FULL", "COMPLETED", 1, 42);
+        check(true, false);
+        insert("REINITIALIZE", "COMPLETED", 1, 42);
+        insert("NO_DATA", "COMPLETED", 2, 99);
+        insert("DIFFERENTIAL", "FAILED", 2, 99);
+        check(true, true);
+        insert("REINITIALIZE", "COMPLETED", 2, 42);
+        check(false, false);
+        insert("REINITIALIZE", "COMPLETED", 1, 99);
+        check(false, false);
+        insert("DIFFERENTIAL", "COMPLETED", 1, 42);
+        check(false, false);
+        insert("REINITIALIZE", "COMPLETED", 1, 42);
+        check(true, true);
+        Spi::run_with_args(
+            "DELETE FROM pgtrickle.pgt_refresh_history WHERE pgt_id = $1",
+            &[id.into()],
+        )
+        .unwrap();
+        check(false, false);
+    }
 
     #[pgrx::pg_test]
     fn test_reconciliation_drift_probe_handles_nulls_and_duplicate_rows() {

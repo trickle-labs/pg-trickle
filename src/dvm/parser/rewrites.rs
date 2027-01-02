@@ -221,24 +221,8 @@ fn collect_view_substitutions(
     // SAFETY: Pointer verified non-null; parse-tree node allocated by raw_parser in a valid memory context.
     let s = pg_deref!(select);
 
-    // Handle set operations: recurse into larg/rarg
-    if s.op != pg_sys::SetOperation::SETOP_NONE {
-        if !s.larg.is_null() {
-            collect_view_substitutions(s.larg, subs, found_view, relkind_cache)?;
-        }
-        if !s.rarg.is_null() {
-            collect_view_substitutions(s.rarg, subs, found_view, relkind_cache)?;
-        }
-        return Ok(());
-    }
-
-    // Walk the FROM clause
-    let from_list = pg_list::<pg_sys::Node>(s.fromClause);
-    for node_ptr in from_list.iter_ptr() {
-        collect_view_subs_from_item(node_ptr, subs, found_view, relkind_cache)?;
-    }
-
-    // Walk CTE bodies if present
+    // Walk CTE bodies first (a top-level set-operation SelectStmt can carry
+    // a WITH clause whose CTEs reference views).
     if !s.withClause.is_null() {
         // SAFETY: Pointer verified non-null; parse-tree node allocated by raw_parser in a valid memory context.
         let wc = pg_deref!(s.withClause);
@@ -257,6 +241,23 @@ fn collect_view_substitutions(
                 )?;
             }
         }
+    }
+
+    // Handle set operations: recurse into larg/rarg
+    if s.op != pg_sys::SetOperation::SETOP_NONE {
+        if !s.larg.is_null() {
+            collect_view_substitutions(s.larg, subs, found_view, relkind_cache)?;
+        }
+        if !s.rarg.is_null() {
+            collect_view_substitutions(s.rarg, subs, found_view, relkind_cache)?;
+        }
+        return Ok(());
+    }
+
+    // Walk the FROM clause
+    let from_list = pg_list::<pg_sys::Node>(s.fromClause);
+    for node_ptr in from_list.iter_ptr() {
+        collect_view_subs_from_item(node_ptr, subs, found_view, relkind_cache)?;
     }
 
     Ok(())
@@ -702,6 +703,7 @@ fn deparse_from_item_with_view_subs(
             let a = pg_deref!(sub.alias);
             let alias_name = pg_cstr_to_str(a.aliasname).unwrap_or("");
             result.push_str(&format!(" AS {alias_name}"));
+            append_alias_colnames(&mut result, a)?;
         }
         Ok(result)
     // SAFETY: is_a reads the node tag field, valid for any non-null Node* from the parser.
@@ -3671,8 +3673,11 @@ pub fn rewrite_rows_from(query: &str) -> Result<String, PgTrickleError> {
         None => return Ok(query.to_string()),
     };
 
-    // Set operations — recurse into each branch.
+    // Set operations — recurse into each branch only when multi-function ROWS FROM is present.
     if select.op != pg_sys::SetOperation::SETOP_NONE {
+        if !select_has_multi_rows_from(select) {
+            return Ok(query.to_string());
+        }
         return rewrite_rows_from_in_set_op(select);
     }
 
@@ -3796,6 +3801,22 @@ pub fn rewrite_rows_from(query: &str) -> Result<String, PgTrickleError> {
     let rewritten = parts.join(" ");
     pgrx::debug1!("[pg_trickle] rewrite_rows_from: {}", rewritten);
     Ok(rewritten)
+}
+
+fn select_has_multi_rows_from(select: &pg_sys::SelectStmt) -> bool {
+    if select.op != pg_sys::SetOperation::SETOP_NONE {
+        let left_has = !select.larg.is_null() && select_has_multi_rows_from(pg_deref!(select.larg));
+        let right_has =
+            !select.rarg.is_null() && select_has_multi_rows_from(pg_deref!(select.rarg));
+        return left_has || right_has;
+    }
+    if select.fromClause.is_null() {
+        return false;
+    }
+    let from_list = pg_list::<pg_sys::Node>(select.fromClause);
+    from_list
+        .iter_ptr()
+        .any(|node_ptr| !node_ptr.is_null() && has_multi_rows_from(node_ptr))
 }
 
 /// Check if a FROM-clause node is (or contains) a multi-function ROWS FROM.

@@ -2,10 +2,50 @@
 
 This guide covers upgrading pg_trickle from one version to another.
 
-The v0.109.0 candidate's supported published-package path is directly from
-v0.108.3; see [0.108.3 to 0.109.0](#01083-to-01090) below. The v0.110.x
-sections are unreleased development notes and do not describe an upgrade from
-v0.109.0.
+The v0.111.0 qualification confirms the minimum supported direct in-place
+upgrade source remains **v0.106.1**, including the v0.106.1 pg-mdm integration
+path. The `0.110.0` → `0.111.0` migration has no catalog changes. Fresh-install
+and upgrade behavior is supported only for published releases and qualified
+configurations. The v0.108.4 archived catalog is a test fixture, not a claim
+that a package was published.
+
+Direct in-place upgrades from versions earlier than v0.106.1 are unsupported.
+Historical SQL and released artifacts remain available for reference; their
+presence does not establish a supported upgrade route. Use an intermediate
+published-version upgrade only where its complete procedure has been verified
+for your installation; no such historical chain is assumed here.
+
+### Migrating from earlier releases
+
+Plan a maintenance window and test the migration and rollback on a separate
+restored copy first. Take and verify a restorable database backup, including
+source data, stream definitions, configuration, ownership, grants, dependent
+objects and consumer state. Record stream queries, schedules, refresh modes,
+dependency order and integration settings before any changes. Preserve the
+old binaries and extension files for rollback.
+
+If no verified intermediate procedure applies, export source data and the
+recorded definitions and configuration, then install v0.110.0 in a separate
+clean database or cluster. Restore source data and recreate stream tables and
+their dependent objects in dependency order. Reinitialize from the restored
+sources, reapply ownership and privileges, and compare stream results and
+consumer state with the originals. Keep writes and delivery paused until the
+cutover is verified, or arrange an independently verified method of capturing
+and applying every intervening source change. Reinitialization does not carry
+forward pending CDC, old change buffers, consumer cursors or missed history;
+consumers may require a new baseline or resnapshot. Verify capture, refresh,
+data and downstream delivery before resuming traffic.
+
+Keep the original installation and verified backup until cutover is accepted.
+A rollback after new writes requires reconciliation or restoration from a
+suitable backup; simply restoring an old library does not undo new data. Do
+not drop the extension in the original database as a migration shortcut:
+removing it can remove its objects and dependent objects and cannot recover
+lost CDC or stream state. See the [rollback runbook](ROLLBACK_RUNBOOK.md).
+The older version-specific sections below describe historical releases and do
+not override the v0.110.0 support boundary. The v0.110.x notes below describe
+published v0.110.0 behavior and separate deferred migration drafts that are not
+included in that package.
 
 ## Trigger CDC notification removal (issue #1454)
 
@@ -37,6 +77,230 @@ WHERE n.nspname = 'pgtrickle_changes'
 ```
 
 An empty result means the old notifying function bodies are gone.
+
+## Pending FULL history index (unreleased)
+
+The next migration adds `idx_hist_pgt_completed_full` to find the latest
+five completed FULL samples per stream. It includes differential refreshes
+that used the FULL strategy. Statistics resets, history retention and the
+fallback estimate are unchanged.
+
+Allow time for a scan of `pgtrickle.pgt_refresh_history` during the upgrade.
+The regular index build blocks writes to that table until commit. Quiesce
+refreshes before upgrading and budget disk space and WAL for the index.
+The migration stays in `sql/deferred/` while the package targets 0.111.0.
+
+## 0.110.0 to 0.111.0 (qualified upgrade path)
+
+The v0.111.0 qualification confirms that its active migration file
+`sql/pg_trickle--0.110.0--0.111.0.sql` is empty: the catalog surface, grants,
+and function signatures match v0.110.0.
+
+- **Supported upgrade sources:** the minimum supported direct in-place upgrade
+  source remains **v0.106.1**. Published v0.110.0, v0.109.0, v0.108.3, and
+  v0.106.1 paths (plus the v0.108.4 archived-catalog control) are required in
+  the v0.111.0 qualification contract. Direct upgrades from v0.106.0 and
+  unsupported-source overlays remain rejected.
+- **Restart requirement:** installations with `pg_trickle` in
+  `shared_preload_libraries` must restart PostgreSQL after installing the
+  v0.111.0 shared library to activate the scheduler, refresh, frontier, and
+  snapshot-cache fixes.
+- **Defaults and containment:** `pg_trickle.full_refresh_strategy` remains
+  `'locked'`, Shadow FULL execution remains contained, and no deferred SQL APIs
+  are exposed.
+- **Existing repairs:** when upgrading from v0.108.3 or v0.109.0, follow the
+  [v0.110.0 legacy covering-index migration notes](#01090-to-01100-published-upgrade)
+  below. No additional catalog repair is introduced in v0.111.0.
+
+## Existing stale grouped-window results from v0.111.0 (issue #1881)
+
+The published v0.111.0 package can leave incorrect rows in an already-refreshed
+differential stream table when its query groups on a nullable key, renames a
+grouping output used by a window expression, and a source update moves a row
+between groups. The fix in [PR #1873](https://github.com/trickle-labs/pg-trickle/pull/1873)
+corrects later maintenance; installing a library with that fix does not rewrite
+rows already stored. In the verified upgrade reproduction, a no-change
+differential refresh returned `NO_DATA` and left both the affected stream and
+its downstream consumer incorrect. The published v0.111.0 artifact is
+confirmed affected; the scope of earlier published versions has not been
+established.
+
+Use the catalog query below to find grouped queries with window expressions.
+It is a candidate list only: inspect each definition for renamed grouping
+outputs, nullable grouping keys, and rank or other window calculations, then
+include its downstream consumers in the comparison.
+
+```sql
+SELECT pgt_id, format('%I.%I', pgt_schema, pgt_name) AS stream_table,
+       defining_query
+FROM pgtrickle.pgt_stream_tables
+WHERE defining_query ILIKE '%GROUP BY%'
+  AND defining_query ILIKE '%OVER%'
+ORDER BY pgt_id;
+```
+
+During a maintenance window, take a restorable backup and coordinate writes and
+refreshes for each candidate pipeline. Compare each stream table with its
+original defining query over the source tables. Run both directions in one SQL
+statement so PostgreSQL uses one visible input snapshot:
+
+```sql
+WITH expected AS MATERIALIZED (
+    -- Paste the stream table's original defining query here.
+    SELECT ...
+), differences AS (
+    (SELECT * FROM public.my_stream_table
+     EXCEPT ALL
+     SELECT * FROM expected)
+    UNION ALL
+    (SELECT * FROM expected
+     EXCEPT ALL
+     SELECT * FROM public.my_stream_table)
+)
+SELECT count(*) AS mismatching_rows FROM differences;
+```
+
+A zero count confirms this comparison only; it does not check other pipeline
+tables. Compare every downstream consumer separately. A `NO_DATA` refresh or a
+zero pending-change count is not proof that previously stored rows are correct.
+
+If the current source tables still contain everything needed to reconstruct
+the intended result, install a version containing the fix and explicitly
+reinitialize the affected stream tables as their owner or a superuser. Repair
+upstream tables before downstream consumers, and refresh each after
+reinitializing it:
+
+```sql
+SELECT pgtrickle.reinitialize_stream_table('public.my_stream_table');
+SELECT pgtrickle.refresh_stream_table('public.my_stream_table');
+```
+
+Repeat the bidirectional comparison for each table, then make a later source
+change and compare again before returning the pipeline to normal operation.
+Reinitialization rebuilds from current source data; it cannot recover source
+history that has already been removed. If a correct rebuild depends on missing
+history or retained output rows, stop and plan a restore or another
+history-aware repair instead of reinitializing.
+
+## 0.109.0 to 0.110.0 (published upgrade)
+
+The v0.110.0 catalog retains the v0.109.0 SQL surface, grants and function
+signatures, and adds `pgtrickle.rebuild_row_id_indexes()` to repair legacy
+unbounded covering indexes. The minimum supported source remains v0.106.1,
+including when a package overlays an older installation. FULL continues to use
+the locked strategy and Shadow FULL remains contained. v0.110.0 is published;
+its qualification and distribution evidence is recorded in [release tracker
+#1755](https://github.com/trickle-labs/pg-trickle/issues/1755#issuecomment-7929699025).
+Follow this procedure when upgrading to an installed v0.110.0 package.
+
+### Legacy covering row-identity index migration (issue #1763)
+
+Installations originally created on v0.108.3 or earlier — including
+installations that already upgraded to v0.109.0 — can carry extension-managed
+`__pgt_row_id` covering indexes (`INCLUDE (...)`) whose included columns are
+unbounded or exceed the conservative B-tree item budget. Fresh v0.109.0+ stream
+tables omit `INCLUDE` for unbounded columns, while legacy upgraded indexes can
+still fail on wide payloads (such as 32 KiB `text` values) with B-tree tuple
+size errors.
+
+During `ALTER EXTENSION pg_trickle UPDATE TO '0.110.0'`, the migration
+automatically runs `SELECT pgtrickle.rebuild_row_id_indexes();` inside the
+extension update transaction:
+
+- **Detection:** Inspects registered stream tables in
+  `pgtrickle.pgt_stream_tables` and PostgreSQL catalog metadata (`pg_index`,
+  `pg_attribute`, `pg_am`, `pg_constraint`), identifying single-key B-tree
+  covering indexes on `__pgt_row_id` or `pgtrickle.row_probe_v1(__pgt_row_id)`
+  without matching solely by index name.
+- **Boundedness reuse:** Evaluates each covering index's included columns with
+  the same conservative boundedness rules used when creating new stream tables.
+  Safe covering indexes (for example small fixed-width schemas), manually
+  repaired non-covering indexes, unrelated user indexes, and non-stream tables
+  are left untouched.
+- **Preservation:** Replaces each unsafe index in place by building the
+  non-covering replacement index first, rebinding `REPLICA IDENTITY USING INDEX`
+  when applicable, dropping the unsafe index, and renaming the replacement to
+  the original index name. Key expressions (`__pgt_row_id` or
+  `pgtrickle.row_probe_v1(__pgt_row_id)`), uniqueness, `REPLICA IDENTITY`,
+  tablespace, storage options, stream-table contents, frontiers, CDC buffers,
+  and downstream replication contracts are preserved.
+- **Atomicity and idempotency:** All index replacements run inside the upgrade
+  transaction. Any failure rolls back the migration without leaving partially
+  migrated indexes. Re-running `pgtrickle.rebuild_row_id_indexes()` is a safe
+  no-op once all unsafe indexes are replaced.
+
+**Locking implications and recommended maintenance procedure:**
+
+- Stream tables with **no** unsafe covering indexes are not exclusively locked.
+- For each stream table that has an unsafe covering index, the migration
+  acquires `pg_advisory_xact_lock(pgt_id)` and `LOCK TABLE ... IN ACCESS
+  EXCLUSIVE MODE` while building and swapping the non-covering replacement
+  index. On partitioned stream tables, PostgreSQL rebuilds the partitioned
+  parent index and its child partition indexes together under the parent lock.
+- Before upgrading on busy production databases, pause writes/external
+  maintenance and run `SELECT pgtrickle.quiesce(60);` on preloaded
+  installations so background refreshes do not contend on `ACCESS EXCLUSIVE`
+  locks during `ALTER EXTENSION pg_trickle UPDATE`. After the upgrade commits,
+  run `SELECT pgtrickle.resume_all();` and confirm zero unsafe extension-managed
+  covering indexes remain:
+
+```sql
+SELECT n.nspname, c.relname, idx.relname AS index_name,
+       pg_catalog.pg_get_indexdef(i.indexrelid) AS index_def
+FROM pgtrickle.pgt_stream_tables st
+JOIN pg_catalog.pg_class c ON c.oid = st.pgt_relid
+JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+JOIN pg_catalog.pg_index i ON i.indrelid = c.oid
+JOIN pg_catalog.pg_class idx ON idx.oid = i.indexrelid
+JOIN pg_catalog.pg_am am ON am.oid = idx.relam
+WHERE am.amname = 'btree'
+  AND i.indnkeyatts = 1
+  AND i.indnatts > i.indnkeyatts
+  AND i.indpred IS NULL
+  AND pg_catalog.pg_get_indexdef(i.indexrelid, 1, true)
+      IN ('__pgt_row_id', 'pgtrickle.row_probe_v1(__pgt_row_id)', 'row_probe_v1(__pgt_row_id)');
+```
+
+You can also invoke `SELECT pgtrickle.rebuild_row_id_indexes();` manually as an
+extension administrator during a maintenance window to inspect or repair
+legacy covering indexes on demand.
+
+### Native error diagnostics and library restart (issue #1761)
+
+v0.110.0 restores native PostgreSQL structured error metadata (SQLSTATE,
+message, detail, hint, schema, table, column, constraint, datatype, and context)
+across preloaded executor hooks and pgrx FFI boundaries via a pinned
+`pgrx-pg-sys` 0.18.0 backport. No SQL migration or catalog change is required
+for this fix, but when `pg_trickle` is configured in
+`shared_preload_libraries`, restart PostgreSQL after installing the v0.110.0
+shared library so backends load the updated library — including databases where
+the extension is not installed.
+
+### Nested joins inside `UNION ALL` (issue #1762)
+
+v0.110.0 restores incremental `IMMEDIATE` and `DIFFERENTIAL` maintenance for
+stream tables combining `UNION ALL`, nested equality joins, and computed
+projections (including UUID equality keys and JSON-derived expressions) that
+could reject source writes in v0.109.0. Existing stream-table definitions
+require no recreation or catalog change. When `pg_trickle` is configured in
+`shared_preload_libraries`, restart PostgreSQL after installing the v0.110.0
+shared library; otherwise newly opened sessions load the replacement library
+and existing backends that already loaded the old library should reconnect (or
+restart PostgreSQL). Existing operator and function eligibility boundaries
+remain enforced.
+
+<details>
+<summary>Deferred migration drafts outside the v0.110.0 package</summary>
+
+The following notes describe unpublished work in `sql/deferred/`. These
+versions are unavailable for installation or upgrade in the current package.
+
+## Join baseline history index (deferred for 0.112.0)
+
+Pause refreshes while upgrading. Building `idx_hist_pgt_latest_change`
+scans refresh history and blocks writes to that table until commit.
+Budget disk and WAL for one index entry per completed refresh other than
+`NO_DATA`. Pruned history still requires a new baseline.
 
 ## 0.110.1 to 0.110.2
 
@@ -89,12 +353,102 @@ The CDC health view now explains why an explicit WAL request stays in
 trigger mode. The current WAL decoder requires a regular table with a
 primary key and `REPLICA IDENTITY FULL`.
 
+</details>
+
 ## 0.108.3 to 0.109.0
 
-Install the v0.109.0 library and extension files, then apply the upgrade:
+Back up the database and identify potentially affected streams and their
+downstream consumers before upgrading. Pause source writes, external refresh
+jobs and delivery. Stop application calls to pg_trickle, including calls
+through pooled connections, until the migration succeeds. On preloaded
+installations, run
+`SELECT pgtrickle.quiesce(60);` in each database using pg_trickle and
+confirm it returns true before proceeding.
+
+If quiescence times out, stop the upgrade. In a v0.108.3 rollback fixture,
+the scheduler and quiesce call contended on the capture-instance row; pausing
+dispatch globally and confirming the scheduler had reloaded its configuration
+allowed quiescence to complete. Coordinate any global configuration change
+across all databases and restore the previous setting after the migration.
+
+Install the v0.109.0 library and extension files, restart PostgreSQL to load
+the new library, and apply the upgrade in each affected database.
 
 ```sql
 ALTER EXTENSION pg_trickle UPDATE TO '0.109.0';
+```
+
+After a successful update, run `SELECT pgtrickle.resume_all();` in each
+quiesced database and verify capture is active. Keep application writes and
+delivery paused while checking capture rules and planning repairs.
+
+If the migration is rolled back, the historical SQL catalog remains installed.
+Restore the historical library and extension files, restart PostgreSQL, and
+verify the installed and loaded versions before resuming historical
+operations. Keep application calls and external maintenance paused while
+the library and catalog versions differ.
+
+**Production advisory.** The upgrade fixes future maintenance. Previously
+missed changes, stale rows and wrong duplicate counts can survive an upgrade
+and a successful differential refresh. Keep affected results out of use until
+you have verified them against their sources.
+
+Review streams where triggers wrote to a source again in the same statement,
+where a refresh could run before capture finished, or where keyless rows
+changed representation or schema. Also check `UNION ALL` queries with casts,
+views, subqueries or constrained numeric columns. Include downstream streams
+that may have consumed incorrect results.
+
+In a reproduced v0.108.1 to v0.108.2 upgrade involving a `char(8)`
+primary key, a protected identity rebuild succeeded, but a later
+differential refresh left both v2 and v3 identities for one key. Review
+streams that underwent that upgrade and may have refreshed afterward.
+Compare their results and downstream consumers with the source before use.
+Rebuilding capture triggers alone did not repair the reproduced discrepancy.
+
+For TimescaleDB sources, PostgreSQL 18.7 with TimescaleDB 2.32.3 is the only
+version pair demonstrated for v0.109.0; other pairs are unqualified. TimescaleDB
+is optional and applies only to source hypertables, not stream-table output
+storage. Follow the normal upgrade sequence above, including the PostgreSQL
+restart after installing the new pg_trickle files. No separate TimescaleDB
+restart is required for chunk checks: manual refreshes and scheduler cycles
+reconcile hypertable topology. A restart or trigger rebuild cannot reconstruct
+missed chunk history or missing CDC images.
+
+Before resuming affected streams, review whether chunks were dropped or
+detached before the upgrade and whether a source was using WAL CDC. Read the
+[chunk removal recovery procedure](tutorials/PARTITIONED_TABLES.md). If old
+materialized results may be stale, or capture continuity cannot be proved,
+reinitialize the affected stream tables and downstream consumers in dependency
+order:
+
+```sql
+SELECT pgtrickle.reinitialize_stream_table('public.my_stream_table');
+SELECT pgtrickle.refresh_stream_table('public.my_stream_table');
+```
+
+The protected reinitialization rebuilds from rows that remain in the source; it
+can remove previously materialized rows for dropped chunks. Restore source
+data from an archive or backup first if those historical rows must remain.
+When a heap is converted to a hypertable while using WAL, pg_trickle returns
+capture to row triggers and records protected `REINITIALIZE` if continuity is
+uncertain; `check_cdc_health()` and `wal_source_status()` show the effective
+trigger mode and WAL blocker. Existing `IMMEDIATE` streams fail closed and are
+suspended on conversion. Switch them to a supported mode before resuming; the
+mode change runs a full refresh and activates the stream:
+
+```sql
+SELECT pgtrickle.alter_stream_table(
+    'public.my_stream_table',
+    refresh_mode => 'DIFFERENTIAL', schedule => '1m', status => 'ACTIVE');
+```
+
+For trigger CDC, rebuild the capture functions after upgrading and before
+repairing results. This updates capture rules for future writes, including
+numeric scale-only updates. It cannot recreate missing historical images.
+
+```sql
+SELECT pgtrickle.rebuild_cdc_triggers();
 ```
 
 The upgrade adds the metric-aware embedding helper, durable ANN maintenance,
@@ -136,21 +490,24 @@ allow the protected rebuild before resuming differential refreshes.
 This release also corrects several differential-refresh and CDC cases. Review
 existing stream tables that use casted or complex aggregates, count composite
 values containing NULL fields, or use filtered `AVG`, statistical, or
-covariance aggregates. If they could have refreshed under the affected
-behavior, reinitialize and refresh only those tables:
+covariance aggregates.
+
+Repair affected ordinary streams in dependency order, working from sources
+to consumers. If source history is unavailable, preserve the existing data
+and establish a trusted recovery source before rebuilding. For each stream,
+substitute its qualified name below.
 
 ```sql
 SELECT pgtrickle.reinitialize_stream_table('public.my_stream_table');
 SELECT pgtrickle.refresh_stream_table('public.my_stream_table');
 ```
 
-For existing installations that use trigger CDC, rebuild the trigger masks so
-numeric scale-only updates are captured by the new library, then reinitialize
-any affected stream tables whose results may already be stale:
-
-```sql
-SELECT pgtrickle.rebuild_cdc_triggers();
-```
+Allow the protected FULL rebuild to finish. At a stable write boundary,
+compare the public columns with the defining query using `EXCEPT ALL` in
+both directions. Check representation separately where equality hides
+differences such as numeric scale. Verify the next differential refresh
+after a known change. Reconcile external consumers against the repaired
+results before resuming delivery.
 
 The release notes describe the affected query shapes and any narrower recovery
 conditions. Other stream tables do not require a full rebuild solely because
@@ -422,7 +779,7 @@ required WAL history is missing. Stable reason codes (`CDC_TRIGGER_MISSING`,
 `CDC_SLOT_MISSING`, `CDC_WAL_UNAVAILABLE`, `CDC_BUFFER_MISSING`,
 `CDC_BUFFER_CORRUPT`, `CDC_CLONE_DETECTED`, and
 `RECOVERY_FRONTIER_UNPROVEN`) identify the required action in the catalog and
-health reports. See the [v1.0 upgrade support manifest](upgrade-support-manifest.json)
+health reports. See the [upgrade support manifest](upgrade-support-manifest.json)
 for the bounded PostgreSQL 18 source-version matrix.
 
 ## 0.90.0 to 0.91.0
@@ -483,7 +840,7 @@ SELECT table_name, p95_freshness_ms, sla_status
 ```
 
 `commit_to_visible_ms` is populated only after a committed refresh is settled
-by a later scheduler or refresh transaction. It is never inferred from
+by a later scheduler maintenance transaction. It is never inferred from
 refresh duration. The controller is advisory and remains bounded by the
 existing `max_dynamic_refresh_workers` limit.
 
