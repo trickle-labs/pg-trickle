@@ -2566,8 +2566,21 @@ fn build_compact_sql(
     } else {
         String::new()
     };
+    // A singleton cannot balance. Of two events, only I then D can
+    // cancel: D then I preserves both endpoints, even for identical
+    // images. Admit every longer history (including nested statements)
+    // as a whole so ranking and mask resets see all of its events.
+    let window = format!(
+        "action IN ('I','D') AND lsn > '{prev_lsn}'::pg_lsn AND lsn <= '{new_lsn}'::pg_lsn"
+    );
     format!(
-        "WITH ranked AS MATERIALIZED (
+        "WITH candidate_keys AS (
+           SELECT __pgt_row_id FROM {table} WHERE {window}
+           GROUP BY __pgt_row_id
+           HAVING count(*) > 2
+               OR min(change_id) FILTER (WHERE action = 'I')
+                  < max(change_id) FILTER (WHERE action = 'D')
+         ), ranked AS MATERIALIZED (
            SELECT change_id,__pgt_row_id,action,
                   dense_rank() OVER (PARTITION BY __pgt_row_id ORDER BY ROW({payload}) USING OPERATOR(pg_catalog.*<)) AS image_rank,
                   ROW_NUMBER() OVER (PARTITION BY __pgt_row_id ORDER BY change_id) AS rn_asc,
@@ -2575,8 +2588,8 @@ fn build_compact_sql(
                   FIRST_VALUE(action) OVER (PARTITION BY __pgt_row_id ORDER BY change_id) AS first_act,
                   LAST_VALUE(action) OVER (PARTITION BY __pgt_row_id ORDER BY change_id
                     ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING) AS last_act
-             FROM {table} WHERE action IN ('I','D')
-              AND lsn > '{prev_lsn}'::pg_lsn AND lsn <= '{new_lsn}'::pg_lsn
+             FROM {table} WHERE {window}
+              AND __pgt_row_id IN (SELECT __pgt_row_id FROM candidate_keys)
          ), removable AS MATERIALIZED (
             SELECT change_id,__pgt_row_id FROM (
                 SELECT change_id,__pgt_row_id,SUM({weight}) OVER (PARTITION BY __pgt_row_id,image_rank) AS balance
@@ -5479,6 +5492,22 @@ mod unit_tests {
             "id, val",
             false,
         )
+    }
+
+    #[test]
+    fn test_compaction_filters_whole_keys_inside_the_same_window() {
+        for base in [true, false] {
+            let sql = build_compact_sql("buf", "0/1", "0/F", "id, val", base);
+            let window = "action IN ('I','D') AND lsn > '0/1'::pg_lsn AND lsn <= '0/F'::pg_lsn";
+            assert_eq!(sql.matches(window).count(), 2);
+            let (keys, ranked) = sql.split_once("ranked AS MATERIALIZED").unwrap();
+            assert!(!keys.contains("id, val"));
+            assert!(keys.contains("GROUP BY __pgt_row_id"));
+            assert!(keys.contains("HAVING count(*) > 2"));
+            assert!(keys.contains("OR min(change_id) FILTER (WHERE action = 'I')"));
+            assert!(keys.contains("< max(change_id) FILTER (WHERE action = 'D')"));
+            assert!(ranked.contains("__pgt_row_id IN (SELECT __pgt_row_id FROM candidate_keys)"));
+        }
     }
 
     #[test]
