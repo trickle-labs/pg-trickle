@@ -2851,6 +2851,14 @@ fn upstream_change_state(
     ))
 }
 
+/// Only a known, nonzero base-relation position can exclude retained rows.
+/// Normalize through the numeric representation before embedding in probe SQL.
+fn trigger_probe_floor(frontier: Option<&version::Frontier>, oid: u32) -> Option<String> {
+    let source = frontier?.source(version::FrontierSourceKey::BaseRelation(oid))?;
+    let position = version::lsn_to_u64(&source.lsn).ok()?;
+    (position != 0).then(|| version::u64_to_lsn(position))
+}
+
 /// SCAL-2: Batch change detection across multiple stream tables in one SPI call.
 ///
 /// Builds a single SQL query that checks ALL source change buffers for all
@@ -2901,7 +2909,7 @@ pub(crate) fn batched_has_source_changes(
         if st.refresh_mode.is_immediate() {
             continue;
         }
-        let mut source_oids = Vec::new();
+        let mut probes = Vec::new();
         // Poll before freezing change visibility, including when the buffer is
         // empty. Shared sources need only one snapshot comparison per tick.
         for dep in crate::catalog::StDependency::get_for_st(st.pgt_id)? {
@@ -2909,7 +2917,22 @@ pub(crate) fn batched_has_source_changes(
                 dep.source_type.as_str(),
                 "TABLE" | "FOREIGN_TABLE" | "MATVIEW"
             ) {
-                source_oids.push(dep.source_relid);
+                // A lagging sibling can pin already consumed rows. Apply only
+                // the lower bound here. The executor still owns the safe upper
+                // bound, including writer holdback and same-tick visibility.
+                let floor = if st.is_populated
+                    && !st.needs_reinit
+                    && dep.source_type == "TABLE"
+                    && dep.cdc_mode == crate::catalog::CdcMode::Trigger
+                    && dep.cutover_target.is_none()
+                    && dep.transition_started_at.is_none()
+                    && dep.source_placement == "local"
+                {
+                    trigger_probe_floor(st.frontier.as_ref(), dep.source_relid.to_u32())
+                } else {
+                    None
+                };
+                probes.push((dep.source_relid, floor));
             }
             if matches!(dep.source_type.as_str(), "FOREIGN_TABLE" | "MATVIEW") {
                 let succeeded = polled_sources.entry(dep.source_relid).or_insert_with(|| {
@@ -2947,17 +2970,21 @@ pub(crate) fn batched_has_source_changes(
                 }
             }
         }
-        if failed_sts.contains(&st.pgt_id) || source_oids.is_empty() {
+        if failed_sts.contains(&st.pgt_id) || probes.is_empty() {
             continue;
         }
 
         // Build the inner UNION ALL for this ST's sources.
         // v0.32.0+: buffer table uses stable hash name; fall back to OID if untracked.
-        let inner: Vec<String> = source_oids
+        let inner: Vec<String> = probes
             .iter()
-            .map(|oid| {
+            .map(|(oid, floor)| {
                 let buf = crate::cdc::buffer_qualified_name_for_oid(&change_schema, *oid);
-                format!("SELECT 1 FROM {buf} WHERE action <> 'S'")
+                let mut probe = format!("SELECT 1 FROM {buf} WHERE action <> 'S'");
+                if let Some(lsn) = floor {
+                    let _ = write!(&mut probe, " AND lsn > '{lsn}'::pg_lsn");
+                }
+                probe
             })
             .collect();
 
@@ -5294,6 +5321,21 @@ mod tests {
         assert_eq!(record_merge_spill(&mut counters, 1, 150, 100, 3), Some(1));
         assert_eq!(record_merge_spill(&mut counters, 2, 100, 100, 3), None);
         assert!(!counters.contains_key(&2));
+    }
+
+    #[test]
+    fn trigger_probe_requires_valid_base_position() {
+        let mut frontier = version::Frontier::new();
+        frontier.set_stream_source(42, "0/FF".into(), String::new());
+        assert_eq!(trigger_probe_floor(None, 42), None);
+        assert_eq!(trigger_probe_floor(Some(&frontier), 42), None);
+        for invalid in ["0/0", "bad"] {
+            frontier.set_base_source(42, invalid.into(), String::new());
+            assert_eq!(trigger_probe_floor(Some(&frontier), 42), None);
+        }
+        frontier.set_base_source(42, "0/A".into(), String::new());
+        let floor = trigger_probe_floor(Some(&frontier), 42).unwrap();
+        assert_eq!(version::lsn_to_u64(&floor).unwrap(), 10);
     }
 
     #[test]

@@ -24455,6 +24455,18 @@
       "observed_light_s": null,
       "observed_full_s": 5.313
     },
+    "e2e_scheduler_tests::test_scheduler_retained_base_rows_are_pending_only_for_slow_consumer": {
+      "allocation": "full_only",
+      "features": "pg18",
+      "harness": "custom E2E container (shared_preload_libraries + logical WAL + bgworker)",
+      "risk_surface": "bgworker scheduler / shmem / concurrency",
+      "assertion": "Verify idle FULL decisions, retained CDC between sibling frontiers and renewed scheduling after DML",
+      "isolation": "isolated",
+      "dual_reason": null,
+      "cfg_note": null,
+      "observed_light_s": null,
+      "observed_full_s": null
+    },
     "e2e_scheduler_tests::test_scheduler_fanout_deduplicates_buffer_scan": {
       "allocation": "full_only",
       "features": "pg18",

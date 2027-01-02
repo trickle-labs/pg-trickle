@@ -4018,3 +4018,70 @@ async fn test_scheduler_reinitializes_non_superuser_view_without_crash_loop() {
         "PostgreSQL logs must show no backend crash loop:\n{logs}"
     );
 }
+
+#[tokio::test]
+async fn test_scheduler_retained_base_rows_are_pending_only_for_slow_consumer() {
+    let db = E2eDb::new_on_postgres_db().await.with_extension().await;
+    configure_fast_scheduler(&db).await;
+    db.alter_system_set_and_wait("pg_trickle.cdc_mode", "trigger", "trigger")
+        .await;
+    db.execute("CREATE TABLE owed_src (id INT PRIMARY KEY)")
+        .await;
+    let query = "SELECT id FROM owed_src";
+    db.create_st("owed_slow", query, "1h", "DIFFERENTIAL").await;
+    db.create_st("owed_fast", query, "1s", "FULL").await;
+    let oid = db.table_oid("owed_src").await;
+    let buffer = db.change_buffer_table(oid as i64).await;
+    db.execute("INSERT INTO owed_src VALUES (1)").await;
+    assert!(
+        db.wait_for_condition(
+            "first fast refresh",
+            "SELECT EXISTS (SELECT FROM owed_fast WHERE id = 1)",
+            Duration::from_secs(30),
+            Duration::from_millis(100),
+        )
+        .await
+    );
+    let before: i64 = db
+        .query_scalar("SELECT MAX(refresh_id) FROM pgtrickle.pgt_refresh_history")
+        .await;
+    let idle = format!(
+        "SELECT count(*) >= 2 FROM pgtrickle.pgt_refresh_history h
+         JOIN pgtrickle.pgt_stream_tables s USING (pgt_id)
+         WHERE s.pgt_name = 'owed_fast' AND h.refresh_id > {before}
+           AND h.status = 'COMPLETED' AND h.action = 'NO_DATA'"
+    );
+    assert!(
+        db.wait_for_condition(
+            "idle fast refreshes",
+            &idle,
+            Duration::from_secs(30),
+            Duration::from_millis(100),
+        )
+        .await
+    );
+    let retained = format!(
+        "SELECT EXISTS (SELECT FROM {buffer} b
+         WHERE b.action = 'I' AND b.lsn <= (
+             SELECT (frontier #>> '{{sources,{oid},lsn}}')::pg_lsn
+             FROM pgtrickle.pgt_stream_tables WHERE pgt_name = 'owed_fast')
+         AND b.lsn > (
+             SELECT (frontier #>> '{{sources,{oid},lsn}}')::pg_lsn
+             FROM pgtrickle.pgt_stream_tables WHERE pgt_name = 'owed_slow'))"
+    );
+    assert!(db.query_scalar::<bool>(&retained).await);
+    assert_eq!(db.count("owed_slow").await, 0);
+    db.execute("INSERT INTO owed_src VALUES (2)").await;
+    assert!(
+        db.wait_for_condition(
+            "fresh change wakes fast consumer",
+            "SELECT EXISTS (SELECT FROM owed_fast WHERE id = 2)",
+            Duration::from_secs(30),
+            Duration::from_millis(100),
+        )
+        .await
+    );
+    db.refresh_st("owed_slow").await;
+    db.assert_st_matches_query("owed_slow", query).await;
+    db.assert_st_matches_query("owed_fast", query).await;
+}
