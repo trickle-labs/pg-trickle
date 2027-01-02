@@ -260,6 +260,11 @@ class QualificationRun:
         state = self.state()
         if state["frontier_count"] != 2 or state["pending_buffer_rows"] < 1:
             raise ValueError(f"fixture did not establish independent pending consumers: {state}")
+        if state["capture_relid_type"] != "missing":
+            raise ValueError(
+                "published v0.110.0 change buffer unexpectedly has capture_relid: "
+                f"{state['capture_relid_type']}"
+            )
 
     def state(self) -> dict[str, Any]:
         consumers = self.sql(
@@ -296,6 +301,22 @@ class QualificationRun:
             f"SELECT count(*) FROM pgtrickle_changes.changes_{source_stable_name} "
             "WHERE action IS DISTINCT FROM 'S'"
         ))
+        buffer = f"pgtrickle_changes.changes_{source_stable_name}"
+        capture_relid_type = self.sql(
+            "SELECT COALESCE((SELECT pg_catalog.format_type(atttypid, atttypmod) "
+            "FROM pg_catalog.pg_attribute "
+            f"WHERE attrelid = '{buffer}'::pg_catalog.regclass "
+            "AND attname = 'capture_relid' AND attnum > 0 AND NOT attisdropped), 'missing')"
+        )
+        legacy_null_rows = None
+        discontinuity_markers = None
+        if capture_relid_type == "oid":
+            legacy_null_rows = int(self.sql(
+                f"SELECT count(*) FROM {buffer} WHERE action IN ('I', 'D') AND capture_relid IS NULL"
+            ))
+            discontinuity_markers = int(self.sql(
+                f"SELECT count(*) FROM {buffer} WHERE action = 'T' AND capture_relid = {source_relation_oid}::oid"
+            ))
         members = self.sql(
             "SELECT string_agg(format('%s|%s|%s|%s|%s|%s|%s', "
             "format('%I.%I', chunk_schema, chunk_name)::regclass::oid, chunk_schema, chunk_name, "
@@ -328,6 +349,9 @@ class QualificationRun:
             "source_relation_identity": stable_name_parts[0],
             "source_stable_name": source_stable_name,
             "capture_trigger_inventory": capture_inventory,
+            "capture_relid_type": capture_relid_type,
+            "legacy_null_capture_rows": legacy_null_rows,
+            "source_discontinuity_markers": discontinuity_markers,
             "frontier_count": frontier_count,
             "frontier_nonnull_count": frontier_nonnull_count,
             "pending_buffer_rows": pending,
@@ -496,9 +520,33 @@ class QualificationRun:
             raise ValueError(f"pg_trickle extension catalog did not reach {candidate_version}")
         if self.sql("SELECT pgtrickle.version()") != candidate_version:
             raise ValueError("restarted backend did not load the candidate pg_trickle package")
-        self.sql("SELECT pgtrickle.rebuild_cdc_triggers()")
 
-    def catch_up_and_verify(self) -> dict[str, Any]:
+    def pending_cdc_identities(self, consumer: str) -> str:
+        if consumer not in {"fast", "slow"}:
+            raise ValueError(f"unknown upgrade witness consumer: {consumer}")
+        source_oid = self.sql("SELECT 'upgrade_qual.h'::regclass::oid::text")
+        stable_name = self.sql(
+            "SELECT source_stable_name FROM pgtrickle.pgt_change_tracking "
+            "WHERE source_relid = 'upgrade_qual.h'::regclass"
+        )
+        return self.sql(
+            "SELECT COALESCE(string_agg( "
+            "format('%s|%s|%s|%s|%s', c.change_id, c.action, c.source_xid::text, "
+            "c.lsn::text, pg_catalog.encode(c.__pgt_row_id, 'hex')), ',' ORDER BY c.change_id), '') "
+            f"FROM pgtrickle_changes.changes_{stable_name} c "
+            "WHERE c.action IN ('I', 'U', 'D') AND c.lsn > COALESCE(( "
+            "SELECT (st.frontier->'sources'->'" + source_oid + "'->>'lsn')::pg_lsn "
+            "FROM pgtrickle.pgt_stream_tables st "
+            f"WHERE st.pgt_schema = 'upgrade_qual' AND st.pgt_name = '{consumer}' "
+            "), '0/0'::pg_lsn)"
+        )
+
+    def catch_up_and_verify(self, first_consumer: str = "fast") -> dict[str, Any]:
+        if first_consumer not in {"fast", "slow"}:
+            raise ValueError(f"unknown first upgrade witness consumer: {first_consumer}")
+        second_consumer = "slow" if first_consumer == "fast" else "fast"
+        first_stream = f"upgrade_qual.{first_consumer}"
+        second_stream = f"upgrade_qual.{second_consumer}"
         # Hold scheduled dispatch while the capture gate is reopened so each
         # consumer's protected recovery remains an explicit witness.
         self.sql(
@@ -514,6 +562,7 @@ class QualificationRun:
             or before["frontier_count"] != 2
             or before["frontier_nonnull_count"] != 2
             or before["pending_buffer_rows"] < 1
+            or before["capture_relid_type"] != "missing"
             or gap_before["status"] != "ACTIVE"
             or not gap_before["frontier"]
         ):
@@ -521,46 +570,68 @@ class QualificationRun:
                 f"upgrade did not retain pending consumers for protected recovery: "
                 f"{before}; FULL-only gapfill state: {gap_before}"
             )
-        actions = {"upgrade_qual.fast": self.refresh("upgrade_qual.fast", expected="REINITIALIZE")}
-        after_fast_reinit = self.state()
-        slow_before = next((row for row in before["consumer_state"].split(";") if row.startswith("slow|")), None)
-        slow_after = next((row for row in after_fast_reinit["consumer_state"].split(";") if row.startswith("slow|")), None)
+        before_consumers = {
+            row.split("|", 1)[0]: row for row in before["consumer_state"].split(";")
+        }
+        before_reinit = {
+            row.split("|", 1)[0]: row.split("|", 1)[1]
+            for row in before["consumer_reinit_state"].split(";")
+        }
+        peer_cdc_before = self.pending_cdc_identities(second_consumer)
+        if not peer_cdc_before:
+            raise ValueError(f"lagging {second_consumer} consumer has no concrete pending CDC identities")
+        actions = {first_stream: self.refresh(first_stream, expected="REINITIALIZE")}
+        after_first_reinit = self.state()
+        after_first_consumers = {
+            row.split("|", 1)[0]: row for row in after_first_reinit["consumer_state"].split(";")
+        }
+        after_first_reinit_flags = {
+            row.split("|", 1)[0]: row.split("|", 1)[1]
+            for row in after_first_reinit["consumer_reinit_state"].split(";")
+        }
+        expected_first_reinit_flags = dict(before_reinit)
+        expected_first_reinit_flags[first_consumer] = "false"
+        peer_cdc_after = self.pending_cdc_identities(second_consumer)
         if (
-            after_fast_reinit["consumer_reinit_state"] != "fast|false;slow|false"
-            or after_fast_reinit["frontier_count"] != 2
-            or after_fast_reinit["frontier_nonnull_count"] != 2
-            or after_fast_reinit["pending_buffer_rows"] < 1
-            or slow_after is None
-            or slow_after != slow_before
-        ):
-            raise ValueError(f"protected rollup recovery did not preserve the slow consumer's CDC: {after_fast_reinit}")
-        # A clear flag before refresh does not prove continuity across upgraded topology.
-        actions["upgrade_qual.slow"] = self.refresh("upgrade_qual.slow", expected="REINITIALIZE")
-        after_slow_reinit = self.state()
-        fast_after_fast_reinit = next(
-            (row for row in after_fast_reinit["consumer_state"].split(";") if row.startswith("fast|")), None
-        )
-        fast_after_slow_reinit = next(
-            (row for row in after_slow_reinit["consumer_state"].split(";") if row.startswith("fast|")), None
-        )
-        slow_after = next(
-            (row for row in after_slow_reinit["consumer_state"].split(";") if row.startswith("slow|")), None
-        )
-        gap_after_slow = self.gap_state()
-        if (
-            after_slow_reinit["consumer_reinit_state"] != "fast|false;slow|false"
-            or after_slow_reinit["frontier_count"] != 2
-            or after_slow_reinit["frontier_nonnull_count"] != 2
-            or after_slow_reinit["pending_buffer_rows"] < 1
-            or fast_after_fast_reinit is None
-            or fast_after_slow_reinit != fast_after_fast_reinit
-            or slow_after is None
-            or slow_after == slow_before
-            or gap_after_slow != gap_before
+            after_first_reinit_flags != expected_first_reinit_flags
+            or after_first_reinit["frontier_count"] != 2
+            or after_first_reinit["frontier_nonnull_count"] != 2
+            or after_first_reinit["pending_buffer_rows"] < 1
+            or after_first_reinit["capture_relid_type"] != "oid"
+            or not after_first_reinit["legacy_null_capture_rows"]
+            or not after_first_reinit["source_discontinuity_markers"]
+            or after_first_consumers.get(first_consumer) == before_consumers.get(first_consumer)
+            or after_first_consumers.get(second_consumer) != before_consumers.get(second_consumer)
+            or peer_cdc_after != peer_cdc_before
         ):
             raise ValueError(
-                "protected slow-consumer recovery must advance its own frontier while preserving "
-                f"CDC and the FULL-only consumer frontier: {after_slow_reinit}; {gap_after_slow}"
+                f"protected {first_consumer} recovery did not preserve {second_consumer}'s "
+                f"frontier and concrete CDC identities: {after_first_reinit}"
+            )
+        # A clear flag before refresh does not prove continuity across upgraded topology.
+        actions[second_stream] = self.refresh(second_stream, expected="REINITIALIZE")
+        after_second_reinit = self.state()
+        after_second_consumers = {
+            row.split("|", 1)[0]: row for row in after_second_reinit["consumer_state"].split(";")
+        }
+        after_second_reinit_flags = {
+            row.split("|", 1)[0]: row.split("|", 1)[1]
+            for row in after_second_reinit["consumer_reinit_state"].split(";")
+        }
+        gap_after_second = self.gap_state()
+        if (
+            after_second_reinit_flags != {"fast": "false", "slow": "false"}
+            or after_second_reinit["frontier_count"] != 2
+            or after_second_reinit["frontier_nonnull_count"] != 2
+            or after_second_reinit["pending_buffer_rows"] < 1
+            or after_second_consumers.get(first_consumer)
+            != after_first_consumers.get(first_consumer)
+            or after_second_consumers.get(second_consumer) == before_consumers.get(second_consumer)
+            or gap_after_second != gap_before
+        ):
+            raise ValueError(
+                f"protected {second_consumer} recovery must advance only its own frontier and "
+                f"preserve the FULL-only consumer frontier: {after_second_reinit}; {gap_after_second}"
             )
         # Refresh-boundary topology reconciliation can require protected recovery after a clear saved flag.
         actions["upgrade_gap.full"] = self.refresh("upgrade_gap.full", expected=("FULL", "REINITIALIZE"))
@@ -584,11 +655,14 @@ class QualificationRun:
             "upgrade_down.consumer": self.refresh_propagated("upgrade_down.consumer"),
         }
         return {
+            "consumer_recovery_order": [first_consumer, second_consumer],
             "before_catch_up": before,
             "gapfill_before_catch_up": gap_before,
-            "after_fast_reinit": after_fast_reinit,
-            "after_slow_reinit": after_slow_reinit,
-            "gapfill_after_slow_reinit": gap_after_slow,
+            "peer_cdc_identities_before_first_recovery": peer_cdc_before,
+            "peer_cdc_identities_after_first_recovery": peer_cdc_after,
+            "after_first_reinit": after_first_reinit,
+            "after_second_reinit": after_second_reinit,
+            "gapfill_after_second_reinit": gap_after_second,
             "after_catch_up": after,
             "gapfill_after_catch_up": gap_after,
             "refreshes": actions,
@@ -802,7 +876,20 @@ def run_order(
         final_timescaledb_version = UPGRADE_PATHS[timescaledb_path][-1]
         if qualification.sql("SELECT extversion FROM pg_extension WHERE extname = 'timescaledb'") != final_timescaledb_version:
             raise ValueError("final TimescaleDB extension version mismatch")
-        refresh_evidence = qualification.catch_up_and_verify()
+        qualification.sql("INSERT INTO upgrade_qual.h VALUES (9, '2026-03-05 03:40+00', 2, 90)")
+        post_upgrade_write = qualification.state()
+        if (
+            post_upgrade_write["capture_relid_type"] != "missing"
+            or post_upgrade_write["consumer_state"] != after_upgrades["consumer_state"]
+            or post_upgrade_write["consumer_reinit_state"] != after_upgrades["consumer_reinit_state"]
+            or post_upgrade_write["pending_buffer_rows"] <= after_upgrades["pending_buffer_rows"]
+        ):
+            raise ValueError(
+                "post-upgrade source write must remain captured in the legacy buffer before recovery: "
+                f"{after_upgrades} -> {post_upgrade_write}"
+            )
+        first_consumer = "fast" if order == "timescaledb-first" else "slow"
+        refresh_evidence = qualification.catch_up_and_verify(first_consumer)
         report.update({
             "status": "passed",
             "candidate_pg_trickle_version": candidate_version,
@@ -813,6 +900,7 @@ def run_order(
             "final_timescaledb_version": final_timescaledb_version,
             "initial_state": before,
             "state_after_upgrades": after_upgrades,
+            "state_after_post_upgrade_write": post_upgrade_write,
             "refresh_evidence": refresh_evidence,
         })
         qualification.run(["docker", "rm", "-f", qualification.container])

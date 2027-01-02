@@ -665,6 +665,20 @@ async fn test_timescaledb_pg_trickle_upgrade_from_v01100_preserves_pending_cdc()
     assert_ne!(fast_frontier_before, slow_frontier_before);
     let pending_before_upgrade = e2e::timescaledb::pending_buffer_rows(&db, "ts_upgrade.h").await;
     assert!(pending_before_upgrade > 0);
+    let source_oid = db.table_oid("ts_upgrade.h").await as i64;
+    let buffer_tbl = db.change_buffer_table(source_oid).await;
+    let legacy_capture_relid_type: Option<String> = db
+        .query_scalar(&format!(
+            "SELECT (SELECT pg_catalog.format_type(a.atttypid, a.atttypmod) \
+             FROM pg_catalog.pg_attribute a \
+             WHERE a.attrelid = '{buffer_tbl}'::pg_catalog.regclass \
+               AND a.attname = 'capture_relid' AND a.attnum > 0 AND NOT a.attisdropped)"
+        ))
+        .await;
+    assert!(
+        legacy_capture_relid_type.is_none(),
+        "published v0.110.0 buffer must lack capture_relid before upgrade"
+    );
     let quiesced: bool = db.query_scalar("SELECT pgtrickle.quiesce(60)").await;
     assert!(
         quiesced,
@@ -700,36 +714,105 @@ async fn test_timescaledb_pg_trickle_upgrade_from_v01100_preserves_pending_cdc()
         target_version,
         "the restarted backend must load the candidate package"
     );
-    // The released package procedure rebuilds capture objects after the
-    // library/catalog switch; old change-buffer rows are not assigned a new
-    // relation identity by assumption.
-    db.execute("SELECT pgtrickle.rebuild_cdc_triggers()").await;
+    let capture_relid_after_extension_update: Option<String> = db
+        .query_scalar(&format!(
+            "SELECT (SELECT pg_catalog.format_type(a.atttypid, a.atttypmod) \
+             FROM pg_catalog.pg_attribute a \
+             WHERE a.attrelid = '{buffer_tbl}'::pg_catalog.regclass \
+               AND a.attname = 'capture_relid' AND a.attnum > 0 AND NOT a.attisdropped)"
+        ))
+        .await;
+    assert!(
+        capture_relid_after_extension_update.is_none(),
+        "extension SQL update must leave legacy capture migration to protected recovery"
+    );
+    // This committed write is captured by the legacy trigger before first recovery.
+    db.execute("INSERT INTO ts_upgrade.h VALUES (6, '2026-03-07 12:00:00+00', 60)")
+        .await;
     db.execute("SELECT pgtrickle.resume_all()").await;
     let pending_after_upgrade = e2e::timescaledb::pending_buffer_rows(&db, "ts_upgrade.h").await;
-    assert_eq!(pending_after_upgrade, pending_before_upgrade);
+    assert!(
+        pending_after_upgrade > pending_before_upgrade,
+        "the source write after package upgrade must remain in the legacy buffer"
+    );
     let (fast_frontier_after_upgrade, slow_frontier_after_upgrade) = (
         stream_state(&db, "ts_upgrade.fast").await.2,
         stream_state(&db, "ts_upgrade.slow").await.2,
     );
     assert_eq!(fast_frontier_after_upgrade, fast_frontier_before);
     assert_eq!(slow_frontier_after_upgrade, slow_frontier_before);
+    let slow_pending_before_fast_recovery =
+        e2e::timescaledb::pending_cdc_identities(&db, "ts_upgrade.h", "ts_upgrade.slow").await;
+    assert!(
+        !slow_pending_before_fast_recovery.is_empty(),
+        "the lagging consumer must own concrete committed CDC rows before fast recovery"
+    );
 
-    for (stream, defining_query) in [("ts_upgrade.fast", query), ("ts_upgrade.slow", rows_query)] {
-        db.refresh_st(stream).await;
-        let (action, status) = refresh_action(&db, stream).await;
-        assert_eq!(
-            status, "COMPLETED",
-            "upgraded consumer must complete a safe catch-up or protected recovery"
-        );
-        assert_ne!(
-            action, "NO_DATA",
-            "pending CDC must not be falsely certified as empty"
-        );
-        let (status, needs_reinit, _) = stream_state(&db, stream).await;
-        assert_eq!(status, "ACTIVE");
-        assert!(!needs_reinit);
-        db.assert_st_matches_query(stream, defining_query).await;
-    }
+    let first_recovery_started = std::time::Instant::now();
+    db.refresh_st("ts_upgrade.fast").await;
+    let first_recovery_ms = first_recovery_started.elapsed().as_secs_f64() * 1000.0;
+    assert_eq!(
+        refresh_action(&db, "ts_upgrade.fast").await,
+        ("REINITIALIZE".to_owned(), "COMPLETED".to_owned()),
+        "the first post-upgrade consumer must use protected recovery"
+    );
+    let capture_relid_type: Option<String> = db
+        .query_scalar(&format!(
+            "SELECT (SELECT pg_catalog.format_type(a.atttypid, a.atttypmod) \
+             FROM pg_catalog.pg_attribute a \
+             WHERE a.attrelid = '{buffer_tbl}'::pg_catalog.regclass \
+               AND a.attname = 'capture_relid' AND a.attnum > 0 AND NOT a.attisdropped)"
+        ))
+        .await;
+    assert_eq!(
+        capture_relid_type.as_deref(),
+        Some("oid"),
+        "protected recovery must migrate the legacy buffer to oid provenance"
+    );
+    let null_legacy_rows: i64 = db
+        .query_scalar(&format!(
+            "SELECT count(*) FROM {buffer_tbl} \
+             WHERE action IN ('I', 'D') AND capture_relid IS NULL"
+        ))
+        .await;
+    assert!(
+        null_legacy_rows > 0,
+        "historical legacy rows must retain NULL capture provenance"
+    );
+    let marker_rows: i64 = db
+        .query_scalar(&format!(
+            "SELECT count(*) FROM {buffer_tbl} \
+             WHERE action = 'T' AND capture_relid = {source_oid}::oid"
+        ))
+        .await;
+    assert!(
+        marker_rows > 0,
+        "protected recovery must record a relevant discontinuity marker"
+    );
+    let slow_frontier_after_fast_recovery = stream_state(&db, "ts_upgrade.slow").await.2;
+    assert_eq!(
+        slow_frontier_after_fast_recovery, slow_frontier_before,
+        "fast consumer recovery must not advance its lagging peer frontier"
+    );
+    let slow_pending_after_fast_recovery =
+        e2e::timescaledb::pending_cdc_identities(&db, "ts_upgrade.h", "ts_upgrade.slow").await;
+    assert_eq!(
+        slow_pending_after_fast_recovery, slow_pending_before_fast_recovery,
+        "fast recovery must preserve every CDC identity still owned by the slow consumer"
+    );
+    db.assert_st_matches_query("ts_upgrade.fast", query).await;
+
+    db.refresh_st("ts_upgrade.slow").await;
+    assert_eq!(
+        refresh_action(&db, "ts_upgrade.slow").await,
+        ("REINITIALIZE".to_owned(), "COMPLETED".to_owned()),
+        "the lagging consumer must recover independently from the marker"
+    );
+    let (status, needs_reinit, _) = stream_state(&db, "ts_upgrade.slow").await;
+    assert_eq!(status, "ACTIVE");
+    assert!(!needs_reinit);
+    db.assert_st_matches_query("ts_upgrade.slow", rows_query)
+        .await;
     let (fast_frontier_after, slow_frontier_after) = (
         stream_state(&db, "ts_upgrade.fast").await.2,
         stream_state(&db, "ts_upgrade.slow").await.2,
@@ -741,15 +824,32 @@ async fn test_timescaledb_pg_trickle_upgrade_from_v01100_preserves_pending_cdc()
     assert_ne!(fast_frontier_after, fast_frontier_before);
     assert_ne!(slow_frontier_after, slow_frontier_before);
 
-    db.execute("INSERT INTO ts_upgrade.h VALUES (6, '2026-03-07 12:00:00+00', 60)")
+    let no_data_started = std::time::Instant::now();
+    db.refresh_st("ts_upgrade.fast").await;
+    let no_data_ms = no_data_started.elapsed().as_secs_f64() * 1000.0;
+    assert_eq!(
+        refresh_action(&db, "ts_upgrade.fast").await,
+        ("NO_DATA".to_owned(), "COMPLETED".to_owned()),
+        "healthy capture must not repeat protected recovery without source changes"
+    );
+    eprintln!(
+        "LEGACY_PG110_UPGRADE_TIMING stage=post_recovery first_recovery_ms={first_recovery_ms:.3} no_data_ms={no_data_ms:.3}"
+    );
+
+    db.execute("INSERT INTO ts_upgrade.h VALUES (7, '2026-03-07 13:00:00+00', 70)")
         .await;
     for (stream, defining_query) in [("ts_upgrade.fast", query), ("ts_upgrade.slow", rows_query)] {
+        let differential_started = std::time::Instant::now();
         db.refresh_st(stream).await;
+        let differential_ms = differential_started.elapsed().as_secs_f64() * 1000.0;
         assert_eq!(
             refresh_action(&db, stream).await,
             ("DIFFERENTIAL".to_owned(), "COMPLETED".to_owned())
         );
         db.assert_st_matches_query(stream, defining_query).await;
+        eprintln!(
+            "LEGACY_PG110_UPGRADE_TIMING stage=differential_ms consumer={stream} elapsed_ms={differential_ms:.3}"
+        );
     }
 }
 

@@ -188,6 +188,31 @@ pub async fn pending_buffer_rows(db: &E2eDb, source_relation: &str) -> i64 {
         .await
 }
 
+pub async fn pending_cdc_identities(
+    db: &E2eDb,
+    source_relation: &str,
+    consumer: &str,
+) -> Vec<(i64, String, Option<String>, String, String)> {
+    let source_oid = db.table_oid(source_relation).await as i64;
+    let buffer = db.change_buffer_table(source_oid).await;
+    sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        "SELECT c.change_id, c.action::text, c.source_xid::text, c.lsn::text, \
+                pg_catalog.encode(c.__pgt_row_id, 'hex') \
+         FROM {buffer} c \
+         WHERE c.action IN ('I', 'U', 'D') \
+           AND c.lsn > COALESCE(( \
+               SELECT (st.frontier->'sources'->'{source_oid}'->>'lsn')::pg_catalog.pg_lsn \
+               FROM pgtrickle.pgt_stream_tables st \
+               WHERE st.pgt_schema || '.' || st.pgt_name = $1 \
+           ), '0/0'::pg_catalog.pg_lsn) \
+         ORDER BY c.change_id"
+    )))
+    .bind(consumer)
+    .fetch_all(&db.pool)
+    .await
+    .unwrap_or_else(|error| panic!("failed to read pending CDC identities for {consumer}: {error}"))
+}
+
 pub async fn refresh_evidence(db: &E2eDb, st_name: &str) -> RefreshEvidence {
     sqlx::query_as::<_, (String, String, Option<String>, String, String, Option<String>, Option<String>, bool, bool, Option<String>)>(
         "SELECT st.status, st.requested_refresh_mode, st.effective_refresh_mode, h.action, h.status,
