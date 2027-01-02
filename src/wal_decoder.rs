@@ -804,20 +804,7 @@ pub fn poll_wal_changes(
     // If a prior bounded peek persisted only an open transaction prefix, extend
     // this peek enough to get past that prefix and reach its COMMIT.
     let configured_limit = crate::config::pg_trickle_wal_max_changes_per_poll();
-    // An outer aggregate would scan every receipt before evaluating CASE.
-    // Only run the count subquery when the newest message is not a COMMIT.
-    let pending_prefix_count = Spi::get_one_with_args::<i64>(
-        "SELECT CASE WHEN (SELECT data NOT LIKE 'COMMIT %' \
-                             FROM pgtrickle.pgt_wal_receipts \
-                            WHERE source_relid = $1 AND slot_name = $2 AND status = 'RECEIVED' \
-                            ORDER BY receipt_id DESC LIMIT 1) \
-                     THEN (SELECT count(*) FROM pgtrickle.pgt_wal_receipts \
-                            WHERE source_relid = $1 AND slot_name = $2 AND status = 'RECEIVED') \
-                     ELSE 0 END",
-        &[source_oid.into(), slot_name.into()],
-    )
-    .map_err(|e| PgTrickleError::SpiError(e.to_string()))?
-    .unwrap_or(0);
+    let pending_prefix_count = pending_wal_prefix_count(source_oid, slot_name)?;
     let max_changes_per_poll = wal_poll_limit(configured_limit, pending_prefix_count);
     assert_valid_identifier(slot_name, "replication slot name")?;
     let poll_sql = format!(
@@ -1159,6 +1146,25 @@ fn receipt_complete_transaction_ends(
         }
     }
     Ok(ends)
+}
+
+fn pending_wal_prefix_count(
+    source_oid: pg_sys::Oid,
+    slot_name: &str,
+) -> Result<i64, PgTrickleError> {
+    // Keep the aggregate in a separate subquery. An outer count(*) would
+    // scan the entire prefix before CASE, even for a completed transaction.
+    Spi::get_one_with_args::<i64>(
+        "SELECT COALESCE((SELECT CASE WHEN data LIKE 'COMMIT %' THEN 0 ELSE ( \
+             SELECT count(*) FROM pgtrickle.pgt_wal_receipts \
+              WHERE source_relid = $1 AND slot_name = $2 AND status = 'RECEIVED' \
+         ) END FROM pgtrickle.pgt_wal_receipts \
+         WHERE source_relid = $1 AND slot_name = $2 AND status = 'RECEIVED' \
+         ORDER BY receipt_id DESC LIMIT 1), 0)",
+        &[source_oid.into(), slot_name.into()],
+    )
+    .map(|count| count.unwrap_or(0))
+    .map_err(|e| PgTrickleError::SpiError(e.to_string()))
 }
 
 fn load_wal_receipts(
@@ -4033,6 +4039,40 @@ pub fn write_worker_changes_to_buffer(
     })?;
 
     Ok(count)
+}
+
+#[cfg(feature = "pg_test")]
+#[pgrx::pg_schema]
+mod pg_tests {
+    use super::*;
+
+    #[pgrx::pg_test]
+    fn test_wal_open_prefix_and_replay_order() {
+        let oid = pg_sys::Oid::from(424242_u32);
+        let pending = || pending_wal_prefix_count(oid, "prefix_test").unwrap();
+        let batch = || load_wal_receipts(oid, "RECEIVED", 1, 0).unwrap();
+        assert_eq!(pending(), 0);
+        Spi::run(
+            "INSERT INTO pgtrickle.pgt_wal_receipts \
+             (source_relid, slot_name, lsn, data) VALUES \
+             (424242, 'prefix_test', '0/30', 'BEGIN 1'), \
+             (424243, 'other', '0/40', 'COMMIT 2'), \
+             (424242, 'prefix_test', '0/10', 'change')",
+        )
+        .unwrap();
+        assert_eq!(pending(), 2);
+        assert!(batch().is_empty());
+        Spi::run(
+            "INSERT INTO pgtrickle.pgt_wal_receipts \
+             (source_relid, slot_name, lsn, data) VALUES \
+             (424242, 'prefix_test', '0/50', 'COMMIT 1')",
+        )
+        .unwrap();
+        assert_eq!(pending(), 0);
+        let rows = batch();
+        let data: Vec<_> = rows.iter().map(|row| row.data.as_str()).collect();
+        assert_eq!(data, ["BEGIN 1", "change", "COMMIT 1"]);
+    }
 }
 
 #[cfg(test)]
