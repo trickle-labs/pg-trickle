@@ -312,7 +312,7 @@ async fn test_inheritance_multiple_consumers_frontiers_pending_cdc_recover() {
     )))
     .fetch_all(&db.pool)
     .await
-    .unwrap_or_default();
+    .unwrap();
 
     let history_before_abort: i64 = sqlx::query_scalar(
         "SELECT COUNT(*) FROM pgtrickle.pgt_refresh_history
@@ -402,6 +402,10 @@ async fn test_inheritance_multiple_consumers_frontiers_pending_cdc_recover() {
         !st1_needs_reinit,
         "mc_st1 must clear needs_reinit after protected recovery"
     );
+    assert_ne!(
+        st1_frontier_after, st1_frontier_before,
+        "mc_st1 frontier must advance after protected recovery"
+    );
     assert!(
         st1_vis_xid.is_some(),
         "mc_st1 completed recovery must record stable visibility_xid"
@@ -432,8 +436,8 @@ async fn test_inheritance_multiple_consumers_frontiers_pending_cdc_recover() {
     let pending_while_peer_behind =
         e2e::timescaledb::pending_buffer_rows(&db, "public.mc_src").await;
     assert!(
-        pending_while_peer_behind > 0,
-        "shared CDC cleanup must retain pending events required by lagging peer mc_st2"
+        pending_while_peer_behind >= pending_before_recovery,
+        "shared CDC cleanup must retain all {pending_before_recovery} pending events required by lagging peer mc_st2, got {pending_while_peer_behind}"
     );
 
     // Recover peer consumer (mc_st2).
@@ -468,6 +472,10 @@ async fn test_inheritance_multiple_consumers_frontiers_pending_cdc_recover() {
     assert!(
         !st2_needs_reinit,
         "mc_st2 must clear needs_reinit after protected recovery"
+    );
+    assert_ne!(
+        st2_frontier_after, st2_frontier_before,
+        "mc_st2 frontier must advance after protected recovery"
     );
     assert!(
         st2_vis_xid.is_some(),

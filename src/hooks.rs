@@ -96,32 +96,6 @@ pub extern "C-unwind" fn pg_trickle_on_ddl_start_wrapper(
 ) -> pg_sys::Datum {
     let hint = classify_alter_table(fcinfo);
     let dropped = resolve_drop_table_targets(fcinfo);
-    if let AlterTableHint::InheritanceChange {
-        table_oid, changes, ..
-    } = &hint
-    {
-        #[cfg(not(test))]
-        {
-            ensure_no_active_shadow_source_topology_change()
-                .unwrap_or_else(|e| pgrx::error!("{}", e));
-            ensure_no_pending_retention_source_ddl(*table_oid).unwrap_or_else(|e| {
-                pgrx::error!(
-                    "pg_trickle: source DDL blocked during retention detach: {}",
-                    e
-                )
-            });
-            for change in changes {
-                ensure_no_pending_retention_source_ddl(change.parent_oid).unwrap_or_else(|e| {
-                    pgrx::error!(
-                        "pg_trickle: source DDL blocked during retention detach: {}",
-                        e
-                    )
-                });
-            }
-        }
-        #[cfg(test)]
-        let _ = (table_oid, changes);
-    }
     if !matches!(
         hint,
         AlterTableHint::InheritanceChange { .. }
@@ -236,6 +210,24 @@ pub extern "C-unwind" fn pg_trickle_on_ddl_start_wrapper(
             return crate::api::helpers::with_invoker_search_path(
                 "pg_catalog, pgtrickle, pg_temp",
                 || {
+                    #[cfg(not(test))]
+                    {
+                        ensure_no_active_shadow_source_topology_change()?;
+                        ensure_no_pending_retention_source_ddl(*table_oid).map_err(|e| {
+                            PgTrickleError::InternalError(format!(
+                                "source DDL blocked during retention detach: {e}"
+                            ))
+                        })?;
+                        for change in changes {
+                            ensure_no_pending_retention_source_ddl(change.parent_oid).map_err(
+                                |e| {
+                                    PgTrickleError::InternalError(format!(
+                                        "source DDL blocked during retention detach: {e}"
+                                    ))
+                                },
+                            )?;
+                        }
+                    }
                     let mut sources = Vec::new();
                     for change in changes {
                         sources.push(change.parent_oid);
