@@ -95,6 +95,85 @@ The #2033 owner received the causal split and the no-overlap finding for protect
 
 Public hypertable TRIM, RETAIN, incremental TRIM, historical reconstruction, automatic delete-with-source, and managed source removal remain disabled. No correction changes those boundaries.
 
+## Reconciled current candidates (2027-01-02 10:57 UTC)
+
+Current `main` is `42615925dbfda4be900e9555f1f419c8f90af634`, tree `bbbf6e42501f33271190d670ddc065b48adbc12a`, parent `6320486ee89ffcce41d812652fe4c14e083590a0`. The active `Protect main` ruleset requires `PR correctness` and `pgvector compatibility verdict`, uses strict checks, and enforces the `ALLGREEN` squash queue (2 entries max to build, 3 max to merge, 5-minute minimum wait). The queue had no entries at this snapshot.
+
+| PR | Current head | Tree | Reconciliation and state at snapshot |
+|---|---|---|---|
+| #2019 / F4 | `65f339534db8762ba9bb6900ef04a6e373134efc` | `4dd2a790f03279707c8cb0954609a2e40ef6209c` | Based on current main. Current CI `53283708664`, PR correctness, pgvector `53283708576`, Fuzz smoke `53283708584`, and TimescaleDB matrix `53283708646` passed. S1 exact-image workflow `53283708582` remained in progress. Earlier duplicate same-SHA pgvector/TimescaleDB runs `53283652699` and `53283652735` were cancelled before their jobs executed; fresh replacements are listed above. |
+| #2036 / F1 | `29343624936e1b6ba50a1943de1a560f8b2bc2c3` | `0d80d7ba1f639bfbd477df19c258fc582f892a83` | Merge parents are prior head `f5710a216ca69c45ae4b83898503f85a532b19d6` and current main `42615925dbfda4be900e9555f1f419c8f90af634`. The merge adds only #2068’s already-merged FUSE restart test. Unit/integration/package jobs passed; sensitive E2E, checked-LSN, S1, pgvector and TimescaleDB were still running. |
+| #2047 / F3 | `22c40ccc13131d9728545f9c3cdfabc00118187e` | `1e3f6cdb08658c244b32e572d8c89a55ba2b6ba5` | Merge parents are prior head `0aba089b922e6c90ff52d7bcdaae5876d093059c` and current main `42615925dbfda4be900e9555f1f419c8f90af634`. The merge adds only #2068’s FUSE restart test. CI/PR correctness `53285193537` and pgvector `53285193490` passed. PR-level sensitive E2E was deferred to the mandatory queue. |
+| #2069 / F2 rollback proof | `ffc70f8c60f520e072e81d90f38900c009bae427` | `5414cc79da5935cbf10df05833be658750e39869` | Based on current main. Current PR correctness and pgvector passed in runs `53283707484` and `53283707460`. No integrated candidate had run. |
+| #2033 / protected CDC | Merged at `6320486ee89ffcce41d812652fe4c14e083590a0` | — | Its exact merge-group CI `53234074651` and pgvector verdict `53234074521` passed. A later push CI `53238350921` passed. Post-merge code coverage run `53238350929` failed in `Generate coverage (unit tests)`: 2,899 passed and `config::tests::test_refresh_profile_defaults_to_off` panicked because pgrx forbids PostgreSQL FFI from multiple test threads; E2E coverage was skipped. This is retained as a post-merge coverage-harness failure, not counted as candidate qualification. Scheduled DVM deep tiers `53245491343` and Fuzz nightly `53266966917` passed. |
+
+### Repeated installed-extension witness on reconciled heads
+
+The test source revisions below are the exact reconciled PR heads. The images were built from the immediately preceding PR source revisions (`f5710a2` for #2036 and `0aba089b` for #2047); the base reconciliation changed only `tests/e2e_fuse_tests.rs`, so runtime/package inputs stayed byte-identical. All images use PostgreSQL 18.7 Bookworm (`postgres:18.7-bookworm@sha256:ece55f7868da684e400f82f1030a050718adbdd65c23aa500c486f6e2950dc0f`). Each retained run used `--retries 0 --no-fail-fast` and passed 1/1.
+
+| Failure / compatibility witness | Test source | Image / architecture | Image ID | Installed `pg_trickle.so` SHA-256 | Raw log |
+|---|---|---|---|---|---|
+| F1 graph overlap | #2036 `29343624936e1b6ba50a1943de1a560f8b2bc2c3` | `pg_trickle_e2e:f1-2036-amd64`, amd64 | `sha256:1f9f90b210ee1f89fd3912f127fc2f0b70df8c0f4251e286c9e27629f5710cf9` | `2c7d4486015dbb3e5058835b79c951caa87e6582db27db7f5427e038f2e4ef50` | `current-merged-2027-01-02/f1-graph-amd64.log` |
+| F1 graph overlap | #2036 `29343624936e1b6ba50a1943de1a560f8b2bc2c3` | `pg_trickle_e2e:f1-2036-arm64-final`, arm64 | `sha256:eca116c73213294b9ece3370a74028ccf8ee496cdf6ac614796c59a63929dc35` | `bc6573da38f303514df37ad65782c932d7e1a41933831f00bfe14251b828a86c` | `current-merged-2027-01-02/f1-graph-arm64.log` |
+| F2 restart | #2036 `29343624936e1b6ba50a1943de1a560f8b2bc2c3` | same amd64 image | same | same | `current-merged-2027-01-02/f2-fuse-2036-amd64.log` |
+| F2 restart | #2036 `29343624936e1b6ba50a1943de1a560f8b2bc2c3` | same arm64 image | same | same | `current-merged-2027-01-02/f2-fuse-2036-arm64.log` |
+| #2033 protected legacy CDC recovery and following differential | #2036 `29343624936e1b6ba50a1943de1a560f8b2bc2c3` | same amd64 image | same | same | `current-merged-2027-01-02/p2033-cdc-amd64.log` |
+| #2033 protected legacy CDC recovery and following differential | #2036 `29343624936e1b6ba50a1943de1a560f8b2bc2c3` | same arm64 image | same | same | `current-merged-2027-01-02/p2033-cdc-arm64.log` |
+| F3 small-limit transaction completeness | #2047 `22c40ccc13131d9728545f9c3cdfabc00118187e` | `pg_trickle_e2e:f3-2047-amd64`, amd64 | `sha256:9f5d8228420b99bd3214646fd00982010cb27f8fd8cb9fd448baf2d2405b99d1` | `7ae1b00352c4bdfd0b78327bf23ac5c39404b432ac411dd68073a36b4ea1b71e` | `current-merged-2027-01-02/f3-wal-amd64.log` |
+| F3 small-limit transaction completeness | #2047 `22c40ccc13131d9728545f9c3cdfabc00118187e` | `pg_trickle_e2e:f3-2047-arm64`, arm64 | `sha256:137975651713e76689f257bdad14feb98a5771f423eb14a6a14d55a23fac83aa` | `af048d32221b6f52152c3bd21bb4ea03b7b798e5ed8d1db1a54ada99b7927f9f` | `current-merged-2027-01-02/f3-wal-arm64.log` |
+| F2 restart | #2047 `22c40ccc13131d9728545f9c3cdfabc00118187e` | same amd64 image | same | same | `current-merged-2027-01-02/f2-fuse-2047-amd64.log` |
+| F2 restart | #2047 `22c40ccc13131d9728545f9c3cdfabc00118187e` | same arm64 image | same | same | `current-merged-2027-01-02/f2-fuse-2047-arm64.log` |
+
+The exact command forms were:
+
+```sh
+./scripts/run_e2e_tests.sh --test e2e_graph_keyless_snapshot_tests \
+  -E 'test(test_graph_exact_join_serializes_overlapping_refreshes)' --retries 0 --no-fail-fast
+./scripts/run_e2e_tests.sh --test e2e_fuse_tests \
+  -E 'test(test_fuse_exact_streak_survives_postgres_restart)' --retries 0 --no-fail-fast
+./scripts/run_e2e_tests.sh --test e2e_cdc_tests \
+  -E 'test(test_cdc_legacy_capture_recovery_commits_frontiers_and_resumes_differential)' --retries 0 --no-fail-fast
+./scripts/run_e2e_tests.sh --test e2e_wal_receipt_recovery_tests \
+  -E 'test(test_wal_receipt_small_limits_preserve_complete_transactions)' --retries 0 --no-fail-fast
+```
+
+The image tag and `PGS_E2E_PLATFORM=linux/amd64` or `linux/arm64` were set per table. The 10 raw log SHA-256 values are:
+
+```text
+f1-graph-amd64.log       9d68322193c65398f9ce0f59d9b215f18b9711558b45882f7b54898ee6ab115f
+f1-graph-arm64.log       c47a827c4d36f5471a015b4b6fbf43cba372750c57d6faf32528e6bc3781fe09
+f2-fuse-2036-amd64.log   43a76247581de4c4398913b0bbbb112c25d2fc41f39309736bf8bafabba9d178
+f2-fuse-2036-arm64.log   d99648ce3bd7f0d8ee35faeb4551f11bf1ef14e0b4f19e740f0556af8aed1279
+p2033-cdc-amd64.log      8885b20c34a10b7153a5382a5a7b406a6142e4004f56c2cbe32c2afe2f18f097
+p2033-cdc-arm64.log      b67920d848cfa2fd55088c268a01e813c858a8fdc88443f221db2a17b79a46b2
+f3-wal-amd64.log         059bb8472d8226ac3ad3f477bcdbbe7527fbf2713e5d8b7802366822f1f2776f
+f3-wal-arm64.log         35c370436f33e04b171123cdbdfcf729915f1c1fc6a7aee643eda49c3492c1d5
+f2-fuse-2047-amd64.log   15c6c13dcfb41e6334d855a0efdd3a6ba0423ca6f9b93652a6df75bfd4afa4ab
+f2-fuse-2047-arm64.log   b2830df9cc9494e0284a9843221b2b77bd5c9a28344df272a093d4be0cc55e70
+```
+
+### Delivery snapshot and final dispositions
+
+| PR | Correction and local evidence | Required PR checks | Queue / integrated result |
+|---|---|---|---|
+| #2019 | F4 source correction and catalog/restore/upgrade witnesses recorded above. | PR correctness and pgvector passed; TimescaleDB matrix passed; S1 pending at snapshot. | Not queued; no integrated candidate yet. |
+| #2036 | F1 oracle plus deterministic overlap, F2 restart, and #2033 protected CDC witnesses passed on both architectures. | Required PR correctness and pgvector remained pending; sensitive E2E was running. | Not queued; no integrated candidate yet. |
+| #2047 | F3 oracle and F2 restart witnesses passed on both architectures. | PR correctness and pgvector passed. | Not queued; sensitive E2E and F1 combined-base check await queue. |
+| #2069 | F2 rollback catalog test passed on both architectures; retained logs are in the earlier F2 evidence directory. | PR correctness and pgvector passed. | Not queued; no integrated candidate yet. |
+| #2033 | Unmodified protected CDC behavior; its merge-group CI and pgvector verdict passed. | Integrated run passed. | Merged at `6320486ee89ffcce41d812652fe4c14e083590a0`; post-merge coverage harness failure is recorded above. |
+
+This snapshot is not final release qualification. The full selected sensitive E2E, crash/WAL, exact integrated candidate, queue merge and post-merge checks for #2019, #2036, #2047 and #2069 remain outstanding. Public hypertable TRIM, RETAIN, incremental TRIM, historical reconstruction, automatic delete-with-source, and managed source removal remain disabled.
+
 ## Remaining gates
 
 Corrections are published on #2019, #2036, and #2047; #2068 is merged and the F2 rollback witness is published in draft #2069. The latest queue search found no queued PR; #2025 is a draft with its historical semantic CI failure still unexplained. Current-SHA hosted qualification for the corrected candidates, mandatory integrated candidates, merge revisions, and post-merge workflows remain pending.
+
+## Hosted qualification update (2027-01-02 11:06 UTC)
+
+The completed S1 exact-image run for #2019 is `53283708582`, job `165012062877`, on candidate `65f339534db8762ba9bb6900ef04a6e373134efc`. Its ARM64 candidate image is `sha256:9eb5a44e15668edcf3643c191f85c6fec8ddb37e00c0cc4be73acd084c29b53e`. The workflow artifact is `18460914351` (`s1-arm64-exact-image-evidence-53283708582-1`, 29,761,793 bytes). Selected result and image/library provenance files are retained under `hosted-s1-53283708582/` with SHA-256 hashes recorded in the files' commit diff.
+
+The 300-admission measurement was `43.32284549821265` cases/min. It passed the task's 35 cases/min owner-approved merge floor and the separately recorded 40 cases/min release floor. The raw 60 cases/min target was not reached; the harness log records that target assertion as failed while the S1 workflow's documented result is `PASS_OWNER_APPROVED_FLOOR`. This preserves the raw target result separately from the accepted merge result.
+
+At this snapshot, #2019's current-head PR correctness, pgvector compatibility verdict, TimescaleDB AMD64/ARM64 matrix, Fuzz smoke, and S1 runs had passed. #2047's current-head PR correctness and pgvector verdict had passed. #2069's current-head PR correctness and pgvector verdict had passed. On #2036, both Sensitive E2E gate shards were running, S1 was running, and the pgvector verdict job was queued (`53285185056`, `53285184995`, and `53285185004`, respectively). No current correction candidate had entered the mandatory merge queue, and no integrated correction candidate had yet been created. The queue search returned no entries.
+
+The earlier same-head #2019 pgvector and TimescaleDB attempts (`53283652699` and `53283652735`) were cancelled before their workload steps; their replacement runs above passed. GitHub's PR check summary still displays those cancelled child jobs as failed rows, so they remain retained as cancelled attempts rather than being described as successful evidence or semantic regressions.
