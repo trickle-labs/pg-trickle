@@ -183,6 +183,8 @@ follows [Semantic Versioning](https://semver.org/) (see
 
 - **Count each freshness sample once.** Repeated scheduler checks could erase progress toward a breach or raise an alert too soon. Breach and recovery decisions now count distinct settled refreshes even when the scheduler checks several times between them ([#1918](https://github.com/trickle-labs/pg-trickle/issues/1918)).
 
+- **Keep grouped averages and sums accurate across refreshes.** Replacing a NULL with the current average or with zero can leave the result unchanged. Differential refresh now saves the updated totals and counts so later edits produce the right result.
+
 - **Keep outer join counts accurate when both tables change.** A refresh could double-count or drop rows when a key gained its first match or lost its last match while another row with that key arrived. Grouped queries now distinguish keys with the same name and aggregate aliases that reuse a key name. Compare existing results with the original query and [reinitialize](docs/SQL_REFERENCE.md#pgtricklereinitialize_stream_table) affected streams only if the source still contains the required history.
 
 - **See when a differential refresh rebuilt the whole table.** The refresh message now reports a full fallback when the engine switches to a full refresh internally.

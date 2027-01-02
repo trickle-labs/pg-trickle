@@ -21,6 +21,10 @@ async fn latest_merge_strategy(db: &E2eDb, stream_table: &str) -> String {
 }
 
 async fn refresh_differential(db: &E2eDb, stream_table: &str) {
+    refresh_differential_with(db, stream_table, &[]).await;
+}
+
+async fn refresh_differential_with(db: &E2eDb, stream_table: &str, extra: &[&str]) {
     let previous_id: i64 = db
         .query_scalar(&format!(
             "SELECT COALESCE(MAX(h.refresh_id), 0) FROM pgtrickle.pgt_refresh_history h \
@@ -29,15 +33,14 @@ async fn refresh_differential(db: &E2eDb, stream_table: &str) {
         ))
         .await;
     let refresh = format!("SELECT pgtrickle.refresh_stream_table('{stream_table}')");
-    db.try_execute_with_config(
-        &[
-            "SET pg_trickle.refresh_strategy = 'differential'",
-            "SET pg_trickle.differential_max_change_ratio = 0",
-        ],
-        &refresh,
-    )
-    .await
-    .unwrap_or_else(|error| panic!("{stream_table}: differential refresh failed: {error}"));
+    let mut settings = vec![
+        "SET pg_trickle.refresh_strategy = 'differential'",
+        "SET pg_trickle.differential_max_change_ratio = 0",
+    ];
+    settings.extend_from_slice(extra);
+    db.try_execute_with_config(&settings, &refresh)
+        .await
+        .unwrap_or_else(|error| panic!("{stream_table}: differential refresh failed: {error}"));
 
     let differential_completed: bool = db
         .query_scalar(&format!(
@@ -573,6 +576,95 @@ async fn test_agg_statistical_special_numeric_rescans_auxiliaries() {
     refresh_differential(&db, "agg_stat_special_st").await;
     db.assert_st_matches_query("agg_stat_special_st", query)
         .await;
+}
+
+async fn refresh_sql_aggregate(db: &E2eDb, name: &str) {
+    refresh_differential_with(db, name, &["SET pg_trickle.aggregate_fast_path = off"]).await;
+    assert_ne!(latest_merge_strategy(db, name).await, "vector_agg");
+}
+
+#[tokio::test]
+async fn test_sql_aggregate_preserves_hidden_changes_without_publishing_them() {
+    let db = E2eDb::new().await.with_extension().await;
+    db.execute("CREATE TABLE aux_src (id int PRIMARY KEY, g int, v int, z int)")
+        .await;
+    db.execute("INSERT INTO aux_src VALUES (1,1,10,0),(2,1,NULL,0),(3,2,10,0),(4,2,10,NULL)")
+        .await;
+    let query = "SELECT g, AVG(v) AS mean, SUM(z) AS total FROM aux_src GROUP BY g";
+    db.create_st("aux_st", query, "24h", "DIFFERENTIAL").await;
+    db.create_st(
+        "aux_reader",
+        "SELECT g, mean, total FROM aux_st",
+        "24h",
+        "DIFFERENTIAL",
+    )
+    .await;
+    let id: i64 = db
+        .query_scalar("SELECT pgt_id FROM pgtrickle.pgt_stream_tables WHERE pgt_name = 'aux_st'")
+        .await;
+    let buffer = format!("pgtrickle_changes.changes_pgt_{id}");
+    let before = db.count(&buffer).await;
+    let state_matches = "SELECT bool_and(ROW(__pgt_aux_sum_mean, __pgt_aux_count_mean, \
+                             __pgt_aux_nonnull_total) IS NOT DISTINCT FROM ROW(s, n, nz)) \
+                         FROM aux_st JOIN (SELECT g, SUM(v) s, COUNT(v) n, COUNT(z) nz \
+                             FROM aux_src GROUP BY g) fresh USING (g)";
+
+    // Only AVG's state changes in group 1, only SUM's in group 2.
+    db.execute("UPDATE aux_src SET v = 10, z = 0 WHERE id IN (2, 4)")
+        .await;
+    refresh_sql_aggregate(&db, "aux_st").await;
+    db.assert_st_matches_query("aux_st", query).await;
+    assert!(db.query_scalar::<bool>(state_matches).await);
+    assert_eq!(db.count(&buffer).await, before);
+
+    // The next refresh needs both repaired counts to produce 15 and 0.
+    db.execute("UPDATE aux_src SET v = 20 WHERE id = 1").await;
+    db.execute("UPDATE aux_src SET z = NULL WHERE id = 3").await;
+    refresh_sql_aggregate(&db, "aux_st").await;
+    db.assert_st_matches_query("aux_st", query).await;
+    assert!(db.query_scalar::<bool>(state_matches).await);
+    assert!(db.count(&buffer).await > before);
+
+    // Swap the two values. Both the visible result and the accumulators match.
+    let row = "SELECT ctid::text FROM aux_st WHERE g = 1";
+    let previous = db.query_scalar::<String>(row).await;
+    db.execute("UPDATE aux_src SET v = 30 - v WHERE g = 1")
+        .await;
+    refresh_sql_aggregate(&db, "aux_st").await;
+    assert_eq!(db.query_scalar::<String>(row).await, previous);
+}
+
+#[tokio::test]
+async fn test_sql_aggregate_preserves_moments_after_translation() {
+    let db = E2eDb::new().await.with_extension().await;
+    db.execute("CREATE TABLE moments (id int PRIMARY KEY, g int, v float8, x float8, y float8)")
+        .await;
+    db.execute("INSERT INTO moments VALUES (1,1,1,1,2),(2,1,3,3,4),(3,2,1,1,2),(4,2,3,3,4)")
+        .await;
+    let query = "SELECT g, VAR_POP(v) AS vp, COVAR_POP(y, x) AS cp FROM moments GROUP BY g";
+    db.create_st("moments_st", query, "24h", "DIFFERENTIAL")
+        .await;
+    // Translation preserves variance and covariance. A later edit needs the new moments.
+    for change in [
+        "UPDATE moments SET v = v + (2 - g), x = x + (g - 1)",
+        "UPDATE moments SET v = v + 2, y = y + 2 WHERE id IN (1, 3)",
+    ] {
+        db.execute(change).await;
+        refresh_sql_aggregate(&db, "moments_st").await;
+        db.assert_st_matches_query("moments_st", query).await;
+        assert!(
+            db.query_scalar::<bool>(
+                "SELECT bool_and(ROW(__pgt_aux_sum_vp, __pgt_aux_sum2_vp, __pgt_aux_count_vp, \
+                     __pgt_aux_sumx_cp, __pgt_aux_sumy_cp, __pgt_aux_sumxy_cp, \
+                     __pgt_aux_sumx2_cp, __pgt_aux_sumy2_cp, __pgt_aux_count_cp) \
+                 IS NOT DISTINCT FROM ROW(s, s2, n, sx, sy, sxy, sx2, sy2, n)) \
+                 FROM moments_st JOIN (SELECT g, SUM(v) s, SUM(v*v) s2, COUNT(*) n, \
+                     SUM(x) sx, SUM(y) sy, SUM(x*y) sxy, SUM(x*x) sx2, SUM(y*y) sy2 \
+                     FROM moments GROUP BY g) fresh USING (g)",
+            )
+            .await
+        );
+    }
 }
 
 #[tokio::test]

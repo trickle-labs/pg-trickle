@@ -1946,6 +1946,42 @@ async fn test_diff_aggregate_executes_sum_update_with_balanced_delta() {
 }
 
 #[tokio::test]
+async fn test_sum_delta_emits_only_the_group_with_changed_nonnull_count() {
+    let db = setup_aggregate_db().await;
+    let sql = make_aggregate_ctx("agg_sum_st", &["region", "total_amount"])
+        .differentiate(&grouped_aggregate(sum_col("amount", "total_amount")))
+        .unwrap();
+    db.execute("ALTER TABLE public.orders ALTER COLUMN amount DROP NOT NULL")
+        .await;
+    db.execute(
+        "INSERT INTO public.orders VALUES (1,'east',0),(2,'east',0),(3,'west',2),(4,'west',2)",
+    )
+    .await;
+    db.execute(
+        "INSERT INTO public.agg_sum_st VALUES \
+         (pgtrickle.test_int_to_row_id(100),'east',2,0,1), \
+         (pgtrickle.test_int_to_row_id(101),'west',2,4,2)",
+    )
+    .await;
+    // Both sums and group sizes stay equal. Only east gained a non-NULL input.
+    db.execute(
+        "INSERT INTO pgtrickle_changes.changes_1 (lsn, action, __pgt_row_id, id, region, amount) \
+         VALUES ('0/1','D',pgtrickle.test_int_to_row_id(2),2,'east',NULL), \
+                ('0/2','I',pgtrickle.test_int_to_row_id(2),2,'east',0), \
+                ('0/3','D',pgtrickle.test_int_to_row_id(3),3,'west',1), \
+                ('0/4','I',pgtrickle.test_int_to_row_id(3),3,'west',2), \
+                ('0/5','D',pgtrickle.test_int_to_row_id(4),4,'west',3), \
+                ('0/6','I',pgtrickle.test_int_to_row_id(4),4,'west',2)",
+    )
+    .await;
+
+    assert_eq!(
+        query_bigint_aggregate_rows(&db, &sql, "__pgt_aux_nonnull_total_amount::bigint").await,
+        vec![("I".to_string(), "east".to_string(), 2, 2)]
+    );
+}
+
+#[tokio::test]
 async fn test_diff_aggregate_executes_avg_rescan_update() {
     let db = setup_aggregate_db().await;
     let sql = make_aggregate_ctx("agg_avg_st", &["region", "avg_amount"])
