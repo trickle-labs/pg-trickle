@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuites name="nextest-run" tests="5" skipped="0" failures="0" errors="0" uuid="8e9fc08b-6d7c-4c36-9dc4-80485249f4b8" timestamp="2027-01-02T13:24:12.096+00:00" time="16.854">
+    <testsuite name="pg_trickle::e2e_v078_tests" tests="5" skipped="0" errors="0" failures="0">
+        <testcase name="test_dvm1_case_in_list_append_only_differential" classname="pg_trickle::e2e_v078_tests" timestamp="2027-01-02T13:24:12.096+00:00" time="3.716"/>
+        <testcase name="test_dvm1_case_in_list_mutable_full_fallback" classname="pg_trickle::e2e_v078_tests" timestamp="2027-01-02T13:24:15.812+00:00" time="2.985"/>
+        <testcase name="test_dvm2_correlated_aggregate_cte_rewrite" classname="pg_trickle::e2e_v078_tests" timestamp="2027-01-02T13:24:18.797+00:00" time="2.974"/>
+        <testcase name="test_p2_complexity_class_backfill" classname="pg_trickle::e2e_v078_tests" timestamp="2027-01-02T13:24:21.771+00:00" time="3.469"/>
+        <testcase name="test_p4_placeholder_cache_correctness" classname="pg_trickle::e2e_v078_tests" timestamp="2027-01-02T13:24:25.239+00:00" time="3.711"/>
+    </testsuite>
+</testsuites>
