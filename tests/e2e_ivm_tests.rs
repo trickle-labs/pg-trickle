@@ -148,6 +148,39 @@ async fn assert_st_matches_after_reconnect(
 // ── Basic Creation ─────────────────────────────────────────────────────
 
 #[tokio::test]
+async fn test_ivm_int4_visibility_key_move_and_rollback() {
+    let db = E2eDb::new().await.with_extension().await;
+    db.execute("CREATE TABLE vis_src (id INT PRIMARY KEY, v INT NOT NULL)")
+        .await;
+    let query = "SELECT id, v FROM vis_src";
+    create_immediate_st(&db, "vis_st", query).await;
+
+    for sql in [
+        "INSERT INTO vis_src SELECT i, i FROM generate_series(1, 10000) AS i",
+        "INSERT INTO vis_src VALUES (10001, 1)",
+        "UPDATE vis_src SET v = 2 WHERE id = 10001",
+        "UPDATE vis_src SET id = 10002 WHERE id = 10001",
+        "DELETE FROM vis_src WHERE id = 10002",
+    ] {
+        db.execute(sql).await;
+        db.assert_st_matches_query("public.vis_st", query).await;
+    }
+
+    let mut tx = db.pool.begin().await.unwrap();
+    sqlx::query("UPDATE vis_src SET id = -id")
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    let moved: i64 = sqlx::query_scalar("SELECT count(*) FROM vis_st WHERE id < 0")
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+    assert_eq!(moved, 10000);
+    tx.rollback().await.unwrap();
+    assert_st_matches_after_reconnect(&db, "vis_st", "id, v", query).await;
+}
+
+#[tokio::test]
 async fn test_ivm_create_simple_select() {
     let db = E2eDb::new().await.with_extension().await;
 

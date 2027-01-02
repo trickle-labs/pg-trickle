@@ -761,21 +761,24 @@ fn ivm_visibility_probe(source_oid: pg_sys::Oid) -> Result<(String, String), PgT
     .map_err(|e| PgTrickleError::SpiError(format!("Checking IVM visibility key: {e}")))?;
 
     if let Some([table, key]) = indexed.as_deref() {
-        let column = quote_identifier(key);
-        let residual = ivm_visibility_identity(std::slice::from_ref(key));
         return Ok((
             table.clone(),
-            format!("s.{column} OPERATOR(pg_catalog.=) n.{column} AND {residual}"),
+            build_ivm_visibility_predicate(std::slice::from_ref(key), true),
         ));
     }
 
     let (table, columns) = crate::refresh::source_visibility_key(source_oid)?;
-    Ok((table, ivm_visibility_identity(&columns)))
+    Ok((table, build_ivm_visibility_predicate(&columns, false)))
 }
 
-fn ivm_visibility_identity(columns: &[String]) -> String {
+fn build_ivm_visibility_predicate(columns: &[String], int4_pk: bool) -> String {
     let source = crate::refresh::codegen::build_content_hash_expr("s.", columns);
     let transition = crate::refresh::codegen::build_content_hash_expr("n.", columns);
+    // Give the planner an indexable equality while retaining the exact identity check.
+    if let (true, [key]) = (int4_pk, columns) {
+        let column = quote_identifier(key);
+        return format!("s.{column} OPERATOR(pg_catalog.=) n.{column} AND {source} = {transition}");
+    }
     format!("{source} = {transition}")
 }
 
@@ -1730,6 +1733,19 @@ fn build_column_lists(user_columns: &[String]) -> (String, String, String) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_ivm_visibility_keeps_identity_as_residual_only_on_proven_key() {
+        let columns = [r#"Mixed"Key"#.to_string()];
+        let fallback = build_ivm_visibility_predicate(&columns, false);
+        assert_eq!(fallback.matches("encode_row_id_v3").count(), 2);
+        assert!(!fallback.contains("OPERATOR"));
+        let indexed = build_ivm_visibility_predicate(&columns, true);
+        assert_eq!(
+            indexed,
+            format!(r#"s."Mixed""Key" OPERATOR(pg_catalog.=) n."Mixed""Key" AND {fallback}"#)
+        );
+    }
 
     // ── hash_str tests ──────────────────────────────────────────────
 
