@@ -111,6 +111,13 @@ Available tags:
 | `latest` | Most recent release |
 | `pg18` | Floating alias for the latest PostgreSQL 18 build |
 | `<version>-pg18.6` | Immutable tag, e.g. `0.110.0-pg18.6` |
+| `main` | Rolling development build from the main branch |
+| `main-<full commit SHA>` | Development build for a specific revision |
+
+To try a merged fix, run `docker pull ghcr.io/trickle-labs/pg_trickle:main`.
+Both amd64 and arm64 must pass startup checks before publication. Development
+images skip release qualification. Use a disposable database for testing and
+pin the image digest for reproducible runs.
 
 Override any GUC at runtime without rebuilding:
 
@@ -428,16 +435,22 @@ If the test binary reports an undefined PostgreSQL symbol before any tests
 run, check that the wrapper built `libpg_stub.so` from the same checkout.
 New backend references may need matching definitions in `scripts/pg_stub.c`.
 
-On Debian arm64 with GNU ld 2.44, the standalone binary can instead stop
-with `SIGSEGV` during an expected-panic test. If your Rust toolchain ships
-LLD, try it for this command only. Run from the repository root so Cargo
-also reads the project's Linux linker flags.
+On Debian arm64 with GNU ld 2.44, the standalone binary can stop with
+`SIGSEGV` during an expected-panic test. The unit wrapper now prefers the
+Rust toolchain's bundled LLD on native `aarch64-unknown-linux-gnu` and
+prints the selected path. This choice is scoped to the unit command. It
+leaves extension builds and PostgreSQL's normal symbol resolution unchanged.
+
+If the wrapper falls back to the default linker, check that the active Rust
+toolchain includes an executable `lib/rustlib/aarch64-unknown-linux-gnu/bin/gcc-ld/ld.lld`
+under its sysroot and that the path contains no whitespace. Explicit Rust
+flags or a target linker in the environment take precedence. To verify the
+panic path, check for **one passed test** in the first run, then run the
+complete suite.
 
 ```bash
-lld_dir="$(rustc --print sysroot)/lib/rustlib/aarch64-unknown-linux-gnu/bin/gcc-ld"
-test -x "$lld_dir/ld.lld" &&
-  CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUSTFLAGS="-Clink-arg=-B$lld_dir -Clink-arg=-fuse-ld=lld" \
-  ./scripts/run_unit_tests.sh pg18
+./scripts/run_unit_tests.sh pg18 test_get_current_table_ref_non_scan
+./scripts/run_unit_tests.sh pg18
 ```
 
 ### Extension fails to load
