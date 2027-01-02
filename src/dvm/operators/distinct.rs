@@ -3,8 +3,8 @@
 //! Modeled as GROUP BY ALL with COUNT(*). Rows appear/disappear
 //! when their multiplicity count crosses the 0 boundary.
 //!
-//! A row with count 0→N means INSERT; N→0 means DELETE.
-//! Changes that don't cross 0 are suppressed.
+//! A positive new count inserts or updates the stored multiplicity. The
+//! last deletion removes the row. A zero net change needs no storage read.
 
 use crate::dvm::diff::{DiffContext, DiffResult, positional_projection_list};
 use crate::dvm::operators::scan::build_hash_expr_for_domain;
@@ -13,8 +13,7 @@ use crate::error::PgTrickleError;
 
 /// Differentiate a Distinct node.
 ///
-/// Strategy: track multiplicity count per unique row. Only emit row when
-/// count transitions through 0.
+/// Group signed changes before probing the previous multiplicity.
 pub fn diff_distinct(ctx: &mut DiffContext, op: &OpTree) -> Result<DiffResult, PgTrickleError> {
     let OpTree::Distinct { child } = op else {
         return Err(PgTrickleError::InternalError(
@@ -73,22 +72,20 @@ pub fn diff_distinct(ctx: &mut DiffContext, op: &OpTree) -> Result<DiffResult, P
 
     // CTE 1: Compute per-row net change (insert_count - delete_count)
     let delta_cte = ctx.next_cte_name("dist_delta");
+    let net_count = "SUM(CASE WHEN __pgt_action = 'I' THEN 1 ELSE -1 END)";
     let delta_sql = format!(
         "SELECT {row_id_expr} AS __pgt_row_id,\n\
          {col_list},\n\
-         SUM(CASE WHEN __pgt_action = 'I' THEN 1 ELSE -1 END) AS __net_count\n\
+         {net_count} AS __net_count\n\
          FROM {child_from}\n\
-         GROUP BY {col_list}",
+         GROUP BY {col_list}\n\
+         HAVING {net_count} <> 0",
     );
     ctx.add_cte(delta_cte.clone(), delta_sql);
 
-    // CTE 2: Merge with ST state to find boundary crossings.
-    //
-    // P2-3: Uses a correlated scalar subquery instead of LEFT JOIN to
-    // force per-row index lookup on `__pgt_row_id` (UNIQUE index).
-    // This guarantees O(delta) I/O regardless of planner cost estimates
-    // for the join — the previous LEFT JOIN could degrade to a full
-    // ST scan when the planner misjudged delta cardinality.
+    // Keep the correlated point lookup for sparse deltas (P2-3). Materialize
+    // its result once so inlining cannot duplicate the scalar subplan across
+    // the action, count and visibility expressions below.
     let merge_cte = ctx.next_cte_name("dist_merge");
     let st_table = ctx.st_qualified_name.as_deref().unwrap_or("/* st_table */");
 
@@ -98,40 +95,24 @@ pub fn diff_distinct(ctx: &mut DiffContext, op: &OpTree) -> Result<DiffResult, P
          d.__net_count,\n\
          COALESCE((SELECT st.__pgt_count FROM {st_table} st \
          WHERE pgtrickle.row_probe_v1(st.__pgt_row_id) = pgtrickle.row_probe_v1(d.__pgt_row_id)\
-           AND st.__pgt_row_id = d.__pgt_row_id), 0) AS old_count,\n\
-         COALESCE((SELECT st.__pgt_count FROM {st_table} st \
-         WHERE pgtrickle.row_probe_v1(st.__pgt_row_id) = pgtrickle.row_probe_v1(d.__pgt_row_id)\
-           AND st.__pgt_row_id = d.__pgt_row_id), 0) + d.__net_count AS new_count\n\
+           AND st.__pgt_row_id = d.__pgt_row_id), 0) AS __pgt_old_count\n\
          FROM {delta_cte} d",
     );
-    ctx.add_cte(merge_cte.clone(), merge_sql);
+    ctx.add_materialized_cte(merge_cte.clone(), merge_sql);
 
-    // CTE 3: Emit INSERT for 0→N, DELETE for N→0, UPDATE for count changes
+    // Net changes are nonzero. A positive new count must be written even
+    // when the row stays present. Only a previously present row can vanish.
     let final_cte = ctx.next_cte_name("dist_final");
     let final_sql = format!(
         "\
--- Row appears: was absent, now present
-SELECT __pgt_row_id, 'I' AS __pgt_action,
-       {final_col_list}, new_count AS __pgt_count
-FROM {merge_cte}
-WHERE old_count <= 0 AND new_count > 0
-
-UNION ALL
-
--- Row vanishes: was present, now absent
-SELECT __pgt_row_id, 'D' AS __pgt_action,
-       {final_col_list}, 0 AS __pgt_count
-FROM {merge_cte}
-WHERE old_count > 0 AND new_count <= 0
-
-UNION ALL
-
--- Count changed but row still present: update the stored count
--- (emitted as 'I' so the MERGE applies UPDATE SET __pgt_count = new_count)
-SELECT __pgt_row_id, 'I' AS __pgt_action,
-       {final_col_list}, new_count AS __pgt_count
-FROM {merge_cte}
-WHERE old_count > 0 AND new_count > 0 AND new_count != old_count",
+SELECT __pgt_row_id,
+       CASE WHEN __pgt_new_count > 0 THEN 'I' ELSE 'D' END AS __pgt_action,
+       {final_col_list}, GREATEST(__pgt_new_count, 0) AS __pgt_count
+FROM (
+    SELECT m.*, m.__pgt_old_count + m.__net_count AS __pgt_new_count
+    FROM {merge_cte} m
+) counted
+WHERE __pgt_new_count > 0 OR __pgt_old_count > 0",
     );
     ctx.add_cte(final_cte.clone(), final_sql);
 
@@ -170,8 +151,13 @@ mod tests {
         assert_sql_contains(&sql, "old_count");
         assert_sql_contains(&sql, "new_count");
 
-        // P2-3: Should use scalar subquery instead of LEFT JOIN
-        assert_sql_contains(&sql, "SELECT st.__pgt_count FROM");
+        assert_sql_contains(
+            &sql,
+            "HAVING SUM(CASE WHEN __pgt_action = 'I' THEN 1 ELSE -1 END) <> 0",
+        );
+        assert_sql_contains(&sql, "AS MATERIALIZED");
+        assert_eq!(sql.matches("SELECT st.__pgt_count FROM").count(), 1);
+        assert_sql_contains(&sql, "st.__pgt_row_id = d.__pgt_row_id");
         assert!(!sql.contains("LEFT JOIN"));
     }
 
@@ -195,10 +181,9 @@ mod tests {
         let result = diff_distinct(&mut ctx, &tree).unwrap();
         let sql = ctx.build_with_query(&result.cte_name);
 
-        // Should emit INSERT when 0→N (appear)
-        assert_sql_contains(&sql, "old_count <= 0 AND new_count > 0");
-        // Should emit DELETE when N→0 (vanish)
-        assert_sql_contains(&sql, "old_count > 0 AND new_count <= 0");
+        assert_sql_contains(&sql, "CASE WHEN __pgt_new_count > 0 THEN 'I' ELSE 'D' END");
+        assert_sql_contains(&sql, "GREATEST(__pgt_new_count, 0) AS __pgt_count");
+        assert_sql_contains(&sql, "WHERE __pgt_new_count > 0 OR __pgt_old_count > 0");
     }
 
     #[test]
